@@ -183,6 +183,11 @@ found here.
 - **Quotient and remainder by uniqueness:** `q * D + r ≡ N → r < D → N / D ≡ q × N % D ≡ r`
   (`div-mod-unique`) settles every division contract here.
 
+- **`bool as u128`** appears as `(converted exactly booleans (int_sort u128) (ltb a b)).result`.
+  Split on `a < b`, get `ltb a b ≡ true` by `grind`, and `rw t at known.under.is` computes it to
+  `1`. `omega` still reads `under * d` as one unknown after that: give it
+  `ap (λ v. v * d) u`.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and
@@ -201,3 +206,9 @@ found here.
   Stopping at two limbs is a real bug (a `Large` with a zero top limb), and the build refused it
   on the invariant.
 - **`natural`'s first full build took 2.5 minutes,** most of it proving `std` once.
+- **A benchmark must not repeat its input.** Dividing the same dividend over and over let the
+  branch predictor learn a data-dependent branch, and made a slower loop look 12% faster than the
+  hardware division. `benches/div_limb` cycles through 2 ^ 18 limbs of distinct dividends.
+- **perf** needs `kernel.perf_event_paranoid` at 1 or below (the author can set it with sudo; it
+  resets on reboot). It then sees user code only; `perf stat` gives system time and page faults.
+  This VM has no branch-miss counters.

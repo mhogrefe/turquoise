@@ -18,61 +18,20 @@ from native.Nat use div-add-mod, div-eq_of_lt, div-eq_of_lt-le, mod-eq_of_lt, mo
     mul-le-mul_left, mul-le-mul_right, pow-add
 from native.List use drop, drop-length, drop_of_length-le, elements, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append, length-set, length-take, lengths, set, take,
     take-length, take_of_length-le
+from native.Bool use ltb
 from std.Bool use Bool, cond, false, true
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from Rattle.limbs_div.crate.needs use div_mod_limb-loop-i-preserved-goal, div_mod_limb-reciprocal-inv-requires-goal,
     div_mod_limb-loop-i-init-goal, div_mod_limb-returns-clause-quotient-goal, div_mod_limb-returns-clause-remainder-goal, div_2_by_1-overflow_add-estimate-goal,
-    div_2_by_1-overflow_sub-q-then-n-product-goal, div_2_by_1-cast-result-2-goal, div_2_by_1-returns-clause-quotient-goal,
-    div_2_by_1-returns-clause-remainder-goal
+    div_2_by_1-overflow_sub-r-goal, div_2_by_1-cast-result-2-goal, div_2_by_1-returns-clause-quotient-goal,
+    div_2_by_1-returns-clause-remainder-goal, split_shift-returns-clause-high-goal, split_shift-returns-clause-low_room-goal
 from Rattle.limbs_div.crate.proofs.Estimate use div-mod-unique, estimate-bounds
 
 pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-append, value-take-suc, weight-suc,
     value-replicate-zero, bit_laws, digit_laws, bit_and-two-pow-sub-one)
 
-
-pub div_mod_limb-loop-i-preserved {𝓁} : div_mod_limb-loop-i-preserved-goal {𝓁}
-div_mod_limb-loop-i-preserved known =
-    let ys = known.shl-ys.result in
-    let dn = known.dn.result in
-    let i = known.loop-i.i in
-    let j = known.i.result in
-    let inv = known.loop-i.invariant in
-    let out = known.loop-i.out in
-    let rest = known.loop-i.rest in
-    let x = known.element-value.value in
-    let w = rest * 2 ^ 64 + x in
-    let q = w / dn in
-    let up : i ≡ suc j = omega (known.i.is, known.loop-i-test.is) in
-    let inside : j < length out = omega (up, inv.0, inv.1) in
-    let x-at : get_or ys j 0 ≡ x =
-        grind_qf (known.deref.ensures.value, known.element-value.is,
-            get_elem?-eq-get_or ys 0 {n = j} (omega (up, inv.0, inv.2))) in
-    let q-is : known.div_2_by_1-q.result.0 ≡ q = known.div_2_by_1-q.ensures.quotient in
-    let r-is : known.div_2_by_1-q.result.1 ≡ w % dn = known.div_2_by_1-q.ensures.remainder in
-    let new-out : known.borrow-deref_mut.new ≡ set out j q =
-        grind_qf (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value, q-is) in
-    let ys-suffix : value (drop j ys) ≡ x + 2 ^ 64 * value (drop i ys) =
-        value-drop-suc j ys ∙ ap (λ y. y + 2 ^ 64 * value (drop (suc j) ys)) x-at
-        ∙ ap (λ k. x + 2 ^ 64 * value (drop k ys)) (sym up) in
-    let out-suffix : value (drop j known.borrow-deref_mut.new) ≡ q + 2 ^ 64 * value (drop i out) =
-        ap (λ l. value (drop j l)) new-out ∙ value-drop-set j out q inside
-        ∙ ap (λ k. q + 2 ^ 64 * value (drop k out)) (sym up) in
-    let positive : 0 < dn = omega inv.4 in
-    let divided : dn * q + w % dn ≡ w = div-add-mod w dn in
-    let V = value (drop i out) in
-    let scaled : dn * (q + 2 ^ 64 * V) ≡ dn * q + 2 ^ 64 * (dn * V) = omega in
-    let out-scaled : dn * value (drop j known.borrow-deref_mut.new) ≡ dn * (q + 2 ^ 64 * V) = ap (λ t. dn * t) out-suffix in
-    ( omega (up, inv.0)
-    , ap length new-out ∙ length-set out j q ∙ inv.1
-    , inv.2
-    , rw r-is (mod-lt w {m = dn} positive)
-    , inv.4
-    , inv.5
-    , inv.6
-    , rw r-is (omega (ys-suffix, inv.7, out-scaled, scaled, divided))
-    )
 
 -- ---- Normalization
 
@@ -87,6 +46,42 @@ normalize d k positive zeros =
     let e64 : suc (log2 d) + k ≡ 64 = omega sum in
     let at-64 : 2 ^ suc (log2 d) * 2 ^ k ≡ 2 ^ 64 = sym (pow-add 2 (suc (log2 d)) k) ∙ ap (λ e. 2 ^ e) e64 in
     (omega (low, at-63), omega (high, at-64, two-pow-pos k), omega sum)
+
+-- ---- Shifting one limb
+
+-- The low word of `x * 2 ^ k` is a multiple of `2 ^ k`, so it leaves room for `2 ^ k`.
+pub low-room : (x k : ℕ) → k < 64 → x * 2 ^ k % 2 ^ 64 + 2 ^ k ≤ 2 ^ 64
+low-room x k small =
+    let M = 2 ^ (64 - k) in
+    let e : 64 - k + k ≡ 64 = omega small in
+    let whole : M * 2 ^ k ≡ 2 ^ 64 = sym (pow-add 2 (64 - k) k) ∙ ap (λ t. 2 ^ t) e in
+    let positive : 0 < M = two-pow-pos (64 - k) in
+    let parts : M * (x / M) + x % M ≡ x = div-add-mod x M in
+    let lt : x % M < M = mod-lt x {m = M} positive in
+    let times : (M * (x / M) + x % M) * 2 ^ k ≡ x * 2 ^ k = ap (λ t. t * 2 ^ k) parts in
+    let scaled : x / M * (M * 2 ^ k) + x % M * 2 ^ k ≡ x * 2 ^ k = omega times in
+    let below : x % M * 2 ^ k < M * 2 ^ k = omega (mul-le-mul_right (2 ^ k) lt, two-pow-pos k) in
+    let low : x * 2 ^ k % (M * 2 ^ k) ≡ x % M * 2 ^ k = (div-mod-unique (x * 2 ^ k) (M * 2 ^ k) (x / M) (x % M * 2 ^ k) scaled below).1 in
+    let low64 : x * 2 ^ k % 2 ^ 64 ≡ x % M * 2 ^ k = ap (λ m. x * 2 ^ k % m) (sym whole) ∙ low in
+    omega (low64, mul-le-mul_right (2 ^ k) lt, whole)
+
+-- `x * 2 ^ k` fits in 128 bits.
+pub shifted-fits : (x k : ℕ) → x < 2 ^ 64 → k < 64 → x * 2 ^ k < 2 ^ 128
+shifted-fits x k small low = omega (mul-le-mul_left x (two-pow-le-two-pow k 63 (omega low)))
+
+pub split_shift-returns-clause-high {𝓁} : split_shift-returns-clause-high-goal {𝓁}
+split_shift-returns-clause-high known =
+    let x = known.args.x in
+    let k = known.args.k in
+    ap (λ s. s / 2 ^ 64) (known.s.is ∙ mod-eq_of_lt (shifted-fits x k known.ranges.x known.requires))
+
+pub split_shift-returns-clause-low_room {𝓁} : split_shift-returns-clause-low_room-goal {𝓁}
+split_shift-returns-clause-low_room known =
+    let x = known.args.x in
+    let k = known.args.k in
+    let s-is : known.s.result ≡ x * 2 ^ k = known.s.is ∙ mod-eq_of_lt (shifted-fits x k known.ranges.x known.requires) in
+    let m : (1 * 2 ^ 64) % 2 ^ 128 ≡ 2 ^ 64 = omega in
+    rw (s-is, m) (low-room x k known.requires)
 
 -- ---- One 128-by-64-bit step
 
@@ -131,8 +126,8 @@ div_2_by_1-overflow_add-estimate known =
         known.requires.unnamed-3 in
     omega (n-is, B.0)
 
-pub div_2_by_1-overflow_sub-q-then-n-product {𝓁} : div_2_by_1-overflow_sub-q-then-n-product-goal {𝓁}
-div_2_by_1-overflow_sub-q-then-n-product known =
+pub div_2_by_1-overflow_sub-r {𝓁} : div_2_by_1-overflow_sub-r-goal {𝓁}
+div_2_by_1-overflow_sub-r known =
     let hi = known.args.hi in
     let lo = known.args.lo in
     let d = known.args.d in
@@ -145,7 +140,15 @@ div_2_by_1-overflow_sub-q-then-n-product known =
     let qh = (inv * hi + N) / 2 ^ 64 in
     let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
     let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    omega (product, n-is, B.1)
+    let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
+    elim cases [
+      inl lt ↦
+        let t : ltb known.n.result known.product.result ≡ true = grind lt in
+        let u : known.under.result ≡ 1 = rw t at known.under.is in
+        let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
+        omega (ud, product, n-is, B.1)
+    | inr ge ↦ omega ge
+    ]
 
 
 pub div_2_by_1-cast-result-2 {𝓁} : div_2_by_1-cast-result-2-goal {𝓁}
@@ -162,17 +165,27 @@ div_2_by_1-cast-result-2 known =
     let qh = (inv * hi + N) / 2 ^ 64 in
     let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
     let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    let q1 = known.if-n-product.value-field-0 in
-    let r1 = known.if-n-product.value-field-1 in
+    let q1 = known.q-2.result in
+    let r1 = known.r.result in
     let q2 = known.if-r-d.value-field-0 in
     let r2 = known.if-r-d.value-field-1 in
     let first : ((N < (qh + 1) * d) × (q1 ≡ qh + 1 - 1) × (r1 ≡ N + d - (qh + 1) * d))
-          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) = elim known.if-n-product.branch [
-        inl way ↦ inl (omega (way.if-n-product.is, n-is, product), way.value-field-0-is ∙ ap (λ q. q - 1) q-is,
-            way.value-field-1-is ∙ omega (n-is, product))
-      | inr way ↦ inr (omega (way.if-n-product.is, n-is, product), way.value-field-0-is ∙ q-is,
-            way.value-field-1-is ∙ omega (n-is, product))
-      ] in
+          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) =
+        let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
+        elim cases [
+          inl lt ↦
+            let t : ltb known.n.result known.product.result ≡ true = grind lt in
+            let u : known.under.result ≡ 1 = rw t at known.under.is in
+            let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
+            inl (omega (lt, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ ap (λ q. q - 1) q-is,
+              known.r.is ∙ omega (ud, n-is, product))
+        | inr ge ↦
+            let t : ltb known.n.result known.product.result ≡ false = grind ge in
+            let u : known.under.result ≡ 0 = rw t at known.under.is in
+            let ud : known.under.result * known.args.d ≡ 0 * known.args.d = ap (λ v. v * known.args.d) u in
+            inr (omega (ge, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ omega q-is,
+              known.r.is ∙ omega (ud, n-is, product))
+        ] in
     let second : ((d ≤ r1) × (q2 ≡ q1 + 1) × (r2 ≡ r1 - d)) ⊎ ((r1 < d) × (q2 ≡ q1) × (r2 ≡ r1)) =
         elim known.if-r-d.branch [
         inl way ↦ inl (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
@@ -195,17 +208,27 @@ div_2_by_1-returns-clause-quotient known =
     let qh = (inv * hi + N) / 2 ^ 64 in
     let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
     let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    let q1 = known.if-n-product.value-field-0 in
-    let r1 = known.if-n-product.value-field-1 in
+    let q1 = known.q-2.result in
+    let r1 = known.r.result in
     let q2 = known.if-r-d.value-field-0 in
     let r2 = known.if-r-d.value-field-1 in
     let first : ((N < (qh + 1) * d) × (q1 ≡ qh + 1 - 1) × (r1 ≡ N + d - (qh + 1) * d))
-          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) = elim known.if-n-product.branch [
-        inl way ↦ inl (omega (way.if-n-product.is, n-is, product), way.value-field-0-is ∙ ap (λ q. q - 1) q-is,
-            way.value-field-1-is ∙ omega (n-is, product))
-      | inr way ↦ inr (omega (way.if-n-product.is, n-is, product), way.value-field-0-is ∙ q-is,
-            way.value-field-1-is ∙ omega (n-is, product))
-      ] in
+          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) =
+        let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
+        elim cases [
+          inl lt ↦
+            let t : ltb known.n.result known.product.result ≡ true = grind lt in
+            let u : known.under.result ≡ 1 = rw t at known.under.is in
+            let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
+            inl (omega (lt, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ ap (λ q. q - 1) q-is,
+              known.r.is ∙ omega (ud, n-is, product))
+        | inr ge ↦
+            let t : ltb known.n.result known.product.result ≡ false = grind ge in
+            let u : known.under.result ≡ 0 = rw t at known.under.is in
+            let ud : known.under.result * known.args.d ≡ 0 * known.args.d = ap (λ v. v * known.args.d) u in
+            inr (omega (ge, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ omega q-is,
+              known.r.is ∙ omega (ud, n-is, product))
+        ] in
     let second : ((d ≤ r1) × (q2 ≡ q1 + 1) × (r2 ≡ r1 - d)) ⊎ ((r1 < d) × (q2 ≡ q1) × (r2 ≡ r1)) =
         elim known.if-r-d.branch [
         inl way ↦ inl (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
@@ -228,17 +251,27 @@ div_2_by_1-returns-clause-remainder known =
     let qh = (inv * hi + N) / 2 ^ 64 in
     let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
     let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    let q1 = known.if-n-product.value-field-0 in
-    let r1 = known.if-n-product.value-field-1 in
+    let q1 = known.q-2.result in
+    let r1 = known.r.result in
     let q2 = known.if-r-d.value-field-0 in
     let r2 = known.if-r-d.value-field-1 in
     let first : ((N < (qh + 1) * d) × (q1 ≡ qh + 1 - 1) × (r1 ≡ N + d - (qh + 1) * d))
-          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) = elim known.if-n-product.branch [
-        inl way ↦ inl (omega (way.if-n-product.is, n-is, product), way.value-field-0-is ∙ ap (λ q. q - 1) q-is,
-            way.value-field-1-is ∙ omega (n-is, product))
-      | inr way ↦ inr (omega (way.if-n-product.is, n-is, product), way.value-field-0-is ∙ q-is,
-            way.value-field-1-is ∙ omega (n-is, product))
-      ] in
+          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) =
+        let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
+        elim cases [
+          inl lt ↦
+            let t : ltb known.n.result known.product.result ≡ true = grind lt in
+            let u : known.under.result ≡ 1 = rw t at known.under.is in
+            let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
+            inl (omega (lt, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ ap (λ q. q - 1) q-is,
+              known.r.is ∙ omega (ud, n-is, product))
+        | inr ge ↦
+            let t : ltb known.n.result known.product.result ≡ false = grind ge in
+            let u : known.under.result ≡ 0 = rw t at known.under.is in
+            let ud : known.under.result * known.args.d ≡ 0 * known.args.d = ap (λ v. v * known.args.d) u in
+            inr (omega (ge, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ omega q-is,
+              known.r.is ∙ omega (ud, n-is, product))
+        ] in
     let second : ((d ≤ r1) × (q2 ≡ q1 + 1) × (r2 ≡ r1 - d)) ⊎ ((r1 < d) × (q2 ≡ q1) × (r2 ≡ r1)) =
         elim known.if-r-d.branch [
         inl way ↦ inl (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
@@ -246,6 +279,9 @@ div_2_by_1-returns-clause-remainder known =
       ] in
     let done = corrected N d qh q1 r1 q2 r2 (omega known.requires.unnamed-1) B.1 B.2 first second in
     sym (div-mod-unique N d q2 r2 done.0 done.1).1
+
+
+-- ---- Dividing the limbs
 
 pub div_mod_limb-reciprocal-inv-requires {𝓁} : div_mod_limb-reciprocal-inv-requires-goal {𝓁}
 div_mod_limb-reciprocal-inv-requires known =
@@ -263,74 +299,161 @@ div_mod_limb-loop-i-init known =
     let zeros : LeadingZeros 64 d k = subst (λ c. LeadingZeros 64 d c) (sym known.k.is) known.leading_zeros.ensures.value in
     let Nm = normalize d k known.requires zeros in
     let dn-is : known.dn.result ≡ d * 2 ^ k = known.dn.is ∙ mod-eq_of_lt Nm.1 in
-    let ys = known.shl-ys.result in
+    let xs = known.args.xs.now in
     let out = known.vec!from_zero-out.result in
     let n = known.len-n.result in
-    let n-is : n ≡ length ys = known.len-n.ensures.value in
+    let i = known.i.result in
+    let x = known.element-xs.value in
+    let n-is : n ≡ length xs = known.len-n.ensures.value in
+    let nz : 0 < n = omega known.if-n-eq0.is in
     let out-long : length out ≡ n = known.vec!from_zero-out.ensures.len in
-    ( omega
+    let x-at : get_or xs i 0 ≡ x =
+        grind_qf (known.element-xs.is, known.i.is, get_elem?-eq-get_or xs 0 {n = i} (omega (nz, n-is, known.i.is))) in
+    let up : suc i ≡ n = omega (nz, known.i.is) in
+    let xs-empty : value (drop (suc i) xs) ≡ 0 = ap value (drop_of_length-le xs {i = suc i} (omega (up, n-is))) in
+    let out-empty : value (drop (i + 1) out) ≡ 0 = ap value (drop_of_length-le out {i = i + 1} (omega (up, out-long))) in
+    let top : value (drop i xs) ≡ x = value-drop-suc i xs ∙ omega (x-at, xs-empty) in
+    let times : value (drop i xs) * 2 ^ k ≡ x * 2 ^ k = ap (λ t. t * 2 ^ k) top in
+    let none : known.dn.result * value (drop (i + 1) out) ≡ known.dn.result * 0 = ap (λ t. known.dn.result * t) out-empty in
+    let parts = known.split_shift-high.ensures in
+    let split : 2 ^ 64 * (x * 2 ^ k / 2 ^ 64) + x * 2 ^ k % 2 ^ 64 ≡ x * 2 ^ k = div-add-mod (x * 2 ^ k) (2 ^ 64) in
+    let low-k : 2 ^ k ≤ 2 ^ 63 = two-pow-le-two-pow k 63 (omega Nm.2) in
+    ( omega (nz, known.i.is)
     , out-long
     , n-is
-    , omega (dn-is, Nm.0)
+    , omega (parts.high_small, low-k, dn-is, Nm.0)
     , omega (dn-is, Nm.0)
     , known.dn.range
     , known.reciprocal-inv.ensures.value
-    , ap (λ l. value l) (drop_of_length-le ys (omega n-is)) ∙ omega
-        ∙ ap (λ l. known.dn.result * value l + 0) (sym (drop_of_length-le out (omega out-long)))
+    , Nm.2
+    , dn-is
+    , parts.low_room
+    , omega (times, none, parts.high, parts.low, split)
+    )
+
+pub div_mod_limb-loop-i-preserved {𝓁} : div_mod_limb-loop-i-preserved-goal {𝓁}
+div_mod_limb-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let dn = known.dn.result in
+    let k = known.k.result in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let rest = known.loop-i.rest in
+    let pending = known.loop-i.pending in
+    let i = known.loop-i.i in
+    let j = known.i-2.result in
+    let y = known.element-xs-2.value in
+    let up : suc j ≡ i = omega (known.i-2.is, known.loop-i-test.is) in
+    let inside : i < length out = omega (inv.0, inv.1) in
+    let y-at : get_or xs j 0 ≡ y =
+        grind_qf (known.element-xs-2.is, known.i-2.is, get_elem?-eq-get_or xs 0 {n = j} (omega (up, inv.0, inv.2, known.i-2.is))) in
+    let parts = known.split_shift-carry.ensures in
+    let carry = known.split_shift-carry.result.0 in
+    let w = rest * 2 ^ 64 + (pending + carry) in
+    let q = w / dn in
+    let q-is : known.div_2_by_1-q.result.0 ≡ q = known.div_2_by_1-q.ensures.quotient in
+    let r-is : known.div_2_by_1-q.result.1 ≡ w % dn = known.div_2_by_1-q.ensures.remainder in
+    let new-out : known.borrow-deref_mut.new ≡ set out i q =
+        grind_qf (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value, q-is) in
+    let T = value (drop i xs) in
+    let Q = value (drop (i + 1) out) in
+    let xs-suffix : value (drop j xs) ≡ y + 2 ^ 64 * T =
+        value-drop-suc j xs ∙ ap (λ v. v + 2 ^ 64 * value (drop (suc j) xs)) y-at
+        ∙ ap (λ m. y + 2 ^ 64 * value (drop m xs)) up in
+    let next : i + 1 ≡ suc i = omega in
+    let ji : j + 1 ≡ i = omega up in
+    let out-suffix : value (drop (j + 1) known.borrow-deref_mut.new) ≡ q + 2 ^ 64 * Q =
+        ap (λ m. value (drop m known.borrow-deref_mut.new)) ji ∙ ap (λ l. value (drop i l)) new-out
+        ∙ value-drop-set i out q inside ∙ ap (λ m. q + 2 ^ 64 * value (drop m out)) (sym next) in
+    let times : value (drop j xs) * 2 ^ k ≡ (y + 2 ^ 64 * T) * 2 ^ k = ap (λ t. t * 2 ^ k) xs-suffix in
+    let split : 2 ^ 64 * (y * 2 ^ k / 2 ^ 64) + y * 2 ^ k % 2 ^ 64 ≡ y * 2 ^ k = div-add-mod (y * 2 ^ k) (2 ^ 64) in
+    let divided : dn * q + w % dn ≡ w = div-add-mod w dn in
+    let scaled : dn * value (drop (j + 1) known.borrow-deref_mut.new) ≡ dn * (q + 2 ^ 64 * Q) = ap (λ t. dn * t) out-suffix in
+    ( omega (known.i-2.is, inv.0)
+    , ap length new-out ∙ length-set out i q ∙ inv.1
+    , inv.2
+    , rw r-is (mod-lt w {m = dn} (omega inv.4))
+    , inv.4
+    , inv.5
+    , inv.6
+    , inv.7
+    , inv.8
+    , parts.low_room
+    , rw r-is (omega (times, inv.10, parts.high, parts.low, split, divided, scaled))
     )
 
 pub div_mod_limb-returns-clause-quotient {𝓁} : div_mod_limb-returns-clause-quotient-goal {𝓁}
 div_mod_limb-returns-clause-quotient known =
     let d = known.args.d in
     let k = known.k.result in
-    let zeros : LeadingZeros 64 d k = subst (λ c. LeadingZeros 64 d c) (sym known.k.is) known.leading_zeros.ensures.value in
-    let Nm = normalize d k known.requires zeros in
-    let dn-is : known.dn.result ≡ d * 2 ^ k = known.dn.is ∙ mod-eq_of_lt Nm.1 in
-    let X = value known.args.xs.now in
-    let ys = known.shl-ys.result in
+    let xs = known.args.xs.now in
+    let dn = known.dn.result in
+    let X = value xs in
+    let inv = known.loop-i.invariant in
     let out = known.loop-i.out in
     let rest = known.loop-i.rest in
-    let inv = known.loop-i.invariant in
-    let V = value out in
-    let D = d * 2 ^ k in
+    let pending = known.loop-i.pending in
+    let w = rest * 2 ^ 64 + pending in
+    let q = w / dn in
+    let r = w % dn in
+    let q-is : known.div_2_by_1-q-2.result.0 ≡ q = known.div_2_by_1-q-2.ensures.quotient in
+    let r-is : known.div_2_by_1-q-2.result.1 ≡ r = known.div_2_by_1-q-2.ensures.remainder in
+    let new = known.borrow-deref_mut-2.new in
+    let new-out : new ≡ set out 0 q =
+        grind_qf (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value, q-is) in
     let done : known.loop-i.i ≡ 0 = omega known.loop-i-test.is in
-    let whole : X * 2 ^ k ≡ D * V + rest =
-        sym known.shl-ys.ensures.value ∙ ap (λ i. value (drop i ys)) (sym done) ∙ inv.7
-        ∙ ap (λ i. known.dn.result * value (drop i out) + rest) done ∙ ap (λ m. m * V + rest) dn-is in
-    let low : rest < D = omega (inv.3, dn-is) in
-    let unique = div-mod-unique (X * 2 ^ k) D V rest (omega whole) low in
-    let quotient : X / d ≡ V = sym (mul-div-mul_right X d (two-pow-pos k)) ∙ unique.0 in
-    let parts : X * 2 ^ k ≡ X / d * D + X % d * 2 ^ k =
-        ap (λ t. t * 2 ^ k) (sym (div-add-mod X d)) ∙ omega in
+    let Q = value (drop 1 out) in
+    let whole-xs : X * 2 ^ k ≡ 2 ^ 64 * (dn * Q + rest) + pending =
+        ap (λ m. value (drop m xs) * 2 ^ k) (sym done) ∙ inv.10 ∙ ap (λ m. 2 ^ 64 * (dn * value (drop (m + 1) out) + rest) + pending) done in
+    let whole-out : value new ≡ q + 2 ^ 64 * Q = ap value new-out ∙ value-drop-set 0 out q (omega (inv.0, inv.1)) in
+    let scaled : dn * value new ≡ dn * (q + 2 ^ 64 * Q) = ap (λ t. dn * t) whole-out in
+    let divided : dn * q + r ≡ w = div-add-mod w dn in
+    let D = d * 2 ^ k in
+    let dn-D : dn * value new ≡ D * value new = ap (λ m. m * value new) inv.8 in
+    let positive : 0 < dn = omega inv.4 in
+    let low : r < D = omega (mod-lt w {m = dn} positive, inv.8) in
+    let unique = div-mod-unique (X * 2 ^ k) D (value new) r (omega (whole-xs, scaled, divided, dn-D)) low in
+    let quotient : X / d ≡ value new = sym (mul-div-mul_right X d (two-pow-pos k)) ∙ unique.0 in
+    let parts : X * 2 ^ k ≡ X / d * D + X % d * 2 ^ k = ap (λ t. t * 2 ^ k) (sym (div-add-mod X d)) ∙ omega in
     let small : X % d * 2 ^ k < D =
         omega (mul-le-mul_right (2 ^ k) (mod-lt X {m = d} known.requires), two-pow-pos k) in
-    let remainder : rest ≡ X % d * 2 ^ k = sym unique.1 ∙ (div-mod-unique (X * 2 ^ k) D (X / d) (X % d * 2 ^ k) (sym parts) small).1 in
+    let remainder : r ≡ X % d * 2 ^ k = sym unique.1 ∙ (div-mod-unique (X * 2 ^ k) D (X / d) (X % d * 2 ^ k) (sym parts) small).1 in
     sym quotient
 
 pub div_mod_limb-returns-clause-remainder {𝓁} : div_mod_limb-returns-clause-remainder-goal {𝓁}
 div_mod_limb-returns-clause-remainder known =
     let d = known.args.d in
     let k = known.k.result in
-    let zeros : LeadingZeros 64 d k = subst (λ c. LeadingZeros 64 d c) (sym known.k.is) known.leading_zeros.ensures.value in
-    let Nm = normalize d k known.requires zeros in
-    let dn-is : known.dn.result ≡ d * 2 ^ k = known.dn.is ∙ mod-eq_of_lt Nm.1 in
-    let X = value known.args.xs.now in
-    let ys = known.shl-ys.result in
+    let xs = known.args.xs.now in
+    let dn = known.dn.result in
+    let X = value xs in
+    let inv = known.loop-i.invariant in
     let out = known.loop-i.out in
     let rest = known.loop-i.rest in
-    let inv = known.loop-i.invariant in
-    let V = value out in
-    let D = d * 2 ^ k in
+    let pending = known.loop-i.pending in
+    let w = rest * 2 ^ 64 + pending in
+    let q = w / dn in
+    let r = w % dn in
+    let q-is : known.div_2_by_1-q-2.result.0 ≡ q = known.div_2_by_1-q-2.ensures.quotient in
+    let r-is : known.div_2_by_1-q-2.result.1 ≡ r = known.div_2_by_1-q-2.ensures.remainder in
+    let new = known.borrow-deref_mut-2.new in
+    let new-out : new ≡ set out 0 q =
+        grind_qf (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.end-value, q-is) in
     let done : known.loop-i.i ≡ 0 = omega known.loop-i-test.is in
-    let whole : X * 2 ^ k ≡ D * V + rest =
-        sym known.shl-ys.ensures.value ∙ ap (λ i. value (drop i ys)) (sym done) ∙ inv.7
-        ∙ ap (λ i. known.dn.result * value (drop i out) + rest) done ∙ ap (λ m. m * V + rest) dn-is in
-    let low : rest < D = omega (inv.3, dn-is) in
-    let unique = div-mod-unique (X * 2 ^ k) D V rest (omega whole) low in
-    let quotient : X / d ≡ V = sym (mul-div-mul_right X d (two-pow-pos k)) ∙ unique.0 in
-    let parts : X * 2 ^ k ≡ X / d * D + X % d * 2 ^ k =
-        ap (λ t. t * 2 ^ k) (sym (div-add-mod X d)) ∙ omega in
+    let Q = value (drop 1 out) in
+    let whole-xs : X * 2 ^ k ≡ 2 ^ 64 * (dn * Q + rest) + pending =
+        ap (λ m. value (drop m xs) * 2 ^ k) (sym done) ∙ inv.10 ∙ ap (λ m. 2 ^ 64 * (dn * value (drop (m + 1) out) + rest) + pending) done in
+    let whole-out : value new ≡ q + 2 ^ 64 * Q = ap value new-out ∙ value-drop-set 0 out q (omega (inv.0, inv.1)) in
+    let scaled : dn * value new ≡ dn * (q + 2 ^ 64 * Q) = ap (λ t. dn * t) whole-out in
+    let divided : dn * q + r ≡ w = div-add-mod w dn in
+    let D = d * 2 ^ k in
+    let dn-D : dn * value new ≡ D * value new = ap (λ m. m * value new) inv.8 in
+    let positive : 0 < dn = omega inv.4 in
+    let low : r < D = omega (mod-lt w {m = dn} positive, inv.8) in
+    let unique = div-mod-unique (X * 2 ^ k) D (value new) r (omega (whole-xs, scaled, divided, dn-D)) low in
+    let quotient : X / d ≡ value new = sym (mul-div-mul_right X d (two-pow-pos k)) ∙ unique.0 in
+    let parts : X * 2 ^ k ≡ X / d * D + X % d * 2 ^ k = ap (λ t. t * 2 ^ k) (sym (div-add-mod X d)) ∙ omega in
     let small : X % d * 2 ^ k < D =
         omega (mul-le-mul_right (2 ^ k) (mod-lt X {m = d} known.requires), two-pow-pos k) in
-    let remainder : rest ≡ X % d * 2 ^ k = sym unique.1 ∙ (div-mod-unique (X * 2 ^ k) D (X / d) (X % d * 2 ^ k) (sym parts) small).1 in
-    ap (λ t. t / 2 ^ k) remainder ∙ mul-div_left (X % d) (two-pow-pos k)
+    let remainder : r ≡ X % d * 2 ^ k = sym unique.1 ∙ (div-mod-unique (X * 2 ^ k) D (X / d) (X % d * 2 ^ k) (sym parts) small).1 in
+    ap (λ t. t / 2 ^ k) (r-is ∙ remainder) ∙ mul-div_left (X % d) (two-pow-pos k)

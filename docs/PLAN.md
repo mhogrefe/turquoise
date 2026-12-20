@@ -66,11 +66,13 @@ Milestone 2 is under way:
   algorithm and known costs.
 
 - `limbs/div`: division by one limb is Möller–Granlund (Algorithms 4 and 7, after Azurite), with
-  the reciprocal by one 128-bit division for now; Theorem 2 is proved in
-  `limbs/div/proofs/Estimate.antt`.
+  on-the-fly normalization and the reciprocal by one 128-bit division; Theorem 2 is proved in
+  `limbs/div/proofs/Estimate.antt`. It is still slower than the hardware division on this machine
+  (see ALGORITHMS.md); `benches/div_limb` measures it.
 
-Next: the reciprocal by Algorithm 2 and on-the-fly normalization (both in Azurite); shifts by
-`u128` and signed amounts; in-place forms of the operators. Then Milestone 3.
+Next: the paper's 64-bit form of `div_2_by_1`; the hardware division below a threshold of a few
+limbs; then the reciprocal by Algorithm 2. After that, shifts by `u128` and signed amounts and
+in-place forms of the operators, then Milestone 3.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed
