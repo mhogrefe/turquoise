@@ -127,6 +127,9 @@ found here.
 - **A loop from the top down** (`limbs/cmp`) needs only the invariant
   `drop i xs ≡ drop i ys`, with `drop_next` in the rule set; the early return is one answer that
   applies `value-lt-at`.
+- **Build a value through the general constructor when that is cheap to prove.** `from_u128`
+  pushes two limbs and calls `from_limbs`, which trims and demotes, so it never proves the
+  `Large` invariant itself; the default tactic proved it with the bit rules alone.
 - **Editing imports with a search-and-replace can hit a signature** that contains the same name
   followed by `-goal`. Check the result.
 

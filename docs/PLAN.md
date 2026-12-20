@@ -38,9 +38,10 @@ its invariant and model, `from_u64`, `to_u64`, `from_limbs`, `limb_count` and
 `&Natural` to the six unsigned ones; `tests/conversions` holds proved examples. `Natural` has
 `Clone`, `PartialEq`, `Eq`, `PartialOrd` and `Ord`, with the order laws proved and `cmp` equal
 to `nat_cmp` on the numbers; `limbs/cmp` compares equal-length limb slices; `tests/comparison`
-holds proved examples. Next: conversions from primitives to `Natural` and from `Natural` to
-signed types, then retire `from_u64`/`to_u64`; then the differential test binary that closes
-Milestone 1.
+holds proved examples. Conversions now go both ways: `From` each unsigned type into
+`Natural`; `CheckedFrom`, `SaturatingFrom` and `ConvertibleFrom` from each signed type; and all
+five traits from `&Natural` to all twelve primitive types. `from_u64`/`to_u64` are gone. Next:
+the differential test binary that closes Milestone 1.
 
 Decided 2026-12-20: `significant_bits` returns `u128`, not `u64`. Rattle bounds a `Vec`'s length
 only by `2 * length < 2 ^ 64`, so a `u64` count can't be proved not to overflow; the author chose
