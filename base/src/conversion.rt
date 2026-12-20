@@ -1,0 +1,297 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conversions between number types that may lose information, each saying what it does when
+//! the value doesn't fit. Each impl states what it gives in its own ghost member; for the
+//! primitive integers that is in terms of `specs.conversions`.
+
+/// Converts if the value fits in `Self`, and gives `None` otherwise.
+pub trait CheckedFrom<T> {
+    ghost checked_from_gives: { T → Option Self → Type 0 };
+
+    fn checked_from(value: T) -> Option<Self>
+        ensures { checked_from_gives value result };
+}
+
+/// Converts with two's complement wraparound: the result is the value mod `2 ^ bits`.
+pub trait WrappingFrom<T> {
+    ghost wrapping_from_gives: { T → Self → Type 0 };
+
+    fn wrapping_from(value: T) -> Self
+        ensures { wrapping_from_gives value result };
+}
+
+/// Converts with wraparound, and says whether the value didn't fit.
+pub trait OverflowingFrom<T> {
+    ghost overflowing_from_gives: { T → Self → Bool → Type 0 };
+
+    fn overflowing_from(value: T) -> (Self, bool)
+        ensures { overflowing_from_gives value result.0 result.1 };
+}
+
+/// Converts, giving the nearest value of `Self` when the value doesn't fit.
+pub trait SaturatingFrom<T> {
+    ghost saturating_from_gives: { T → Self → Type 0 };
+
+    fn saturating_from(value: T) -> Self
+        ensures { saturating_from_gives value result };
+}
+
+/// Whether the value fits in `Self`, so that converting it would lose nothing.
+pub trait ConvertibleFrom<T> {
+    ghost convertible_from_gives: { T → Bool → Type 0 };
+
+    fn convertible_from(value: T) -> bool
+        ensures { convertible_from_gives value result };
+}
+
+// ---- What each primitive type contributes. Every pair below is made of these.
+
+/// Helpers for an unsigned type `$T` of the width `$width`.
+macro_rules! unsigned_helpers {
+    ($m:ident, $T:ident, $width:path) => {
+        pub mod $m {
+            /// The value as a sign and a magnitude.
+            #[inline]
+            #[total]
+            pub fn wide(value: $T) -> (bool, u128)
+                ensures { specs.conversions.signed_magnitude result.0 result.1 ≡ specs.conversions.of_unsigned value }
+            {
+                (false, value as u128)
+            }
+
+            /// The value mod `2 ^ 128`.
+            #[inline]
+            #[total]
+            pub fn wrap(value: $T) -> u128
+                ensures { result ≡ specs.conversions.unsigned_wrapped 128 (specs.conversions.of_unsigned value) }
+            {
+                value as u128
+            }
+
+            /// Whether a sign and a magnitude fit in `$T`.
+            #[inline]
+            #[total]
+            pub fn fits(negative: bool, magnitude: u128) -> bool
+                ensures { result ≡ specs.conversions.unsigned_fits ($width usize_bits) (specs.conversions.signed_magnitude negative magnitude) }
+            {
+                (!negative || magnitude == 0) && magnitude <= <$T>::MAX as u128
+            }
+
+            /// The nearest value of `$T`.
+            #[inline]
+            #[total]
+            pub fn saturate(negative: bool, magnitude: u128) -> $T
+                ensures { result ≡ specs.conversions.unsigned_saturated ($width usize_bits) (specs.conversions.signed_magnitude negative magnitude) }
+            {
+                if negative {
+                    0
+                } else if magnitude <= <$T>::MAX as u128 {
+                    magnitude as $T
+                } else {
+                    <$T>::MAX
+                }
+            }
+
+            /// The value of `$T` that `x` is congruent to.
+            #[inline]
+            #[total]
+            pub fn wrapping(x: u128) -> $T
+                ensures { result ≡ specs.conversions.unsigned_wrapped ($width usize_bits) (pos x) }
+            {
+                (x & (<$T>::MAX as u128)) as $T
+            }
+        }
+    };
+}
+
+/// Helpers for a signed type `$T` of the width `$width`, whose unsigned twin is `$U`.
+macro_rules! signed_helpers {
+    ($m:ident, $T:ident, $U:ident, $width:path) => {
+        pub mod $m {
+            #[inline]
+            #[total]
+            pub fn wide(value: $T) -> (bool, u128)
+                ensures { specs.conversions.signed_magnitude result.0 result.1 ≡ specs.conversions.of_signed value }
+            {
+                (value < 0, value.unsigned_abs() as u128)
+            }
+
+            #[inline]
+            #[total]
+            pub fn wrap(value: $T) -> u128
+                ensures { result ≡ specs.conversions.unsigned_wrapped 128 (specs.conversions.of_signed value) }
+            {
+                (value as i128).cast_unsigned()
+            }
+
+            #[inline]
+            #[total]
+            pub fn fits(negative: bool, magnitude: u128) -> bool
+                ensures { result ≡ specs.conversions.signed_fits ($width usize_bits) (specs.conversions.signed_magnitude negative magnitude) }
+            {
+                if negative {
+                    magnitude <= (<$T>::MAX as u128) + 1
+                } else {
+                    magnitude <= <$T>::MAX as u128
+                }
+            }
+
+            #[inline]
+            #[total]
+            pub fn saturate(negative: bool, magnitude: u128) -> $T
+                ensures { result ≡ specs.conversions.signed_saturated ($width usize_bits) (specs.conversions.signed_magnitude negative magnitude) }
+            {
+                if negative {
+                    if magnitude <= (<$T>::MAX as u128) + 1 {
+                        (magnitude as $U).wrapping_neg().cast_signed()
+                    } else {
+                        <$T>::MIN
+                    }
+                } else if magnitude <= <$T>::MAX as u128 {
+                    magnitude as $T
+                } else {
+                    <$T>::MAX
+                }
+            }
+
+            #[inline]
+            #[total]
+            pub fn wrapping(x: u128) -> $T
+                ensures { result ≡ specs.conversions.signed_wrapped ($width usize_bits) (pos x) }
+            {
+                ((x & (<$U>::MAX as u128)) as $U).cast_signed()
+            }
+        }
+    };
+}
+
+unsigned_helpers!(of_u8, u8, specs::Conversions::of8);
+unsigned_helpers!(of_u16, u16, specs::Conversions::of16);
+unsigned_helpers!(of_u32, u32, specs::Conversions::of32);
+unsigned_helpers!(of_u64, u64, specs::Conversions::of64);
+unsigned_helpers!(of_u128, u128, specs::Conversions::of128);
+unsigned_helpers!(of_usize, usize, specs::Conversions::of_word);
+signed_helpers!(of_i8, i8, u8, specs::Conversions::of8);
+signed_helpers!(of_i16, i16, u16, specs::Conversions::of16);
+signed_helpers!(of_i32, i32, u32, specs::Conversions::of32);
+signed_helpers!(of_i64, i64, u64, specs::Conversions::of64);
+signed_helpers!(of_i128, i128, u128, specs::Conversions::of128);
+signed_helpers!(of_isize, isize, usize, specs::Conversions::of_word);
+
+// ---- The conversions between two primitive types
+
+/// The five conversions from `$S`, read as an integer by `$Z`, to `$T` of the width `$width`, whose
+/// range, wraparound and saturation are `$fits`, `$wrapped` and `$saturated`. `$sm` and `$tm`
+/// are the helper modules of `$S` and `$T`.
+macro_rules! conversions {
+    ($S:ident $sm:ident $Z:path => $T:ident $tm:ident $width:path, $fits:path, $wrapped:path, $saturated:path) => {
+        impl ConvertibleFrom<$S> for $T {
+            ghost convertible_from_gives = { λ value result. result ≡ $fits ($width usize_bits) ($Z value) };
+
+            #[inline]
+            #[total]
+            fn convertible_from(value: $S) -> bool {
+                let (negative, magnitude) = $sm::wide(value);
+                $tm::fits(negative, magnitude)
+            }
+        }
+
+        impl CheckedFrom<$S> for $T {
+            ghost checked_from_gives = {
+                λ value result. result ≡ cond ($fits ($width usize_bits) ($Z value)) (Some ($wrapped ($width usize_bits) ($Z value))) None
+            };
+
+            #[inline]
+            #[total]
+            fn checked_from(value: $S) -> Option<$T> {
+                let (negative, magnitude) = $sm::wide(value);
+                if $tm::fits(negative, magnitude) {
+                    Some($tm::wrapping($sm::wrap(value)))
+                } else {
+                    None
+                }
+            }
+        }
+
+        impl WrappingFrom<$S> for $T {
+            ghost wrapping_from_gives = { λ value result. result ≡ $wrapped ($width usize_bits) ($Z value) };
+
+            #[inline]
+            #[total]
+            fn wrapping_from(value: $S) -> $T {
+                $tm::wrapping($sm::wrap(value))
+            }
+        }
+
+        impl OverflowingFrom<$S> for $T {
+            ghost overflowing_from_gives = {
+                λ value result overflowed.
+                    (result ≡ $wrapped ($width usize_bits) ($Z value)) × (overflowed ≡ not ($fits ($width usize_bits) ($Z value)))
+            };
+
+            #[inline]
+            #[total]
+            fn overflowing_from(value: $S) -> ($T, bool) {
+                let (negative, magnitude) = $sm::wide(value);
+                ($tm::wrapping($sm::wrap(value)), !$tm::fits(negative, magnitude))
+            }
+        }
+
+        impl SaturatingFrom<$S> for $T {
+            ghost saturating_from_gives = { λ value result. result ≡ $saturated ($width usize_bits) ($Z value) };
+
+            #[inline]
+            #[total]
+            fn saturating_from(value: $S) -> $T {
+                let (negative, magnitude) = $sm::wide(value);
+                $tm::saturate(negative, magnitude)
+            }
+        }
+    };
+}
+
+/// The conversions to `$T` from every primitive integer type.
+macro_rules! from_every {
+    ($T:ident $tm:ident $width:path, $fits:path, $wrapped:path, $saturated:path) => {
+        conversions!(u8 of_u8 specs::Conversions::of_unsigned => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(u16 of_u16 specs::Conversions::of_unsigned => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(u32 of_u32 specs::Conversions::of_unsigned => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(u64 of_u64 specs::Conversions::of_unsigned => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(u128 of_u128 specs::Conversions::of_unsigned => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(usize of_usize specs::Conversions::of_unsigned => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(i8 of_i8 specs::Conversions::of_signed => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(i16 of_i16 specs::Conversions::of_signed => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(i32 of_i32 specs::Conversions::of_signed => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(i64 of_i64 specs::Conversions::of_signed => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(i128 of_i128 specs::Conversions::of_signed => $T $tm $width, $fits, $wrapped, $saturated);
+        conversions!(isize of_isize specs::Conversions::of_signed => $T $tm $width, $fits, $wrapped, $saturated);
+    };
+}
+
+macro_rules! to_unsigned {
+    ($T:ident $tm:ident $width:path) => {
+        from_every!($T $tm $width, specs::Conversions::unsigned_fits, specs::Conversions::unsigned_wrapped,
+            specs::Conversions::unsigned_saturated);
+    };
+}
+
+macro_rules! to_signed {
+    ($T:ident $tm:ident $width:path) => {
+        from_every!($T $tm $width, specs::Conversions::signed_fits, specs::Conversions::signed_wrapped,
+            specs::Conversions::signed_saturated);
+    };
+}
+
+to_unsigned!(u8 of_u8 specs::Conversions::of8);
+to_unsigned!(u16 of_u16 specs::Conversions::of16);
+to_unsigned!(u32 of_u32 specs::Conversions::of32);
+to_unsigned!(u64 of_u64 specs::Conversions::of64);
+to_unsigned!(u128 of_u128 specs::Conversions::of128);
+to_unsigned!(usize of_usize specs::Conversions::of_word);
+to_signed!(i8 of_i8 specs::Conversions::of8);
+to_signed!(i16 of_i16 specs::Conversions::of16);
+to_signed!(i32 of_i32 specs::Conversions::of32);
+to_signed!(i64 of_i64 specs::Conversions::of64);
+to_signed!(i128 of_i128 specs::Conversions::of128);
+to_signed!(isize of_isize specs::Conversions::of_word);

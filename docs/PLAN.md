@@ -32,8 +32,12 @@ below is still unchecked. What the builds teach us goes in [PROOF_NOTES.md](PROO
 Milestone 1 is under way. Proved so far: `limbs/value` (`value`, `AreLimbs`, and lemmas on
 append, upper bound, top limb, take/drop, set and injectivity) and, in `natural`, the type with
 its invariant and model, `from_u64`, `to_u64`, `from_limbs`, `limb_count` and
-`significant_bits`. Next: `clone`, `Eq`/`Ord`, and `From`/`TryFrom` for every primitive unsigned
-type (by a macro, as Rattle's `core` does), replacing `from_u64`/`to_u64`.
+`significant_bits`. `base` has Malachite's conversion traits (`CheckedFrom`, `WrappingFrom`,
+`OverflowingFrom`, `SaturatingFrom`, `ConvertibleFrom`), with their meaning in ℤ in
+`base/specs/Conversions.antt`, implemented between all twelve primitive integer types and from
+`&Natural` to the six unsigned ones; `tests/conversions` holds proved examples. Next: `clone`,
+`Eq`/`Ord`, conversions from primitives to `Natural` and from `Natural` to signed types, then
+retire `from_u64`/`to_u64`.
 
 Decided 2026-12-20: `significant_bits` returns `u128`, not `u64`. Rattle bounds a `Vec`'s length
 only by `2 * length < 2 ^ 64`, so a `u64` count can't be proved not to overflow; the author chose

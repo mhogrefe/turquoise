@@ -85,6 +85,30 @@ found here.
   `Rattle.core.specs.Numbers.Bits`, fields `of_zero` and `above_one`). With `log2_self-le` and
   `lt-log2_self` from `native.Bits` it gives the bit length of a limb.
 
+## Macros, traits and targets
+
+- **A macro argument used inside a clause must be a number, `true`, `false` or a path.** To
+  pass `usize_bits`, pass a width function instead, as `core` does: `specs::Conversions::of_word`
+  and write `($width usize_bits)` in the clause (`base/specs/Conversions.antt`).
+- **Inside a clause, write names with dots** (`specs.Conversions.unsigned_fits`); `::` paths work
+  only when they arrive as macro arguments.
+- **A clause can reach a crate's own spec module only if `specs/Lib.antt` re-exports it**:
+  `pub mod Conversions` and also `pub use Rattle.natural.specs.Conversions as Conversions`. A
+  `pub from … use` of another crate's names is not enough for a path; define `abbrev`s.
+- **`#[total]` goes on each impl's method, not on the trait's** (unless the method is `final`).
+  Without it, callers in total code get `-ends` and `-allowed` goals they can't close.
+- **`usize_bits` is only known through facts that come with `usize` arithmetic.** A function
+  without such code knows nothing about it. Put `usize_bits_cases` (from
+  `RattleStatements.ThisTarget`: `usize_bits` is 32 or 64) in the default tactic.
+- **`core::intrinsics` is private to `core`.** Outside it, the only lossy casts are the
+  same-width `cast_unsigned`/`cast_signed`; `as` must be proved lossless. Truncate with a mask
+  (`(x & (T::MAX as u128)) as T`): `bit_and-two-pow-sub-one`, `bit_laws` and `digit_laws` prove it.
+- **Generated impls can be cheap to prove.** `base` has 720 conversion impls (12 × 12 types × 5
+  traits), each a composition of per-type helpers with exact contracts; the default tactic
+  proves every one, and the crate builds in about 10 seconds.
+- **Proved examples catch contracts that callers can't use.** `tests/conversions` pins concrete
+  answers (`u8::wrapping_from(300u16)` is 44); it found the missing `#[total]`.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
