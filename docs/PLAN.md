@@ -1,0 +1,189 @@
+# Turquoise plan
+
+Turquoise is a Rattle library with the functionality of Malachite and Azurite: arbitrary-precision
+naturals, integers, rationals and floats, and later the computer algebra that Azurite builds on
+them. Because Rattle verifies programs down to the executable, the goal for every public function
+is Malachite's speed with Azurite's guarantee: a contract that says the result *is* the
+mathematical value, proved.
+
+Licensing rules are in [PROVENANCE.md](PROVENANCE.md) and override everything here.
+
+## What Rattle gives us, and what it costs
+
+Findings from reading `anthropics/rattle` at commit `3237c14` (2026-12-17):
+
+- **Contracts over mathematical values.** In a clause a `u64` is a natural number (`ℕ`) and a
+  `Vec<u64>` is a `List ℕ`. A type can carry `ghost` invariants and a `Model` that says what
+  contracts see. `Natural`'s model is simply `ℕ`, so `add`'s contract can read
+  `ensures { result ≡ self.now + other.now }`.
+- **The primitives we need exist with contracts:** `u64::carrying_add`, `borrowing_sub`,
+  `carrying_mul`, `carrying_mul_add` (all specified as exact equations over `ℕ`),
+  `leading_zeros`, `trailing_zeros`, `count_ones`, wrapping ops, `u128`, `Simd<T, N>`, and
+  verified inline assembly (`asm fn`) for the hottest loops.
+- **No run-time checks.** `+`, `[i]`, `as`, `<<` are proof obligations, not panics. Good for
+  speed; every limb loop needs its bounds proved.
+- **AnTT has nearly all of Mathlib translated**, so later specifications (ℤ, ℚ, ℝ, primes,
+  polynomials) have a library to be stated against, as Azurite's are against Mathlib.
+
+Costs and risks:
+
+| Risk | Consequence | Mitigation |
+|---|---|---|
+| Only x86-64 Linux with AVX2; bootstrapping the compiler needs 32 GiB and 4–6 h on 12 cores | **This Mac (arm64, 18 GB) cannot build or check Turquoise.** | A Linux x86-64 machine is step 0. See open question 2. |
+| "Research preview. Not maintained"; known soundness holes | Language may never change, or break without notice | Pin the Rattle commit; record it here; keep proofs free of anything the threat model lists as a hole. |
+| Bazel only, no package manager | Turquoise is a Bazel module with `local_path_override` to a Rattle checkout | Copy `rattle/tests/outside`. |
+| A build reproves a whole crate after any edit; per-declaration step limit can't be raised | Big crates are slow, big functions fail | Many small crates (~1,000 lines each); small functions with named clauses; mathematics in `lemmas/`. |
+| Raw pointers need hand-written separation-logic proofs | In-place limb code is expensive to prove | Use slices, indices, `split_at_mut`; raw pointers and `asm fn` only in a tiny kernel crate, last. |
+| Tactics do no induction; library contracts are incomplete (iterators especially) | More hand-written lemmas than in Lean | `for` loops with invariants; build a limb-arithmetic lemma library early. |
+| Types are linear unless `Drop` | `Natural` needs `#[derive(Drop)]`; generic code needs `T: Drop` | Convention. |
+
+## Crate layout
+
+One Bazel module, crates layered so that an edit reproves little:
+
+```
+turquoise/
+  MODULE.bazel              rattle via local_path_override, pinned commit
+  limbs/                    slice-level kernels on &[u64] / &mut [u64]; no Natural
+    value/                    specs + lemmas only: the value of a limb list (shared by all)
+    add/ sub/ cmp/ shift/ mul1/ div1/ logic/ ...   one crate per kernel family
+  natural/                  the Natural type and its API, calling limbs/*
+  integer/  rational/  float/
+  base/                     traits, RoundingMode, generators (Malachite-base's role)
+  ...                       polynomials, matrices, residue rings, primality (Azurite's scope)
+  tests/  bench/            unproved binaries: differential tests and timing
+  docs/
+```
+
+Each crate has `src/` (`.rt`), `specs/`, `proofs/`, and `lemmas/` where other crates need its
+mathematics.
+
+## Milestone 1: `Natural`
+
+The representation the author specified: `Small(u64)` or `Large(Vec<u64>)`, where a `Large`
+vector has at least two limbs and a nonzero last limb. Limbs are little-endian.
+
+Sketch — **not yet compiled; no toolchain on this machine**:
+
+```rattle
+#![targets("x86_64-linux")]
+#![total]
+
+use std::marker::Model;
+
+#[derive(Drop)]
+pub enum Natural {
+    Small(u64),
+    Large {
+        limbs: Vec<u64>,
+        ghost long: { 2 ≤ length limbs },
+        ghost trimmed: { get_elem? limbs (length limbs - 1) ≢ Some 0 },
+    },
+}
+
+impl Model for Natural {
+    ghost Value = { ℕ };
+    ghost Small = { λ it. it };
+    ghost Large = { λ limbs. specs.value limbs };
+}
+```
+
+```antt
+-- specs/Lib.antt (in limbs/value, re-exported)
+abbrev pub value : List ℕ → ℕ
+value [] = 0
+value (x ∷ rest) = x + 2 ^ 64 * value rest
+```
+
+Notes on the design:
+
+- Ghost fields are shown in Rattle's tests only on struct-like variants, so `Large` is written
+  `Large { limbs }` rather than `Large(Vec<u64>)`. To confirm on first build whether a tuple
+  variant can carry them.
+- **The invariant makes the representation canonical.** A `Large` value is at least `2^64`
+  (two limbs, top one nonzero) and a `Small` value is below it, so the model function is
+  injective. This is the first real lemma, and it is what lets `==` compare representations.
+- Because contracts see only `ℕ`, callers in other crates never see limbs; the invariant reaches
+  them only through `ensures` clauses.
+
+Deliverables, in order:
+
+1. `limbs/value`: `value`, and the lemmas everything else will lean on — `value (xs ++ ys)`,
+   `value xs < 2 ^ (64 * length xs)`, `value` of `take`/`drop`/`set`, top-limb-nonzero ⇒ lower
+   bound, and injectivity on equal-length lists.
+2. `natural`: the type; `ZERO`, `ONE`, `from(u64)`; `try_into u64`; `limb_count`,
+   `significant_bits`; an internal `from_limbs(Vec<u64>) -> Natural` that trims and demotes
+   (`ensures { result ≡ specs.value limbs.old }`) — every later operation finishes through it;
+   `clone`; `PartialEq`/`Eq`/`Ord` with their law proofs.
+3. A differential test binary (`proved = False`) against an independent oracle, and a
+   planted-bug check that the proofs reject wrong code.
+
+Exit criterion: `bazel build //natural` exits 0 with no `axioms`, no `unproved`.
+
+## Later milestones
+
+| # | Scope | Published sources (to go in `bibliography.md`) |
+|---|---|---|
+| 0 | Toolchain on Linux; `MODULE.bazel`; a hello crate that proves | — |
+| 1 | `Natural` core (above) | — |
+| 2 | Linear-time: add, sub (checked / saturating / requiring `a ≥ b`), compare, shifts, bitwise logic, bit access, mul and div by one limb, `u128`/primitive conversions | Knuth TAOCP vol. 2 §4.3.1 |
+| 3 | Quadratic: schoolbook mul and square, long division, pow, binary and Euclidean GCD, sqrt, quadratic radix conversion and `Display`/parse | Knuth §4.3.1 Algorithm D; Möller–Granlund (division by invariant integers); Brent–Zimmermann |
+| 4 | `Integer` (sign + `Natural`), `Rational` (reduced pair); floor/ceiling/rounding division families; `RoundingMode` | — |
+| 5 | Subquadratic: Karatsuba, Toom-3 and up, FFT/NTT multiplication, Burnikel–Ziegler and Newton division, Lehmer / half-GCD, subquadratic radix conversion, modular arithmetic (Montgomery, `mod 2^k`) | Karatsuba; Toom; Bodrato–Zanoni; Schönhage–Strassen / Harvey; Burnikel–Ziegler; Brent–Zimmermann |
+| 6 | `base`: numeric traits, exhaustive and random generators, `to_sci`/`from_sci_string` | Azurite; Malachite-base items only once cleared in PROVENANCE.md |
+| 7 | `Float`: arbitrary-precision, correctly rounded arithmetic, then elementary and special functions | Azurite's `AzBigExpFloat` (design and proofs); MPFR and `malachite-float` algorithms are off limits |
+| 8 | Azurite's wider scope: `ZMod`, polynomials (uni- and multivariate), matrices, Gaussian integers, primality (Miller–Rabin + ECPP checker, APR-CL), factoring | Azurite and its bibliography |
+| 9 | Kernel tuning: thresholds measured here, SIMD, `asm fn` for `add_n`/`mul_1`/`addmul_1` | own measurements |
+
+Milestones 2–4 give a usable, fully proved library. 5 and 9 are what make it competitive with
+Malachite. 7 and 8 are each as large as everything before them.
+
+## Workflow for each function
+
+Adapted from the `rattle` skill's `references/large.md`:
+
+1. **Settle the contract** in terms of the model (`result ≡ a.now * b.now`). Ask what a lazy
+   implementation could return and still satisfy it.
+2. **Check provenance**: name the paper or the Azurite file the algorithm comes from.
+3. **Plain version first** — follows the spec, easy to prove, becomes the oracle and the source
+   of lemmas. Run and test it unproved before proving.
+4. **Prove**: loop invariants first, then the goals the default tactic leaves, with the
+   mathematics in `lemmas/` citing no goal.
+5. **Fast version under the identical contract**; heuristics (thresholds, splits) kept out of
+   the proof behind narrow functions whose `requires` asks only for validity.
+6. **Plant bugs** and watch the proof fail; time on inputs not tuned on.
+7. Update the module map and bibliography.
+
+Azurite's proofs are the map for step 4: for each `Azurite/AzNat/Foo.lean` there is an
+`Equiv/Foo.lean` whose lemma statements show which invariants worked. The proofs do not port
+mechanically (Lean tactics vs. AnTT terms), but the statements and induction structure do.
+
+Machine rules: builds capped at 4 jobs (`bazel --jobs=4`) on the author's machines; the author is
+told before any benchmark is run so the machine can be kept quiet.
+
+## Conventions (proposed, following Azurite)
+
+- Every source file starts with a copyright header with `SPDX-License-Identifier: Apache-2.0`.
+- `docs/module_map.md` lists every crate; `docs/bibliography.md` every source.
+- No `axioms`, no `unproved`, no `proved = False` outside `tests/` and `bench/`.
+- Public functions are `#[total]`.
+
+## Open questions for the author
+
+1. ~~**Azurite's license.**~~ Resolved 2026-12-20: Turquoise is Apache-2.0, the same license as
+   Azurite and Rattle, and the Turquoise author is Azurite's author, so Azurite material may be
+   used freely.
+2. ~~**Where does Rattle run?**~~ Resolved: on a Google Compute Engine x86-64 Linux VM,
+   prepared by `scripts/setup-vm.sh`. Work moves there; sessions run inside `tmux`.
+3. ~~**Where should the Rattle checkout live?**~~ Resolved: `~/rattle`, at commit `3237c14`
+   (a shallow clone). Skill paths such as `rattle/docs/GUIDE.md` are relative to it.
+4. **Which parts of Malachite are entirely yours?** Likely candidates to ask about when we reach
+   them: `malachite-base` traits and generators, `RoundingMode`, the public API shape of
+   `Natural`/`Integer`/`Rational`. Nothing is assumed cleared.
+5. ~~**Test oracle.**~~ Resolved: prefer Azurite as the oracle (`AzNat` already matches all of
+   Malachite's `Natural` functionality). Malachite may also be run as a black box — executed,
+   never read.
+6. ~~**Scope of "Azurite's functionality".**~~ Resolved: the computable types, plus only the
+   formalized theory those types actually need for their proofs. Azurite's `Texts/` and
+   `Theory/` are not ported for their own sake.
+7. **API naming:** Malachite's names (`Natural`, `div_mod`, `significant_bits`) throughout?

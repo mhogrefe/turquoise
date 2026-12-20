@@ -1,0 +1,52 @@
+# Provenance rules
+
+Turquoise is licensed under Apache-2.0. Every line in this repository must be something we are
+entitled to release under it. These rules are binding on every contributor, human or AI.
+
+## Sources, by status
+
+| Source | License | Status |
+|---|---|---|
+| Published papers and textbooks (Knuth, Brent–Zimmermann, Karatsuba, Toom, Burnikel–Ziegler, Möller–Granlund, …) | n/a | **Allowed.** Implement from the published description and cite it in `docs/bibliography.md`. |
+| Azurite (`~/azurite`) | Apache-2.0, by the Turquoise author | **Allowed** as a reference for designs, algorithms, specifications, lemma structure and test vectors, and as the preferred test oracle. |
+| Malachite (`~/rust/malachite`) | LGPL-3.0 | **Forbidden by default.** See below. |
+| GMP, MPFR, FLINT, and anything else copyleft | LGPL/GPL | **Forbidden.** Do not read their source while working on Turquoise, and do not reproduce it from memory. |
+| Rattle and AnTT (`anthropics/rattle`) | Apache-2.0 | Depend on it freely. Text copied out of it keeps its Anthropic copyright notice; the two skills under `.claude/skills/` are verbatim copies. |
+
+## Malachite
+
+Much of Malachite is derived from GMP, MPFR and FLINT, so Malachite source may not be read,
+ported, paraphrased or used to shape Turquoise code — **unless the author has stated that a
+specific piece was written entirely by the author and is not derived from another LGPL project.** Each
+such statement is recorded in the table below before the code is consulted. If it is not in the
+table, it is off limits; ask. Being Malachite's author does not by itself clear anything: the
+question for each piece is whether it derives from GMP, MPFR, FLINT or another LGPL project.
+
+What is always fine:
+
+- Malachite's *public behaviour* as a statement of what Turquoise should do: which operations
+  exist, their names, their mathematical meaning. Take these from the published API
+  documentation or from the author, not from implementation files.
+- Things Azurite already took from the author's own Malachite work (listed in Azurite's
+  `docs/bibliography.md`), by way of Azurite.
+
+- Running Malachite as a black-box test oracle (allowed by the author, 2026-12-20): its
+  binaries may be executed and their outputs compared; its source is still not read. Azurite is
+  the preferred oracle.
+
+### Cleared Malachite material
+
+| Date | Item (crate / module / function) | Author's statement | Used in |
+|---|---|---|---|
+| — | *(nothing cleared yet)* | | |
+
+## Working practice
+
+- Every algorithm names its published source in a doc comment and in `docs/bibliography.md`.
+- Constants, thresholds and dispatch bands are measured on Turquoise, never copied.
+- Interpolation sequences, evaluation points and similar details come from the cited paper or
+  are derived here, with the derivation kept in the repository.
+- Tests are generated from the mathematical specification or an independent oracle (for example
+  Python's integers), or taken from Azurite — not copied from Malachite, GMP, MPFR or FLINT.
+- If you recognise that something you are about to write is a recollection of GMP or Malachite
+  code rather than a derivation from a paper, stop and derive it instead.
