@@ -25,10 +25,11 @@ Compute Engine VM (`turquoise`, x86-64 Ubuntu 24.04), where:
   before it can serve as the test oracle).
 - Malachite is not on the VM. It may be built and run as an oracle, never read.
 
-Nothing in this repository has been compiled yet. The `Natural` sketch below is unchecked.
+Milestone 0 is done: `bazel build //hello` exits 0 on the VM (2026-12-20), and a planted bug in
+`hello` is rejected. The bootstrap was confirmed from `~/bootstrap.log`. The `Natural` sketch
+below is still unchecked. What the builds teach us goes in [PROOF_NOTES.md](PROOF_NOTES.md).
 
-Next: Milestone 0 (a `MODULE.bazel` with `local_path_override` to `~/rattle/rattle`, copied
-from `rattle/tests/outside`, and a hello crate that proves), then Milestone 1.
+Next: Milestone 1, starting with `limbs/value`.
 
 ## What Rattle gives us, and what it costs
 
@@ -198,7 +199,8 @@ told before any benchmark is run so the machine can be kept quiet.
 2. ~~**Where does Rattle run?**~~ Resolved: on a Google Compute Engine x86-64 Linux VM,
    prepared by `scripts/setup-vm.sh`. Work moves there; sessions run inside `tmux`.
 3. ~~**Where should the Rattle checkout live?**~~ Resolved: `~/rattle`, at commit `3237c14`
-   (a shallow clone). Skill paths such as `rattle/docs/GUIDE.md` are relative to it.
+   (a shallow clone). Skill paths such as `rattle/docs/GUIDE.md` are relative to it. The Bazel
+   module is the `rattle/` folder inside it, so `MODULE.bazel` overrides to `../rattle/rattle`.
 4. **Which parts of Malachite are entirely yours?** Likely candidates to ask about when we reach
    them: `malachite-base` traits and generators, `RoundingMode`, the public API shape of
    `Natural`/`Integer`/`Rational`. Nothing is assumed cleared.

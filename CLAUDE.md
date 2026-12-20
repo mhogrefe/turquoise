@@ -9,6 +9,8 @@ Read before any work:
   source is off limits** unless a specific item is in the "cleared" table there. Azurite
   (`~/azurite`) may be referenced. This is the most important rule in the project.
 - [docs/PLAN.md](docs/PLAN.md) — roadmap, crate layout, per-function workflow, open questions.
+- [docs/PROOF_NOTES.md](docs/PROOF_NOTES.md) — what building and proving here has taught us.
+  Read it before writing proofs, and add to it when something costs time or surprises you.
 
 Writing code:
 
