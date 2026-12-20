@@ -169,6 +169,20 @@ found here.
 - **A Rust-dialect crate still has goals:** the preconditions of what it calls. It needs a
   `proofs/Lib.antt` with `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`.
 
+- **Ghost code costs nothing at run time.** `log2`, `test_bit` and the like appear only in
+  clauses and proofs, which are erased; and AnTT's `log2` is a primitive of the checker, so it
+  doesn't divide repeatedly even there. Run-time code must use the instructions:
+  `leading_zeros`, `trailing_zeros`, `count_ones`. Check this for every new function, since a
+  spec function that compiles slowly would be an easy mistake to make in executable code.
+- **A bound from a paper becomes linear arithmetic** once every product of two variables gets a
+  fact of its own (`mul-le-mul_left` / `_right` on each inequality, `ap (λ t. t * D)` on each
+  equation). `omega` then proves Möller–Granlund's Theorem 2 in one call
+  (`limbs/div/proofs/Estimate.antt`). Azurite's Lean proof is the guide to which products matter.
+- **Keeping words exact in `u128`** instead of wrapping at 64 bits trades a multiplication for a
+  much shorter proof: no modular case analysis, only bounds.
+- **Quotient and remainder by uniqueness:** `q * D + r ≡ N → r < D → N / D ≡ q × N % D ≡ r`
+  (`div-mod-unique`) settles every division contract here.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and

@@ -1,30 +1,70 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Dividing numbers given as limb slices.
+//! Dividing numbers given as limb slices. Division by one limb follows Möller and Granlund,
+//! "Improved division by invariant integers" (IEEE Trans. Computers 60(2), 2011), as Azurite does
+//! (`Azurite/UInt64/Div2By1.lean`): a reciprocal of the normalized divisor, computed once, turns
+//! each 128-by-64-bit division into multiplications.
 
 #![targets("x86_64-linux")]
 
 ghost { from Rattle.limbs_value.specs.Value use value };
 
 /// The quotient and remainder of the number by one nonzero limb, from the top limb down
-/// (Knuth, TAOCP vol. 2, §4.3.1, exercise 16). The quotient has as many limbs as `xs`.
+/// (Möller–Granlund, Algorithm 7). The divisor is normalized by its leading zeros `k`, and the
+/// dividend shifted left by `k` to match; the remainder is shifted back. The quotient has one limb
+/// more than `xs`.
 #[total]
 pub fn div_mod_limb(xs: &[u64], d: u64) -> (Vec<u64>, u64)
     requires { 0 < d }
     ensures quotient { value result.0 ≡ value xs.now / d }
     ensures remainder { result.1 ≡ value xs.now % d }
 {
-    let n = xs.len();
+    let k = d.leading_zeros() as u64;
+    let dn = d << k;
+    let inv = reciprocal(dn);
+    let ys = limbs_shift::shl(xs, k);
+    let n = ys.len();
     let mut out = vec![0; n];
-    // What is left of the limbs above `i`, below `d`.
+    // What is left of the limbs above `i`, below `dn`.
     let mut rest: u64 = 0;
     let mut i = n;
     while i > 0 {
         i -= 1;
-        let w = ((rest as u128) << 64) + xs[i] as u128;
-        out[i] = (w / d as u128) as u64;
-        rest = (w % d as u128) as u64;
+        let (q, r) = div_2_by_1(rest, ys[i], dn, inv);
+        out[i] = q;
+        rest = r;
     }
-    (out, rest)
+    (out, rest >> k)
+}
+
+/// The reciprocal of a normalized divisor, `⌊(2 ^ 128 − 1) / d⌋ − 2 ^ 64`, which fits in a limb.
+/// One 128-bit division; Möller–Granlund's Algorithm 2 avoids even that.
+#[total]
+pub fn reciprocal(d: u64) -> u64
+    requires { 2 ^ 63 ≤ d }
+    ensures { result ≡ (2 ^ 128 - 1) / d - 2 ^ 64 }
+{
+    (u128::MAX / d as u128 - (1u128 << 64)) as u64
+}
+
+/// The quotient and remainder of `hi * 2 ^ 64 + lo` by a normalized `d` above `hi`, given its
+/// reciprocal. The estimate `q` from the reciprocal is at most one too large or too small
+/// (Möller–Granlund, Theorem 2); one comparison each way corrects it. The words are kept exact
+/// in 128 bits, where the paper wraps at 64.
+#[total]
+pub fn div_2_by_1(hi: u64, lo: u64, d: u64, inv: u64) -> (u64, u64)
+    requires { 2 ^ 63 ≤ d }
+    requires { hi < d }
+    requires { inv ≡ (2 ^ 128 - 1) / d - 2 ^ 64 }
+    ensures quotient { result.0 ≡ (hi * 2 ^ 64 + lo) / d }
+    ensures remainder { result.1 ≡ (hi * 2 ^ 64 + lo) % d }
+{
+    let n = ((hi as u128) << 64) + lo as u128;
+    let estimate = inv as u128 * hi as u128 + n;
+    let q = (estimate >> 64) + 1;
+    let product = q * d as u128;
+    let (q, r) = if n < product { (q - 1, n + d as u128 - product) } else { (q, n - product) };
+    let (q, r) = if r >= d as u128 { (q + 1, r - d as u128) } else { (q, r) };
+    (q as u64, r as u64)
 }

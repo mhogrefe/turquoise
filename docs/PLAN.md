@@ -65,8 +65,12 @@ Milestone 2 is under way:
 - `tests/differential` covers all of these; [ALGORITHMS.md](ALGORITHMS.md) lists each function's
   algorithm and known costs.
 
-Next: Möller–Granlund division by one limb, after Azurite's proved version (see
-ALGORITHMS.md); shifts by `u128` and signed amounts; in-place forms of the operators.
+- `limbs/div`: division by one limb is Möller–Granlund (Algorithms 4 and 7, after Azurite), with
+  the reciprocal by one 128-bit division for now; Theorem 2 is proved in
+  `limbs/div/proofs/Estimate.antt`.
+
+Next: the reciprocal by Algorithm 2 and on-the-fly normalization (both in Azurite); shifts by
+`u128` and signed amounts; in-place forms of the operators. Then Milestone 3.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed
