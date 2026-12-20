@@ -8,6 +8,28 @@ mathematical value, proved.
 
 Licensing rules are in [PROVENANCE.md](PROVENANCE.md) and override everything here.
 
+## Status (2026-12-20)
+
+Planning was done on the author's Mac, which cannot run Rattle. Work continues on a Google
+Compute Engine VM (`turquoise`, x86-64 Ubuntu 24.04), where:
+
+- Rattle is at `~/rattle` (commit `3237c14`). Its compiler bootstrap
+  (`./bootstrap.sh > ~/bootstrap.log`) finished on 2026-12-20, as reported by the author. On the
+  first session, confirm that `~/bootstrap.log` ends with "Stages 4 and 5 are equal" and that
+  `~/rattle/rattle/build/rattle` exists; there should be no need to bootstrap again.
+- The disk was snapshotted after the bootstrap as `turquoise-bootstrapped` (zone
+  `us-central1-a`). Restore from it rather than repeating the bootstrap.
+- The VM was then resized from `c3-standard-22` to `c3-standard-8` (8 vCPUs, 32 GB). A new
+  bootstrap would want the larger machine again.
+- Azurite is cloned at `~/azurite` (not yet built; it needs Lean via `elan` and a Mathlib build
+  before it can serve as the test oracle).
+- Malachite is not on the VM. It may be built and run as an oracle, never read.
+
+Nothing in this repository has been compiled yet. The `Natural` sketch below is unchecked.
+
+Next: Milestone 0 (a `MODULE.bazel` with `local_path_override` to `~/rattle/rattle`, copied
+from `rattle/tests/outside`, and a hello crate that proves), then Milestone 1.
+
 ## What Rattle gives us, and what it costs
 
 Findings from reading `anthropics/rattle` at commit `3237c14` (2026-12-17):
