@@ -49,7 +49,23 @@ us goes in [PROOF_NOTES.md](PROOF_NOTES.md).
   bazel-bin/tests/differential/differential`. 13,780 requests by default; 0 disagreements on
   seeds 0–3.
 
-Next: Milestone 2.
+Milestone 2 is under way:
+
+- `limbs/add`, `limbs/sub`: schoolbook addition and subtraction of limb slices (Knuth §4.3.1,
+  Algorithms A and S); `limbs/value` gains `value-take-suc`, and `weight-suc` is public.
+- `base/src/arithmetic.rt`: the traits `CheckedSub` and `SaturatingSub`.
+- `natural`: `Add` and `AddAssign` in all forms (by value and by reference); `Sub` and
+  `SubAssign`, which panic only if the difference is negative, as the primitive types' do, and say
+  so with `panics_only_if`; `CheckedSub` and `SaturatingSub`, total. All through an internal
+  `sub_ref` that requires `other ≤ self`.
+- `tests/differential` covers them.
+
+Next: shifts, bitwise logic, bit access, and internal multiplication and division by one limb.
+
+Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
+(`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed
+`Natural`-by-primitive operations are left out to keep the API from multiplying; users convert
+the limb to a `Natural`, which is cheap.
 
 Decided 2026-12-20: `significant_bits` returns `u128`, not `u64`. Rattle bounds a `Vec`'s length
 only by `2 * length < 2 ^ 64`, so a `u64` count can't be proved not to overflow; the author chose

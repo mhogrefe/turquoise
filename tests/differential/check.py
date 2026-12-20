@@ -86,6 +86,13 @@ def compare_answer(a_limbs, b_limbs):
     return " ".join(map(str, [order, int(a == b), int(a < b), int(a <= b), int(a > b), int(a >= b), 1]))
 
 
+def arithmetic_answer(a_limbs, b_limbs):
+    a, b = value_of(a_limbs), value_of(b_limbs)
+    total = limbs_text(a + b)
+    checked = limbs_text(a - b) if a >= b else "none"
+    return f"{total} {total} {total} {checked} {limbs_text(max(a - b, 0))} {limbs_text(a - b) if a >= b else '-'}"
+
+
 def into_answer(name, v):
     if not BY_NAME[name][1]:
         return limbs_text(v)
@@ -140,6 +147,25 @@ def random_in(rng, name):
     return rng.randint(low, high)
 
 
+def random_pair(rng):
+    """Two limb lists: often equal numbers, neighbours, or values near a power of 2^64, which make
+    carries and borrows run through every limb."""
+    pick = rng.random()
+    if pick < 0.2:
+        a = random_limbs(rng)
+        return a, limbs_of(value_of(a)) + [0] * rng.randint(0, 2)  # the same number
+    if pick < 0.4 and value_of(a := random_limbs(rng)) > 0:
+        return a, limbs_of(value_of(a) + rng.choice([-1, 1]))  # a neighbour
+    if pick < 0.6:
+        k = rng.randint(1, 5)
+        a = [LIMB - 1] * k  # all ones: a carry runs through
+        return (a, [rng.randint(1, 3)]) if rng.random() < 0.5 else ([rng.randint(1, 3)], a)
+    if pick < 0.7:
+        k = rng.randint(1, 5)
+        return [0] * k + [1], [rng.randint(1, 3)]  # a borrow runs through
+    return random_limbs(rng), random_limbs(rng)
+
+
 def requests(rng, count):
     """Pairs of (request line, expected answer)."""
     out = []
@@ -150,14 +176,11 @@ def requests(rng, count):
         limbs = random_limbs(rng)
         out.append((f"n {' '.join(map(str, limbs))}", natural_answer(limbs)))
     for _ in range(count):
-        if rng.random() < 0.3:
-            a = random_limbs(rng)
-            b = limbs_of(value_of(a)) + [0] * rng.randint(0, 2)  # the same number
-        elif rng.random() < 0.5 and value_of(a := random_limbs(rng)) > 0:
-            b = limbs_of(value_of(a) + rng.choice([-1, 1]))  # a neighbour
-        else:
-            a, b = random_limbs(rng), random_limbs(rng)
+        a, b = random_pair(rng)
         out.append((f"c {' '.join(map(str, a))} ; {' '.join(map(str, b))}", compare_answer(a, b)))
+    for _ in range(count):
+        a, b = random_pair(rng)
+        out.append((f"a {' '.join(map(str, a))} ; {' '.join(map(str, b))}", arithmetic_answer(a, b)))
     for name, _, _ in TYPES:
         for _ in range(count // 10 + 10):
             v = random_in(rng, name)

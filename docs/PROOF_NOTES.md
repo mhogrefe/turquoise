@@ -133,6 +133,22 @@ found here.
 - **Editing imports with a search-and-replace can hit a signature** that contains the same name
   followed by `-goal`. Check the result.
 
+## Carry loops
+
+- **Invariant for a carry loop:** `value out + cond carry (2 ^ (64 * i)) 0 ≡ value (take i xs) +
+  value (take i ys)`, with `length out ≡ i` (`limbs/add`). Subtraction moves the borrow to the
+  other side. The step needs `value-take-suc`, `value-append`, `weight-suc`, and the small lemma
+  `cond b (w * a) 0 ≡ w * cond b a 0`; then `omega` closes it, multiplying out by the weight.
+- **Write the step as typed `let`s** (`pushed`, `weight`, `xs-next`, the carrying fact scaled by
+  the weight) and finish with one `omega`. `grind` with everything at once did not.
+- **An element read under `if i < len { xs[i] } else { 0 }`** is `get_or xs i 0` in both
+  branches: `get_elem?-eq-get_or` in one, `get_or-eq_default` in the other.
+- **A borrow at the end of a subtraction is ruled out** by `value-lt` of the output: with it,
+  `value out + value ys ≡ value xs + 2 ^ (64 * n)` contradicts `value ys ≤ value xs`.
+- **A panicking operator is written like the primitive one:** `gives` includes the condition,
+  and the method has `panics_only_if`. Callers in total code then prove the condition. No answer
+  was needed for any of `Sub`'s forms.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and

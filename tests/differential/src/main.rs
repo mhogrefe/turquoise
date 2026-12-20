@@ -9,9 +9,12 @@
 //!   `significant_bits`, then for each primitive type the five conversions out of it.
 //! - `c A… ; B…`: compare two `Natural`s; print `cmp`, `==`, `<`, `<=`, `>`, `>=`, and whether a
 //!   clone of the first equals it.
+//! - `a A… ; B…`: add and subtract two `Natural`s; print `A + B` by reference and by value,
+//!   `+=`, `checked_sub`, `saturating_sub`, and `A - B` when it isn't negative (else `-`).
 //! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
 //! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
 
+use base::arithmetic::{CheckedSub, SaturatingSub};
 use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
 use natural::Natural;
 use std::cmp::Ordering;
@@ -84,6 +87,25 @@ fn compare_line(words: &[&str]) -> String {
         bit(a > b),
         bit(a >= b),
         bit(c == a)
+    )
+}
+
+fn arithmetic_line(words: &[&str]) -> String {
+    let split = words.iter().position(|w| *w == ";").unwrap();
+    let a = parse_natural(&words[..split]);
+    let b = parse_natural(&words[split + 1..]);
+    let by_value = a.clone() + b.clone();
+    let mut assigned = a.clone();
+    assigned += &b;
+    let difference = if a >= b { limbs_text(&(&a - &b)) } else { "-".to_string() };
+    format!(
+        "{} {} {} {} {} {}",
+        limbs_text(&(&a + &b)),
+        limbs_text(&by_value),
+        limbs_text(&assigned),
+        checked_text((&a).checked_sub(&b)),
+        limbs_text(&(&a).saturating_sub(&b)),
+        difference
     )
 }
 
@@ -186,6 +208,7 @@ fn main() {
         let answer = match words[0] {
             "n" => natural_line(&words[1..]),
             "c" => compare_line(&words[1..]),
+            "a" => arithmetic_line(&words[1..]),
             "p" => into_line(&words[1..]),
             "q" => primitive_line(&words[1..]),
             other => panic!("unknown request {}", other),
