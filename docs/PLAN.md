@@ -29,7 +29,10 @@ Milestone 0 is done: `bazel build //hello` exits 0 on the VM (2026-12-20), and a
 `hello` is rejected. The bootstrap was confirmed from `~/bootstrap.log`. The `Natural` sketch
 below is still unchecked. What the builds teach us goes in [PROOF_NOTES.md](PROOF_NOTES.md).
 
-Next: Milestone 1, starting with `limbs/value`.
+Milestone 1 is under way. Proved so far: `limbs/value` (`value`, `AreLimbs`, and lemmas on
+append, upper bound, top limb, take/drop, set and injectivity) and, in `natural`, the type with
+its invariant and model, `from_u64`, `to_u64` and `from_limbs`. Next: bridge the `u64` element
+facts to `AreLimbs`, then `limb_count`, `significant_bits`, `clone`, `Eq`/`Ord`.
 
 ## What Rattle gives us, and what it costs
 
