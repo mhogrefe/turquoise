@@ -43,9 +43,10 @@ cat << END
 
 Ready. To build the compiler (four to six hours, and it can be silent for an hour), run:
 
-  tmux new -s bootstrap
+  tmux new -s bootstrap        # skip this if you are already inside tmux
+  source ~/.cargo/env          # puts cargo on this shell's PATH
   cd $RATTLE_HOME/rattle && ./bootstrap.sh 2>&1 | tee ~/bootstrap.log
 
-Detach with Ctrl-b d, and come back with: tmux attach -t bootstrap
+Detach with Ctrl-b d, and come back with: tmux attach
 It has worked when the log ends with a sha256 of build/rattle.
 END
