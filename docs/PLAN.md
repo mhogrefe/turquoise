@@ -31,8 +31,13 @@ below is still unchecked. What the builds teach us goes in [PROOF_NOTES.md](PROO
 
 Milestone 1 is under way. Proved so far: `limbs/value` (`value`, `AreLimbs`, and lemmas on
 append, upper bound, top limb, take/drop, set and injectivity) and, in `natural`, the type with
-its invariant and model, `from_u64`, `to_u64` and `from_limbs`. Next: bridge the `u64` element
-facts to `AreLimbs`, then `limb_count`, `significant_bits`, `clone`, `Eq`/`Ord`.
+its invariant and model, `from_u64`, `to_u64`, `from_limbs`, `limb_count` and
+`significant_bits`. Next: `clone`, `Eq`/`Ord`, and `From`/`TryFrom` for every primitive unsigned
+type (by a macro, as Rattle's `core` does), replacing `from_u64`/`to_u64`.
+
+Decided 2026-12-20: `significant_bits` returns `u128`, not `u64`. Rattle bounds a `Vec`'s length
+only by `2 * length < 2 ^ 64`, so a `u64` count can't be proved not to overflow; the author chose
+a wider result over an invariant capping the number of limbs.
 
 ## What Rattle gives us, and what it costs
 

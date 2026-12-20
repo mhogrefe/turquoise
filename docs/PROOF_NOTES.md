@@ -74,6 +74,17 @@ found here.
   the `Large` invariant. The loop invariant was `n ≤ length limbs`, `limbs` unchanged, and
   `value (take n limbs) ≡ value limbs`.
 
+- **Prove a hard match arm as a lemma over plain lists and numbers,** then connect the code's
+  facts to it. `significant_bits`'s `Large` arm is `large-bits` in `natural/proofs/Lib.antt`;
+  the answer itself only proves `get_or limbs (length limbs - 1) 0 ≡ top` (by `cc`, from
+  `get_elem?-eq-get_or`, the element fact, `deref`'s `has_elements` and `len`'s result) and
+  that `top` is nonzero (from the `trimmed` invariant).
+- **A `Vec`'s length is bounded only by `2 * length < 2 ^ 64`.** Nothing says that a `Vec<u64>`
+  fits in memory, so `64 * length` can overflow a `u64` as far as proofs know.
+- **`leading_zeros` is specified through `log2`** (`LeadingZeros` in
+  `Rattle.core.specs.Numbers.Bits`, fields `of_zero` and `above_one`). With `log2_self-le` and
+  `lt-log2_self` from `native.Bits` it gives the bit length of a limb.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
