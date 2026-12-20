@@ -1,0 +1,196 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reads one request per line and prints one answer per line, for `check.py` to compare with
+//! Python's integers. Numbers are decimal, and a `Natural` is written as its limbs, least
+//! significant first, joined by commas (`-` for zero).
+//!
+//! - `n L…`: build a `Natural` from limbs `L…`; print its limbs, `limb_count`,
+//!   `significant_bits`, then for each primitive type the five conversions out of it.
+//! - `c A… ; B…`: compare two `Natural`s; print `cmp`, `==`, `<`, `<=`, `>`, `>=`, and whether a
+//!   clone of the first equals it.
+//! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
+//! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
+
+use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
+use natural::Natural;
+use std::cmp::Ordering;
+
+fn limbs_text(n: &Natural) -> String {
+    let limbs: Vec<String> = n.to_limbs_asc().iter().map(|l| l.to_string()).collect();
+    if limbs.is_empty() { "-".to_string() } else { limbs.join(",") }
+}
+
+fn parse_natural(words: &[&str]) -> Natural {
+    Natural::from_owned_limbs_asc(words.iter().map(|w| w.parse().unwrap()).collect())
+}
+
+fn bit(b: bool) -> u8 {
+    if b { 1 } else { 0 }
+}
+
+/// The five conversions of `$v` to `$T`, as `checked wrapping overflowed saturating convertible`.
+macro_rules! five {
+    ($T:ident, $v:expr) => {{
+        let checked = match <$T>::checked_from($v) {
+            Some(x) => x.to_string(),
+            None => "none".to_string(),
+        };
+        format!(
+            "{} {} {} {} {}",
+            checked,
+            <$T>::wrapping_from($v),
+            bit(<$T>::overflowing_from($v).1),
+            <$T>::saturating_from($v),
+            bit(<$T>::convertible_from($v))
+        )
+    }};
+}
+
+fn natural_line(words: &[&str]) -> String {
+    let n = parse_natural(words);
+    let mut parts = vec![limbs_text(&n), n.limb_count().to_string(), n.significant_bits().to_string()];
+    parts.push(five!(u8, &n));
+    parts.push(five!(u16, &n));
+    parts.push(five!(u32, &n));
+    parts.push(five!(u64, &n));
+    parts.push(five!(u128, &n));
+    parts.push(five!(usize, &n));
+    parts.push(five!(i8, &n));
+    parts.push(five!(i16, &n));
+    parts.push(five!(i32, &n));
+    parts.push(five!(i64, &n));
+    parts.push(five!(i128, &n));
+    parts.push(five!(isize, &n));
+    parts.join(" | ")
+}
+
+fn compare_line(words: &[&str]) -> String {
+    let split = words.iter().position(|w| *w == ";").unwrap();
+    let a = parse_natural(&words[..split]);
+    let b = parse_natural(&words[split + 1..]);
+    let order: i8 = match a.cmp(&b) {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+    };
+    let c = a.clone();
+    format!(
+        "{} {} {} {} {} {} {}",
+        order,
+        bit(a == b),
+        bit(a < b),
+        bit(a <= b),
+        bit(a > b),
+        bit(a >= b),
+        bit(c == a)
+    )
+}
+
+fn checked_text(n: Option<Natural>) -> String {
+    match n {
+        Some(n) => limbs_text(&n),
+        None => "none".to_string(),
+    }
+}
+
+macro_rules! into_unsigned {
+    ($T:ident, $value:expr) => {{
+        let v: $T = $value.parse().unwrap();
+        limbs_text(&Natural::from(v))
+    }};
+}
+
+macro_rules! into_signed {
+    ($T:ident, $value:expr) => {{
+        let v: $T = $value.parse().unwrap();
+        format!(
+            "{} {} {}",
+            checked_text(Natural::checked_from(v)),
+            limbs_text(&Natural::saturating_from(v)),
+            bit(Natural::convertible_from(v))
+        )
+    }};
+}
+
+fn into_line(words: &[&str]) -> String {
+    let value = words[1];
+    match words[0] {
+        "u8" => into_unsigned!(u8, value),
+        "u16" => into_unsigned!(u16, value),
+        "u32" => into_unsigned!(u32, value),
+        "u64" => into_unsigned!(u64, value),
+        "u128" => into_unsigned!(u128, value),
+        "usize" => into_unsigned!(usize, value),
+        "i8" => into_signed!(i8, value),
+        "i16" => into_signed!(i16, value),
+        "i32" => into_signed!(i32, value),
+        "i64" => into_signed!(i64, value),
+        "i128" => into_signed!(i128, value),
+        "isize" => into_signed!(isize, value),
+        other => panic!("unknown type {}", other),
+    }
+}
+
+/// The five conversions from `$v` to the type named `$t`.
+macro_rules! to_named {
+    ($t:expr, $v:expr) => {
+        match $t {
+            "u8" => five!(u8, $v),
+            "u16" => five!(u16, $v),
+            "u32" => five!(u32, $v),
+            "u64" => five!(u64, $v),
+            "u128" => five!(u128, $v),
+            "usize" => five!(usize, $v),
+            "i8" => five!(i8, $v),
+            "i16" => five!(i16, $v),
+            "i32" => five!(i32, $v),
+            "i64" => five!(i64, $v),
+            "i128" => five!(i128, $v),
+            "isize" => five!(isize, $v),
+            other => panic!("unknown type {}", other),
+        }
+    };
+}
+
+macro_rules! from_named {
+    ($S:ident, $t:expr, $value:expr) => {{
+        let v: $S = $value.parse().unwrap();
+        to_named!($t, v)
+    }};
+}
+
+fn primitive_line(words: &[&str]) -> String {
+    let (t, value) = (words[1], words[2]);
+    match words[0] {
+        "u8" => from_named!(u8, t, value),
+        "u16" => from_named!(u16, t, value),
+        "u32" => from_named!(u32, t, value),
+        "u64" => from_named!(u64, t, value),
+        "u128" => from_named!(u128, t, value),
+        "usize" => from_named!(usize, t, value),
+        "i8" => from_named!(i8, t, value),
+        "i16" => from_named!(i16, t, value),
+        "i32" => from_named!(i32, t, value),
+        "i64" => from_named!(i64, t, value),
+        "i128" => from_named!(i128, t, value),
+        "isize" => from_named!(isize, t, value),
+        other => panic!("unknown type {}", other),
+    }
+}
+
+fn main() {
+    let mut line = String::new();
+    while std::io::stdin().read_line(&mut line).unwrap() > 0 {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let answer = match words[0] {
+            "n" => natural_line(&words[1..]),
+            "c" => compare_line(&words[1..]),
+            "p" => into_line(&words[1..]),
+            "q" => primitive_line(&words[1..]),
+            other => panic!("unknown request {}", other),
+        };
+        println!("{}", answer);
+        line.clear();
+    }
+}

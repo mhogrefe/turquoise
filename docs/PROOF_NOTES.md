@@ -133,6 +133,15 @@ found here.
 - **Editing imports with a search-and-replace can hit a signature** that contains the same name
   followed by `-goal`. Check the result.
 
+## Testing
+
+- **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and
+  prints like Rust, calls the proved crates, and is itself proved memory safe, so it needs no
+  `proved = False`. `tests/differential/src/main.rs` builds in about 15 seconds.
+- **Check the checker:** break the oracle on purpose (`check.py` with saturation off by one gave
+  4,037 disagreements) to see that the test can fail. Proved code can't be broken that way,
+  since a planted bug doesn't build.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

@@ -1,0 +1,198 @@
+# Copyright 2026 Mikhail Hogrefe
+# SPDX-License-Identifier: Apache-2.0
+
+"""Differential test: Turquoise against Python's integers.
+
+Generates requests (edge cases and seeded random ones), runs the `differential` binary on them,
+computes every answer here from the mathematical definitions, and reports each disagreement.
+
+    bazel build //tests/differential
+    python3 tests/differential/check.py bazel-bin/tests/differential/differential [--seed N] [--count N]
+
+The definitions below are written from the meaning of each operation, not from any other
+library's code.
+"""
+
+import argparse
+import random
+import subprocess
+import sys
+
+LIMB = 2**64
+
+# Name, bits, signed. `usize` and `isize` are those of the x86-64 target.
+TYPES = [
+    ("u8", 8, False), ("u16", 16, False), ("u32", 32, False), ("u64", 64, False),
+    ("u128", 128, False), ("usize", 64, False),
+    ("i8", 8, True), ("i16", 16, True), ("i32", 32, True), ("i64", 64, True),
+    ("i128", 128, True), ("isize", 64, True),
+]
+BY_NAME = {name: (bits, signed) for name, bits, signed in TYPES}
+
+
+def type_range(name):
+    bits, signed = BY_NAME[name]
+    if signed:
+        return -(2 ** (bits - 1)), 2 ** (bits - 1) - 1
+    return 0, 2**bits - 1
+
+
+def fits(name, z):
+    low, high = type_range(name)
+    return low <= z <= high
+
+
+def wrapped(name, z):
+    bits, signed = BY_NAME[name]
+    r = z % 2**bits
+    if signed and r >= 2 ** (bits - 1):
+        r -= 2**bits
+    return r
+
+
+def saturated(name, z):
+    low, high = type_range(name)
+    return max(low, min(high, z))
+
+
+def five(name, z):
+    """checked, wrapping, overflowed, saturating, convertible."""
+    checked = str(z) if fits(name, z) else "none"
+    return f"{checked} {wrapped(name, z)} {int(not fits(name, z))} {saturated(name, z)} {int(fits(name, z))}"
+
+
+def value_of(limbs):
+    return sum(limb * LIMB**i for i, limb in enumerate(limbs))
+
+
+def limbs_text(n):
+    limbs = []
+    while n > 0:
+        limbs.append(n % LIMB)
+        n //= LIMB
+    return ",".join(map(str, limbs)) if limbs else "-"
+
+
+def natural_answer(limbs):
+    n = value_of(limbs)
+    parts = [limbs_text(n), str((n.bit_length() + 63) // 64), str(n.bit_length())]
+    parts += [five(name, n) for name, _, _ in TYPES]
+    return " | ".join(parts)
+
+
+def compare_answer(a_limbs, b_limbs):
+    a, b = value_of(a_limbs), value_of(b_limbs)
+    order = (a > b) - (a < b)
+    return " ".join(map(str, [order, int(a == b), int(a < b), int(a <= b), int(a > b), int(a >= b), 1]))
+
+
+def into_answer(name, v):
+    if not BY_NAME[name][1]:
+        return limbs_text(v)
+    checked = limbs_text(v) if v >= 0 else "none"
+    return f"{checked} {limbs_text(max(v, 0))} {int(v >= 0)}"
+
+
+# ---- Inputs
+
+def interesting_values():
+    """0, 1, and each power of 2 up to 2 ^ 260 with its neighbours."""
+    values = {0, 1, 2}
+    for k in range(1, 261):
+        for d in (-1, 0, 1):
+            values.add(2**k + d)
+    return sorted(values)
+
+
+def random_limbs(rng):
+    count = rng.choice([0, 1, 1, 2, 2, 2, 3, 4, 5, 8])
+    kind = rng.random()
+    limbs = []
+    for _ in range(count):
+        if kind < 0.3:
+            limbs.append(rng.choice([0, 1, LIMB - 1, LIMB // 2, rng.randrange(LIMB)]))
+        else:
+            limbs.append(rng.randrange(LIMB))
+    if rng.random() < 0.2:
+        limbs += [0] * rng.randint(1, 3)  # trailing zeros, which must be trimmed
+    return limbs
+
+
+def limbs_of(n):
+    limbs = []
+    while n > 0:
+        limbs.append(n % LIMB)
+        n //= LIMB
+    return limbs
+
+
+def random_in(rng, name):
+    low, high = type_range(name)
+    pick = rng.random()
+    if pick < 0.3:
+        return rng.choice([low, high, 0, low + 1, high - 1, -1 if low < 0 else 1])
+    if pick < 0.6:
+        bits = rng.randint(0, BY_NAME[name][0])
+        v = rng.randrange(2**bits) if bits else 0
+        if low < 0 and rng.random() < 0.5:
+            v = -v
+        return max(low, min(high, v))
+    return rng.randint(low, high)
+
+
+def requests(rng, count):
+    """Pairs of (request line, expected answer)."""
+    out = []
+    for n in interesting_values():
+        limbs = limbs_of(n)
+        out.append((f"n {' '.join(map(str, limbs))}", natural_answer(limbs)))
+    for _ in range(count):
+        limbs = random_limbs(rng)
+        out.append((f"n {' '.join(map(str, limbs))}", natural_answer(limbs)))
+    for _ in range(count):
+        if rng.random() < 0.3:
+            a = random_limbs(rng)
+            b = limbs_of(value_of(a)) + [0] * rng.randint(0, 2)  # the same number
+        elif rng.random() < 0.5 and value_of(a := random_limbs(rng)) > 0:
+            b = limbs_of(value_of(a) + rng.choice([-1, 1]))  # a neighbour
+        else:
+            a, b = random_limbs(rng), random_limbs(rng)
+        out.append((f"c {' '.join(map(str, a))} ; {' '.join(map(str, b))}", compare_answer(a, b)))
+    for name, _, _ in TYPES:
+        for _ in range(count // 10 + 10):
+            v = random_in(rng, name)
+            out.append((f"p {name} {v}", into_answer(name, v)))
+    for source, _, _ in TYPES:
+        for target, _, _ in TYPES:
+            for _ in range(count // 50 + 5):
+                v = random_in(rng, source)
+                out.append((f"q {source} {target} {v}", five(target, v)))
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("binary")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--count", type=int, default=2000)
+    args = parser.parse_args()
+
+    cases = requests(random.Random(args.seed), args.count)
+    text = "".join(line + "\n" for line, _ in cases)
+    run = subprocess.run([args.binary], input=text, capture_output=True, text=True, check=False)
+    if run.returncode != 0:
+        print(f"the binary failed with status {run.returncode}:\n{run.stderr}", file=sys.stderr)
+        return 1
+    answers = run.stdout.splitlines()
+    if len(answers) != len(cases):
+        print(f"expected {len(cases)} answers, got {len(answers)}", file=sys.stderr)
+        return 1
+    wrong = [(line, want, got) for (line, want), got in zip(cases, answers) if want != got]
+    for line, want, got in wrong[:20]:
+        print(f"request:  {line}\nexpected: {want}\ngot:      {got}\n")
+    print(f"{len(cases)} requests, {len(wrong)} disagreements (seed {args.seed})")
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

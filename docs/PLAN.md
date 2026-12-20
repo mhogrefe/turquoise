@@ -26,22 +26,30 @@ Compute Engine VM (`turquoise`, x86-64 Ubuntu 24.04), where:
 - Malachite is not on the VM. It may be built and run as an oracle, never read.
 
 Milestone 0 is done: `bazel build //hello` exits 0 on the VM (2026-12-20), and a planted bug in
-`hello` is rejected. The bootstrap was confirmed from `~/bootstrap.log`. The `Natural` sketch
-below is still unchecked. What the builds teach us goes in [PROOF_NOTES.md](PROOF_NOTES.md).
+`hello` is rejected. The bootstrap was confirmed from `~/bootstrap.log`. What the builds teach
+us goes in [PROOF_NOTES.md](PROOF_NOTES.md).
 
-Milestone 1 is under way. Proved so far: `limbs/value` (`value`, `AreLimbs`, and lemmas on
-append, upper bound, top limb, take/drop, set and injectivity) and, in `natural`, the type with
-its invariant and model, `from_u64`, `to_u64`, `from_limbs`, `limb_count` and
-`significant_bits`. `base` has Malachite's conversion traits (`CheckedFrom`, `WrappingFrom`,
-`OverflowingFrom`, `SaturatingFrom`, `ConvertibleFrom`), with their meaning in ℤ in
-`base/specs/Conversions.antt`, implemented between all twelve primitive integer types and from
-`&Natural` to the six unsigned ones; `tests/conversions` holds proved examples. `Natural` has
-`Clone`, `PartialEq`, `Eq`, `PartialOrd` and `Ord`, with the order laws proved and `cmp` equal
-to `nat_cmp` on the numbers; `limbs/cmp` compares equal-length limb slices; `tests/comparison`
-holds proved examples. Conversions now go both ways: `From` each unsigned type into
-`Natural`; `CheckedFrom`, `SaturatingFrom` and `ConvertibleFrom` from each signed type; and all
-five traits from `&Natural` to all twelve primitive types. `from_u64`/`to_u64` are gone. Next:
-the differential test binary that closes Milestone 1.
+**Milestone 1 is done (2026-12-20).** `bazel build //...` exits 0, and nothing uses `axioms`,
+`unproved` or `proved = False`. Proved:
+
+- `limbs/value`: `value`, `AreLimbs`, and lemmas on append, bounds, the top limb, take/drop/set,
+  injectivity, the first two limbs, and comparison by top differing limb and by length.
+- `limbs/cmp`: `cmp_same_length`, comparing equal-length limb slices.
+- `base`: the conversion traits `CheckedFrom`, `WrappingFrom`, `OverflowingFrom`,
+  `SaturatingFrom`, `ConvertibleFrom`, with their meaning in ℤ (`base/specs/Conversions.antt`),
+  between all twelve primitive integer types.
+- `natural`: the type with its invariant and model; `from_owned_limbs_asc`, `to_limbs_asc`,
+  `limb_count`, `significant_bits`; `From` each unsigned type, `CheckedFrom`/`SaturatingFrom`/
+  `ConvertibleFrom` each signed type, and all five conversions to all twelve primitive types;
+  `Clone`, `PartialEq`, `Eq`, `PartialOrd`, `Ord`, with the order laws.
+- `tests/conversions`, `tests/comparison`: proved examples that pin answers from another crate.
+- `tests/differential`: a harness in Rattle's Rust dialect (proved safe, so it needs no
+  `proved = False`) and `check.py`, which compares it with Python's integers:
+  `bazel build //tests/differential && python3 tests/differential/check.py
+  bazel-bin/tests/differential/differential`. 13,780 requests by default; 0 disagreements on
+  seeds 0–3.
+
+Next: Milestone 2.
 
 Decided 2026-12-20: `significant_bits` returns `u128`, not `u64`. Rattle bounds a `Vec`'s length
 only by `2 * length < 2 ^ 64`, so a `u64` count can't be proved not to overflow; the author chose
@@ -102,7 +110,8 @@ mathematics.
 The representation the author specified: `Small(u64)` or `Large(Vec<u64>)`, where a `Large`
 vector has at least two limbs and a nonzero last limb. Limbs are little-endian.
 
-Sketch — **not yet compiled; no toolchain on this machine**:
+The sketch below was written before any build. It compiled almost as written; the proved
+version is `natural/src/lib.rt`, whose `Large` invariant states the top limb with `get_or`.
 
 ```rattle
 #![targets("x86_64-linux")]
