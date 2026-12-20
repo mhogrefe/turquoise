@@ -149,6 +149,26 @@ found here.
   and the method has `panics_only_if`. Callers in total code then prove the condition. No answer
   was needed for any of `Sub`'s forms.
 
+- **Top-down loops** (`shr`, `div_mod_limb`) write a zero-filled `vec![0; n]` by index, with the
+  invariant `value (drop i xs) ≡ d * value (drop i out) + rest`. The step is `value-drop-suc` on
+  the input, `value-drop-set` on the output, and `div-add-mod` on the 128-bit word.
+- **Through a 128-bit word,** `(x as u128) << b` and `(r as u128) << 64` come with `% 2 ^ 128`;
+  remove it with `mod-eq_of_lt` and a bound such as `x * 2 ^ b < 2 ^ 127` (from
+  `two-pow-le-two-pow` and `mul-le-mul_left`).
+- **`omega` treats a product of atoms as one atom.** Before the final `omega`, rewrite every
+  weight into one form (`2 ^ (64 * (L + i))` into `A * C`) with `ap (λ W. W * h) …`, both in the
+  goal's terms and in the facts.
+- **Bitwise identities** come from `eq_of_test_bit-eq _ _ λ i. simp digit_laws grind_qf`, as in
+  `native.Bits`. One lemma per operation, `op (t + 2 ^ k * x) (u + 2 ^ k * y) ≡ op t u + 2 ^ k *
+  op x y` for `t, u < 2 ^ k`, gives each limb loop (`limbs/logic/proofs/Bits.antt`). Write the
+  step once, taking the operation and its lemma as arguments.
+- **`&&` and `||` in code make nested branch facts.** An `if`/`else` that compiles the same is
+  far easier to answer (`get_bit`).
+- **A macro's operation in a clause must be a path:** name `bit_and` etc. in a spec module
+  (`natural/specs/Logic.antt`).
+- **A Rust-dialect crate still has goals:** the preconditions of what it calls. It needs a
+  `proofs/Lib.antt` with `pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic`.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and

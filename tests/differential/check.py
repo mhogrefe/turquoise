@@ -93,6 +93,37 @@ def arithmetic_answer(a_limbs, b_limbs):
     return f"{total} {total} {total} {checked} {limbs_text(max(a - b, 0))} {limbs_text(a - b) if a >= b else '-'}"
 
 
+def shift_answer(k, limbs):
+    a = value_of(limbs)
+    left, right = limbs_text(a << k), limbs_text(a >> k)
+    return " ".join([left] * 3 + [right] * 3 + [left, right])
+
+
+def logic_answer(a_limbs, b_limbs):
+    a, b = value_of(a_limbs), value_of(b_limbs)
+    parts = [limbs_text(a & b)] * 3 + [limbs_text(a | b)] * 3 + [limbs_text(a ^ b)] * 3
+    for i in range(a.bit_length() + 2):
+        bit = 1 << i
+        assigned = a | bit if i % 3 == 0 else a & ~bit
+        parts.append(f"{(a >> i) & 1}:{limbs_text(a | bit)}:{limbs_text(a & ~bit)}:{limbs_text(a ^ bit)}:{limbs_text(assigned)}")
+    return " ".join(parts)
+
+
+def limb_answer(d, limbs):
+    a = value_of(limbs)
+    return f"{limbs_text(a * d)} {limbs_text(a // d)} {a % d}"
+
+
+def random_shift(rng):
+    """Amounts around limb boundaries, small ones, and (for zero only) huge ones."""
+    pick = rng.random()
+    if pick < 0.4:
+        return rng.choice([0, 1, 63, 64, 65, 127, 128, 129, 191, 192, 255, 256, 320])
+    if pick < 0.9:
+        return rng.randrange(400)
+    return rng.randrange(1000, 5000)
+
+
 def into_answer(name, v):
     if not BY_NAME[name][1]:
         return limbs_text(v)
@@ -181,6 +212,19 @@ def requests(rng, count):
     for _ in range(count):
         a, b = random_pair(rng)
         out.append((f"a {' '.join(map(str, a))} ; {' '.join(map(str, b))}", arithmetic_answer(a, b)))
+    for _ in range(count):
+        limbs, k = random_limbs(rng), random_shift(rng)
+        out.append((f"s {k} {' '.join(map(str, limbs))}", shift_answer(k, limbs)))
+    for _ in range(count // 4):
+        a, b = random_pair(rng)
+        a, b = a[:4], b[:4]  # bit access is checked at every index, so keep numbers short
+        out.append((f"l {' '.join(map(str, a))} ; {' '.join(map(str, b))}", logic_answer(a, b)))
+    for _ in range(count):
+        limbs = random_limbs(rng)
+        d = rng.choice([1, 2, 3, 10, 2**32, 2**63, 2**63 + 1, LIMB - 1, rng.randrange(1, LIMB), rng.randrange(1, 2**20)])
+        out.append((f"m {d} {' '.join(map(str, limbs))}", limb_answer(d, limbs)))
+    for k in (2**32 - 1, 2**40):  # zero moves any distance without allocating
+        out.append((f"s {k}", shift_answer(k, [])))
     for name, _, _ in TYPES:
         for _ in range(count // 10 + 10):
             v = random_in(rng, name)

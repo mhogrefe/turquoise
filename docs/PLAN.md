@@ -58,9 +58,15 @@ Milestone 2 is under way:
   `SubAssign`, which panic only if the difference is negative, as the primitive types' do, and say
   so with `panics_only_if`; `CheckedSub` and `SaturatingSub`, total. All through an internal
   `sub_ref` that requires `other ≤ self`.
-- `tests/differential` covers them.
+- `limbs/shift`, `natural`: `<<`, `>>`, `<<=`, `>>=` by `u8`…`u64` and `usize`.
+- `limbs/logic`, `natural`: `&`, `|`, `^` and their assign forms; `base`'s `BitAccess`
+  (`get_bit`, `set_bit`, `clear_bit`, `assign_bit`, `flip_bit`) for `Natural`.
+- `limbs/mul`, `limbs/div`, and internal `Natural::mul_limb` and `div_mod_limb`.
+- `tests/differential` covers all of these; [ALGORITHMS.md](ALGORITHMS.md) lists each function's
+  algorithm and known costs.
 
-Next: shifts, bitwise logic, bit access, and internal multiplication and division by one limb.
+Next: Möller–Granlund division by one limb, after Azurite's proved version (see
+ALGORITHMS.md); shifts by `u128` and signed amounts; in-place forms of the operators.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

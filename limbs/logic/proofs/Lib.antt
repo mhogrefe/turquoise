@@ -1,0 +1,186 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bits
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.limbs_logic.crate.proofs.Bits use bit_and-split, bit_or-split, bit_xor-split
+from Rattle.limbs_logic.crate.needs use
+    and-loop-i-preserved-goal, and-returns-goal, or-loop-i-preserved-goal, or-returns-goal,
+    xor-loop-i-preserved-goal, xor-returns-goal
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use
+    limbs-of-items, value-append, value-take-drop, value-take-lt, value-take-suc, weight-suc
+from native.Bits use bit_and-zero, zero-bit_and
+from native.List use drop, elements, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append,
+    lengths, drop_of_length-le, take, take-length, take_of_length-le
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-append, value-take-suc, weight-suc)
+
+-- An element that was read is the element by `get_or`.
+elem-or : (xs : List ℕ) (i v : ℕ) → get_elem? xs i ≡ some v → get_or xs i 0 ≡ v
+elem-or [] i v found = absurd (cc found)
+elem-or (x ∷ xs) zero v found = cc found
+elem-or (x ∷ xs) (suc i) v found = elem-or xs i v found
+
+-- One more limb of a limb-by-limb operation, given its split law.
+step : (op : ℕ → ℕ → ℕ)
+    → ((k t u x y : ℕ) → t < 2 ^ k → u < 2 ^ k → op (t + 2 ^ k * x) (u + 2 ^ k * y) ≡ op t u + 2 ^ k * op x y)
+    → (xs ys : List ℕ) → AreLimbs xs → AreLimbs ys → (i : ℕ) (out : List ℕ) → length out ≡ i
+    → value out ≡ op (value (take i xs)) (value (take i ys))
+    → value (out ++ op (get_or xs i 0) (get_or ys i 0) ∷ []) ≡ op (value (take (suc i) xs)) (value (take (suc i) ys))
+step op split xs ys xfits yfits i out long before =
+    let r = op (get_or xs i 0) (get_or ys i 0) in
+    value-append out (r ∷ [])
+    ∙ ap (λ k. value out + 2 ^ (64 * k) * value (r ∷ [])) long
+    ∙ ap (λ t. value out + 2 ^ (64 * i) * t) (omega)
+    ∙ ap (λ v. v + 2 ^ (64 * i) * r) before
+    ∙ sym (split (64 * i) (value (take i xs)) (value (take i ys)) (get_or xs i 0) (get_or ys i 0)
+        (value-take-lt i xs xfits) (value-take-lt i ys yfits))
+    ∙ ap (λ a. op a (value (take i ys) + 2 ^ (64 * i) * get_or ys i 0)) (sym (value-take-suc i xs))
+    ∙ ap (λ b. op (value (take (suc i) xs)) b) (sym (value-take-suc i ys))
+
+pub and-loop-i-preserved {𝓁} : and-loop-i-preserved-goal {𝓁}
+and-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let out = known.loop-i.out in
+    let inv = known.loop-i.invariant in
+    let r = bit_and (get_or xs i 0) (get_or ys i 0) in
+    let x-at : get_or xs i 0 ≡ known.element-xs.value = elem-or xs i known.element-xs.value known.element-xs.is in
+    let y-at : get_or ys i 0 ≡ known.element-ys.value = elem-or ys i known.element-ys.value known.element-ys.is in
+    let pushed : r ≡ bit_and known.element-xs.value known.element-ys.value = ap (λ a. bit_and a (get_or ys i 0)) x-at ∙ ap (λ b. bit_and known.element-xs.value b) y-at in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let new : known.borrow-push.new ≡ out ++ r ∷ [] = known.push.ensures.value ∙ ap (λ v. out ++ v ∷ []) (sym pushed) in
+    ( omega (next, known.loop-i-test.is)
+    , ap length new ∙ grind (length-append out (r ∷ []), inv.1, next)
+    , ap value new
+      ∙ step bit_and bit_and-split xs ys (limbs-of-items xs known.ranges.xs-items) (limbs-of-items ys known.ranges.ys-items)
+          i out inv.1 inv.2
+      ∙ ap (λ k. bit_and (value (take k xs)) (value (take k ys))) (sym next)
+    )
+
+pub or-loop-i-preserved {𝓁} : or-loop-i-preserved-goal {𝓁}
+or-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let out = known.loop-i.out in
+    let inv = known.loop-i.invariant in
+    let r = bit_or (get_or xs i 0) (get_or ys i 0) in
+    let x-at : get_or xs i 0 ≡ known.if-i-len.x = elim known.if-i-len.branch [
+        inl way ↦ elem-or xs i way.element-xs.value way.element-xs.is ∙ sym way.x-is
+      | inr way ↦ get_or-eq_default xs 0 {n = i} (omega (way.if-i-len.is, known.len-3.ensures.value)) ∙ sym way.x-is
+      ] in
+    let y-at : get_or ys i 0 ≡ known.if-i-len-2.y = elim known.if-i-len-2.branch [
+        inl way ↦ elem-or ys i way.element-ys.value way.element-ys.is ∙ sym way.y-is
+      | inr way ↦ get_or-eq_default ys 0 {n = i} (omega (way.if-i-len-2.is, known.len-4.ensures.value)) ∙ sym way.y-is
+      ] in
+    let pushed : r ≡ bit_or known.if-i-len.x known.if-i-len-2.y = ap (λ a. bit_or a (get_or ys i 0)) x-at ∙ ap (λ b. bit_or known.if-i-len.x b) y-at in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let new : known.borrow-push.new ≡ out ++ r ∷ [] = known.push.ensures.value ∙ ap (λ v. out ++ v ∷ []) (sym pushed) in
+    ( omega (next, known.loop-i-test.is)
+    , ap length new ∙ grind (length-append out (r ∷ []), inv.1, next)
+    , ap value new
+      ∙ step bit_or bit_or-split xs ys (limbs-of-items xs known.ranges.xs-items) (limbs-of-items ys known.ranges.ys-items)
+          i out inv.1 inv.2
+      ∙ ap (λ k. bit_or (value (take k xs)) (value (take k ys))) (sym next)
+    )
+
+pub xor-loop-i-preserved {𝓁} : xor-loop-i-preserved-goal {𝓁}
+xor-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let out = known.loop-i.out in
+    let inv = known.loop-i.invariant in
+    let r = bit_xor (get_or xs i 0) (get_or ys i 0) in
+    let x-at : get_or xs i 0 ≡ known.if-i-len.x = elim known.if-i-len.branch [
+        inl way ↦ elem-or xs i way.element-xs.value way.element-xs.is ∙ sym way.x-is
+      | inr way ↦ get_or-eq_default xs 0 {n = i} (omega (way.if-i-len.is, known.len-3.ensures.value)) ∙ sym way.x-is
+      ] in
+    let y-at : get_or ys i 0 ≡ known.if-i-len-2.y = elim known.if-i-len-2.branch [
+        inl way ↦ elem-or ys i way.element-ys.value way.element-ys.is ∙ sym way.y-is
+      | inr way ↦ get_or-eq_default ys 0 {n = i} (omega (way.if-i-len-2.is, known.len-4.ensures.value)) ∙ sym way.y-is
+      ] in
+    let pushed : r ≡ bit_xor known.if-i-len.x known.if-i-len-2.y = ap (λ a. bit_xor a (get_or ys i 0)) x-at ∙ ap (λ b. bit_xor known.if-i-len.x b) y-at in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let new : known.borrow-push.new ≡ out ++ r ∷ [] = known.push.ensures.value ∙ ap (λ v. out ++ v ∷ []) (sym pushed) in
+    ( omega (next, known.loop-i-test.is)
+    , ap length new ∙ grind (length-append out (r ∷ []), inv.1, next)
+    , ap value new
+      ∙ step bit_xor bit_xor-split xs ys (limbs-of-items xs known.ranges.xs-items) (limbs-of-items ys known.ranges.ys-items)
+          i out inv.1 inv.2
+      ∙ ap (λ k. bit_xor (value (take k xs)) (value (take k ys))) (sym next)
+    )
+
+pub or-returns {𝓁} : or-returns-goal {𝓁}
+or-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let bounds : (length xs ≤ i) × (length ys ≤ i) = elim known.if-len-len.branch [
+        inl way ↦ (omega (way.n-is, way.len-n.ensures.value, way.if-len-len.is, known.len.ensures.value,
+            known.len-2.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0),
+          omega (way.n-is, way.len-n.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0))
+      | inr way ↦ (omega (way.n-is, way.len-n-else-len-len.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0),
+          omega (way.n-is, way.len-n-else-len-len.ensures.value, way.if-len-len.is, known.len.ensures.value,
+            known.len-2.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0))
+      ] in
+    known.loop-i.invariant.2
+    ∙ ap (λ l. bit_or (value l) (value (take i ys))) (take_of_length-le xs bounds.0)
+    ∙ ap (λ l. bit_or (value xs) (value l)) (take_of_length-le ys bounds.1)
+
+pub xor-returns {𝓁} : xor-returns-goal {𝓁}
+xor-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let bounds : (length xs ≤ i) × (length ys ≤ i) = elim known.if-len-len.branch [
+        inl way ↦ (omega (way.n-is, way.len-n.ensures.value, way.if-len-len.is, known.len.ensures.value,
+            known.len-2.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0),
+          omega (way.n-is, way.len-n.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0))
+      | inr way ↦ (omega (way.n-is, way.len-n-else-len-len.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0),
+          omega (way.n-is, way.len-n-else-len-len.ensures.value, way.if-len-len.is, known.len.ensures.value,
+            known.len-2.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0))
+      ] in
+    known.loop-i.invariant.2
+    ∙ ap (λ l. bit_xor (value l) (value (take i ys))) (take_of_length-le xs bounds.0)
+    ∙ ap (λ l. bit_xor (value xs) (value l)) (take_of_length-le ys bounds.1)
+
+-- Above the shorter of two numbers, their `and` is 0.
+and-end : (xs ys : List ℕ) (i : ℕ) → AreLimbs xs → AreLimbs ys → (length xs ≤ i) ⊎ (length ys ≤ i)
+    → bit_and (value xs) (value ys) ≡ bit_and (value (take i xs)) (value (take i ys))
+and-end xs ys i xfits yfits short =
+    let W = 2 ^ (64 * i) in
+    let upper : bit_and (value (drop i xs)) (value (drop i ys)) ≡ 0 = elim short [
+        inl xshort ↦ ap (λ l. bit_and (value l) (value (drop i ys))) (drop_of_length-le xs xshort) ∙ zero-bit_and (value (drop i ys))
+      | inr yshort ↦ ap (λ l. bit_and (value (drop i xs)) (value l)) (drop_of_length-le ys yshort) ∙ bit_and-zero (value (drop i xs))
+      ] in
+    ap (λ a. bit_and a (value ys)) (value-take-drop i xs)
+    ∙ ap (λ b. bit_and (value (take i xs) + W * value (drop i xs)) b) (value-take-drop i ys)
+    ∙ bit_and-split (64 * i) (value (take i xs)) (value (take i ys)) (value (drop i xs)) (value (drop i ys))
+        (value-take-lt i xs xfits) (value-take-lt i ys yfits)
+    ∙ ap (λ h. bit_and (value (take i xs)) (value (take i ys)) + W * h) upper
+    ∙ omega
+
+pub and-returns {𝓁} : and-returns-goal {𝓁}
+and-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let short : (length xs ≤ i) ⊎ (length ys ≤ i) = elim known.if-len-len.branch [
+        inl way ↦ inl (omega (way.n-is, way.len-n.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0))
+      | inr way ↦ inr (omega (way.n-is, way.len-n-else-len-len.ensures.value, known.loop-i-test.is, known.loop-i.invariant.0))
+      ] in
+    known.loop-i.invariant.2
+    ∙ sym (and-end xs ys i (limbs-of-items xs known.ranges.xs-items) (limbs-of-items ys known.ranges.ys-items) short)

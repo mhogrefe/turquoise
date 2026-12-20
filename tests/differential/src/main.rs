@@ -11,10 +11,16 @@
 //!   clone of the first equals it.
 //! - `a A… ; B…`: add and subtract two `Natural`s; print `A + B` by reference and by value,
 //!   `+=`, `checked_sub`, `saturating_sub`, and `A - B` when it isn't negative (else `-`).
+//! - `s K A…`: shift a `Natural` by `K`; print `<<` by reference, by value and `<<=`, the same
+//!   for `>>`, and `<<` and `>>` with `K` as a `u32`.
+//! - `l A… ; B…`: `&`, `|`, `^` (by reference, by value, assigned), and for each bit index in
+//!   0..(bits of A) + 2: `get_bit`, then A after `set_bit`, `clear_bit`, `flip_bit`.
+//! - `m D A…`: `limbs_mul::mul_limb` and `limbs_div::div_mod_limb` of A by the limb D (D > 0).
 //! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
 //! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
 
 use base::arithmetic::{CheckedSub, SaturatingSub};
+use base::bits::BitAccess;
 use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
 use natural::Natural;
 use std::cmp::Ordering;
@@ -107,6 +113,89 @@ fn arithmetic_line(words: &[&str]) -> String {
         limbs_text(&(&a).saturating_sub(&b)),
         difference
     )
+}
+
+fn shift_line(words: &[&str]) -> String {
+    let k: u64 = words[0].parse().unwrap();
+    let a = parse_natural(&words[1..]);
+    let mut left = a.clone();
+    left <<= k;
+    let mut right = a.clone();
+    right >>= k;
+    let k32 = k as u32;
+    format!(
+        "{} {} {} {} {} {} {} {}",
+        limbs_text(&(&a << k)),
+        limbs_text(&(a.clone() << k)),
+        limbs_text(&left),
+        limbs_text(&(&a >> k)),
+        limbs_text(&(a.clone() >> k)),
+        limbs_text(&right),
+        limbs_text(&(&a << k32)),
+        limbs_text(&(&a >> k32))
+    )
+}
+
+fn logic_line(words: &[&str]) -> String {
+    let split = words.iter().position(|w| *w == ";").unwrap();
+    let a = parse_natural(&words[..split]);
+    let b = parse_natural(&words[split + 1..]);
+    let mut and = a.clone();
+    and &= &b;
+    let mut or = a.clone();
+    or |= b.clone();
+    let mut xor = a.clone();
+    xor ^= &b;
+    let mut parts = vec![
+        limbs_text(&(&a & &b)),
+        limbs_text(&(a.clone() & b.clone())),
+        limbs_text(&and),
+        limbs_text(&(&a | &b)),
+        limbs_text(&(a.clone() | &b)),
+        limbs_text(&or),
+        limbs_text(&(&a ^ &b)),
+        limbs_text(&(&a ^ b.clone())),
+        limbs_text(&xor),
+    ];
+    let top = a.significant_bits() as u64 + 2;
+    let mut i = 0;
+    while i < top {
+        let mut set = a.clone();
+        set.set_bit(i);
+        let mut clear = a.clone();
+        clear.clear_bit(i);
+        let mut flip = a.clone();
+        flip.flip_bit(i);
+        let mut assigned = a.clone();
+        assigned.assign_bit(i, i % 3 == 0);
+        parts.push(format!(
+            "{}:{}:{}:{}:{}",
+            bit(a.get_bit(i)),
+            limbs_text(&set),
+            limbs_text(&clear),
+            limbs_text(&flip),
+            limbs_text(&assigned)
+        ));
+        i += 1;
+    }
+    parts.join(" ")
+}
+
+fn limb_line(words: &[&str]) -> String {
+    let d: u64 = words[0].parse().unwrap();
+    if d == 0 {
+        panic!("division by zero requested")
+    } else {
+        let xs: Vec<u64> = words[1..].iter().map(|w| w.parse().unwrap()).collect();
+        let product = Natural::from_owned_limbs_asc(limbs_mul::mul_limb(&xs, d));
+        let (quotient, remainder) = limbs_div::div_mod_limb(&xs, d);
+        format!(
+            "{} {} {}",
+            limbs_text(&product),
+            limbs_text(&Natural::from_owned_limbs_asc(quotient)),
+            remainder
+        )
+    }
 }
 
 fn checked_text(n: Option<Natural>) -> String {
@@ -209,6 +298,9 @@ fn main() {
             "n" => natural_line(&words[1..]),
             "c" => compare_line(&words[1..]),
             "a" => arithmetic_line(&words[1..]),
+            "s" => shift_line(&words[1..]),
+            "l" => logic_line(&words[1..]),
+            "m" => limb_line(&words[1..]),
             "p" => into_line(&words[1..]),
             "q" => primitive_line(&words[1..]),
             other => panic!("unknown request {}", other),
