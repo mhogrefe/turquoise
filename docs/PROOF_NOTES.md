@@ -109,6 +109,27 @@ found here.
 - **Proved examples catch contracts that callers can't use.** `tests/conversions` pins concrete
   answers (`u8::wrapping_from(300u16)` is 44); it found the missing `#[total]`.
 
+## Comparisons and clone
+
+- **A written `PartialEq`/`Ord` states its functions in `specs/Impls.antt` and proves its laws in
+  `proofs/Impls.antt`,** under the names the build asks for (`impl-Ord-for-Natural-cmp`,
+  `impl-Ord-for-Natural-total`, …). No `pub mod` line is needed. Copy
+  `rattle/tests/dialect/earliest`. For a type whose model is ℕ, the functions take ℕ, `cmp` is
+  `nat_cmp`, and every law comes from `laws.nat_total` (`natural/proofs/Impls.antt`).
+- **`Clone` with `ghost is_clone = { λ original copy. copy ≡ original }`** proved with no answer,
+  including `Vec::clone` of the limbs.
+- **`Vec`'s `==` is `list_eq` of the element `eq`**, which for `u64` is
+  `λ x y. is_eq (nat_cmp x y)`. `same_if_list_eq` and `list_eq_itself`
+  (`Rattle.core.specs.Lemmas.Traits.CmpLists`) turn it into list equality.
+- **Equality of a canonical representation needs injectivity both ways:** equal lists give
+  equal values by `ap`, and for unequal lists the values differ by `value-injective` (same
+  length) or by `value-lt-longer` (different lengths). See `large-eq` in `natural/proofs/Lib.antt`.
+- **A loop from the top down** (`limbs/cmp`) needs only the invariant
+  `drop i xs ≡ drop i ys`, with `drop_next` in the rule set; the early return is one answer that
+  applies `value-lt-at`.
+- **Editing imports with a search-and-replace can hit a signature** that contains the same name
+  followed by `-goal`. Check the result.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
