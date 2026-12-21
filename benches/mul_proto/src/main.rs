@@ -12,7 +12,11 @@
 //! nonnegative combinations of the product's coefficients (checked by `scripts/toom.py`), so the
 //! arithmetic is unsigned; only the values at negative points carry a sign.
 
+use std::simd::prelude::*;
+use std::simd::StdFloat;
 use std::time::Instant;
+
+type V4 = Simd<f64, 4>;
 
 // ---- Small kernels on slices
 
@@ -981,6 +985,672 @@ fn toom6(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
     add_at(r, 10 * k, e4);
 }
 
+// ---- Small-prime transform (three primes below 2^50; residues as doubles)
+//
+// Each limb is one coefficient. A coefficient of the product is below L · 2^128, and the three
+// primes' product is above 2^149, so the Chinese remainder theorem recovers it while L < 2^21.
+// A product of residues is exact with a fused multiply-add: h = a b rounded, l = a b − h exactly,
+// q = round(h / p), and r = (h − q p) + l, both steps exact for p < 2^50, |r| < p.
+
+const PRIMES: [u64; 3] = [1108307720798209, 659706976665601, 1086317488242689];
+const GENERATORS: [u64; 3] = [11, 11, 3];
+
+fn pow_mod(b: u64, e: u64, p: u64) -> u64 {
+    let mut r: u128 = 1;
+    let mut b = b as u128 % p as u128;
+    let mut e = e;
+    while e > 0 {
+        if e & 1 == 1 {
+            r = r * b % p as u128;
+        }
+        b = b * b % p as u128;
+        e >>= 1;
+    }
+    r as u64
+}
+
+#[derive(Clone, Copy)]
+struct Field {
+    p: f64,
+    pinv: f64,
+}
+
+/// 1.5 · 2^52: adding and subtracting it rounds a double below 2^51 to the nearest integer.
+const ROUNDER: f64 = 6755399441055744.0;
+
+#[inline(always)]
+fn round_near(x: f64) -> f64 {
+    (x + ROUNDER) - ROUNDER
+}
+
+/// Residues are kept near zero, in about (−p/2, p/2), with no comparison anywhere. The forward
+/// transform leaves differences unreduced before their product with a twiddle: with sums reduced
+/// and twiddles below p/2, every value stays below 0.65 p. For inputs
+/// below 0.85 p in size: h − q p and l are exact integers, |h − q p| ≤ 0.75 p and |l| < 2^47, so
+/// the result is below 0.9 p; a sum or difference reduced by `reduce` is below p/2 + 1.
+#[inline(always)]
+fn mulmod(f: Field, a: f64, b: f64) -> f64 {
+    let h = a * b;
+    let l = a.mul_add(b, -h);
+    let q = round_near(h * f.pinv);
+    (-q).mul_add(f.p, h) + l
+}
+
+#[inline(always)]
+fn reduce(f: Field, x: f64) -> f64 {
+    let q = round_near(x * f.pinv);
+    (-q).mul_add(f.p, x)
+}
+
+#[inline(always)]
+fn addmod(f: Field, a: f64, b: f64) -> f64 {
+    reduce(f, a + b)
+}
+
+#[inline(always)]
+fn submod(f: Field, a: f64, b: f64) -> f64 {
+    reduce(f, a - b)
+}
+
+/// The representative in [0, p) of a residue near zero.
+fn canonical(f: Field, x: f64) -> u64 {
+    let r = reduce(f, x);
+    (if r < 0.0 { r + f.p } else { r }) as u64
+}
+
+/// Twiddles for transforms of length up to `2^lg`: level `h` (a power of two) holds `ω_{2h}^j` for
+/// `j < h` at offset `h − 1`, where `ω_{2h} = g^((p − 1)/2h)` does not depend on the length.
+struct Plan {
+    f: Field,
+    fwd: Vec<f64>,
+    inv: Vec<f64>,
+    p: u64,
+}
+
+fn plans(lg: u32) -> [Plan; 3] {
+    [plan(0, lg), plan(1, lg), plan(2, lg)]
+}
+
+fn plan(which: usize, lg: u32) -> Plan {
+    let p = PRIMES[which];
+    let len = 1u64 << lg;
+    let w = pow_mod(GENERATORS[which], (p - 1) >> lg, p);
+    let wi = pow_mod(w, p - 2, p);
+    let mut fwd: Vec<f64> = vec![0.0; len as usize];
+    let mut inv: Vec<f64> = vec![0.0; len as usize];
+    let mut h: u64 = 1;
+    while h < len {
+        let step = len / (2 * h);
+        let wh = pow_mod(w, step, p);
+        let wih = pow_mod(wi, step, p);
+        let mut x: u64 = 1;
+        let mut y: u64 = 1;
+        let mut j = 0;
+        while j < h {
+            fwd[(h - 1 + j) as usize] = if x > p / 2 { x as f64 - p as f64 } else { x as f64 };
+            inv[(h - 1 + j) as usize] = if y > p / 2 { y as f64 - p as f64 } else { y as f64 };
+            x = ((x as u128 * wh as u128) % p as u128) as u64;
+            y = ((y as u128 * wih as u128) % p as u128) as u64;
+            j += 1;
+        }
+        h *= 2;
+    }
+    Plan { f: Field { p: p as f64, pinv: 1.0 / p as f64 }, fwd, inv, p }
+}
+
+#[inline(always)]
+fn vmulmod(p: V4, pinv: V4, a: V4, b: V4) -> V4 {
+    let r = V4::splat(ROUNDER);
+    let h = a * b;
+    let l = a.mul_add(b, -h);
+    let q = (h * pinv + r) - r;
+    (-q).mul_add(p, h) + l
+}
+
+#[inline(always)]
+fn vreduce(p: V4, pinv: V4, x: V4) -> V4 {
+    let r = V4::splat(ROUNDER);
+    let q = (x * pinv + r) - r;
+    (-q).mul_add(p, x)
+}
+
+/// Decimation in frequency: natural order in, bit-reversed out.
+fn forward(pl: &Plan, a: &mut [f64]) {
+    let f = pl.f;
+    let p = V4::splat(f.p);
+    let pinv = V4::splat(f.pinv);
+    let mut h = a.len() / 2;
+    while h >= 4 {
+        let tw = &pl.fwd[h - 1..2 * h - 1];
+        let mut s = 0;
+        while s < a.len() {
+            let (lo, hi) = a[s..s + 2 * h].split_at_mut(h);
+            let mut j = 0;
+            while j < h {
+                let x = V4::from_slice(&lo[j..j + 4]);
+                let y = V4::from_slice(&hi[j..j + 4]);
+                let w = V4::from_slice(&tw[j..j + 4]);
+                vreduce(p, pinv, x + y).copy_to_slice(&mut lo[j..j + 4]);
+                vmulmod(p, pinv, x - y, w).copy_to_slice(&mut hi[j..j + 4]);
+                j += 4;
+            }
+            s += 2 * h;
+        }
+        h /= 2;
+    }
+    // h = 2: two blocks [x0 x1 y0 y1] at a time.
+    let w2 = V4::from_array([pl.fwd[1], pl.fwd[2], pl.fwd[1], pl.fwd[2]]);
+    let mut s = 0;
+    while s < a.len() {
+        let u = V4::from_slice(&a[s..s + 4]);
+        let v = V4::from_slice(&a[s + 4..s + 8]);
+        let x = u.shuffle(v, [0, 1, 4, 5]);
+        let y = u.shuffle(v, [2, 3, 6, 7]);
+        let sum = vreduce(p, pinv, x + y);
+        let dif = vmulmod(p, pinv, x - y, w2);
+        sum.shuffle(dif, [0, 1, 4, 5]).copy_to_slice(&mut a[s..s + 4]);
+        sum.shuffle(dif, [2, 3, 6, 7]).copy_to_slice(&mut a[s + 4..s + 8]);
+        s += 8;
+    }
+    // h = 1, twiddle 1: four blocks [x y] at a time.
+    s = 0;
+    while s < a.len() {
+        let (x, y) = V4::from_slice(&a[s..s + 4]).deinterleave(V4::from_slice(&a[s + 4..s + 8]));
+        let (u, v) = vreduce(p, pinv, x + y).interleave(vreduce(p, pinv, x - y));
+        u.copy_to_slice(&mut a[s..s + 4]);
+        v.copy_to_slice(&mut a[s + 4..s + 8]);
+        s += 8;
+    }
+    let _ = f;
+}
+
+/// Decimation in time with inverse twiddles: bit-reversed in, natural order out, times the length.
+fn backward(pl: &Plan, a: &mut [f64]) {
+    let f = pl.f;
+    let p = V4::splat(f.p);
+    let pinv = V4::splat(f.pinv);
+    let _ = f;
+    // h = 1, twiddle 1.
+    let mut s = 0;
+    while s < a.len() {
+        let (x, y) = V4::from_slice(&a[s..s + 4]).deinterleave(V4::from_slice(&a[s + 4..s + 8]));
+        let (u, v) = vreduce(p, pinv, x + y).interleave(vreduce(p, pinv, x - y));
+        u.copy_to_slice(&mut a[s..s + 4]);
+        v.copy_to_slice(&mut a[s + 4..s + 8]);
+        s += 8;
+    }
+    // h = 2.
+    let w2 = V4::from_array([pl.inv[1], pl.inv[2], pl.inv[1], pl.inv[2]]);
+    s = 0;
+    while s < a.len() {
+        let u = V4::from_slice(&a[s..s + 4]);
+        let v = V4::from_slice(&a[s + 4..s + 8]);
+        let x = u.shuffle(v, [0, 1, 4, 5]);
+        let y = vmulmod(p, pinv, u.shuffle(v, [2, 3, 6, 7]), w2);
+        let sum = vreduce(p, pinv, x + y);
+        let dif = vreduce(p, pinv, x - y);
+        sum.shuffle(dif, [0, 1, 4, 5]).copy_to_slice(&mut a[s..s + 4]);
+        sum.shuffle(dif, [2, 3, 6, 7]).copy_to_slice(&mut a[s + 4..s + 8]);
+        s += 8;
+    }
+    let mut h = 4;
+    while h < a.len() {
+        let tw = &pl.inv[h - 1..2 * h - 1];
+        let mut s = 0;
+        while s < a.len() {
+            let (lo, hi) = a[s..s + 2 * h].split_at_mut(h);
+            let mut j = 0;
+            while j < h {
+                let x = V4::from_slice(&lo[j..j + 4]);
+                let w = V4::from_slice(&tw[j..j + 4]);
+                let y = vmulmod(p, pinv, V4::from_slice(&hi[j..j + 4]), w);
+                vreduce(p, pinv, x + y).copy_to_slice(&mut lo[j..j + 4]);
+                vreduce(p, pinv, x - y).copy_to_slice(&mut hi[j..j + 4]);
+                j += 4;
+            }
+            s += 2 * h;
+        }
+        h *= 2;
+    }
+}
+
+/// The residues of the limbs of `x`, zero-padded to `out`'s length.
+fn residues(f: Field, out: &mut [f64], x: &[u64]) {
+    let two32 = reduce(f, 4294967296.0);
+    let mut i = 0;
+    while i < x.len() {
+        let hi = (x[i] >> 32) as f64;
+        let lo = (x[i] & 0xffff_ffff) as f64;
+        out[i] = addmod(f, mulmod(f, hi, two32), lo);
+        i += 1;
+    }
+    while i < out.len() {
+        out[i] = 0.0;
+        i += 1;
+    }
+}
+
+fn ntt_mul(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
+    let total = a.len() + b.len();
+    let mut lg: u32 = 3;
+    while (1usize << lg) < total {
+        lg += 1;
+    }
+    let len = 1usize << lg;
+    let mut res: [Vec<f64>; 3] = [vec![0.0; len], vec![0.0; len], vec![0.0; len]];
+    let mut tb: Vec<f64> = vec![0.0; len];
+    let mut which = 0;
+    while which < 3 {
+        let pl = &pls[which];
+        let f = pl.f;
+        let scale = pow_mod(len as u64 % pl.p, pl.p - 2, pl.p) as f64;
+        let ta = &mut res[which];
+        residues(f, ta, a);
+        residues(f, &mut tb, b);
+        forward(pl, ta);
+        forward(pl, &mut tb);
+        let vp = V4::splat(f.p);
+        let vpinv = V4::splat(f.pinv);
+        let vs = V4::splat(if scale > (pl.p / 2) as f64 { scale - f.p } else { scale });
+        let mut i = 0;
+        while i < len {
+            let x = vmulmod(vp, vpinv, V4::from_slice(&ta[i..i + 4]), V4::from_slice(&tb[i..i + 4]));
+            vmulmod(vp, vpinv, x, vs).copy_to_slice(&mut ta[i..i + 4]);
+            i += 4;
+        }
+        backward(pl, ta);
+        which += 1;
+    }
+    let [r0, r1, r2] = &mut res;
+    crt(r0, r1, r2, total)
+}
+
+/// 2^52: a double in [0, 2^52) plus this has the integer in its low mantissa bits.
+const TWO52: f64 = 4503599627370496.0;
+
+/// The representative in [0, p) of residues near zero, plus 2^52 (so its bits give the integer).
+#[inline(always)]
+fn vcanonical_biased(p: V4, pinv: V4, x: V4) -> V4 {
+    let r = vreduce(p, pinv, x);
+    let fix = r.simd_lt(V4::splat(0.0)).select(p, V4::splat(0.0));
+    r + fix + V4::splat(TWO52)
+}
+
+/// Garner's method, x = t0 + t1 p0 + t2 p0 p1, in lanes; then x is added into the result at each
+/// limb. The residue arrays are overwritten by t0, t1 and t2 plus 2^52.
+fn crt(r0: &mut [f64], r1: &mut [f64], r2: &mut [f64], total: usize) -> Vec<u64> {
+    let (p0, p1, p2) = (PRIMES[0], PRIMES[1], PRIMES[2]);
+    let inv01 = V4::splat(pow_mod(p0 % p1, p1 - 2, p1) as f64);
+    let p01 = (p0 as u128) * (p1 as u128);
+    let inv012 = V4::splat(pow_mod((p01 % p2 as u128) as u64, p2 - 2, p2) as f64);
+    let p0m2 = V4::splat((p0 % p2) as f64);
+    let (q0, q1, q2) = (V4::splat(p0 as f64), V4::splat(p1 as f64), V4::splat(p2 as f64));
+    let (i0, i1, i2) = (V4::splat(1.0 / p0 as f64), V4::splat(1.0 / p1 as f64), V4::splat(1.0 / p2 as f64));
+    let bias = V4::splat(TWO52);
+    let mut i = 0;
+    while i + 4 <= r0.len() {
+        let t0b = vcanonical_biased(q0, i0, V4::from_slice(&r0[i..i + 4]));
+        let t0 = t0b - bias;
+        let d1 = vreduce(q1, i1, V4::from_slice(&r1[i..i + 4]) - t0);
+        let t1b = vcanonical_biased(q1, i1, vmulmod(q1, i1, d1, inv01));
+        let t1 = t1b - bias;
+        let v = vreduce(q2, i2, V4::from_slice(&r2[i..i + 4]) - t0 - vmulmod(q2, i2, t1, p0m2));
+        let t2b = vcanonical_biased(q2, i2, vmulmod(q2, i2, v, inv012));
+        t0b.copy_to_slice(&mut r0[i..i + 4]);
+        t1b.copy_to_slice(&mut r1[i..i + 4]);
+        t2b.copy_to_slice(&mut r2[i..i + 4]);
+        i += 4;
+    }
+    let p01_lo = p01 as u64 as u128;
+    let p01_hi = p01 >> 64;
+    let base = TWO52.to_bits();
+    let mut out: Vec<u64> = vec![0; total];
+    let mut carry: u128 = 0;
+    i = 0;
+    while i < total {
+        let t0 = r0[i].to_bits() - base;
+        let t1 = r1[i].to_bits() - base;
+        let t2 = (r2[i].to_bits() - base) as u128;
+        // x = s + t2 p01, with s = t0 + t1 p0 below 2^100.
+        let s = t0 as u128 + (t1 as u128) * (p0 as u128);
+        let lo = t2 * p01_lo; // below 2^114
+        let hi = t2 * p01_hi; // below 2^86, at 2^64
+        let (sum0, c0) = (s as u64).overflowing_add(lo as u64);
+        let (sum1, c1) = sum0.overflowing_add(carry as u64);
+        out[i] = sum1;
+        carry = (carry >> 64) + (s >> 64) + (lo >> 64) + hi + c0 as u128 + c1 as u128;
+        i += 1;
+    }
+    out
+}
+
+// ---- Schönhage–Strassen (MCA §2.3): K = 2^k pieces of m limbs in Z/(2^N + 1), ω = 2^(2N/K)
+//
+// An element has n + 1 limbs, n = N/64, and is kept normalized: at most 2^N.
+
+/// Normalizes `x` (n + 1 limbs, top limb t, value lo + t 2^N ≡ lo − t).
+fn f_norm(x: &mut [u64]) {
+    let n = x.len() - 1;
+    let t = x[n];
+    if t == 0 || (t == 1 && x[..n].iter().all(|&l| l == 0)) {
+        return;
+    }
+    x[n] = 0;
+    let tt = [t];
+    if sub_assign(&mut x[..n], &tt) != 0 {
+        let one = [1u64];
+        if add_assign(&mut x[..n], &one) != 0 {
+            x[n] = 1;
+        }
+    }
+}
+
+fn f_add(x: &mut [u64], y: &[u64]) {
+    add_assign(x, y);
+    f_norm(x);
+}
+
+fn f_sub(x: &mut [u64], y: &[u64]) {
+    let n = x.len() - 1;
+    if sub_assign(x, y) != 0 {
+        // x − y + 2^(64(n+1)); add 2^N + 1 and wrap.
+        let one = [1u64];
+        add_assign(x, &one);
+        x[n] = x[n].wrapping_add(1);
+    }
+    f_norm(x);
+}
+
+/// `x ← x · 2^e` for `e < 2N`, using `tmp` of 2n + 2 limbs.
+fn f_shl(x: &mut [u64], e: usize, tmp: &mut [u64]) {
+    let n = x.len() - 1;
+    let big_n = 64 * n;
+    let (e, negate) = if e >= big_n { (e - big_n, true) } else { (e, false) };
+    if x[n] == 1 {
+        // x = 2^N ≡ −1: the result is −2^e.
+        let mut i = 0;
+        while i <= n {
+            x[i] = 0;
+            i += 1;
+        }
+        x[e / 64] = 1u64 << (e % 64);
+        if !negate {
+            f_neg(x);
+        }
+        return;
+    }
+    let q = e / 64;
+    let r = (e % 64) as u32;
+    let mut i = 0;
+    while i < tmp.len() {
+        tmp[i] = 0;
+        i += 1;
+    }
+    if r == 0 {
+        tmp[q..q + n].copy_from_slice(&x[..n]);
+    } else {
+        let mut prev: u64 = 0;
+        let mut j = 0;
+        while j < n {
+            tmp[q + j] = (x[j] << r) | (prev >> (64 - r));
+            prev = x[j];
+            j += 1;
+        }
+        tmp[q + n] = prev >> (64 - r);
+    }
+    // x = L − H with L = tmp[..n], H = tmp[n..2n].
+    x[..n].copy_from_slice(&tmp[..n]);
+    x[n] = 0;
+    f_sub(x, &tmp[n..2 * n + 1]);
+    if negate {
+        f_neg(x);
+    }
+}
+
+fn f_neg(x: &mut [u64]) {
+    let n = x.len() - 1;
+    if x.iter().all(|&l| l == 0) {
+        return;
+    }
+    // 2^N + 1 − x
+    let mut i = 0;
+    while i <= n {
+        x[i] = !x[i];
+        i += 1;
+    }
+    // !x = 2^(64(n+1)) − 1 − x; add 2^N + 2 − 2^(64(n+1)).
+    let two = [2u64];
+    add_assign(x, &two);
+    x[n] = x[n].wrapping_add(1);
+    f_norm(x);
+}
+
+/// `x ← x · y mod 2^N + 1`.
+fn f_mul(th: &Th, x: &mut [u64], y: &[u64], prod: &mut [u64], scratch: &mut [u64]) {
+    let n = x.len() - 1;
+    if x[n] == 1 {
+        x.copy_from_slice(y);
+        f_neg(x);
+        return;
+    }
+    if y[n] == 1 {
+        f_neg(x);
+        return;
+    }
+    mul_balanced(th, prod, &x[..n], &y[..n], scratch);
+    x[..n].copy_from_slice(&prod[..n]);
+    x[n] = 0;
+    let mut hi: Vec<u64> = vec![0; n + 1];
+    hi[..n].copy_from_slice(&prod[n..2 * n]);
+    f_sub(x, &hi);
+}
+
+fn ssa_mul(th: &Th, a: &[u64], b: &[u64], k: u32) -> Vec<u64> {
+    let total = a.len() + b.len();
+    let big_k = 1usize << k;
+    let m = (total + big_k - 1) / big_k;
+    let unit = if big_k / 2 > 64 { big_k / 2 } else { 64 };
+    let need = 128 * m + k as usize;
+    let big_n = (need + unit - 1) / unit * unit;
+    let n = big_n / 64;
+    let n1 = n + 1;
+    let mut ea: Vec<u64> = vec![0; big_k * n1];
+    let mut eb: Vec<u64> = vec![0; big_k * n1];
+    let mut i = 0;
+    while i < big_k {
+        let lo = i * m;
+        if lo < a.len() {
+            let hi = if lo + m < a.len() { lo + m } else { a.len() };
+            ea[i * n1..i * n1 + hi - lo].copy_from_slice(&a[lo..hi]);
+        }
+        if lo < b.len() {
+            let hi = if lo + m < b.len() { lo + m } else { b.len() };
+            eb[i * n1..i * n1 + hi - lo].copy_from_slice(&b[lo..hi]);
+        }
+        i += 1;
+    }
+    let mut tmp: Vec<u64> = vec![0; 2 * n + 2];
+    let mut t: Vec<u64> = vec![0; n1];
+    let step = 2 * big_n / big_k; // ω = 2^step
+    ssa_forward(&mut ea, n1, big_k, step, &mut tmp, &mut t);
+    ssa_forward(&mut eb, n1, big_k, step, &mut tmp, &mut t);
+    let mut prod: Vec<u64> = vec![0; 2 * n];
+    let mut scratch: Vec<u64> = vec![0; scratch_len(th, n)];
+    i = 0;
+    while i < big_k {
+        f_mul(th, &mut ea[i * n1..(i + 1) * n1], &eb[i * n1..(i + 1) * n1], &mut prod, &mut scratch);
+        i += 1;
+    }
+    ssa_backward(&mut ea, n1, big_k, step, &mut tmp, &mut t);
+    let mut out: Vec<u64> = vec![0; total + n1];
+    i = 0;
+    while i < big_k {
+        let e = &mut ea[i * n1..(i + 1) * n1];
+        f_shl(e, 2 * big_n - k as usize, &mut tmp); // divide by K
+        if i * m < total {
+            add_at(&mut out, i * m, e);
+        }
+        i += 1;
+    }
+    out.truncate(total);
+    out
+}
+
+fn ssa_forward(e: &mut [u64], n1: usize, big_k: usize, step: usize, tmp: &mut [u64], t: &mut [u64]) {
+    let mut h = big_k / 2;
+    while h >= 1 {
+        let stride = big_k / (2 * h); // ω_{2h} = ω^stride
+        let mut s = 0;
+        while s < big_k {
+            let mut j = 0;
+            while j < h {
+                let (lo, hi) = e.split_at_mut((s + j + h) * n1);
+                let x = &mut lo[(s + j) * n1..(s + j + 1) * n1];
+                let y = &mut hi[..n1];
+                t.copy_from_slice(x);
+                f_add(x, y);
+                f_sub(t, y);
+                y.copy_from_slice(t);
+                if j > 0 {
+                    f_shl(y, j * stride * step, tmp);
+                }
+                j += 1;
+            }
+            s += 2 * h;
+        }
+        h /= 2;
+    }
+}
+
+fn ssa_backward(e: &mut [u64], n1: usize, big_k: usize, step: usize, tmp: &mut [u64], t: &mut [u64]) {
+    let two_n = step * big_k; // 2N
+    let mut h = 1;
+    while h < big_k {
+        let stride = big_k / (2 * h);
+        let mut s = 0;
+        while s < big_k {
+            let mut j = 0;
+            while j < h {
+                let (lo, hi) = e.split_at_mut((s + j + h) * n1);
+                let x = &mut lo[(s + j) * n1..(s + j + 1) * n1];
+                let y = &mut hi[..n1];
+                if j > 0 {
+                    f_shl(y, two_n - j * stride * step, tmp);
+                }
+                t.copy_from_slice(x);
+                f_add(x, y);
+                f_sub(t, y);
+                y.copy_from_slice(t);
+                j += 1;
+            }
+            s += 2 * h;
+        }
+        h *= 2;
+    }
+}
+
+fn test_fft() {
+    let mut state: u64 = 0x1234_5678_9abc_def1;
+    let th = Th { kara: 24, toom3: 130, toom4: 400, toom6: 300 };
+    let pls = plans(13);
+    let mut checked = 0;
+    let mut failed = 0;
+    let mut rep = 0;
+    while rep < 120 {
+        let lb = 1 + (next(&mut state) % 1500) as usize;
+        let la = lb + (next(&mut state) % 3) as usize * (next(&mut state) % (lb as u64 + 1)) as usize;
+        let a = random_limbs(&mut state, la);
+        let b = random_limbs(&mut state, lb);
+        let want = limbs_mul::mul(&a, &b);
+        let got = ntt_mul(&pls, &a, &b);
+        checked += 1;
+        if got != want {
+            failed += 1;
+            if failed < 10 {
+                println!("NTT MISMATCH lengths {} {}", la, lb);
+            }
+        }
+        let k = 2 + (next(&mut state) % 8) as u32;
+        let got = ssa_mul(&th, &a, &b, k);
+        checked += 1;
+        if got != want {
+            failed += 1;
+            if failed < 10 {
+                println!("SSA MISMATCH lengths {} {} k {}", la, lb, k);
+            }
+        }
+        rep += 1;
+    }
+    println!("{} transform products checked, {} wrong", checked, failed);
+}
+
+fn time_fft() {
+    let lengths: [usize; 8] = [256, 512, 1024, 1100, 2048, 3000, 4096, 8192];
+    let th = Th { kara: 32, toom3: 130, toom4: 400, toom6: 300 };
+    let pls = plans(15);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut checksum: u64 = 0;
+    println!("{:>8} {:>12} {:>12} {:>12} {:>4}", "limbs", "toom", "ntt", "ssa best", "k");
+    let only = arg(2, 0);
+    let only_alg = arg(3, 9);
+    for &n in lengths.iter() {
+        let mut a: Vec<u64> = Vec::with_capacity(n);
+        let mut b: Vec<u64> = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < n {
+            a.push(next(&mut state));
+            b.push(next(&mut state));
+            i += 1;
+        }
+        if only != 0 && n != only {
+            continue;
+        }
+        let rounds = core::cmp::max(4, (1usize << 28) / (n * n));
+        let mut best = [f64::MAX; 3];
+        let mut best_k = 0;
+        let mut alg = 0;
+        while alg < 3 {
+            if only_alg != 9 && alg != only_alg {
+                alg += 1;
+                continue;
+            }
+            let mut k: u32 = if alg == 2 { 3 } else { 0 };
+            let k_end: u32 = if alg == 2 { 11 } else { 0 };
+            loop {
+                let mut rep = 0;
+                while rep < 3 {
+                    let start = Instant::now();
+                    let mut r = 0;
+                    while r < rounds {
+                        let p = match alg {
+                            0 => mul(&th, &a, &b),
+                            1 => ntt_mul(&pls, &a, &b),
+                            _ => ssa_mul(&th, &a, &b, k),
+                        };
+                        checksum = checksum.wrapping_add(p[n]);
+                        r += 1;
+                    }
+                    let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+                    if ns < best[alg] {
+                        best[alg] = ns;
+                        if alg == 2 {
+                            best_k = k;
+                        }
+                    }
+                    rep += 1;
+                }
+                k += 1;
+                if k > k_end {
+                    break;
+                }
+            }
+            alg += 1;
+        }
+        println!("{:>8} {:>12.0} {:>12.0} {:>12.0} {:>4}", n, best[0], best[1], best[2], best_k);
+    }
+    println!("checksum {}", checksum);
+}
+
 // ---- Testing and timing
 
 fn next(state: &mut u64) -> u64 {
@@ -1106,6 +1776,9 @@ fn main() {
     let what = std::env::args().nth(1).unwrap_or(String::from("test"));
     if what == "test" {
         test();
+        test_fft();
+    } else if what == "fft" {
+        time_fft();
     } else {
         let th = Th { kara: arg(2, 32), toom3: arg(3, 100000000), toom4: arg(4, 100000000), toom6: arg(6, 100000000) };
         time(&th, "ns per balanced product");

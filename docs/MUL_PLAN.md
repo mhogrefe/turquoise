@@ -131,6 +131,73 @@ What they say:
   from 512 to 1,024 limbs and by 2.1 for each doubling after, so it uses an FFT-class algorithm
   from about 1,000 limbs. Matching it there needs such an algorithm, not more Toom variants.
 
+## Transforms (2026-12-21)
+
+Both FFT candidates are in `benches/mul_proto`. `mul_proto test` checks 240 more products of up to
+3,000 limbs against the schoolbook, Schönhage–Strassen at random `k` from 2 to 9.
+`mul_proto fft` times them:
+
+| limbs | Toom ladder | small primes | Schönhage–Strassen (best `k`) | Malachite |
+|---|---|---|---|---|
+| 256 | 21,688 | 25,562 | 43,447 (5) | 19,911 |
+| 512 | 62,667 | 51,226 | 94,982 (6) | 56,821 |
+| 1024 | 175,266 | 106,934 | 210,293 (7) | 95,885 |
+| 1100 | 192,253 | 220,064 | 243,087 (7) | – |
+| 2048 | 475,008 | 240,809 | 480,058 (8) | 201,343 |
+| 3000 | 781,142 | 484,060 | 782,551 (8) | – |
+| 4096 | 1,225,740 | 509,498 | 1,086,297 (8) | 419,312 |
+| 8192 | 3,126,895 | 1,053,218 | 2,345,796 (9) | – |
+
+**Small primes**, the method chosen (Malachite uses it too):
+- Three primes below `2^50`:
+  - `63·2^44 + 1`, `75·2^43 + 1` and `247·2^42 + 1`;
+  - the generators are 11, 11 and 3.
+- Each limb is one coefficient. A coefficient of the product is below `L·2^128`, and the primes'
+  product is above `2^149`, so lengths up to `2^21` are exact.
+- Residues are doubles kept near zero, and reducing them needs no comparison:
+  - a sum is reduced as `x − p·round(x/p)`, with `round` done by adding and subtracting
+    `1.5·2^52`;
+  - a product is `h = ab`, then `l = fma(a, b, −h)`, `q = round(h/p)`, and
+    `r = fma(−q, p, h) + l`, which is exact for `p < 2^50`;
+  - the forward transform leaves differences unreduced before a twiddle, and values stay below
+    `0.65p`.
+- The forward transform runs from natural to bit-reversed order and the inverse transform back,
+  so there is no permutation pass. One twiddle table serves every length.
+- Everything runs in four `f64` lanes (x86-64-v3), including the smallest levels (`shuffle`,
+  `deinterleave`), the pointwise products and Garner's method. Only recomposing the 150-bit
+  values into limbs is scalar.
+
+The steps that mattered, at 1,024 limbs:
+
+| step | time (ns) |
+|---|---|
+| scalar code with branches | 2,416,000 |
+| no comparisons (symmetric residues) | 271,000 |
+| four lanes for the larger levels | 232,000 |
+| Garner's method and the pointwise products in lanes | 163,000 |
+| the two smallest levels in lanes | 117,000 |
+| lazy differences | 107,000 |
+
+The branches alone cost a factor of 9, because about half of them were mispredicted.
+
+**Schönhage–Strassen**, after MCA §2.3:
+- `K = 2^k` pieces in `ℤ/(2^N + 1)`, with `ω = 2^(2N/K)`;
+- the Toom ladder does the pointwise products.
+
+It is about 2× slower than the small primes from 2,048 limbs up, and only beats the Toom ladder
+from 4,096. Neither the `√2` trick nor a negacyclic transform would close that gap, so it is
+dropped.
+
+Left for the small-prime transform:
+1. Lengths that are not powers of two. At 1,100 limbs the padding to 4,096 points makes it slower
+   than Toom. The candidates are mixed radix `3·2^k` (it needs primes with `3 | p − 1`), or a
+   truncated transform (van der Hoeven, *The truncated Fourier transform and applications*,
+   ISSAC 2004).
+2. Radix-4 levels, to halve the passes over memory: 2,048 limbs costs 2.25× what 1,024 does,
+   because the arrays leave L1.
+3. Squaring with two transforms instead of three, and unbalanced operands.
+4. Beyond `2^21` points, a fourth prime.
+
 ## Milestones
 
 1. **Prototype ladder (unproved):**
@@ -144,7 +211,11 @@ What they say:
 3. **Proofs, in ladder order:** Karatsuba, Toom-3, the unbalanced variants and the dispatcher,
    Toom-4, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the
    differential test and planted bugs.
-4. **Schönhage–Strassen** after Azurite's verified version (`Mul/SchonhageStrassen.lean`), with
-   its crossover measured.
+4. **The small-prime transform**, after the prototype above. Azurite's DFT and
+   convolution-theorem results (`Mul/SchonhageStrassen.lean` and its ring lemmas) are the
+   starting point for the proofs. The new parts are:
+   - correctness of the floating-point modular product: the exactness of `fma` and the error
+     bounds, which need Rattle's float semantics;
+   - the Chinese remainder theorem.
 5. **Users of multiplication:** division (Burnikel–Ziegler or Newton), the square root and
    radix conversion then become subquadratic, as Azurite's are.
