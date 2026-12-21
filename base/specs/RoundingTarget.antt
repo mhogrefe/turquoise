@@ -1,0 +1,174 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rounding to a target, after Azurite's `Azurite/Rounding/Basic.lean`.
+--
+-- A target is a set `S` of extended numbers (a number of an ordered field `R`, or `-∞`, or
+-- `+∞`) with a rule for ties. Azurite rounds with functions on the classical reals; AnTT's reals
+-- are constructive, where no function can find the floor of every real, so here rounding is a
+-- relation: `Rounds T mode x s` says that `s` is the rounding of `x` to `T` by `mode`. The
+-- lemmas (`lemmas/RoundingTarget.antt`) show it has at most one answer, and that it has one
+-- wherever Azurite's does, up to double negation.
+--
+-- The definitions are generic over the ordered field, so they serve ℚ and the reals alike.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from reals.Field.CompleteField use OrderedField, neg, whole, 𝟘, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from std.Logic use ◌↔◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- A number, or `-∞`, or `+∞`.
+pub data Ext {ℓ} (R : Type ℓ) : Type ℓ where
+  bot : Ext R
+  fin : R → Ext R
+  top : Ext R
+
+-- A target: which extended numbers are in it, and the rule for ties: `high a b` says that on a
+-- tie between the neighbors `a < b`, `b` is taken, and otherwise `a` is (Azurite's `tiebreak`,
+-- `true` for `b`). The rule is a proposition, not a test: no function on the reals can tell
+-- whether a number is an even integer, or a float's significand even. It is consulted only on
+-- neighboring pairs (Azurite's `NeighborPairs`).
+pub record Target {ℓ} (R : Type ℓ) : Type (ℓ ⊔ 1) where
+  pub member : Ext R → Type 0
+  pub high : R → R → Type 0
+
+-- The mode with the other direction: Floor and Ceiling swap, the rest stay.
+abbrev pub negate : rounding-RoundingMode → rounding-RoundingMode
+negate Floor = Ceiling
+negate Ceiling = Floor
+negate Down = Down
+negate Up = Up
+negate Nearest = Nearest
+negate Exact = Exact
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  infix 50 ◌≤ₑ◌ ◌<ₑ◌
+
+  -- The order of the extended numbers.
+  abbrev pub ◌≤ₑ◌ : Ext R → Ext R → Type 0
+  bot ≤ₑ _ = Unit {0}
+  fin a ≤ₑ bot = ⊥
+  fin a ≤ₑ fin b = a ≤ b
+  fin a ≤ₑ top = Unit {0}
+  top ≤ₑ bot = ⊥
+  top ≤ₑ fin b = ⊥
+  top ≤ₑ top = Unit {0}
+
+  abbrev pub ◌<ₑ◌ : Ext R → Ext R → Type 0
+  bot <ₑ bot = ⊥
+  bot <ₑ fin b = Unit {0}
+  bot <ₑ top = Unit {0}
+  fin a <ₑ bot = ⊥
+  fin a <ₑ fin b = a < b
+  fin a <ₑ top = Unit {0}
+  top <ₑ _ = ⊥
+
+  abbrev pub negₑ : Ext R → Ext R
+  negₑ bot = top
+  negₑ (fin a) = fin (neg a)
+  negₑ top = bot
+
+  -- How far `x` is above a floor `F`, and how far a ceiling `C` is above `x`: `+∞` if the bound
+  -- is infinite. (A floor of `+∞` or a ceiling of `-∞` can't happen; they give `-∞`.)
+  abbrev pub below : R → Ext R → Ext R
+  below x bot = top
+  below x (fin a) = fin (x - a)
+  below x top = bot
+
+  abbrev pub above : Ext R → R → Ext R
+  above bot x = bot
+  above (fin b) x = fin (b - x)
+  above top x = top
+
+  -- `s` is the greatest member of `T` at or below `x`: Azurite's `IsGreatest`.
+  abbrev pub IsFloor : Target R → R → Ext R → Type ℓ
+  IsFloor T x s = T.member s × (s ≤ₑ fin x) × ((t : Ext R) → T.member t → t ≤ₑ fin x → t ≤ₑ s)
+
+  -- `s` is the least member of `T` at or above `x`: Azurite's `IsLeast`.
+  abbrev pub IsCeiling : Target R → R → Ext R → Type ℓ
+  IsCeiling T x s = T.member s × (fin x ≤ₑ s) × ((t : Ext R) → T.member t → fin x ≤ₑ t → s ≤ₑ t)
+
+  -- `a < b` are members of `T` with none strictly between: Azurite's `NeighborPairs`.
+  abbrev pub NeighborPair : Target R → R → R → Type ℓ
+  NeighborPair T a b =
+      T.member (fin a) × T.member (fin b) × (a < b) × ((z : Ext R) → T.member z → fin a <ₑ z → z <ₑ fin b → ⊥)
+
+  -- `s` is the choice on a tie between the floor `F` and the ceiling `C`: by the target's rule
+  -- when both are numbers (if they are equal, either is the same), and otherwise `F`. Azurite's
+  -- `tieChoice`.
+  abbrev pub TieOf : Target R → Ext R → Ext R → Ext R → Type ℓ
+  TieOf T (fin a) (fin b) s = (T.high a b → s ≡ fin b) × ((T.high a b → ⊥) → s ≡ fin a)
+  TieOf T bot C s = s ≡ bot
+  TieOf T top C s = s ≡ top
+  TieOf T (fin a) bot s = s ≡ fin a
+  TieOf T (fin a) top s = s ≡ fin a
+
+  -- `s` is the nearer of the floor `F` and the ceiling `C`, or on a tie the target's choice.
+  -- Each case is an implication, so that this can be shown without deciding which case holds.
+  abbrev pub NearestOf : Target R → R → Ext R → Ext R → Ext R → Type ℓ
+  NearestOf T x F C s =
+      ((below x F <ₑ above C x) → s ≡ F)
+    × ((above C x <ₑ below x F) → s ≡ C)
+    × ((below x F ≡ above C x) → TieOf T F C s)
+
+  -- `s` is the rounding of `x` to `T` by `mode`. Down and Up go toward and away from 0. Exact
+  -- holds only for members, which round to themselves (Azurite has no Exact mode).
+  --
+  -- The rounding is a member, and the rest is stated by implications from each case: classically
+  -- the same as Azurite's `round`, and constructively it can be shown for a number whose sign,
+  -- or whose side of a midpoint, can't be decided. Given the membership, the rest is stable under
+  -- double negation, so that proofs about roundings may split on cases freely.
+  abbrev pub Rounds : Target R → rounding-RoundingMode → R → Ext R → Type ℓ
+  Rounds T Floor x s = IsFloor T x s
+  Rounds T Ceiling x s = IsCeiling T x s
+  Rounds T Down x s = T.member s × ((𝟘 ≤ x) → IsFloor T x s) × ((x < 𝟘) → IsCeiling T x s)
+  Rounds T Up x s = T.member s × ((𝟘 ≤ x) → IsCeiling T x s) × ((x < 𝟘) → IsFloor T x s)
+  Rounds T Nearest x s =
+      T.member s × (F : Ext R) × (C : Ext R) × IsFloor T x F × IsCeiling T x C × NearestOf T x F C s
+  Rounds T Exact x s = T.member (fin x) × (s ≡ fin x)
+
+  -- A rounding target (Azurite's class `RoundingTarget`): it has a number, and every number has
+  -- a floor and a ceiling in it. Constructively a floor can't be found for every real (the
+  -- floor of a real at an integer can't be decided), so existence is double-negated: a proof of
+  -- a negative statement, such as that a result is not a rounding, may use them freely.
+  pub record RoundingTarget (T : Target R) : Type ℓ where
+    pub has_number : ¬ ¬ ((r : R) × T.member (fin r))
+    pub has_floor : (x : R) → ¬ ¬ ((s : Ext R) × IsFloor T x s)
+    pub has_ceiling : (x : R) → ¬ ¬ ((s : Ext R) × IsCeiling T x s)
+
+  -- A symmetric target (Azurite's `SymmetricRoundingTarget`): it has 0, is closed under
+  -- negation, and its rule on the mirror image `(-b, -a)` of a neighboring pair `(a, b)` takes
+  -- the mirror image of what it takes on `(a, b)`.
+  pub record Symmetric (T : Target R) : Type ℓ where
+    pub has_zero : T.member (fin 𝟘)
+    pub has_neg : (s : Ext R) → T.member s → T.member (negₑ s)
+    pub high_neg : (a b : R) → NeighborPair T a b → T.high (neg b) (neg a) ↔ (T.high a b → ⊥)
+
+  -- ---- Targets
+
+  abbrev pub is-number : Ext R → Type 0
+  is-number bot = ⊥
+  is-number (fin a) = Unit {0}
+  is-number top = ⊥
+
+  -- The numbers themselves, without `±∞` (Azurite's `realSet`). Its rule for ties is never
+  -- consulted: it has no neighboring pairs.
+  abbrev pub numbers : Target R
+  numbers = record { member = is-number; high = λ _ _. ⊥ }
+
+  -- `a` is the natural `k`. (Stated by `≤` both ways, which is equality, so that it is a claim
+  -- of the lowest level: equality of reals is not.)
+  abbrev pub IsWhole : R → ℕ → Type 0
+  IsWhole a k = (a ≤ whole k) × (whole k ≤ a)
+
+  abbrev pub is-natural-or-bot : Ext R → Type 0
+  is-natural-or-bot bot = Unit {0}
+  is-natural-or-bot (fin a) = (k : ℕ) × IsWhole a k
+  is-natural-or-bot top = ⊥
+
+  -- The naturals and `-∞` (Azurite's `natBotSet`; the naturals alone are no rounding target,
+  -- since a negative number has no floor in them), with ties to the even neighbor: on a tie
+  -- between `k` and `k + 1`, `k + 1` is taken when `k` is odd.
+  abbrev pub naturals-or-bot : Target R
+  naturals-or-bot = record { member = is-natural-or-bot; high = λ a b. (k : ℕ) × IsWhole a k × (k % 2 ≡ 1) }

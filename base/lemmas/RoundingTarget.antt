@@ -1,0 +1,441 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The theory of rounding to a target (`specs/RoundingTarget.antt`), after Azurite's
+-- `Azurite/Rounding/Basic.lean`. Azurite's statements are about its functions `roundFloor`,
+-- `roundCeiling` and `round`; here they are about the relations, so each says what any
+-- rounding is: there is at most one, members round to themselves, every mode gives the floor or
+-- the ceiling, and a floor and ceiling that are numbers `a < b` are neighbors, which settle
+-- every number between them. Existence, for a rounding target, is double-negated.
+
+from reals.Field.CompleteField use OrderedField, neg, 𝟘, 𝟙, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_gap, ≤_antisymm, ≤_of_<, ≤_of_not-lt, ≤_refl, ≤_stable, ≤_trans, not-lt_of_≤, <_irrefl, <_of_<_of_≤,
+    <_of_≤_of_<, <_trans
+from reals.Field.Solve use algebra, decide, fold-rat, follows, over, reify
+from reals.Field.Strict use zero-lt-one
+from Rattle.base.specs.RoundingTarget use Ext, IsCeiling, IsFloor, NearestOf, NeighborPair, RoundingTarget, Rounds, Target, TieOf,
+    above, below, bot, fin, negₑ, top, ◌<ₑ◌, ◌≤ₑ◌
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  -- ---- The order of the extended numbers
+
+  pub le-refl : (s : Ext R) → s ≤ₑ s
+  le-refl bot = tt
+  le-refl (fin a) = ≤_refl a
+  le-refl top = tt
+
+  pub le-trans : (s t u : Ext R) → s ≤ₑ t → t ≤ₑ u → s ≤ₑ u
+  le-trans bot t u _ _ = tt
+  le-trans (fin a) bot u p _ = absurd p
+  le-trans (fin a) (fin b) bot _ q = absurd q
+  le-trans (fin a) (fin b) (fin c) p q = ≤_trans a b c p q
+  le-trans (fin a) (fin b) top _ _ = tt
+  le-trans (fin a) top bot _ q = absurd q
+  le-trans (fin a) top (fin c) _ q = absurd q
+  le-trans (fin a) top top _ _ = tt
+  le-trans top bot u p _ = absurd p
+  le-trans top (fin b) u p _ = absurd p
+  le-trans top top u _ q = q
+
+  pub le-antisymm : (s t : Ext R) → s ≤ₑ t → t ≤ₑ s → s ≡ t
+  le-antisymm bot bot _ _ = refl
+  le-antisymm bot (fin b) _ q = absurd q
+  le-antisymm bot top _ q = absurd q
+  le-antisymm (fin a) bot p _ = absurd p
+  le-antisymm (fin a) (fin b) p q = ap fin (≤_antisymm a b p q)
+  le-antisymm (fin a) top _ q = absurd q
+  le-antisymm top bot p _ = absurd p
+  le-antisymm top (fin b) p _ = absurd p
+  le-antisymm top top _ _ = refl
+
+  pub lt-irrefl : (s : Ext R) → s <ₑ s → ⊥
+  lt-irrefl bot l = l
+  lt-irrefl (fin a) l = <_irrefl a l
+  lt-irrefl top l = l
+
+  pub le_of_lt : (s t : Ext R) → s <ₑ t → s ≤ₑ t
+  le_of_lt bot t _ = tt
+  le_of_lt (fin a) bot l = absurd l
+  le_of_lt (fin a) (fin b) l = ≤_of_< a b l
+  le_of_lt (fin a) top _ = tt
+  le_of_lt top t l = absurd l
+
+  -- `s < t` and `t ≤ s` clash.
+  pub lt-le-false : (s t : Ext R) → s <ₑ t → t ≤ₑ s → ⊥
+  lt-le-false bot bot l _ = l
+  lt-le-false bot (fin b) _ q = q
+  lt-le-false bot top _ q = q
+  lt-le-false (fin a) bot l _ = l
+  lt-le-false (fin a) (fin b) l q = not-lt_of_≤ b a q l
+  lt-le-false (fin a) top _ q = q
+  lt-le-false top t l _ = l
+
+  -- `≤` is the negation of `>`, as for numbers.
+  pub le_of_not-lt : (s t : Ext R) → (t <ₑ s → ⊥) → s ≤ₑ t
+  le_of_not-lt bot t _ = tt
+  le_of_not-lt (fin a) bot n = n tt
+  le_of_not-lt (fin a) (fin b) n = ≤_of_not-lt a b n
+  le_of_not-lt (fin a) top _ = tt
+  le_of_not-lt top bot n = n tt
+  le_of_not-lt top (fin b) n = n tt
+  le_of_not-lt top top _ = tt
+
+  pub le-stable : (s t : Ext R) → ((s ≤ₑ t → ⊥) → ⊥) → s ≤ₑ t
+  le-stable s t nn = le_of_not-lt s t (λ l. nn (λ le. lt-le-false t s l le))
+
+  pub le_of_eq : (s t : Ext R) → s ≡ t → s ≤ₑ t
+  le_of_eq s t e = subst (λ u. s ≤ₑ u) e (le-refl s)
+
+  -- Equality of extended numbers is stable: what can't be different is equal.
+  pub eq-stable : (s t : Ext R) → ((s ≡ t → ⊥) → ⊥) → s ≡ t
+  eq-stable s t nn =
+      le-antisymm s t (le-stable s t (λ n. nn (λ e. n (le_of_eq s t e))))
+          (le-stable t s (λ n. nn (λ e. n (le_of_eq t s (sym e)))))
+
+  -- Any two extended numbers compare, up to double negation.
+  pub trichotomy : (s t : Ext R) → (((s <ₑ t) ⊎ (t <ₑ s) ⊎ (s ≡ t)) → ⊥) → ⊥
+  trichotomy s t k =
+      k (inr (inr (le-antisymm s t (le_of_not-lt s t (λ l. k (inr (inl l)))) (le_of_not-lt t s (λ l. k (inl l))))))
+
+  -- A number is at least 0 or below it, up to double negation.
+  pub sign : (x : R) → (((𝟘 ≤ x) ⊎ (x < 𝟘)) → ⊥) → ⊥
+  sign x k = k (inl (≤_of_not-lt 𝟘 x (λ l. k (inr l))))
+
+  -- ---- Floors and ceilings (Azurite's `isGreatest_roundFloor`, `isLeast_roundCeiling`)
+
+  pub floor-unique : (T : Target R) (x : R) (s t : Ext R) → IsFloor T x s → IsFloor T x t → s ≡ t
+  floor-unique T x s t fs ft = le-antisymm s t (ft.2 s fs.0 fs.1) (fs.2 t ft.0 ft.1)
+
+  pub ceiling-unique : (T : Target R) (x : R) (s t : Ext R) → IsCeiling T x s → IsCeiling T x t → s ≡ t
+  ceiling-unique T x s t cs ct = le-antisymm s t (cs.2 t ct.0 ct.1) (ct.2 s cs.0 cs.1)
+
+  -- A member is its own floor and ceiling (`val_roundFloor_of_mem`, `val_roundCeiling_of_mem`).
+  pub floor-of-mem : (T : Target R) (x : R) → T.member (fin x) → IsFloor T x (fin x)
+  floor-of-mem T x m = (m, ≤_refl x, λ t _ le. le)
+
+  pub ceiling-of-mem : (T : Target R) (x : R) → T.member (fin x) → IsCeiling T x (fin x)
+  ceiling-of-mem T x m = (m, ≤_refl x, λ t _ le. le)
+
+  pub floor-le-ceiling : (T : Target R) (x : R) (F C : Ext R) → IsFloor T x F → IsCeiling T x C → F ≤ₑ C
+  floor-le-ceiling T x F C f c = le-trans F (fin x) C f.1 c.1
+
+  -- ---- Roundings
+
+  -- A rounding is a member of the target.
+  pub rounds-member : (T : Target R) (m : rounding-RoundingMode) (x : R) (s : Ext R) → Rounds T m x s → T.member s
+  rounds-member T Floor x s r = r.0
+  rounds-member T Ceiling x s r = r.0
+  rounds-member T Down x s r = r.0
+  rounds-member T Up x s r = r.0
+  rounds-member T Nearest x s r = r.0
+  rounds-member T Exact x s r = subst T.member (sym r.1) r.0
+
+  -- A member rounds to itself in every mode (`val_round_of_mem`).
+  pub rounds-of-mem : (T : Target R) (m : rounding-RoundingMode) (x : R) → T.member (fin x) → Rounds T m x (fin x)
+  rounds-of-mem T Floor x mem = floor-of-mem T x mem
+  rounds-of-mem T Ceiling x mem = ceiling-of-mem T x mem
+  rounds-of-mem T Down x mem = (mem, λ _. floor-of-mem T x mem, λ _. ceiling-of-mem T x mem)
+  rounds-of-mem T Up x mem = (mem, λ _. ceiling-of-mem T x mem, λ _. floor-of-mem T x mem)
+  rounds-of-mem T Exact x mem = (mem, refl)
+  rounds-of-mem T Nearest x mem =
+      (mem, fin x, fin x, floor-of-mem T x mem, ceiling-of-mem T x mem, (λ _. refl, λ _. refl, λ _. (λ _. refl, λ _. refl)))
+
+  -- On a tie, the choice is the floor or the ceiling, up to double negation (`tieChoice_mem`).
+  pub tie-floor-or-ceiling : (T : Target R) (F C s : Ext R) → TieOf T F C s → (((s ≡ F) ⊎ (s ≡ C)) → ⊥) → ⊥
+  tie-floor-or-ceiling T bot C s t k = k (inl t)
+  tie-floor-or-ceiling T top C s t k = k (inl t)
+  tie-floor-or-ceiling T (fin a) bot s t k = k (inl t)
+  tie-floor-or-ceiling T (fin a) top s t k = k (inl t)
+  tie-floor-or-ceiling T (fin a) (fin b) s t k = k (inl (t.1 (λ h. k (inr (t.0 h)))))
+
+  -- There is at most one choice on a tie.
+  pub tie-unique : (T : Target R) (F C s t : Ext R) → TieOf T F C s → TieOf T F C t → s ≡ t
+  tie-unique T bot C s t p q = p ∙ sym q
+  tie-unique T top C s t p q = p ∙ sym q
+  tie-unique T (fin a) bot s t p q = p ∙ sym q
+  tie-unique T (fin a) top s t p q = p ∙ sym q
+  tie-unique T (fin a) (fin b) s t p q =
+      eq-stable s t (λ ne.
+        let low : T.high a b → ⊥ = λ h. ne (p.0 h ∙ sym (q.0 h)) in
+        ne (p.1 low ∙ sym (q.1 low)))
+
+  -- There is a choice on a tie, one of the two, up to double negation.
+  pub tie-exists : (T : Target R) (F C : Ext R) → (((s : Ext R) × TieOf T F C s × ((s ≡ F) ⊎ (s ≡ C))) → ⊥) → ⊥
+  tie-exists T bot C k = k (bot, refl, inl refl)
+  tie-exists T top C k = k (top, refl, inl refl)
+  tie-exists T (fin a) bot k = k (fin a, refl, inl refl)
+  tie-exists T (fin a) top k = k (fin a, refl, inl refl)
+  tie-exists T (fin a) (fin b) k =
+      k (fin a, (λ h. absurd (k (fin b, (λ _. refl, λ nh. absurd (nh h)), inr refl)), λ _. refl), inl refl)
+
+  -- A tie choice up to double negation is one: each part is an equation.
+  pub tie-stable : (T : Target R) (F C s : Ext R) → ((TieOf T F C s → ⊥) → ⊥) → TieOf T F C s
+  tie-stable T bot C s nn = eq-stable s bot (λ ne. nn ne)
+  tie-stable T top C s nn = eq-stable s top (λ ne. nn ne)
+  tie-stable T (fin a) bot s nn = eq-stable s (fin a) (λ ne. nn ne)
+  tie-stable T (fin a) top s nn = eq-stable s (fin a) (λ ne. nn ne)
+  tie-stable T (fin a) (fin b) s nn =
+      (λ h. eq-stable s (fin b) (λ ne. nn (λ t. ne (t.0 h))), λ nh. eq-stable s (fin a) (λ ne. nn (λ t. ne (t.1 nh))))
+
+  -- Between a number and itself, the tie choice is that number.
+  pub tie-self : (T : Target R) (F : Ext R) → TieOf T F F F
+  tie-self T bot = refl
+  tie-self T (fin a) = (λ _. refl, λ _. refl)
+  tie-self T top = refl
+
+  -- Nearest gives one of its floor and ceiling, up to double negation.
+  pub nearest-floor-or-ceiling : (T : Target R) (x : R) (F C s : Ext R) → NearestOf T x F C s
+      → (((s ≡ F) ⊎ (s ≡ C)) → ⊥) → ⊥
+  nearest-floor-or-ceiling T x F C s n k =
+      trichotomy (below x F) (above C x) (λ c. elim c [
+        inl l ↦ k (inl (n.0 l))
+      | inr rest ↦ elim rest [
+          inl l ↦ k (inr (n.1 l))
+        | inr e ↦ tie-floor-or-ceiling T F C s (n.2 e) k
+        ]
+      ])
+
+  -- Every mode gives the floor or the ceiling, up to double negation.
+  pub rounds-floor-or-ceiling : (T : Target R) (m : rounding-RoundingMode) (x : R) (s : Ext R) → Rounds T m x s
+      → ((IsFloor T x s ⊎ IsCeiling T x s) → ⊥) → ⊥
+  rounds-floor-or-ceiling T Floor x s r k = k (inl r)
+  rounds-floor-or-ceiling T Ceiling x s r k = k (inr r)
+  rounds-floor-or-ceiling T Down x s r k = sign x (λ c. elim c [ inl le ↦ k (inl (r.1 le)) | inr lt ↦ k (inr (r.2 lt)) ])
+  rounds-floor-or-ceiling T Up x s r k = sign x (λ c. elim c [ inl le ↦ k (inr (r.1 le)) | inr lt ↦ k (inl (r.2 lt)) ])
+  rounds-floor-or-ceiling T Exact x s r k = k (inl (subst (λ u. IsFloor T x u) (sym r.1) (floor-of-mem T x r.0)))
+  rounds-floor-or-ceiling T Nearest x s r k =
+      nearest-floor-or-ceiling T x r.1 r.2 s r.5 (λ c. elim c [
+        inl e ↦ k (inl (subst (λ u. IsFloor T x u) (sym e) r.3))
+      | inr e ↦ k (inr (subst (λ u. IsCeiling T x u) (sym e) r.4))
+      ])
+
+  -- Of two choices by Nearest between the same floor and ceiling, both are the same.
+  nearest-unique : (T : Target R) (x : R) (F C s t : Ext R) → NearestOf T x F C s → NearestOf T x F C t → s ≡ t
+  nearest-unique T x F C s t p q =
+      eq-stable s t (λ ne. trichotomy (below x F) (above C x) (λ c. elim c [
+        inl l ↦ ne (p.0 l ∙ sym (q.0 l))
+      | inr rest ↦ elim rest [
+          inl l ↦ ne (p.1 l ∙ sym (q.1 l))
+        | inr e ↦ ne (tie-unique T F C s t (p.2 e) (q.2 e))
+        ]
+      ]))
+
+  -- There is at most one rounding, in every mode.
+  pub rounds-unique : (T : Target R) (m : rounding-RoundingMode) (x : R) (s t : Ext R) → Rounds T m x s → Rounds T m x t → s ≡ t
+  rounds-unique T Floor x s t p q = floor-unique T x s t p q
+  rounds-unique T Ceiling x s t p q = ceiling-unique T x s t p q
+  rounds-unique T Exact x s t p q = p.1 ∙ sym q.1
+  rounds-unique T Down x s t p q =
+      eq-stable s t (λ ne. sign x (λ c. elim c [
+        inl le ↦ ne (floor-unique T x s t (p.1 le) (q.1 le))
+      | inr lt ↦ ne (ceiling-unique T x s t (p.2 lt) (q.2 lt))
+      ]))
+  rounds-unique T Up x s t p q =
+      eq-stable s t (λ ne. sign x (λ c. elim c [
+        inl le ↦ ne (ceiling-unique T x s t (p.1 le) (q.1 le))
+      | inr lt ↦ ne (floor-unique T x s t (p.2 lt) (q.2 lt))
+      ]))
+  rounds-unique T Nearest x s t p q =
+      let eF : q.1 ≡ p.1 = floor-unique T x q.1 p.1 q.3 p.3 in
+      let eC : q.2 ≡ p.2 = ceiling-unique T x q.2 p.2 q.4 p.4 in
+      let q' : NearestOf T x p.1 q.2 t = subst (λ G. NearestOf T x G q.2 t) eF q.5 in
+      let q'' : NearestOf T x p.1 p.2 t = subst (λ D. NearestOf T x p.1 D t) eC q' in
+      nearest-unique T x p.1 p.2 s t p.5 q''
+
+  -- ---- Neighbors and ties
+
+  nothing-below : (t : Ext R) → t <ₑ bot → ⊥
+  nothing-below bot l = l
+  nothing-below (fin b) l = l
+  nothing-below top l = l
+
+  nothing-above : (t : Ext R) → top <ₑ t → ⊥
+  nothing-above bot l = l
+  nothing-above (fin b) l = l
+  nothing-above top l = l
+
+  pub le-lt-trans : (s t u : Ext R) → s ≤ₑ t → t <ₑ u → s <ₑ u
+  le-lt-trans bot t bot _ l = absurd (nothing-below t l)
+  le-lt-trans bot t (fin c) _ _ = tt
+  le-lt-trans bot t top _ _ = tt
+  le-lt-trans (fin a) bot u p _ = absurd p
+  le-lt-trans (fin a) (fin b) bot _ l = absurd l
+  le-lt-trans (fin a) (fin b) (fin c) p l = <_of_≤_of_< a b c p l
+  le-lt-trans (fin a) (fin b) top _ _ = tt
+  le-lt-trans (fin a) top u _ l = absurd (nothing-above u l)
+  le-lt-trans top bot u p _ = absurd p
+  le-lt-trans top (fin b) u p _ = absurd p
+  le-lt-trans top top u _ l = absurd (nothing-above u l)
+
+  pub lt-le-trans : (s t u : Ext R) → s <ₑ t → t ≤ₑ u → s <ₑ u
+  lt-le-trans bot bot u l _ = absurd l
+  lt-le-trans bot (fin b) bot _ q = absurd q
+  lt-le-trans bot top bot _ q = absurd q
+  lt-le-trans bot t (fin c) _ _ = tt
+  lt-le-trans bot t top _ _ = tt
+  lt-le-trans (fin a) bot u l _ = absurd l
+  lt-le-trans (fin a) (fin b) bot _ q = absurd q
+  lt-le-trans (fin a) (fin b) (fin c) l q = <_of_<_of_≤ a b c l q
+  lt-le-trans (fin a) (fin b) top _ _ = tt
+  lt-le-trans (fin a) top bot _ q = absurd q
+  lt-le-trans (fin a) top (fin c) _ q = absurd q
+  lt-le-trans (fin a) top top _ _ = tt
+  lt-le-trans top t u l _ = absurd (nothing-above t l)
+
+  -- Between the members `a ≤ x < c` of a neighboring pair, the floor is `a`
+  -- (`val_roundFloor_of_neighbor`).
+  pub floor-of-neighbor : (T : Target R) (a c x : R) → NeighborPair T a c → a ≤ x → x < c → IsFloor T x (fin a)
+  floor-of-neighbor T a c x np ax xc =
+      (np.0, ax, λ t mt tx. le_of_not-lt t (fin a) (λ at. np.3 t mt at (le-lt-trans t (fin x) (fin c) tx xc)))
+
+  -- Between the members `a < x ≤ c` of a neighboring pair, the ceiling is `c`
+  -- (`val_roundCeiling_of_neighbor`).
+  pub ceiling-of-neighbor : (T : Target R) (a c x : R) → NeighborPair T a c → a < x → x ≤ c → IsCeiling T x (fin c)
+  ceiling-of-neighbor T a c x np ax xc =
+      (np.1, xc, λ t mt xt. le_of_not-lt (fin c) t (λ tc. np.3 t mt (lt-le-trans (fin a) (fin x) t ax xt) tc))
+
+  -- A floor and a ceiling of `x` that are numbers `a < b` are neighbors
+  -- (`mem_neighborPairs_floor_ceil`).
+  pub neighbor-of-floor-ceiling : (T : Target R) (x a b : R) → IsFloor T x (fin a) → IsCeiling T x (fin b) → a < b
+      → NeighborPair T a b
+  neighbor-of-floor-ceiling T x a b f c ab =
+      (f.0, c.0, ab, λ z mz az zb.
+        let below-x : z ≤ₑ fin x → ⊥ = λ zx. lt-le-false (fin a) z az (f.2 z mz zx) in
+        let x-below : fin x ≤ₑ z = le_of_not-lt (fin x) z (λ zx. below-x (le_of_lt z (fin x) zx)) in
+        lt-le-false z (fin b) zb (c.2 z mz x-below))
+
+  -- Extended numbers of different kinds are different.
+  is-fin : Ext R → Type 0
+  is-fin bot = ⊥
+  is-fin (fin a) = Unit {0}
+  is-fin top = ⊥
+
+  is-top : Ext R → Type 0
+  is-top bot = ⊥
+  is-top (fin a) = ⊥
+  is-top top = Unit {0}
+
+  fin-ne-top : (a : R) → fin a ≡ top → ⊥
+  unfolding is-top
+  fin-ne-top a e = subst is-top (sym e) tt
+
+  top-ne-fin : (a : R) → top ≡ fin a → ⊥
+  unfolding is-top
+  top-ne-fin a e = subst is-top e tt
+
+  -- Two members compare, up to double negation.
+  compare : (a b : R) → (((a ≤ b) ⊎ (b < a)) → ⊥) → ⊥
+  compare a b k = k (inl (≤_of_not-lt a b (λ l. k (inr l))))
+
+  -- **The two kinds of tie** (`tie_cases`): if `x` is as far from its floor as from its ceiling,
+  -- either they are the same, or they are numbers `a < b`. (They can't be `-∞` and `+∞`, since
+  -- a rounding target has a number.)
+  pub tie-cases : (T : Target R) → RoundingTarget T → (x : R) (F C : Ext R) → IsFloor T x F → IsCeiling T x C
+      → below x F ≡ above C x
+      → (((F ≡ C) ⊎ ((a : R) × (b : R) × (F ≡ fin a) × (C ≡ fin b) × (a < b))) → ⊥) → ⊥
+  tie-cases T rt x bot bot f c e k = c.1
+  tie-cases T rt x bot (fin b) f c e k = top-ne-fin (b - x) e
+  tie-cases T rt x bot top f c e k =
+      rt.has_number (λ r. compare r.0 x (λ cmp. elim cmp [
+        inl rx ↦ f.2 (fin r.0) r.1 rx
+      | inr xr ↦ c.2 (fin r.0) r.1 (≤_of_< x r.0 xr)
+      ]))
+  tie-cases T rt x (fin a) bot f c e k = c.1
+  tie-cases T rt x (fin a) (fin b) f c e k =
+      trichotomy (fin a) (fin b) (λ t. elim t [
+        inl ab ↦ k (inr (a, b, refl, refl, ab))
+      | inr rest ↦ elim rest [
+          inl ba ↦ lt-le-false (fin b) (fin a) ba (floor-le-ceiling T x (fin a) (fin b) f c)
+        | inr same ↦ k (inl same)
+        ]
+      ])
+  tie-cases T rt x (fin a) top f c e k = fin-ne-top (x - a) e
+  tie-cases T rt x top C f c e k = f.1
+
+  -- ---- Existence
+
+  -- The modes in which every number has a rounding: all but Exact.
+  abbrev pub Total : rounding-RoundingMode → Type 0
+  Total Exact = ⊥
+  Total Floor = Unit {0}
+  Total Ceiling = Unit {0}
+  Total Down = Unit {0}
+  Total Up = Unit {0}
+  Total Nearest = Unit {0}
+
+  -- In a rounding target, every number has a rounding in every mode but Exact, up to double
+  -- negation: Azurite's `round` is defined.
+  pub rounds-exists : (T : Target R) → RoundingTarget T → (m : rounding-RoundingMode) → Total m → (x : R)
+      → (((s : Ext R) × Rounds T m x s) → ⊥) → ⊥
+  rounds-exists T rt Exact never x k = never
+  rounds-exists T rt Floor _ x k = rt.has_floor x k
+  rounds-exists T rt Ceiling _ x k = rt.has_ceiling x k
+  rounds-exists T rt Down _ x k =
+      rt.has_floor x (λ fl. rt.has_ceiling x (λ cl. sign x (λ c. elim c [
+        inl le ↦ k (fl.0, (fl.1.0, λ _. fl.1, λ lt. absurd (not-lt_of_≤ 𝟘 x le lt)))
+      | inr lt ↦ k (cl.0, (cl.1.0, λ le. absurd (not-lt_of_≤ 𝟘 x le lt), λ _. cl.1))
+      ])))
+  rounds-exists T rt Up _ x k =
+      rt.has_floor x (λ fl. rt.has_ceiling x (λ cl. sign x (λ c. elim c [
+        inl le ↦ k (cl.0, (cl.1.0, λ _. cl.1, λ lt. absurd (not-lt_of_≤ 𝟘 x le lt)))
+      | inr lt ↦ k (fl.0, (fl.1.0, λ le. absurd (not-lt_of_≤ 𝟘 x le lt), λ _. fl.1))
+      ])))
+  rounds-exists T rt Nearest _ x k =
+      rt.has_floor x (λ fl. rt.has_ceiling x (λ cl.
+        let F = fl.0 in
+        let C = cl.0 in
+        let dF = below x F in
+        let dC = above C x in
+        trichotomy dF dC (λ t. elim t [
+          inl l ↦ k (F, (fl.1.0, F, C, fl.1, cl.1,
+              (λ _. refl, λ g. absurd (lt-le-false dF dC l (le_of_lt dC dF g)),
+               λ e. absurd (lt-irrefl dC (subst (λ u. u <ₑ dC) e l)))))
+        | inr rest ↦ elim rest [
+            inl g ↦ k (C, (cl.1.0, F, C, fl.1, cl.1,
+                (λ l. absurd (lt-le-false dC dF g (le_of_lt dF dC l)), λ _. refl,
+                 λ e. absurd (lt-irrefl dC (subst (λ u. dC <ₑ u) e g)))))
+          | inr e ↦ tie-exists T F C (λ tr.
+              let member : T.member tr.0 = elim tr.2 [
+                  inl f ↦ subst T.member (sym f) fl.1.0
+                | inr c ↦ subst T.member (sym c) cl.1.0
+                ] in
+              k (tr.0, (member, F, C, fl.1, cl.1,
+                (λ l. absurd (lt-irrefl dC (subst (λ u. u <ₑ dC) e l)),
+                 λ g. absurd (lt-irrefl dC (subst (λ u. dC <ₑ u) e g)), λ _. tr.1))))
+          ]
+        ])))
+
+  -- ---- Extent (after Azurite's `Azurite/Rounding/Extent.lean`)
+
+  one-more : (y : R) → y < y + 𝟙
+  one-more y = <_of_gap y (y + 𝟙) 𝟙 (zero-lt-one R) (≤_refl (y + 𝟙))
+
+  less-gap : (y : R) → y - 𝟙 + 𝟙 ≤ y
+  less-gap = over (algebra R) 1 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+  one-less : (y : R) → y - 𝟙 < y
+  one-less y = <_of_gap (y - 𝟙) y 𝟙 (zero-lt-one R) (less-gap y)
+
+  -- A rounding target has `+∞`, or members above any number (`top_mem_or_unbounded_above`).
+  pub top-or-unbounded-above : (T : Target R) → RoundingTarget T → (y : R)
+      → ((T.member top ⊎ ((r : R) × T.member (fin r) × (y < r))) → ⊥) → ⊥
+  top-or-unbounded-above T rt y k = rt.has_ceiling (y + 𝟙) (λ cl. go cl.0 cl.1)
+    where
+      go : (C : Ext R) → IsCeiling T (y + 𝟙) C → ⊥
+      go bot c = c.1
+      go (fin r) c = k (inr (r, c.0, <_of_<_of_≤ y (y + 𝟙) r (one-more y) c.1))
+      go top c = k (inl c.0)
+
+  -- A rounding target has `-∞`, or members below any number (`bot_mem_or_unbounded_below`).
+  pub bot-or-unbounded-below : (T : Target R) → RoundingTarget T → (y : R)
+      → ((T.member bot ⊎ ((r : R) × T.member (fin r) × (r < y))) → ⊥) → ⊥
+  bot-or-unbounded-below T rt y k = rt.has_floor (y - 𝟙) (λ fl. go fl.0 fl.1)
+    where
+      go : (F : Ext R) → IsFloor T (y - 𝟙) F → ⊥
+      go bot f = k (inl f.0)
+      go (fin r) f = k (inr (r, f.0, <_of_≤_of_< r (y - 𝟙) y f.1 (one-less y)))
+      go top f = f.1

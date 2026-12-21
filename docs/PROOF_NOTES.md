@@ -117,6 +117,27 @@ found here.
 - **Proved examples catch contracts that callers can't use.** `tests/conversions` pins concrete
   answers (`u8::wrapping_from(300u16)` is 44); it found the missing `#[total]`.
 
+## Constructive rounding
+
+- **State a rounding as a relation, and each case as an implication.** Over constructive reals no
+  function decides `x < 0` or a tie, so Azurite's `round` can't be ported without axioms. With
+  Down as `member s × (0 ≤ x → IsFloor x s) × (x < 0 → IsCeiling x s)`, rather than a `⊎` of the
+  two, every part is an equation or an order and so ¬¬-stable: uniqueness and negation
+  (`rounds-neg`) need no decision at all, and only existence is double-negated.
+- **Tie rules are propositions** (`Target.high : R → R → Type 0`), and the tie choice a relation
+  (`TieOf`): `high a b → s ≡ b` and `¬ high a b → s ≡ a`. A `Bool` rule would have to decide
+  whether `a` is an even integer.
+- **Claims at level 0.** A target's membership is `Type 0`, but equality on the Dedekind reals is
+  `Type 1`. "`a` is the natural `k`" is written `a ≤ whole k × whole k ≤ a` (`IsWhole`).
+- **The field solver** (`reals.Field.Solve`): an identity or a fact with no hypotheses is
+  `over (algebra R) N _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)`, for `N` the
+  number of variables; from hypotheses, `λ e1 e2. to_≡ (lin (of_≡ e1 & of_≡ e2) unfold follows in tt)`.
+  The midpoint is strictly between by `<_of_part_of_gap 2`.
+- Some `reals` lemmas take the type explicitly: `zero-lt-one R`, `whole_mono R`,
+  `whole-suc-pos R`. A field `*` clashes with ℕ's: import ℕ's `as ◌*ℕ◌`.
+- A signature that names a record in a `mod _ {R} ⦃𝓕⦄` needs `RoundingTarget {R = R} numbers`
+  when the target alone doesn't fix `R`.
+
 ## Comparisons and clone
 
 - **A written `PartialEq`/`Ord` states its functions in `specs/Impls.antt` and proves its laws in

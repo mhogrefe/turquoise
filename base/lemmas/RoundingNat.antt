@@ -1,0 +1,231 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The naturals and `-∞` as a target (Azurite's `Azurite/Rounding/Nat.lean`), and the bridge to
+-- the formulas of `specs/Rounding.antt`: for `x` with `x * m ≡ n` in any ordered field,
+-- `round_div rm n m` is the rounding of `x` to the naturals by `rm`, ties to even. So the
+-- contracts of `ShrRound`, written with `round_div`, are this rounding.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌/◌, ◌<◌ as ◌<ℕ◌, ◌≤◌ as ◌≤ℕ◌
+from reals.Field.CompleteField use OrderedField, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, <_of_gap, mul-lt-mul, not-lt_of_≤, zero-mul, ≤_antisymm, ≤_of_not-lt,
+    ≤_refl, ≤_trans
+from reals.Field.Size use whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg
+from reals.Field.Solve use algebra, fold-rat, follows, lin, of_≡, over, reify, to_≡, ◌&◌
+from reals.Field.Strict use lt_of_mul-lt-mul, whole-suc-pos, zero-lt-one
+from Rattle.base.specs.Lemmas.Rounding use ceiling-ge, ceiling-least, floor-greatest, floor-le, nearest-above, nearest-below,
+    round-exact
+from Rattle.base.specs.Rounding use ceiling_div, inexact, nearest_div, round_div
+from Rattle.base.specs.RoundingTarget use Ext, IsCeiling, IsFloor, IsWhole, NearestOf, Rounds, TieOf, bot, fin, naturals-or-bot, top, ◌≤ₑ◌
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from native.Nat use add-mul, div-add-mod, mod-lt, mul_comm
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  -- ---- The naturals in the field
+
+  one-more : (y : R) → y < y + 𝟙
+  one-more y = <_of_gap y (y + 𝟙) 𝟙 (zero-lt-one R) (≤_refl (y + 𝟙))
+
+  whole-lt-suc : (b : ℕ) → whole {R = R} b < whole (suc b)
+  whole-lt-suc b = subst (λ w. whole b < w) (sym (whole-suc b)) (one-more (whole b))
+
+  pub whole-reflect-le : (a b : ℕ) → whole {R = R} a ≤ whole b → a ≤ℕ b
+  whole-reflect-le a b le =
+      let cases : (a ≤ℕ b) ⊎ (suc b ≤ℕ a) = omega in
+      elim cases [
+        inl ok ↦ ok
+      | inr big ↦ absurd (not-lt_of_≤ (whole a) (whole b) le
+          (<_of_<_of_≤ (whole b) (whole (suc b)) (whole a) (whole-lt-suc b) (whole_mono R (suc b) a big)))
+      ]
+
+  pub whole-reflect-lt : (a b : ℕ) → whole {R = R} a < whole b → a <ℕ b
+  whole-reflect-lt a b lt =
+      let cases : (a <ℕ b) ⊎ (b ≤ℕ a) = omega in
+      elim cases [ inl ok ↦ ok | inr none ↦ absurd (not-lt_of_≤ (whole b) (whole a) (whole_mono R b a none) lt) ]
+
+  -- `IsWhole a k` fixes `k`.
+  pub is-whole-unique : (a : R) (k j : ℕ) → IsWhole a k → IsWhole a j → k ≡ j
+  is-whole-unique a k j p q =
+      let kj : k ≤ℕ j = whole-reflect-le k j (≤_trans (whole k) a (whole j) p.1 q.0) in
+      let jk : j ≤ℕ k = whole-reflect-le j k (≤_trans (whole j) a (whole k) q.1 p.0) in
+      omega
+
+  pub is-whole-self : (k : ℕ) → IsWhole (whole {R = R} k) k
+  is-whole-self k = (≤_refl (whole k), ≤_refl (whole k))
+
+  -- ---- Scaling by a positive number
+
+  scale-le : (M a b : R) → 𝟘 < M → a * M ≤ b * M → a ≤ b
+  scale-le M a b pos h = ≤_of_not-lt a b (λ l. not-lt_of_≤ (a * M) (b * M) h (mul-lt-mul b a M pos l))
+
+  mul-le : (M a b : R) → 𝟘 < M → a ≤ b → a * M ≤ b * M
+  mul-le M a b pos h = ≤_of_not-lt (a * M) (b * M) (λ l. not-lt_of_≤ a b h (lt_of_mul-lt-mul b a M pos l))
+
+  -- `(x - Q) M` and `(C - x) M`, from `x M ≡ N` and the products of `Q` and `C`.
+  dist-low : (x Q M N P W : R) → x * M ≡ N → N ≡ P + W → Q * M ≡ P → (x - Q) * M ≡ W
+  dist-low = over (algebra R) 6 _ λ ρ. simp (reify, fold-rat ρ) λ e1 e2 e3. to_≡ (lin (of_≡ e1 & of_≡ e2 & of_≡ e3) unfold follows in tt)
+
+  dist-high : (x C M N P W : R) → x * M ≡ N → C * M ≡ P → P ≡ N + W → (C - x) * M ≡ W
+  dist-high = over (algebra R) 6 _ λ ρ. simp (reify, fold-rat ρ) λ e1 e2 e3. to_≡ (lin (of_≡ e1 & of_≡ e2 & of_≡ e3) unfold follows in tt)
+
+  -- The number of an extended number, or `d`.
+  number-or : R → Ext R → R
+  number-or d bot = d
+  number-or d (fin a) = a
+  number-or d top = d
+
+  -- ---- `x` against the naturals, for `x * m ≡ n`
+
+  positive-whole : (m : ℕ) → 0 <ℕ m → 𝟘 < whole {R = R} m
+  positive-whole m pos =
+      let back : suc (m -ℕ 1) ≡ m = omega in
+      subst (λ k. 𝟘 < whole {R = R} k) back (whole-suc-pos R (m -ℕ 1))
+
+  -- `k ≤ x` is `k m ≤ n`, and `x ≤ k` is `n ≤ k m`.
+  whole-le-x : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n → (k : ℕ) → k *ℕ m ≤ℕ n → whole k ≤ x
+  whole-le-x n m x pos hx k le =
+      scale-le (whole m) (whole k) x (positive-whole m pos)
+        (subst (λ w. w ≤ x * whole m) (whole-mul k m) (subst (λ w. whole (k *ℕ m) ≤ w) (sym hx) (whole_mono R (k *ℕ m) n le)))
+
+  x-le-whole : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n → (k : ℕ) → n ≤ℕ k *ℕ m → x ≤ whole k
+  x-le-whole n m x pos hx k le =
+      scale-le (whole m) x (whole k) (positive-whole m pos)
+        (subst (λ w. x * whole m ≤ w) (whole-mul k m) (subst (λ w. w ≤ whole (k *ℕ m)) (sym hx) (whole_mono R n (k *ℕ m) le)))
+
+  le-of-whole-le-x : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n → (k : ℕ) → whole k ≤ x → k *ℕ m ≤ℕ n
+  le-of-whole-le-x n m x pos hx k le =
+      whole-reflect-le (k *ℕ m) n
+        (subst (λ w. w ≤ whole n) (sym (whole-mul k m)) (subst (λ w. whole k * whole m ≤ w) hx (mul-le (whole m) (whole k) x (positive-whole m pos) le)))
+
+  le-of-x-le-whole : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n → (k : ℕ) → x ≤ whole k → n ≤ℕ k *ℕ m
+  le-of-x-le-whole n m x pos hx k le =
+      whole-reflect-le n (k *ℕ m)
+        (subst (λ w. whole n ≤ w) (sym (whole-mul k m)) (subst (λ w. w ≤ whole k * whole m) hx (mul-le (whole m) x (whole k) (positive-whole m pos) le)))
+
+  -- The floor of `x` is `n / m`, and its ceiling `ceiling_div n m`.
+  pub floor-natural : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n → IsFloor naturals-or-bot x (fin (whole (n / m)))
+  floor-natural n m x pos hx =
+      ( (n / m, is-whole-self (n / m))
+      , whole-le-x n m x pos hx (n / m) (floor-le n m pos)
+      , λ t mt tx. at t mt tx
+      )
+    where
+      at : (t : Ext R) → naturals-or-bot.member t → t ≤ₑ fin x → t ≤ₑ fin (whole (n / m))
+      at bot _ _ = tt
+      at (fin a) mt tx =
+          let k = mt.0 in
+          let kx : whole k ≤ x = ≤_trans (whole k) a x mt.1.1 tx in
+          let small : k ≤ℕ n / m = floor-greatest n m k pos (le-of-whole-le-x n m x pos hx k kx) in
+          ≤_trans a (whole k) (whole (n / m)) mt.1.0 (whole_mono R k (n / m) small)
+      at top mt _ = absurd mt
+
+  pub ceiling-natural : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n
+      → IsCeiling naturals-or-bot x (fin (whole (ceiling_div n m)))
+  ceiling-natural n m x pos hx =
+      ( (ceiling_div n m, is-whole-self (ceiling_div n m))
+      , x-le-whole n m x pos hx (ceiling_div n m) (ceiling-ge n m pos)
+      , λ t mt xt. at t mt xt
+      )
+    where
+      at : (t : Ext R) → naturals-or-bot.member t → fin x ≤ₑ t → fin (whole (ceiling_div n m)) ≤ₑ t
+      at bot _ xt = absurd xt
+      at (fin a) mt xt =
+          let k = mt.0 in
+          let xk : x ≤ whole k = ≤_trans x a (whole k) xt mt.1.0 in
+          let big : ceiling_div n m ≤ℕ k = ceiling-least n m k pos (le-of-x-le-whole n m x pos hx k xk) in
+          ≤_trans (whole (ceiling_div n m)) (whole k) a (whole_mono R (ceiling_div n m) k big) mt.1.1
+      at top mt _ = absurd mt
+
+  x-nonneg : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n → 𝟘 ≤ x
+  x-nonneg n m x pos hx =
+      scale-le (whole m) 𝟘 x (positive-whole m pos)
+        (subst (λ w. w ≤ x * whole m) (sym (zero-mul (whole m))) (subst (λ w. 𝟘 ≤ w) (sym hx) (whole_nonneg R n)))
+
+  -- Nearest, between the floor and the ceiling of `x`.
+  nearest-natural : (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n
+      → NearestOf naturals-or-bot x (fin (whole (n / m))) (fin (whole (ceiling_div n m))) (fin (whole (nearest_div n m)))
+  unfolding ◌+◌ number-or
+  nearest-natural n m x pos hx =
+      let q = n / m in
+      let r = n % m in
+      let c = ceiling_div n m in
+      let at : (k j : ℕ) → k ≡ j → fin (whole {R = R} k) ≡ fin (whole j) = λ k j e. ap (λ i. fin (whole {R = R} i)) e in
+      let d : m *ℕ q +ℕ r ≡ n = div-add-mod n m in
+      let r-small : r <ℕ m = mod-lt n {m = m} pos in
+      let cases : (r ≡ 0) ⊎ (1 ≤ℕ r) = omega in
+      elim cases [
+        inl none ↦
+          let cq : c ≡ q = grind none in
+          let nq : nearest_div n m ≡ q = round-exact Nearest n m none in
+          (λ _. at _ _ nq, λ _. at _ _ (nq ∙ sym cq), λ _. (λ _. at _ _ (nq ∙ sym cq), λ _. at _ _ nq))
+      | inr some ↦
+          let cq : c ≡ q +ℕ 1 = grind some in
+          let M = whole {R = R} m in
+          let qm : q *ℕ m ≡ m *ℕ q = mul_comm q m in
+          let cm : c *ℕ m ≡ q *ℕ m +ℕ m = ap (λ k. k *ℕ m) cq ∙ add-mul q 1 m ∙ omega in
+          let eN : whole {R = R} n ≡ whole (q *ℕ m) + whole r =
+              let parts : n ≡ q *ℕ m +ℕ r = omega (d, qm) in ap whole parts ∙ whole-add (q *ℕ m) r in
+          let eP : whole {R = R} (c *ℕ m) ≡ whole n + whole (m -ℕ r) =
+              let parts : c *ℕ m ≡ n +ℕ (m -ℕ r) = omega (cm, d, qm, r-small) in ap whole parts ∙ whole-add n (m -ℕ r) in
+          let dl : (x - whole q) * M ≡ whole r = dist-low x (whole q) M (whole n) (whole (q *ℕ m)) (whole r) hx eN (sym (whole-mul q m)) in
+          let dh : (whole c - x) * M ≡ whole (m -ℕ r) =
+              dist-high x (whole c) M (whole n) (whole (c *ℕ m)) (whole (m -ℕ r)) hx (sym (whole-mul c m)) eP in
+          let pos-M = positive-whole m pos in
+          ( λ l.
+              let scaled : whole {R = R} r < whole (m -ℕ r) =
+                  subst (λ w. whole r < w) dh (subst (λ w. w < (whole c - x) * M) dl (mul-lt-mul (x - whole q) (whole c - x) M pos-M l)) in
+              let lt : r <ℕ m -ℕ r = whole-reflect-lt r (m -ℕ r) scaled in
+              at _ _ (nearest-below n m (omega lt))
+          , λ g.
+              let scaled : whole {R = R} (m -ℕ r) < whole r =
+                  subst (λ w. whole (m -ℕ r) < w) dl (subst (λ w. w < (x - whole q) * M) dh (mul-lt-mul (whole c - x) (x - whole q) M pos-M g)) in
+              let gt : m -ℕ r <ℕ r = whole-reflect-lt (m -ℕ r) r scaled in
+              at _ _ (nearest-above n m (omega (gt, r-small)) ∙ sym cq)
+          , λ e.
+              let same : x - whole q ≡ whole c - x = ap (number-or 𝟘) e in
+              let scaled : whole {R = R} r ≡ whole (m -ℕ r) = sym dl ∙ ap (λ t. t * M) same ∙ dh in
+              let le1 : r ≤ℕ m -ℕ r = whole-reflect-le r (m -ℕ r) (subst (λ w. whole r ≤ w) scaled (≤_refl (whole r))) in
+              let le2 : m -ℕ r ≤ℕ r = whole-reflect-le (m -ℕ r) r (subst (λ w. w ≤ whole r) scaled (≤_refl (whole r))) in
+              let tie : 2 *ℕ r ≡ m = omega (le1, le2, r-small) in
+              let value : nearest_div n m ≡ q +ℕ q % 2 = grind tie in
+              ( λ h.
+                  let kq : h.0 ≡ q = is-whole-unique (whole q) h.0 q h.1 (is-whole-self q) in
+                  let odd : q % 2 ≡ 1 = ap (λ k. k % 2) (sym kq) ∙ h.2 in
+                  at _ _ (value ∙ omega (odd, cq))
+              , λ nh.
+                  let parity : (q % 2 ≡ 0) ⊎ (q % 2 ≡ 1) = omega (mod-lt q {m = 2} omega) in
+                  elim parity [
+                    inl even ↦ at _ _ (value ∙ omega even)
+                  | inr odd ↦ absurd (nh (q, is-whole-self q, odd))
+                  ]
+              )
+          )
+      ]
+
+  -- **`round_div` is the rounding to the naturals and `-∞`**, ties to even: for `x * m ≡ n`,
+  -- in every mode, and in Exact when `m` divides `n` (when `ShrRound` doesn't panic).
+  pub rounds-natural : (rm : rounding-RoundingMode) (n m : ℕ) (x : R) → 0 <ℕ m → x * whole m ≡ whole n
+      → (inexact rm n m → ⊥) → Rounds naturals-or-bot rm x (fin (whole (round_div rm n m)))
+  rounds-natural Floor n m x pos hx _ = floor-natural n m x pos hx
+  rounds-natural Ceiling n m x pos hx _ = ceiling-natural n m x pos hx
+  rounds-natural Down n m x pos hx _ =
+      ((n / m, is-whole-self (n / m)), λ _. floor-natural n m x pos hx, λ lt. absurd (not-lt_of_≤ 𝟘 x (x-nonneg n m x pos hx) lt))
+  rounds-natural Up n m x pos hx _ =
+      ( (ceiling_div n m, is-whole-self (ceiling_div n m)), λ _. ceiling-natural n m x pos hx
+      , λ lt. absurd (not-lt_of_≤ 𝟘 x (x-nonneg n m x pos hx) lt))
+  rounds-natural Nearest n m x pos hx _ =
+      ( (nearest_div n m, is-whole-self (nearest_div n m)), fin (whole (n / m)), fin (whole (ceiling_div n m))
+      , floor-natural n m x pos hx, ceiling-natural n m x pos hx, nearest-natural n m x pos hx)
+  rounds-natural Exact n m x pos hx ok =
+      let divides : n % m ≡ 0 =
+          let cases : (n % m ≡ 0) ⊎ (1 ≤ℕ n % m) = omega in
+          elim cases [ inl e ↦ e | inr some ↦ absurd (ok (λ e. omega (e, some))) ] in
+      let q = n / m in
+      let d : m *ℕ q +ℕ n % m ≡ n = div-add-mod n m in
+      let qm : q *ℕ m ≡ m *ℕ q = mul_comm q m in
+      let below : whole q ≤ x = whole-le-x n m x pos hx q (omega (d, qm, divides)) in
+      let above : x ≤ whole q = x-le-whole n m x pos hx q (omega (d, qm, divides)) in
+      ((q, (above, below)), ap fin (≤_antisymm (whole q) x below above))

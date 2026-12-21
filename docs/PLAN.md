@@ -79,8 +79,28 @@ unused.
   its theory, after Azurite's `Azurite/Rounding` (Basic, Nat, NatDivPow), is
   `lemmas/Rounding.antt`: the floor is the greatest and the ceiling the least, every mode gives
   one of them, Nearest is closest and even on a tie, an exact ratio stays, and the bit tests of a
-  shift. Azurite's general theory (targets in the extended reals, `Int`, `Rat`, `Sci`) waits for
-  integers and rationals.
+  shift.
+- `base`: Azurite's general rounding theory, rounding to any target in the extended numbers of any
+  ordered field (AnTT's constructive `reals`), for the float specs to come. Azurite's `round` is a
+  classical function; here **rounding is a relation**, `Rounds T mode x s`
+  (`specs/RoundingTarget.antt`), and there are no axioms. A target says which extended numbers
+  are in it, and its tie rule is a proposition (no function on the reals can test evenness). The
+  modes are stated as implications with membership (Down: `0 ≤ x → floor`, `x < 0 → ceiling`),
+  so that every part is ¬¬-stable; existence is double-negated, and the rest is not.
+  - `lemmas/RoundingTarget.antt` (Basic, Extent): the order on extended numbers; floors and
+    ceilings are unique, and a member is its own; every mode gives the floor or the ceiling, at
+    most one value, and, on a rounding target, one exists (¬¬, every mode but Exact); neighboring
+    pairs; a target is `+∞` or unbounded above, and likewise below (¬¬).
+  - `lemmas/RoundingSymmetric.antt` (Symmetric): for a target closed under negation, with a tie
+    rule that mirrors, rounding `-x` by the negated mode gives the negated result.
+  - `lemmas/RoundingReal.antt` (Real): the numbers themselves are a symmetric target with no
+    neighbors, and every number rounds to itself.
+  - `lemmas/RoundingNat.antt` (Nat): the naturals with `-∞`, ties to even, and the bridge: for
+    `x * m ≡ n`, `round_div rm n m` is the rounding of `x` there in every mode (in Exact, when it
+    doesn't panic). So `ShrRound`'s contracts are this rounding.
+  - Not yet ported: that the naturals with `-∞` are a rounding target for every `x` (it needs the
+    Archimedean property), Extent's finiteness results, Rat (no rational target: `√2`), and Int,
+    IntIcc, IntPrecision, Sci, SciPrecision, FixedWidth: they come with integers and floats.
 - `natural`: `ShrRound` by `u8`…`u64` and `usize`, by value and by reference, returning the
   result and its order against the exact quotient; panics only for an inexact Exact.
 
