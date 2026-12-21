@@ -5,7 +5,9 @@
 //! limbs in all, cycling through 2 ^ 18 limbs of distinct pseudo-random dividends, so that the
 //! branch predictor cannot learn the data; it prints nanoseconds per limb (best of three) with a
 //! checksum that keeps the work from being optimized away. A second table compares the hardware
-//! and reciprocal versions on short dividends, to set `DIV_MOD_LIMB_THRESHOLD`.
+//! and reciprocal versions on short dividends, to set `DIV_MOD_LIMB_THRESHOLD`. A third times the
+//! two ways to compute a reciprocal, each call's divisor depending on the last result, so that
+//! it measures latency.
 
 use std::time::Instant;
 
@@ -93,6 +95,35 @@ fn main() {
             times[which] = best;
         }
         println!("{:>8} {:>10.2} {:>10.2}", n, times[0], times[1]);
+    }
+    println!();
+    println!("{:>22} {:>10}", "reciprocal", "ns/call");
+    let mut divisors: Vec<u64> = Vec::with_capacity(1 << 16);
+    for _ in 0..(1usize << 16) {
+        divisors.push(next(&mut state) | (1u64 << 63));
+    }
+    for which in 0..2usize {
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let mut last: u64 = 0;
+            let start = Instant::now();
+            for round in 0..(1usize << 24) {
+                let d = divisors[round % (1usize << 16)] ^ (last & 1);
+                last = if d < (1u64 << 63) {
+                    0
+                } else if which == 0 {
+                    limbs_div::reciprocal(d)
+                } else {
+                    limbs_div::reciprocal_by_table(d)
+                };
+            }
+            let ns = start.elapsed().as_nanos() as f64 / (1usize << 24) as f64;
+            checksum = checksum.wrapping_add(last);
+            if ns < best {
+                best = ns;
+            }
+        }
+        println!("{:>22} {:>10.2}", if which == 0 { "one 128-bit division" } else { "table (Algorithm 2)" }, best);
     }
     println!("checksum {}", checksum);
 }

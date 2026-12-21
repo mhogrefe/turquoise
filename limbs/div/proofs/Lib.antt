@@ -5,6 +5,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Estimate
+pub mod Reciprocal
 
 from Prim.Native.Nat use bit_and, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
@@ -18,14 +19,18 @@ from native.Nat use div-add-mod, div-eq_of_lt, div-eq_of_lt-le, mod-eq_of_lt, mo
     mul-le-mul_left, mul-le-mul_right, pow-add
 from native.List use drop, drop-length, drop_of_length-le, elements, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append, length-set, length-take, lengths, set, take,
     take-length, take_of_length-le
-from native.Bool use ltb
+from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
-from std.List use [], ◌∷◌
+from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from Rattle.limbs_div.crate.needs use div_mod_limb_hardware-loop-i-preserved-goal, div_mod_limb_reciprocal-loop-i-preserved-goal, div_mod_limb_reciprocal-reciprocal-inv-requires-goal,
+from Rattle.limbs_div.crate.needs use reciprocal_by_table-overflow_mul-v2-goal, reciprocal_by_table-overflow_sub-v2-goal,
+    reciprocal_by_table-overflow_mul-v2-2-goal, reciprocal_by_table-returns-goal, div_mod_limb_hardware-loop-i-preserved-goal, div_mod_limb_reciprocal-loop-i-preserved-goal, div_mod_limb_reciprocal-reciprocal-inv-requires-goal,
     div_mod_limb_reciprocal-loop-i-init-goal, div_mod_limb_reciprocal-returns-clause-quotient-goal, div_mod_limb_reciprocal-returns-clause-remainder-goal, div_2_by_1-overflow_add-estimate-2-goal, div_2_by_1-overflow_add-q-goal, div_2_by_1-overflow_add-result-goal,
     div_2_by_1-returns-clause-quotient-goal, div_2_by_1-returns-clause-remainder-goal, split_shift-returns-clause-high-goal, split_shift-returns-clause-low_room-goal
+from Rattle.limbs_div.crate.contracts use RECIPROCAL_TABLE-value
+from Rattle.limbs_div.crate.proofs.Reciprocal use first-estimate, fourth-estimate, last-step, second-estimate, third-estimate,
+    top-bits
 from Rattle.limbs_div.crate.proofs.Estimate use div-mod-unique, estimate-bounds, remainder-bounds
 
 pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-append, value-take-suc, weight-suc,
@@ -565,3 +570,216 @@ div_2_by_1-returns-clause-remainder known =
           (omega (v, r, pre.0), omega (r, way.if-r-d.is), omega (v, pre.0))
       ] in
     sym (div-mod-unique N d q2 r2 done.0 done.1).1
+
+
+-- ---- The reciprocal's table
+
+-- Whether entry `i` of `l` is `⌊(2 ^ 19 - 3 * 2 ^ 8) / (k + i + 256)⌋` for every `i`.
+table-ok : List ℕ → ℕ → Bool
+table-ok [] k = true
+table-ok (x ∷ xs) k = cond (eqb x ((2 ^ 19 - 768) / (k + 256))) (table-ok xs (suc k)) false
+
+table-entry : (l : List ℕ) (k : ℕ) → table-ok l k ≡ true → (i : ℕ) → i < length l
+    → get_or l i 0 ≡ (2 ^ 19 - 768) / (k + i + 256)
+unfolding table-ok
+table-entry [] k ok i inside = absurd omega
+table-entry (x ∷ xs) k ok zero inside = grind ok
+table-entry (x ∷ xs) k ok (suc i) inside =
+    let rest : table-ok xs (suc k) ≡ true = grind ok in
+    let e : suc k + i + 256 ≡ k + suc i + 256 = omega in
+    table-entry xs (suc k) rest i (omega inside) ∙ ap (λ m. (2 ^ 19 - 768) / m) e
+
+pub reciprocal-table {𝓁} : (i : ℕ) → i < 256 → get_or (RECIPROCAL_TABLE-value {𝓁}) i 0 ≡ (2 ^ 19 - 768) / (i + 256)
+unfolding table-ok
+reciprocal-table i inside =
+    let checked : table-ok (RECIPROCAL_TABLE-value {𝓁}) 0 ≡ true = refl in
+    let long : length (RECIPROCAL_TABLE-value {𝓁}) ≡ 256 = refl in
+    let shift : 0 + i + 256 ≡ i + 256 = omega in
+    table-entry (RECIPROCAL_TABLE-value {𝓁}) 0 checked i (omega (inside, long)) ∙ ap (λ m. (2 ^ 19 - 768) / m) shift
+
+-- ---- The reciprocal
+
+pub reciprocal_by_table-overflow_mul-v2 {𝓁} : reciprocal_by_table-overflow_mul-v2-goal {𝓁}
+reciprocal_by_table-overflow_mul-v2 known =
+    let D = known.args.d in
+    let low = known.requires in
+    let high = known.ranges.d in
+    let tb = top-bits D low high in
+    let d9-is : known.d9.result ≡ D / 2 ^ 55 = known.d9.is in
+    let index : known.d9.result - 256 < 256 = omega (d9-is, tb.1) in
+    let long : length (RECIPROCAL_TABLE-value {𝓁}) ≡ 256 = refl in
+    let entry : known.element-value.value ≡ (2 ^ 19 - 768) / (known.d9.result - 256 + 256) =
+        grind_qf (known.element-value.is, get_elem?-eq-get_or (RECIPROCAL_TABLE-value {𝓁}) 0 {n = known.d9.result - 256} (omega (index, long)),
+            reciprocal-table {𝓁} (known.d9.result - 256) index) in
+    let back : known.d9.result - 256 + 256 ≡ D / 2 ^ 55 = omega (d9-is, tb.0) in
+    let v0 = known.v0.result in
+    let v0-is : v0 ≡ (2 ^ 19 - 768) / (D / 2 ^ 55) = known.v0.is ∙ entry ∙ ap (λ m. (2 ^ 19 - 768) / m) back in
+    let F1 = first-estimate D v0 low high v0-is in
+    let d40 = known.d40.result in
+    let d40-is : d40 ≡ D / 2 ^ 24 + 1 = known.d40.is in
+    let v1 = known.v1.result in
+    let shifted : v0 * 2 ^ 11 % 2 ^ 64 ≡ v0 * 2 ^ 11 = mod-eq_of_lt (omega F1.1) in
+    let v1-is : v1 ≡ v0 * 2 ^ 11 - v0 * v0 * (D / 2 ^ 24 + 1) / 2 ^ 40 - 1 =
+        known.v1.is ∙ ap (λ t. t - v0 * v0 * d40 / 2 ^ 40 - 1) shifted ∙ ap (λ t. v0 * 2 ^ 11 - v0 * v0 * t / 2 ^ 40 - 1) d40-is in
+    let S = (second-estimate (D / 2 ^ 24 + 1) v0 v1 F1.0 F1.2 F1.3 F1.4 F1.5).1 v1-is in
+    let vd : v1 * d40 ≡ v1 * (D / 2 ^ 24 + 1) = ap (λ t. v1 * t) d40-is in
+    let e1 = 2 ^ 60 - v1 * d40 in
+    let e1-is : e1 + v1 * d40 ≡ 2 ^ 60 = omega (vd, S.0) in
+    let d40-low : 2 ^ 39 + 1 ≤ d40 = omega (d40-is, F1.2) in
+    let v1-small : v1 < 2 ^ 21 = omega (mul-le-mul_left v1 d40-low, vd, S.0) in
+    let ve : v1 * e1 ≤ v1 * (29 * 2 ^ 38) = mul-le-mul_left v1 (omega (vd, S.1, e1-is)) in
+    let sixty : (1 * 2 ^ 60) % 2 ^ 64 ≡ 2 ^ 60 = omega in
+    omega (vd, S.0)
+
+pub reciprocal_by_table-overflow_sub-v2 {𝓁} : reciprocal_by_table-overflow_sub-v2-goal {𝓁}
+reciprocal_by_table-overflow_sub-v2 known =
+    let D = known.args.d in
+    let low = known.requires in
+    let high = known.ranges.d in
+    let tb = top-bits D low high in
+    let d9-is : known.d9.result ≡ D / 2 ^ 55 = known.d9.is in
+    let index : known.d9.result - 256 < 256 = omega (d9-is, tb.1) in
+    let long : length (RECIPROCAL_TABLE-value {𝓁}) ≡ 256 = refl in
+    let entry : known.element-value.value ≡ (2 ^ 19 - 768) / (known.d9.result - 256 + 256) =
+        grind_qf (known.element-value.is, get_elem?-eq-get_or (RECIPROCAL_TABLE-value {𝓁}) 0 {n = known.d9.result - 256} (omega (index, long)),
+            reciprocal-table {𝓁} (known.d9.result - 256) index) in
+    let back : known.d9.result - 256 + 256 ≡ D / 2 ^ 55 = omega (d9-is, tb.0) in
+    let v0 = known.v0.result in
+    let v0-is : v0 ≡ (2 ^ 19 - 768) / (D / 2 ^ 55) = known.v0.is ∙ entry ∙ ap (λ m. (2 ^ 19 - 768) / m) back in
+    let F1 = first-estimate D v0 low high v0-is in
+    let d40 = known.d40.result in
+    let d40-is : d40 ≡ D / 2 ^ 24 + 1 = known.d40.is in
+    let v1 = known.v1.result in
+    let shifted : v0 * 2 ^ 11 % 2 ^ 64 ≡ v0 * 2 ^ 11 = mod-eq_of_lt (omega F1.1) in
+    let v1-is : v1 ≡ v0 * 2 ^ 11 - v0 * v0 * (D / 2 ^ 24 + 1) / 2 ^ 40 - 1 =
+        known.v1.is ∙ ap (λ t. t - v0 * v0 * d40 / 2 ^ 40 - 1) shifted ∙ ap (λ t. v0 * 2 ^ 11 - v0 * v0 * t / 2 ^ 40 - 1) d40-is in
+    let S = (second-estimate (D / 2 ^ 24 + 1) v0 v1 F1.0 F1.2 F1.3 F1.4 F1.5).1 v1-is in
+    let vd : v1 * d40 ≡ v1 * (D / 2 ^ 24 + 1) = ap (λ t. v1 * t) d40-is in
+    let e1 = 2 ^ 60 - v1 * d40 in
+    let e1-is : e1 + v1 * d40 ≡ 2 ^ 60 = omega (vd, S.0) in
+    let d40-low : 2 ^ 39 + 1 ≤ d40 = omega (d40-is, F1.2) in
+    let v1-small : v1 < 2 ^ 21 = omega (mul-le-mul_left v1 d40-low, vd, S.0) in
+    let ve : v1 * e1 ≤ v1 * (29 * 2 ^ 38) = mul-le-mul_left v1 (omega (vd, S.1, e1-is)) in
+    let sixty : (1 * 2 ^ 60) % 2 ^ 64 ≡ 2 ^ 60 = omega in
+    omega (vd, S.0, sixty)
+
+pub reciprocal_by_table-overflow_mul-v2-2 {𝓁} : reciprocal_by_table-overflow_mul-v2-2-goal {𝓁}
+reciprocal_by_table-overflow_mul-v2-2 known =
+    let D = known.args.d in
+    let low = known.requires in
+    let high = known.ranges.d in
+    let tb = top-bits D low high in
+    let d9-is : known.d9.result ≡ D / 2 ^ 55 = known.d9.is in
+    let index : known.d9.result - 256 < 256 = omega (d9-is, tb.1) in
+    let long : length (RECIPROCAL_TABLE-value {𝓁}) ≡ 256 = refl in
+    let entry : known.element-value.value ≡ (2 ^ 19 - 768) / (known.d9.result - 256 + 256) =
+        grind_qf (known.element-value.is, get_elem?-eq-get_or (RECIPROCAL_TABLE-value {𝓁}) 0 {n = known.d9.result - 256} (omega (index, long)),
+            reciprocal-table {𝓁} (known.d9.result - 256) index) in
+    let back : known.d9.result - 256 + 256 ≡ D / 2 ^ 55 = omega (d9-is, tb.0) in
+    let v0 = known.v0.result in
+    let v0-is : v0 ≡ (2 ^ 19 - 768) / (D / 2 ^ 55) = known.v0.is ∙ entry ∙ ap (λ m. (2 ^ 19 - 768) / m) back in
+    let F1 = first-estimate D v0 low high v0-is in
+    let d40 = known.d40.result in
+    let d40-is : d40 ≡ D / 2 ^ 24 + 1 = known.d40.is in
+    let v1 = known.v1.result in
+    let shifted : v0 * 2 ^ 11 % 2 ^ 64 ≡ v0 * 2 ^ 11 = mod-eq_of_lt (omega F1.1) in
+    let v1-is : v1 ≡ v0 * 2 ^ 11 - v0 * v0 * (D / 2 ^ 24 + 1) / 2 ^ 40 - 1 =
+        known.v1.is ∙ ap (λ t. t - v0 * v0 * d40 / 2 ^ 40 - 1) shifted ∙ ap (λ t. v0 * 2 ^ 11 - v0 * v0 * t / 2 ^ 40 - 1) d40-is in
+    let S = (second-estimate (D / 2 ^ 24 + 1) v0 v1 F1.0 F1.2 F1.3 F1.4 F1.5).1 v1-is in
+    let vd : v1 * d40 ≡ v1 * (D / 2 ^ 24 + 1) = ap (λ t. v1 * t) d40-is in
+    let e1 = 2 ^ 60 - v1 * d40 in
+    let e1-is : e1 + v1 * d40 ≡ 2 ^ 60 = omega (vd, S.0) in
+    let d40-low : 2 ^ 39 + 1 ≤ d40 = omega (d40-is, F1.2) in
+    let v1-small : v1 < 2 ^ 21 = omega (mul-le-mul_left v1 d40-low, vd, S.0) in
+    let ve : v1 * e1 ≤ v1 * (29 * 2 ^ 38) = mul-le-mul_left v1 (omega (vd, S.1, e1-is)) in
+    let sixty : (1 * 2 ^ 60) % 2 ^ 64 ≡ 2 ^ 60 = omega in
+    rw sixty (omega (ve, v1-small))
+
+pub reciprocal_by_table-returns {𝓁} : reciprocal_by_table-returns-goal {𝓁}
+reciprocal_by_table-returns known =
+    let D = known.args.d in
+    let low = known.requires in
+    let high = known.ranges.d in
+    let tb = top-bits D low high in
+    let d9-is : known.d9.result ≡ D / 2 ^ 55 = known.d9.is in
+    let index : known.d9.result - 256 < 256 = omega (d9-is, tb.1) in
+    let long : length (RECIPROCAL_TABLE-value {𝓁}) ≡ 256 = refl in
+    let entry : known.element-value.value ≡ (2 ^ 19 - 768) / (known.d9.result - 256 + 256) =
+        grind_qf (known.element-value.is, get_elem?-eq-get_or (RECIPROCAL_TABLE-value {𝓁}) 0 {n = known.d9.result - 256} (omega (index, long)),
+            reciprocal-table {𝓁} (known.d9.result - 256) index) in
+    let back : known.d9.result - 256 + 256 ≡ D / 2 ^ 55 = omega (d9-is, tb.0) in
+    let v0 = known.v0.result in
+    let v0-is : v0 ≡ (2 ^ 19 - 768) / (D / 2 ^ 55) = known.v0.is ∙ entry ∙ ap (λ m. (2 ^ 19 - 768) / m) back in
+    let F1 = first-estimate D v0 low high v0-is in
+    let d40 = known.d40.result in
+    let d40-is : d40 ≡ D / 2 ^ 24 + 1 = known.d40.is in
+    let v1 = known.v1.result in
+    let shifted : v0 * 2 ^ 11 % 2 ^ 64 ≡ v0 * 2 ^ 11 = mod-eq_of_lt (omega F1.1) in
+    let v1-is : v1 ≡ v0 * 2 ^ 11 - v0 * v0 * (D / 2 ^ 24 + 1) / 2 ^ 40 - 1 =
+        known.v1.is ∙ ap (λ t. t - v0 * v0 * d40 / 2 ^ 40 - 1) shifted ∙ ap (λ t. v0 * 2 ^ 11 - v0 * v0 * t / 2 ^ 40 - 1) d40-is in
+    let S = (second-estimate (D / 2 ^ 24 + 1) v0 v1 F1.0 F1.2 F1.3 F1.4 F1.5).1 v1-is in
+    let vd : v1 * d40 ≡ v1 * (D / 2 ^ 24 + 1) = ap (λ t. v1 * t) d40-is in
+    let e1 = 2 ^ 60 - v1 * d40 in
+    let e1-is : e1 + v1 * d40 ≡ 2 ^ 60 = omega (vd, S.0) in
+    let d40-low : 2 ^ 39 + 1 ≤ d40 = omega (d40-is, F1.2) in
+    let v1-small : v1 < 2 ^ 21 = omega (mul-le-mul_left v1 d40-low, vd, S.0) in
+    let ve : v1 * e1 ≤ v1 * (29 * 2 ^ 38) = mul-le-mul_left v1 (omega (vd, S.1, e1-is)) in
+    let sixty : (1 * 2 ^ 60) % 2 ^ 64 ≡ 2 ^ 60 = omega in
+    let v2 = known.v2.result in
+    let G = v1 * e1 / 2 ^ 47 in
+    let σ = v1 * e1 % 2 ^ 47 in
+    let v2-is : v2 ≡ v1 * 2 ^ 13 + G =
+        known.v2.is ∙ ap (λ t. t + v1 * ((1 * 2 ^ 60) % 2 ^ 64 - v1 * d40) / 2 ^ 47) (mod-eq_of_lt (omega v1-small))
+        ∙ ap (λ t. v1 * 2 ^ 13 + v1 * (t - v1 * d40) / 2 ^ 47) sixty in
+    let p24 : 0 < 2 ^ 24 = omega in
+    let p47 : 0 < 2 ^ 47 = omega in
+    let p65 : 0 < 2 ^ 65 = omega in
+    let p1 : 0 < 2 = omega in
+    let dD = div-add-mod D (2 ^ 24) in
+    let lD = mod-lt D {m = 2 ^ 24} p24 in
+    let δ = 2 ^ 24 * d40 - D in
+    let T = third-estimate D d40 δ v1 e1 G σ v2 low high d40-low (omega (d40-is, dD, lD)) (omega (d40-is, dD, lD))
+        (omega (d40-is, dD, lD)) e1-is (omega (vd, S.1, e1-is)) (omega (vd, S.0, S.1, e1-is))
+        (div-add-mod (v1 * e1) (2 ^ 47)) (mod-lt (v1 * e1) {m = 2 ^ 47} p47) v2-is in
+    -- The fourth estimate.
+    let d0 = known.d0.result in
+    let d0-is : d0 ≡ D % 2 = known.d0.is ∙ bit_and-two-pow-sub-one 1 D in
+    let dd = div-add-mod D 2 in
+    let ld = mod-lt D {m = 2} p1 in
+    let d63 = known.d63.result in
+    let halves : 2 * d63 ≡ D + d0 = omega (known.d63.is, d0-is, dd, ld) in
+    let h = v2 / 2 in
+    let m = v2 % 2 in
+    let dv = div-add-mod v2 2 in
+    let lv = mod-lt v2 {m = 2} p1 in
+    let e2 = 2 ^ 97 - v2 * D in
+    let Fo = fourth-estimate D d0 d63 v2 h m e2 low high halves (omega (d0-is, ld)) (omega dv) (omega lv)
+        (omega T.2) (omega T.2) (omega (T.2, T.3)) in
+    let E = 2 ^ 96 + h * d0 - v2 * d63 in
+    let e = known.wrapping_sub-e.result in
+    let wm-is : known.wrapping_mul.result ≡ v2 * d63 % 2 ^ 64 = known.wrapping_mul.ensures.value in
+    let e-raw : e ≡ (h * d0 + 2 ^ 64 - known.wrapping_mul.result) % 2 ^ 64 = known.wrapping_sub-e.ensures.value in
+    let pos : 0 < 2 ^ 64 = omega in
+    let dm = div-add-mod (v2 * d63) (2 ^ 64) in
+    let lm = mod-lt (v2 * d63) {m = 2 ^ 64} pos in
+    let de = div-add-mod (h * d0 + 2 ^ 64 - known.wrapping_mul.result) (2 ^ 64) in
+    let le = mod-lt (h * d0 + 2 ^ 64 - known.wrapping_mul.result) {m = 2 ^ 64} pos in
+    let e-is : e ≡ E = omega (e-raw, wm-is, dm, lm, de, le, Fo.0, Fo.2) in
+    let G3 = v2 * E / 2 ^ 65 in
+    let r3 = v2 * E % 2 ^ 65 in
+    let v3m = v2 * 2 ^ 31 + G3 in
+    let Fv = Fo.4 G3 r3 v3m (div-add-mod (v2 * E) (2 ^ 65)) (mod-lt (v2 * E) {m = 2 ^ 65} p65) refl in
+    let v3 = known.wrapping_add-v3.result in
+    let v3-raw : v3 ≡ (v2 * 2 ^ 31 % 2 ^ 64 + v2 * e / 2 ^ 65) % 2 ^ 64 = known.wrapping_add-v3.ensures.value in
+    let g3 : v2 * e / 2 ^ 65 ≡ G3 = ap (λ t. v2 * t / 2 ^ 65) e-is in
+    let ds = div-add-mod (v2 * 2 ^ 31) (2 ^ 64) in
+    let ls = mod-lt (v2 * 2 ^ 31) {m = 2 ^ 64} pos in
+    let dt = div-add-mod (v2 * 2 ^ 31 % 2 ^ 64 + G3) (2 ^ 64) in
+    let lt = mod-lt (v2 * 2 ^ 31 % 2 ^ 64 + G3) {m = 2 ^ 64} pos in
+    let v3-is : v3 + 2 ^ 64 ≡ v3m = omega (v3-raw, g3, ds, ls, dt, lt, Fv.0, Fv.1, Fv.2) in
+    let times : (2 ^ 64 + v3) * D ≡ v3m * D = ap (λ t. t * D) (omega v3-is) in
+    let ws : known.wrapping_sub.result ≡ (v3 + 2 ^ 64 - D) % 2 ^ 64 = known.wrapping_sub.ensures.value in
+    let v4-is : known.wrapping_sub-2.result ≡ ((v3 + 2 ^ 64 - D) % 2 ^ 64 + 2 ^ 64 - known.over.result) % 2 ^ 64 =
+        known.wrapping_sub-2.ensures.value ∙ ap (λ t. (t + 2 ^ 64 - known.over.result) % 2 ^ 64) ws in
+    last-step D v3 known.over.result known.wrapping_sub-2.result low high known.wrapping_add-v3.range
+        (omega (times, Fv.3)) (omega (times, Fv.4)) known.over.is v4-is

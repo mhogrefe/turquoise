@@ -1,0 +1,243 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The error of each step of Möller and Granlund's Algorithm 2, which computes the reciprocal
+-- `⌊(2 ^ 128 - 1) / D⌋ - 2 ^ 64` of a normalized `D` without a division. The bounds are the
+-- paper's, in the form Azurite proves them (`Azurite/UInt64/Equiv/Reciprocal.lean`); each proof
+-- here is an identity for the error, written as facts about the products in it, and `omega`.
+-- Every quantity is a natural number: a difference that may be negative is split into cases.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use add-mul, div-add-mod, mod-lt, mul-le-mul_left, mul-le-mul_right
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.limbs_div.crate.proofs.Estimate use div-mod-unique
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- The first estimate, from the table: `v0 = ⌊(2 ^ 19 - 3 * 2 ^ 8) / d9⌋` with `d9` the top 9 bits
+-- of `D`, and `d40 = ⌊D / 2 ^ 24⌋ + 1`. Then `|2 ^ 50 - v0 * d40| < 5 * 2 ^ 39`.
+pub first-estimate : (D v0 : ℕ) → 2 ^ 63 ≤ D → D < 2 ^ 64 → v0 ≡ (2 ^ 19 - 768) / (D / 2 ^ 55)
+    → (1024 ≤ v0) × (v0 ≤ 2045) × (2 ^ 39 + 1 ≤ D / 2 ^ 24 + 1) × (D / 2 ^ 24 + 1 ≤ 2 ^ 40)
+    × (v0 * (D / 2 ^ 24 + 1) < 2 ^ 50 + 5 * 2 ^ 39) × (2 ^ 50 < v0 * (D / 2 ^ 24 + 1) + 5 * 2 ^ 39)
+first-estimate D v0 low high table =
+    let d9 = D / 2 ^ 55 in
+    let d40 = D / 2 ^ 24 + 1 in
+    let top : 2 ^ 55 * d9 + D % 2 ^ 55 ≡ D = div-add-mod D (2 ^ 55) in
+    let top-small : D % 2 ^ 55 < 2 ^ 55 = mod-lt D {m = 2 ^ 55} omega in
+    let mid : 2 ^ 24 * (D / 2 ^ 24) + D % 2 ^ 24 ≡ D = div-add-mod D (2 ^ 24) in
+    let mid-small : D % 2 ^ 24 < 2 ^ 24 = mod-lt D {m = 2 ^ 24} omega in
+    let low-bits : 2 ^ 24 * (D % 2 ^ 55 / 2 ^ 24) + D % 2 ^ 55 % 2 ^ 24 ≡ D % 2 ^ 55 = div-add-mod (D % 2 ^ 55) (2 ^ 24) in
+    let low-bits-small : D % 2 ^ 55 % 2 ^ 24 < 2 ^ 24 = mod-lt (D % 2 ^ 55) {m = 2 ^ 24} omega in
+    let d9-low : 256 ≤ d9 = omega (top, top-small, low) in
+    let d9-high : d9 ≤ 511 = omega (top, top-small, high) in
+    -- `d40 = 2 ^ 31 * d9 + d'` with `1 ≤ d' ≤ 2 ^ 31`.
+    let d' = D % 2 ^ 55 / 2 ^ 24 + 1 in
+    let split : d40 ≡ 2 ^ 31 * d9 + d' = omega (top, top-small, mid, mid-small, low-bits, low-bits-small) in
+    let d'-high : d' ≤ 2 ^ 31 = omega (low-bits, low-bits-small, top-small) in
+    let quotient : d9 * v0 + (2 ^ 19 - 768) % d9 ≡ 2 ^ 19 - 768 =
+        ap (λ q. d9 * q + (2 ^ 19 - 768) % d9) table ∙ div-add-mod (2 ^ 19 - 768) d9 in
+    let remainder : (2 ^ 19 - 768) % d9 < d9 = mod-lt (2 ^ 19 - 768) {m = d9} omega in
+    let v0-high : v0 * 256 ≤ v0 * d9 = mul-le-mul_left v0 d9-low in
+    let v0-low : v0 * d9 ≤ v0 * 511 = mul-le-mul_left v0 d9-high in
+    let times : v0 * d40 ≡ v0 * (2 ^ 31 * d9 + d') = ap (λ t. v0 * t) split in
+    let vd'-high : v0 * d' ≤ v0 * 2 ^ 31 = mul-le-mul_left v0 d'-high in
+    let d'-low : 1 ≤ d' = omega in
+    let vd'-low : v0 * 1 ≤ v0 * d' = mul-le-mul_left v0 d'-low in
+    let in-range : (1024 ≤ v0) × (v0 ≤ 2045) =
+        (omega (quotient, remainder, v0-low, d9-high), omega (quotient, v0-high)) in
+    ( in-range.0
+    , in-range.1
+    , omega (mid, mid-small, low)
+    , omega (mid, mid-small, high)
+    , omega (times, quotient, vd'-high, in-range.1)
+    , omega (times, quotient, remainder, d9-high, vd'-low, in-range.0)
+    )
+
+-- The second estimate `v1 = 2 ^ 11 * v0 - ⌊v0 ^ 2 * d40 / 2 ^ 40⌋ - 1`: with `X = v0 * d40` and
+-- `ρ` the remainder of the division, `2 ^ 40 * (2 ^ 60 - v1 * d40) = (2 ^ 50 - X) ^ 2 + (2 ^ 40 - ρ) * d40`,
+-- so `0 < 2 ^ 60 - v1 * d40 < 29 * 2 ^ 38`.
+pub second-estimate : (d40 v0 v1 : ℕ) → 1024 ≤ v0 → 2 ^ 39 + 1 ≤ d40 → d40 ≤ 2 ^ 40
+    → v0 * d40 < 2 ^ 50 + 5 * 2 ^ 39 → 2 ^ 50 < v0 * d40 + 5 * 2 ^ 39
+    → (v0 * v0 * d40 / 2 ^ 40 + 1 ≤ v0 * 2 ^ 11)
+    × (v1 ≡ v0 * 2 ^ 11 - v0 * v0 * d40 / 2 ^ 40 - 1 → (v1 * d40 < 2 ^ 60) × (2 ^ 60 < v1 * d40 + 29 * 2 ^ 38))
+second-estimate d40 v0 v1 v0-low d40-low d40-high below above =
+    let X = v0 * d40 in
+    let F = v0 * v0 * d40 / 2 ^ 40 in
+    let ρ = v0 * v0 * d40 % 2 ^ 40 in
+    let parts : 2 ^ 40 * F + ρ ≡ v0 * v0 * d40 = div-add-mod (v0 * v0 * d40) (2 ^ 40) in
+    let ρ-small : ρ < 2 ^ 40 = mod-lt (v0 * v0 * d40) {m = 2 ^ 40} omega in
+    let vx : v0 * X ≤ v0 * (2 ^ 50 + 5 * 2 ^ 39) = mul-le-mul_left v0 (omega below) in
+    let room : F + 1 ≤ v0 * 2 ^ 11 = omega (parts, vx, v0-low) in
+    ( room
+    , λ v1-is.
+        let v1-sum : v1 + F + 1 ≡ v0 * 2 ^ 11 = omega (v1-is, room) in
+        let k1 : (v1 + F + 1) * d40 ≡ v0 * 2 ^ 11 * d40 = ap (λ t. t * d40) v1-sum in
+        let k2 : (2 ^ 40 * F + ρ) * d40 ≡ v0 * v0 * d40 * d40 = ap (λ t. t * d40) parts in
+        let k3 : ρ * d40 ≤ (2 ^ 40 - 1) * d40 = mul-le-mul_right d40 (omega ρ-small) in
+        let c = 5 * 2 ^ 39 in
+        let sides : (X ≤ 2 ^ 50) ⊎ (2 ^ 50 < X) = omega in
+        elim sides [
+          inl le ↦
+            let ε = 2 ^ 50 - X in
+            let sum : ε + X ≡ 2 ^ 50 = omega le in
+            let sq : (ε + X) * (ε + X) ≡ 2 ^ 50 * 2 ^ 50 = ap (λ t. t * t) sum in
+            let cross : ε * (ε + X) ≡ ε * 2 ^ 50 = ap (λ t. ε * t) sum in
+            let small : ε * ε ≤ ε * c = mul-le-mul_left ε (omega above) in
+            (omega (k1, k2, k3, sq, cross, small, d40-low, d40-high, above),
+             omega (k1, k2, k3, sq, cross, small, d40-low, d40-high, above))
+        | inr gt ↦
+            let ε = X - 2 ^ 50 in
+            let sum : X ≡ 2 ^ 50 + ε = omega gt in
+            let sq : X * X ≡ (2 ^ 50 + ε) * (2 ^ 50 + ε) = ap (λ t. t * t) sum in
+            let small : ε * ε ≤ ε * c = mul-le-mul_left ε (omega below) in
+            (omega (k1, k2, k3, sq, small, d40-low, d40-high, below),
+             omega (k1, k2, k3, sq, small, d40-low, d40-high, below))
+        ]
+    )
+
+-- The third estimate `v2 = 2 ^ 13 * v1 + G` with `2 ^ 47 * G + σ = v1 * e1`, where
+-- `e1 = 2 ^ 60 - v1 * d40` and `2 ^ 24 * d40 = D + δ`. Azurite's identity:
+-- `2 ^ 47 * (2 ^ 97 - v2 * D) = 2 ^ 24 * e1 ^ 2 + v1 * (2 ^ 60 + e1) * δ + σ * D`, so
+-- `0 < 2 ^ 97 - v2 * D < 873 * 2 ^ 53 + D`. The middle term is below `2 ^ 105` because
+-- `v1 * (2 ^ 60 + e1) * d40 = 2 ^ 120 - e1 ^ 2`.
+pub third-estimate : (D d40 δ v1 e1 G σ v2 : ℕ) → 2 ^ 63 ≤ D → D < 2 ^ 64 → 2 ^ 39 + 1 ≤ d40
+    → 2 ^ 24 * d40 ≡ D + δ → 1 ≤ δ → δ ≤ 2 ^ 24
+    → e1 + v1 * d40 ≡ 2 ^ 60 → 1 ≤ e1 → e1 < 29 * 2 ^ 38
+    → 2 ^ 47 * G + σ ≡ v1 * e1 → σ < 2 ^ 47 → v2 ≡ v1 * 2 ^ 13 + G
+    → (v1 < 2 ^ 21) × (v1 * e1 < 2 ^ 64) × (v2 * D < 2 ^ 97) × (2 ^ 97 < v2 * D + 873 * 2 ^ 53 + D)
+third-estimate D d40 δ v1 e1 G σ v2 low high d40-low shift δ-low δ-high e1-is e1-low e1-high quotient σ-small v2-is =
+    let v1-small : v1 < 2 ^ 21 = omega (mul-le-mul_left v1 d40-low, e1-is) in
+    let c = 29 * 2 ^ 38 - 1 in
+    let k1 : v1 * (2 ^ 24 * d40) ≡ v1 * (D + δ) = ap (λ t. v1 * t) shift in
+    let k2 : (2 ^ 47 * G + σ) * D ≡ v1 * e1 * D = ap (λ t. t * D) quotient in
+    let k3 : e1 * v1 * (2 ^ 24 * d40) ≡ e1 * v1 * (D + δ) = ap (λ t. e1 * v1 * t) shift in
+    let k4 : e1 * (e1 + v1 * d40) ≡ e1 * 2 ^ 60 = ap (λ t. e1 * t) e1-is in
+    let k5 : v2 * D ≡ (v1 * 2 ^ 13 + G) * D = ap (λ t. t * D) v2-is in
+    let sq-low : e1 * 1 ≤ e1 * e1 = mul-le-mul_left e1 e1-low in
+    let sq-high : e1 * e1 ≤ e1 * c = mul-le-mul_left e1 (omega e1-high) in
+    let W = v1 * (2 ^ 60 + e1) in
+    let w-d40 : W * (2 ^ 39 + 1) ≤ W * d40 = mul-le-mul_left W d40-low in
+    let w-δ : W * δ ≤ W * 2 ^ 24 = mul-le-mul_left W δ-high in
+    let σD : σ * D ≤ (2 ^ 47 - 1) * D = mul-le-mul_right D (omega σ-small) in
+    let product : v1 * e1 ≤ v1 * (29 * 2 ^ 38) = mul-le-mul_left v1 (omega e1-high) in
+    ( v1-small
+    , omega (product, v1-small)
+    , omega (k1, k2, k3, k4, k5, sq-low, e1-is)
+    , omega (k1, k2, k3, k4, k5, sq-high, w-d40, w-δ, σD, e1-is, e1-high)
+    )
+
+-- The fourth estimate. With `d0 = D % 2`, `2 * d63 = D + d0` and `v2 = 2 * h + m`, the code's
+-- 64-bit `e` is `2 ^ 96 - v2 * d63 + h * d0`, and `2 * e = e2 - ε` with `e2 = 2 ^ 97 - v2 * D`,
+-- `ε = d0 * m`. Then `v3 = 2 ^ 31 * v2 + G3` with `2 ^ 65 * G3 + r3 = v2 * e`, and Azurite's
+-- identity `2 ^ 66 * (2 ^ 128 - v3 * D) = e2 ^ 2 + ε * (2 ^ 97 - e2) + 2 * r3 * D` gives
+-- `0 < 2 ^ 128 - v3 * D < 2 * D`. Here `v3` still has its `2 ^ 64`; the code drops it.
+pub fourth-estimate : (D d0 d63 v2 h m e2 : ℕ) → 2 ^ 63 ≤ D → D < 2 ^ 64
+    → 2 * d63 ≡ D + d0 → d0 ≤ 1 → v2 ≡ 2 * h + m → m ≤ 1
+    → e2 + v2 * D ≡ 2 ^ 97 → 1 ≤ e2 → e2 < 873 * 2 ^ 53 + D
+    → let E = 2 ^ 96 + h * d0 - v2 * d63 in
+      (v2 * d63 ≤ 2 ^ 96 + h * d0) × (2 * E + d0 * m ≡ e2) × (E < 2 ^ 64) × (v2 < 2 ^ 34)
+    × ((G3 r3 v3 : ℕ) → 2 ^ 65 * G3 + r3 ≡ v2 * E → r3 < 2 ^ 65 → v3 ≡ v2 * 2 ^ 31 + G3
+       → (G3 < 2 ^ 64) × (2 ^ 64 ≤ v3) × (v3 < 2 ^ 65) × (v3 * D < 2 ^ 128) × (2 ^ 128 < v3 * D + 2 * D))
+fourth-estimate D d0 d63 v2 h m e2 low high halves d0-small v2-is m-small e2-is e2-low e2-high =
+    let v2-small : v2 < 2 ^ 34 = omega (mul-le-mul_left v2 low, e2-is) in
+    let twice : v2 * (2 * d63) ≡ v2 * (D + d0) = ap (λ t. v2 * t) halves in
+    let ε = d0 * m in
+    -- The products with `d0` and `m`, each 0 or 1, by cases.
+    let cases : ((d0 ≡ 0) × (v2 * d0 ≡ 0) × (h * d0 ≡ 0) × (ε ≡ 0))
+        ⊎ ((d0 ≡ 1) × (v2 * d0 ≡ v2) × (h * d0 ≡ h) × (ε ≡ m)) =
+        let c : (d0 ≡ 0) ⊎ (d0 ≡ 1) = omega d0-small in
+        elim c [
+          inl z ↦ inl (z, ap (λ t. v2 * t) z ∙ omega, ap (λ t. h * t) z ∙ omega, ap (λ t. t * m) z ∙ omega)
+        | inr o ↦ inr (o, ap (λ t. v2 * t) o ∙ omega, ap (λ t. h * t) o ∙ omega, ap (λ t. t * m) o ∙ omega)
+        ] in
+    let facts : (v2 * d63 ≤ 2 ^ 96 + h * d0) × (2 * (2 ^ 96 + h * d0 - v2 * d63) + ε ≡ e2) = elim cases [
+        inl z ↦ (omega (twice, z.1, z.2, e2-is), omega (twice, z.1, z.2, z.3, e2-is, v2-is))
+      | inr o ↦ (omega (twice, o.1, o.2, e2-is, v2-is, m-small, e2-low), omega (twice, o.1, o.2, o.3, e2-is, v2-is))
+      ] in
+    let E = 2 ^ 96 + h * d0 - v2 * d63 in
+    let ε-small : ε ≤ 1 = elim cases [ inl z ↦ omega z.3 | inr o ↦ omega (o.3, m-small) ] in
+    let E-small : E < 2 ^ 64 = omega (facts.1, e2-high, high, ε-small) in
+    ( facts.0
+    , facts.1
+    , E-small
+    , v2-small
+    , λ G3 r3 v3 quotient r3-small v3-is.
+        let E-le : E ≤ 2 ^ 64 = omega E-small in
+        let G3-small : G3 < 2 ^ 64 = omega (quotient, mul-le-mul_left v2 E-le, v2-small) in
+        let j1 : v3 * D ≡ (v2 * 2 ^ 31 + G3) * D = ap (λ t. t * D) v3-is in
+        let j2 : (2 ^ 65 * G3 + r3) * D ≡ v2 * E * D = ap (λ t. t * D) quotient in
+        let j3 : v2 * D * (2 * E + ε) ≡ v2 * D * e2 = ap (λ t. v2 * D * t) facts.1 in
+        let j4 : e2 * (e2 + v2 * D) ≡ e2 * 2 ^ 97 = ap (λ t. e2 * t) e2-is in
+        let sq-low : e2 * 1 ≤ e2 * e2 = mul-le-mul_left e2 e2-low in
+        let K = 873 * 2 ^ 53 in
+        let s1 : e2 * e2 ≤ e2 * (K + D) = mul-le-mul_left e2 (omega e2-high) in
+        let s2 : e2 * D ≤ (K + D) * D = mul-le-mul_right D (omega e2-high) in
+        let s3 : D * D ≤ 2 ^ 64 * D = mul-le-mul_right D (omega high) in
+        let s4 : r3 * D ≤ (2 ^ 65 - 1) * D = mul-le-mul_right D (omega r3-small) in
+        let εD : (v2 * D * ε ≡ 0) ⊎ (v2 * D * ε ≡ v2 * D * m) =
+            elim cases [ inl z ↦ inl (ap (λ t. v2 * D * t) z.3 ∙ omega) | inr o ↦ inr (ap (λ t. v2 * D * t) o.3) ] in
+        let below-above : (v3 * D < 2 ^ 128) × (2 ^ 128 < v3 * D + 2 * D) = elim εD [
+            inl z ↦ (omega (j1, j2, j3, j4, z, sq-low, e2-is), omega (j1, j2, j3, j4, z, s1, s2, s3, s4, e2-is, e2-high, low, high))
+          | inr o ↦
+              let mc : (m ≡ 0) ⊎ (m ≡ 1) = omega m-small in
+              let mD : v2 * D * m ≤ v2 * D = elim mc [
+                  inl z ↦ omega (ap (λ t. v2 * D * t) z)
+                | inr w ↦ omega (ap (λ t. v2 * D * t) w)
+                ] in
+              (omega (j1, j2, j3, j4, o, mD, sq-low, e2-is), omega (j1, j2, j3, j4, o, mD, s1, s2, s3, s4, e2-is, e2-high, low, high))
+          ] in
+        let v3-high : v3 < 2 ^ 65 = omega (mul-le-mul_left v3 low, below-above.0) in
+        let v3-low : 2 ^ 64 ≤ v3 =
+            let c : (v3 ≤ 2 ^ 64 - 1) ⊎ (2 ^ 64 ≤ v3) = omega in
+            elim c [ inl l ↦ absurd (omega (mul-le-mul_right D l, below-above.1, high)) | inr g ↦ g ] in
+        (G3-small, v3-low, v3-high, below-above.0, below-above.1)
+    )
+
+-- The last step. With `2 ^ 128 - (2 ^ 64 + v3) * D` between 0 and `2 * D`, the code's
+-- `v3 - ⌊(v3 + 2 ^ 64 + 1) * D / 2 ^ 64⌋`, wrapping at 64 bits, is `v3` or `v3 + 1`, and is the
+-- reciprocal.
+pub last-step : (D v3 over v4 : ℕ) → 2 ^ 63 ≤ D → D < 2 ^ 64 → v3 < 2 ^ 64
+    → (2 ^ 64 + v3) * D < 2 ^ 128 → 2 ^ 128 < (2 ^ 64 + v3) * D + 2 * D
+    → over ≡ (v3 + 1) * D / 2 ^ 64
+    → v4 ≡ ((v3 + 2 ^ 64 - D) % 2 ^ 64 + 2 ^ 64 - over) % 2 ^ 64
+    → v4 ≡ (2 ^ 128 - 1) / D - 2 ^ 64
+last-step D v3 over v4 low high v3-small below above over-is v4-is =
+    let Y = (v3 + 1) * D in
+    let pos : 0 < 2 ^ 64 = omega in
+    let ex1 : (2 ^ 64 + v3) * D ≡ 2 ^ 64 * D + v3 * D = add-mul (2 ^ 64) v3 D in
+    let ex2 : (v3 + 1) * D ≡ v3 * D + 1 * D = add-mul v3 1 D in
+    let dY = div-add-mod Y (2 ^ 64) in
+    let lY = mod-lt Y {m = 2 ^ 64} pos in
+    let a = (v3 + 2 ^ 64 - D) % 2 ^ 64 in
+    let da = div-add-mod (v3 + 2 ^ 64 - D) (2 ^ 64) in
+    let la = mod-lt (v3 + 2 ^ 64 - D) {m = 2 ^ 64} pos in
+    let db = div-add-mod (a + 2 ^ 64 - over) (2 ^ 64) in
+    let lb = mod-lt (a + 2 ^ 64 - over) {m = 2 ^ 64} pos in
+    let finish : (v : ℕ) → (2 ^ 64 + v) * D ≤ 2 ^ 128 - 1 → 2 ^ 128 - 1 < (2 ^ 64 + v) * D + D
+        → v ≡ (2 ^ 128 - 1) / D - 2 ^ 64 = λ v under over'.
+        let q : (2 ^ 128 - 1) / D ≡ 2 ^ 64 + v =
+            (div-mod-unique (2 ^ 128 - 1) D (2 ^ 64 + v) (2 ^ 128 - 1 - (2 ^ 64 + v) * D) (omega under) (omega over')).0 in
+        omega q in
+    let c : (2 ^ 128 ≤ (2 ^ 64 + v3) * D + D) ⊎ ((2 ^ 64 + v3) * D + D < 2 ^ 128) = omega in
+    elim c [
+      inl near ↦
+        let same : v4 ≡ v3 = omega (ex1, ex2, v4-is, over-is, dY, lY, da, la, db, lb, near, below, low, high, v3-small) in
+        let t : (2 ^ 64 + v4) * D ≡ (2 ^ 64 + v3) * D = ap (λ w. (2 ^ 64 + w) * D) same in
+        finish v4 (omega (t, below)) (omega (t, near))
+    | inr far ↦
+        let room : v3 + 1 < 2 ^ 64 =
+            let c2 : (v3 ≡ 2 ^ 64 - 1) ⊎ (v3 < 2 ^ 64 - 1) = omega v3-small in
+            elim c2 [
+              inl top ↦ absurd (omega (ap (λ w. w * D) top, ex1, far, low))
+            | inr less ↦ omega less
+            ] in
+        let next : v4 ≡ v3 + 1 = omega (ex1, ex2, v4-is, over-is, dY, lY, da, la, db, lb, far, above, low, high, room) in
+        let t : (2 ^ 64 + v4) * D ≡ 2 ^ 64 * D + (v3 + 1) * D = ap (λ w. (2 ^ 64 + w) * D) next ∙ add-mul (2 ^ 64) (v3 + 1) D in
+        finish v4 (omega (t, ex1, ex2, far)) (omega (t, ex1, ex2, above))
+    ]
+
+-- The top 9 bits of a normalized `D`.
+pub top-bits : (D : ℕ) → 2 ^ 63 ≤ D → D < 2 ^ 64 → (256 ≤ D / 2 ^ 55) × (D / 2 ^ 55 ≤ 511)
+top-bits D low high =
+    let top : 2 ^ 55 * (D / 2 ^ 55) + D % 2 ^ 55 ≡ D = div-add-mod D (2 ^ 55) in
+    let small : D % 2 ^ 55 < 2 ^ 55 = mod-lt D {m = 2 ^ 55} omega in
+    (omega (top, small, low), omega (top, small, high))

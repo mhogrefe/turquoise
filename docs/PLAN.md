@@ -70,7 +70,11 @@ Milestone 2 is under way:
   Theorem 2 and its sharper bounds are proved in `limbs/div/proofs/Estimate.antt`. About 25%
   faster than the hardware division on long dividends on this machine (`benches/div_limb`).
 
-Next: the reciprocal by Algorithm 2 (it matters at the threshold); then shifts by `u128` and
+The reciprocal by Algorithm 2 is proved too (`reciprocal_by_table`, error bounds in
+`limbs/div/proofs/Reciprocal.antt`), but slower than one hardware division on this machine, so
+unused.
+
+Next: the rounding theory from Azurite and `ShrRound` for Natural; then shifts by `u128` and
 signed amounts and in-place forms of the operators, then Milestone 3.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal

@@ -196,6 +196,18 @@ found here.
   between, and a build then failed for a function that hadn't changed. Delete by exact name, and
   rerun the full build before planting bugs; include an unchanged build as a control.
 
+- **A constant table is proved by computation.** A static's value is `NAME-value` in
+  `Rattle.CRATE.crate.contracts` (it takes the level: `(NAME-value {𝓁})`). A function that checks
+  every entry against its formula, applied to the table and proved `≡ true` by `refl`, plus one
+  induction lemma, gives every entry; 256 divisions check in about a second.
+- **Error analyses port well.** Möller–Granlund's Algorithm 2 (about 1,400 lines of Lean in
+  Azurite) took about 300 here: for each step, state its error as an identity, give `omega` each
+  product in it as a fact (by `ap (λ t. x * t)` on a defining equation), and bound the squares by
+  `mul-le-mul_left`. Give each quantity a variable and a defining equation rather than an
+  expression with `-` inside a product, which `omega` can't open; split a difference that may be
+  negative into its two signs. When `omega` reads a product of a sum as one unknown, `add-mul`
+  opens it.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and
