@@ -507,13 +507,24 @@ From 24 limbs on, this is faster than GMP's schoolbook. Below that, what is left
 - the Rattle loop;
 - each row's 14 register saves and restores.
 
+A kernel for the whole product, measured in C against one `add_mul_1` call a row (ns a limb
+product): 4 limbs 1.12 against 1.38, 8 limbs 0.75 against 0.78, 16 limbs 0.60 against 0.62, and
+the same from 24 up. Most of the small-size gap to GMP is in the block code itself, not in the
+calls, so that kernel isn't worth its proof.
+
+`mul` and `square` now use `add_mul_1` for rows of 4 limbs or more, so `Natural` multiplication
+runs on it too.
+
+- `mul` decides once for the whole product.
+- `square` decides row by row, since its rows shrink to one limb.
+- Moving the choice inside `add_mul_limb_at` made every row a call deeper and small products
+  slower, by about 6 ns at 2×2.
+
 Next:
 
-1. One machine-code kernel for the whole schoolbook product. It would save registers once, write
-   the first row with a `mul_1` pass instead of zeroing, and keep the rows' loop in registers.
-2. The same for squaring.
-3. `mul`, `square` and `Natural` on these kernels, with the thresholds measured again.
-4. Toom's additions on `add_into` and a matching subtraction kernel.
+1. Karatsuba and the Toom variants on these rows, with thresholds measured again.
+2. Toom's additions on `add_into`, and a matching subtraction kernel.
+3. A squaring kernel that fuses the doubling and the diagonal.
 
 ## Milestones
 
