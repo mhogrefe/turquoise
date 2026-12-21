@@ -23,6 +23,10 @@ pub const TOOM3_THRESHOLD: usize = 300;
 /// Squares of fewer limbs than this are schoolbook (`limbs_mul::square`).
 pub const SQUARE_KARATSUBA_THRESHOLD: usize = 80;
 
+/// From this many limbs, squaring uses Toom-3 (`toom3_step` with `square`). It must be at least 30,
+/// which `toom3_step` requires.
+pub const TOOM3_SQUARE_THRESHOLD: usize = 300;
+
 /// Adds `c` into `xs` at limb `at`, the carry running up until it is spent, and returns the
 /// carry out of the top.
 #[total]
@@ -214,7 +218,7 @@ fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
         return;
     }
     if n >= TOOM3_THRESHOLD {
-        toom3_step(out, xs, ys, scratch);
+        toom3_step(out, xs, ys, scratch, false);
         return;
     }
     let k = n - n / 2;
@@ -244,15 +248,17 @@ fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
 
 /// `out = xs * ys` for `xs` and `ys` of one length `n` by Toom-3 (MCA §1.3.3, Algorithm 1.4) at
 /// the points 0, 1, −1, 2 and ∞, with `k = ⌈n/3⌉`-limb pieces. Each value of the product is a
-/// product of `k + 1` limbs by `karatsuba`, which chooses the method again. The interpolation
+/// product of `k + 1` limbs by `product`: `karatsuba`, which chooses the method again, or with
+/// `square` (when `ys` is `xs`) `karatsuba_square`. The interpolation
 /// branches on the sign of `v(−1)`, so that every step is an exact addition, subtraction, halving
 /// or division by 3 of numbers below `2 ^ (64 (2k + 2))`: no subtraction borrows.
 #[total]
-fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
+fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64], square: bool)
     requires { length ys.now ≡ length xs.now }
     requires { length out.old ≡ 2 * length xs.now }
     requires { 4 * length xs.now ≤ length scratch.old }
-    requires { types.TOOM3_THRESHOLD ≤ length xs.now }
+    requires { 30 ≤ length xs.now }
+    requires { square ≡ true → ys.now ≡ xs.now }
     ensures { value out.new ≡ value xs.now * value ys.now }
 {
     let n = xs.len();
@@ -272,7 +278,7 @@ fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
         let (ea, eb) = v2.split_at_mut(k + 1);
         eval_one(ea, a0, a1, a2);
         eval_one(eb, b0, b1, b2);
-        karatsuba(v1, ea, eb, rest);
+        product(v1, ea, eb, rest, square);
     }
     let (a_neg, b_neg) = {
         let (ea, eb) = v2.split_at_mut(k + 1);
@@ -285,7 +291,7 @@ fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
     prove! { b_neg ≡ ltb (value b0.now + value b2.now) (value b1.now) };
     {
         let (ea, eb) = v2.split_at_mut(k + 1);
-        karatsuba(vm1, ea, eb, rest);
+        product(vm1, ea, eb, rest, square);
     }
     prove! {
         value vm1.old ≡ cond a_neg (value a1.now - (value a0.now + value a2.now)) (value a0.now + value a2.now - value a1.now)
@@ -296,16 +302,16 @@ fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
         let (ea, eb) = e.split_at_mut(k + 1);
         eval_two(ea, a0, a1, a2);
         eval_two(eb, b0, b1, b2);
-        karatsuba(v2, ea, eb, rest);
+        product(v2, ea, eb, rest, square);
     }
     prove! {
         value v2.old ≡ (value a0.now + 2 * value a1.now + 4 * value a2.now) * (value b0.now + 2 * value b1.now + 4 * value b2.now)
     };
     {
         let (low, high) = out.split_at_mut(2 * k);
-        karatsuba(low, a0, b0, rest);
+        product(low, a0, b0, rest, square);
         let (middle, top) = high.split_at_mut(2 * k);
-        karatsuba(top, a2, b2, rest);
+        product(top, a2, b2, rest, square);
         zero_fill(middle);
     }
     prove! { length out.old ≡ 2 * n };
@@ -441,19 +447,40 @@ fn eval_two(e: &mut [u64], x0: &[u64], x1: &[u64], x2: &[u64])
     add_to(e, x0);
 }
 
+/// `out = xs * ys` by `karatsuba`, or `out = xs²` by `karatsuba_square` when `square` is set
+/// (`ys` is then not read).
+#[total]
+fn product(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64], square: bool)
+    requires { length ys.now ≡ length xs.now }
+    requires { length out.old ≡ 2 * length xs.now }
+    requires { 4 * length xs.now ≤ length scratch.old }
+    ensures { value out.new ≡ value xs.now * cond square (value xs.now) (value ys.now) }
+{
+    if square {
+        karatsuba_square(out, xs, scratch);
+    } else {
+        karatsuba(out, xs, ys, scratch);
+    }
+}
+
 /// `out = xs²` by Karatsuba's method, as `karatsuba` with `ys = xs`: the two differences are one,
 /// so the middle coefficient is always `a₀² + a₁² − (a₀ − a₁)²`, and the three products are
-/// squares. Below `SQUARE_KARATSUBA_THRESHOLD` limbs, `limbs_mul::square`, copied in.
+/// squares. Below `SQUARE_KARATSUBA_THRESHOLD` limbs, `limbs_mul::square`, copied in; from
+/// `TOOM3_SQUARE_THRESHOLD`, Toom-3.
 #[total]
 fn karatsuba_square(out: &mut [u64], xs: &[u64], scratch: &mut [u64])
     requires { length out.old ≡ 2 * length xs.now }
-    requires { 3 * length xs.now ≤ length scratch.old }
+    requires { 4 * length xs.now ≤ length scratch.old }
     ensures { value out.new ≡ value xs.now * value xs.now }
 {
     let n = xs.len();
     if n < SQUARE_KARATSUBA_THRESHOLD {
         let squared = limbs_mul::square(xs);
         copy_into(out, &squared);
+        return;
+    }
+    if n >= TOOM3_SQUARE_THRESHOLD {
+        toom3_step(out, xs, xs, scratch, true);
         return;
     }
     let k = n - n / 2;
@@ -537,7 +564,7 @@ pub fn square(xs: &[u64]) -> Vec<u64>
     let mut out: Vec<u64> = Vec::new();
     out.resize_with_copies(2 * n, 0);
     let mut scratch: Vec<u64> = Vec::new();
-    scratch.resize_with_copies(3 * n, 0);
+    scratch.resize_with_copies(4 * n, 0);
     karatsuba_square(&mut out, xs, &mut scratch);
     out
 }

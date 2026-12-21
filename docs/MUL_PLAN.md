@@ -610,13 +610,29 @@ Before `rsub_n`, at 1024 limbs, `karatsuba` and its inlined helpers had fallen f
 to 22%; `add_mul_1` is 63%. The rest of the 22%: `div_exact_limb_in_place` and the leaves'
 row-call overhead.
 
+### Toom-3 squaring (2026-12-21)
+
+`toom3_step` takes a `square` flag, and its five products go through `product`, which calls
+`karatsuba_square` when it is set. `product`'s contract is `out = xs · cond square xs ys`, so it needs
+nothing more than `karatsuba`; `toom3_step` requires `square → ys ≡ xs`, and the two answers that
+read the products get `ys`'s pieces equal to `xs`'s from the splits (`parts-same`, `sq-prod`). Its
+size floor is now 30 limbs (the scratch claim needs 25), not `TOOM3_THRESHOLD`.
+
+Squares: 512 0.160 → 0.156, 1024 0.122 → 0.116 (GMP 0.113, 0.070). The threshold is flat from 200
+to 400 limbs, 150 is worse; it stays at 300. At 1024 limbs the square's time is 55% `add_mul_1`,
+14% `limbs_mul::square`'s own passes (doubling, diagonal, row calls) and 13% `toom3_step`.
+
+The exact division by 3 was measured in C first: the multiply-free carry is no faster (2.97 against
+2.98 ns a limb), since the chain is the subtraction and the multiplication by the inverse. It is
+about 2% of a 1024-limb product, so it waits.
+
 Next:
 
-1. A faster exact division by 3, the evaluations' fused passes (`a + 2b`, one pass for
-   `x₀ + x₂`), and the Toom-3 threshold again.
-2. Toom-3 squaring, then Toom-4 with its squaring form.
+1. A fused doubling-and-diagonal kernel for `limbs_mul::square` (one carry chain: each doubled
+   limb is `out[j] << 1 | out[j−1] >> 63`, with no chain of its own).
+2. Toom-4 with its squaring form; the evaluations' fused passes (`a + 2b`, one pass for `x₀ + x₂`).
 3. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
-4. A squaring kernel that fuses the doubling and the diagonal, writing into a slice.
+4. `limbs_mul::square` into a slice, so that Karatsuba's leaves don't allocate.
 5. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
    product.
 
