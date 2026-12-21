@@ -283,13 +283,71 @@ applications*, 2008):
 The crossover from the Toom ladder is now about 450–550 limbs for balanced operands. Above 650
 limbs the ratio stays between 0.58 and 0.86.
 
+### Squaring and unbalanced operands (2026-12-21)
+
+**Squaring:**
+- A schoolbook square computes each `aᵢaⱼ` (`i < j`) once by rows, then doubles and adds the
+  diagonal squares.
+- Karatsuba and Toom-3/4/6 take a square mode: the second operand's evaluation is skipped, and the
+  pointwise products are squares, recursively.
+- The transform does one forward transform per prime instead of two, so a square costs about 0.75
+  of a product.
+- `mul_proto test` checks 736 squares against `limbs_mul::square`, over seven sets of thresholds
+  and the transform.
+
+**Unbalanced operands, Toom range.** `mul` dispatches on the ratio `la/lb` with Azurite's bands:
+- up to 5/4, the shorter is padded and the product is balanced;
+- below 15/8, Toom-(3,2) on the points `0, ±1, ∞`, whose interpolation needs no division by 3;
+- up to 21/8, Toom-(4,2), with Toom-3's points and interpolation;
+- beyond, chunks of `2·lb` limbs of the longer.
+
+The Toom variants, and chunks of `2·lb`, apply only from `lb ≥ 96`. Below that, one Toom-(4,2)
+of `2·lb × lb` loses to two balanced `lb × lb` products (at `256 × 64`, 10.8k against 9.3k ns),
+so chunks are `lb`.
+
+**Unbalanced operands, transform range.** For a much longer `a`, `b` is transformed once per prime
+(with the scale `1/L` folded in), and `a` goes in chunks of `L − m`:
+- each chunk costs two transforms, and the chunk products are added together;
+- a cost estimate chooses `L` (`2^k` or `3·2^k`), or the whole product in one go, which it costs
+  by the pieces `choose_pieces` would take;
+- fixed tests in `mul_proto test` take the chunked path.
+
+Times in ns. "Ladder" is the Toom ladder with the dispatcher; the best of ladder and transform is
+compared with Malachite. Shapes are `la × lb` limbs.
+
+| shape | ladder | transform | best / Malachite | Malachite | GMP |
+|---|---|---|---|---|---|
+| square 64 | 1,707 | – | 0.93 | 1,830 | 1,144 |
+| square 256 | 15,963 | 20,115 | 0.96 | 16,691 | 9,701 |
+| square 1024 | 133,131 | 78,801 | 1.01 | 77,914 | 73,450 |
+| square 4096 | 940,265 | 357,082 | 1.11 | 321,278 | 553,974 |
+| square 8192 | – | 760,322 | 0.66 | 1,153,649 | 1,042,124 |
+| 256 × 128 | 14,219 | 20,922 | 1.12 | 12,746 | 8,910 |
+| 256 × 16 | 3,464 | 15,892 | 0.78 | 4,465 | 2,783 |
+| 1024 × 256 | 80,994 | 71,341 | 1.10 | 64,839 | 50,609 |
+| 1024 × 64 | 38,414 | 51,068 | 1.09 | 35,237 | 24,585 |
+| 4096 × 1024 | 668,503 | 311,517 | 1.15 | 270,184 | 397,632 |
+| 4096 × 256 | 328,967 | 214,246 | 1.04 | 205,502 | 203,324 |
+| 16384 × 4096 | – | 1,436,717 | 1.17 | 1,227,089 | 2,571,571 |
+| 16384 × 1024 | – | 969,968 | 1.03 | 938,741 | 1,593,108 |
+
+Effects of the changes:
+- Chunking the transform took `4096 × 256` from 268,016 to 214,246 ns, and `16384 × 1024` from
+  1,198,029 to 969,968.
+- The unbalanced Toom variants took `1024 × 256` from 87,213 to 80,994 ns, and `4096 × 256` from
+  349,611 to 328,967.
+
+What is left is about the balanced constant factor of the transform (1.10–1.17) and of the
+ladder. The transform is ahead at `16384 × 8192` and at the square of 8,192 limbs.
+
 Left for the small-prime transform:
-1. Squaring with two transforms instead of three, and unbalanced operands.
-2. Beyond `2^20` points, a fourth prime.
-3. The remaining 9–13% to Malachite at exact sizes. The candidates are:
+1. Beyond `2^20` points, a fourth prime.
+2. The remaining 10–17% to Malachite in the transform range. The candidates are:
    - fewer passes around the transforms: residues straight into the first level, and the
      pointwise scale folded into Garner's constants;
    - AVX-512 (eight lanes), where the build allows it.
+3. The dispatcher between the ladder and the transform, by size and ratio. It is still to be
+   measured: the sweep puts balanced products at about 500 limbs.
 
 ## Milestones
 

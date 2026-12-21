@@ -311,11 +311,59 @@ fn mul_basecase(r: &mut [u64], a: &[u64], b: &[u64]) {
     }
 }
 
+/// `r = a²`, `r` of `2n` limbs: each product `aᵢ aⱼ` (i < j) once, doubled, plus the squares.
+fn sqr_basecase(r: &mut [u64], a: &[u64]) {
+    let n = a.len();
+    let mut i = 0;
+    while i < 2 * n {
+        r[i] = 0;
+        i += 1;
+    }
+    i = 0;
+    while i + 1 < n {
+        let c = addmul_1(&mut r[2 * i + 1..i + n], &a[i + 1..], a[i]);
+        r[i + n] = c;
+        i += 1;
+    }
+    // Double, and add the diagonal.
+    let mut prev: u64 = 0;
+    let mut carry: u64 = 0;
+    i = 0;
+    while i < n {
+        let (lo, hi) = a[i].carrying_mul(a[i], 0);
+        let r0 = r[2 * i];
+        let r1 = r[2 * i + 1];
+        let d0 = (r0 << 1) | (prev >> 63);
+        let d1 = (r1 << 1) | (r0 >> 63);
+        prev = r1;
+        let (s0, c0) = d0.carrying_add(lo, carry != 0);
+        let (s1, c1) = d1.carrying_add(hi, c0);
+        r[2 * i] = s0;
+        r[2 * i + 1] = s1;
+        carry = c1 as u64;
+        i += 1;
+    }
+}
+
+/// `a²`.
+fn square(th: &Th, a: &[u64]) -> Vec<u64> {
+    let n = a.len();
+    let mut r: Vec<u64> = vec![0; 2 * n];
+    if n < th.kara {
+        sqr_basecase(&mut r, a);
+        return r;
+    }
+    let mut scratch: Vec<u64> = vec![0; scratch_len(th, n)];
+    mul_balanced(th, &mut r, a, a, &mut scratch, true);
+    r
+}
+
 // ---- Thresholds and dispatch
 
 const BASE2: bool = true;
 const RADIX3: bool = true;
 const PIECES: bool = true;
+const CHUNKS: bool = true;
 /// Transforms of at least this many points fuse two levels per pass (measured: from 4096).
 const RADIX4_FROM: usize = 4096;
 
@@ -379,17 +427,35 @@ fn children(th: &Th, lengths: &[usize]) -> usize {
 }
 
 /// `r = a · b` for `a`, `b` of one length `n`, `r` of `2n`.
-fn mul_balanced(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
+fn mul_balanced(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64], sq: bool) {
     match choose(th, a.len()) {
-        0 => if BASE2 { mul_basecase2(r, a, b) } else { mul_basecase(r, a, b) },
-        2 => karatsuba(th, r, a, b, scratch),
-        3 => toom3(th, r, a, b, scratch),
-        4 => toom4(th, r, a, b, scratch),
-        _ => toom6(th, r, a, b, scratch),
+        0 => {
+            if sq {
+                sqr_basecase(r, a)
+            } else if BASE2 {
+                mul_basecase2(r, a, b)
+            } else {
+                mul_basecase(r, a, b)
+            }
+        }
+        2 => karatsuba(th, r, a, b, scratch, sq),
+        3 => toom3(th, r, a, b, scratch, sq),
+        4 => toom4(th, r, a, b, scratch, sq),
+        _ => toom6(th, r, a, b, scratch, sq),
     }
 }
 
-/// `r = a · b` for `a`, `b` of lengths `m ≤ n` ... any lengths: balanced pieces of the longer.
+/// `x` zero-extended to `len` limbs (`len ≥ x.len()`).
+fn padded(x: &[u64], len: usize) -> Vec<u64> {
+    let mut v: Vec<u64> = vec![0; len];
+    v[..x.len()].copy_from_slice(x);
+    v
+}
+
+/// `a · b` for any lengths. By the ratio `la/lb` of the longer to the shorter (Azurite's bands):
+/// up to 5/4 the shorter is padded and the product is balanced; below 15/8 Toom-(3,2) and up to
+/// 21/8 Toom-(4,2) (when the shorter has at least `UNBALANCED_FROM` limbs); beyond, balanced
+/// chunks of the longer.
 fn mul(th: &Th, a: &[u64], b: &[u64]) -> Vec<u64> {
     let (a, b) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let la = a.len();
@@ -399,31 +465,158 @@ fn mul(th: &Th, a: &[u64], b: &[u64]) -> Vec<u64> {
         if BASE2 { mul_basecase2(&mut r, a, b) } else { mul_basecase(&mut r, a, b) }
         return r;
     }
-    let mut scratch: Vec<u64> = vec![0; scratch_len(th, lb) + 2 * lb];
     if la == lb {
-        mul_balanced(th, &mut r, a, b, &mut scratch);
+        let mut scratch: Vec<u64> = vec![0; scratch_len(th, la)];
+        mul_balanced(th, &mut r, a, b, &mut scratch, false);
         return r;
     }
-    // Pieces of `a` of `lb` limbs, each a balanced product added in; the last piece is shorter.
-    let (piece, rest) = scratch.split_at_mut(2 * lb);
+    if UNBALANCED_TOOM && 4 * la <= 5 * lb {
+        let bp = padded(b, la);
+        let mut full: Vec<u64> = vec![0; 2 * la];
+        let mut scratch: Vec<u64> = vec![0; scratch_len(th, la)];
+        mul_balanced(th, &mut full, a, &bp, &mut scratch, false);
+        r.copy_from_slice(&full[..la + lb]);
+        return r;
+    }
+    let unbalanced = UNBALANCED_TOOM && lb >= UNBALANCED_FROM;
+    if unbalanced && 8 * la < 15 * lb {
+        return toom32(th, a, b);
+    }
+    if unbalanced && 8 * la <= 21 * lb {
+        return toom42(th, a, b);
+    }
+    // Chunks of the longer, the last by recursion: 2 lb limbs (Toom-(4,2) shapes) when the
+    // unbalanced variants apply, else lb.
+    let c = if unbalanced { 2 * lb } else { lb };
     let mut at = 0;
     while at < la {
-        let len = if la - at < lb { la - at } else { lb };
-        if len == lb {
-            mul_balanced(th, piece, &a[at..at + lb], b, rest);
-        } else if len < th.kara {
-            if BASE2 {
-                mul_basecase2(&mut piece[..len + lb], b, &a[at..at + len]);
-            } else {
-                mul_basecase(&mut piece[..len + lb], b, &a[at..at + len]);
-            }
-        } else {
-            let sub = mul(th, &a[at..at + len], b);
-            piece[..len + lb].copy_from_slice(&sub);
-        }
-        add_at(&mut r, at, &piece[..len + lb]);
-        at += len;
+        let end = if at + c < la { at + c } else { la };
+        let piece = mul(th, &a[at..end], b);
+        add_at(&mut r, at, &piece);
+        at = end;
     }
+    r
+}
+
+/// Whether `mul` uses Toom-(3,2) and Toom-(4,2) for unbalanced operands, and from what length of
+/// the shorter one.
+const UNBALANCED_TOOM: bool = true;
+const UNBALANCED_FROM: usize = 96;
+
+/// Products for the unbalanced variants: balanced (k + 1) × (k + 1) into `2k + 2` limbs.
+fn mul_k1(th: &Th, a: &[u64], b: &[u64]) -> Vec<u64> {
+    let n = a.len();
+    let mut r: Vec<u64> = vec![0; 2 * n];
+    if n < th.kara {
+        if BASE2 { mul_basecase2(&mut r, a, b) } else { mul_basecase(&mut r, a, b) }
+    } else {
+        let mut scratch: Vec<u64> = vec![0; scratch_len(th, n)];
+        mul_balanced(th, &mut r, a, b, &mut scratch, false);
+    }
+    r
+}
+
+/// Toom-(3,2): `a = a₀ + a₁X + a₂X²`, `b = b₀ + b₁X` at the points 0, 1, −1, ∞:
+/// c₀ = v₀, c₃ = v∞, c₂ = (v₁ + v₋₁)/2 − c₀, c₁ = (v₁ − v₋₁)/2 − c₃.
+fn toom32(th: &Th, a: &[u64], b: &[u64]) -> Vec<u64> {
+    let (la, lb) = (a.len(), b.len());
+    let k = core::cmp::max((la + 2) / 3, (lb + 1) / 2);
+    let (a0, a1, a2) = (&a[..k], &a[k..2 * k], &a[2 * k..]);
+    let (b0, b1) = (&b[..k], &b[k..]);
+    let k1 = k + 1;
+    // a(1), |a(−1)|; b(1), |b(−1)|
+    let mut ev = padded(a0, k1);
+    add_assign(&mut ev, a2);
+    let mut ea1 = ev.clone();
+    add_assign(&mut ea1, a1);
+    let mut eam: Vec<u64> = vec![0; k1];
+    let sa = abs_diff(&mut eam, &ev, a1);
+    let mut eb1 = padded(b0, k1);
+    add_assign(&mut eb1, b1);
+    let mut ebm: Vec<u64> = vec![0; k1];
+    let sb = abs_diff(&mut ebm[..k], b0, b1);
+    let v1 = mul_k1(th, &ea1, &eb1);
+    let vm1 = mul_k1(th, &eam, &ebm);
+    let positive = sa == sb;
+    let c0 = mul_k1(th, a0, b0);
+    let c3 = mul(th, a2, b1);
+    let w = 2 * k + 2;
+    // c2 = (v1 ± vm1)/2 − c0, c1 = (v1 ∓ vm1)/2 − c3
+    let mut c2: Vec<u64> = vec![0; w];
+    add_signed(&mut c2, &v1, &vm1, positive);
+    shr_assign(&mut c2, 1);
+    sub_assign(&mut c2, &c0);
+    let mut c1: Vec<u64> = vec![0; w];
+    add_signed(&mut c1, &v1, &vm1, !positive);
+    shr_assign(&mut c1, 1);
+    sub_assign(&mut c1, &c3);
+    let mut r: Vec<u64> = vec![0; la + lb];
+    r[..2 * k].copy_from_slice(&c0);
+    add_at(&mut r, 3 * k, &c3);
+    add_at(&mut r, k, &c1);
+    add_at(&mut r, 2 * k, &c2);
+    r
+}
+
+/// Toom-(4,2): `a` in four blocks, `b` in two, at Toom-3's points 0, 1, −1, 2, ∞ and with its
+/// interpolation.
+fn toom42(th: &Th, a: &[u64], b: &[u64]) -> Vec<u64> {
+    let (la, lb) = (a.len(), b.len());
+    let k = core::cmp::max((la + 3) / 4, (lb + 1) / 2);
+    let (a0, a1, a2, a3) = (&a[..k], &a[k..2 * k], &a[2 * k..3 * k], &a[3 * k..]);
+    let (b0, b1) = (&b[..k], &b[k..]);
+    let k1 = k + 1;
+    let mut ev = padded(a0, k1);
+    add_assign(&mut ev, a2);
+    let mut od = padded(a1, k1);
+    add_assign(&mut od, a3);
+    let mut ea1 = ev.clone();
+    add_assign(&mut ea1, &od);
+    let mut eam: Vec<u64> = vec![0; k1];
+    let sa = abs_diff(&mut eam, &ev, &od);
+    // a(2) = a₀ + 2(a₁ + 2(a₂ + 2a₃))
+    let mut ea2: Vec<u64> = vec![0; k1];
+    addlsh1(&mut ea2, a2, a3);
+    let mut t: Vec<u64> = vec![0; k1];
+    addlsh1_ext(&mut t, a1, &ea2);
+    addlsh1_ext(&mut ea2, a0, &t);
+    let mut eb1 = padded(b0, k1);
+    add_assign(&mut eb1, b1);
+    let mut ebm: Vec<u64> = vec![0; k1];
+    let sb = abs_diff(&mut ebm[..k], b0, b1);
+    let mut eb2: Vec<u64> = vec![0; k1];
+    addlsh1(&mut eb2, b0, b1);
+    let v1 = mul_k1(th, &ea1, &eb1);
+    let vm1 = mul_k1(th, &eam, &ebm);
+    let mut v2 = mul_k1(th, &ea2, &eb2);
+    let vm1_positive = sa == sb;
+    let c0 = mul_k1(th, a0, b0);
+    let c4 = mul(th, a3, b1);
+    let w = 2 * k + 2;
+    let inv3 = inverse(3);
+    // As Toom-3: t1 = (v1 − vm1)/2 = c1 + c3; c2 = (v1 + vm1)/2 − c0 − c4;
+    // c3 = ((v2 − vm1)/3 − t1 − c2 − 5 c4)/2; c1 = t1 − c3.
+    let mut t1: Vec<u64> = vec![0; w];
+    add_signed(&mut t1, &v1, &vm1, !vm1_positive);
+    shr_assign(&mut t1, 1);
+    let mut c2 = v1.clone();
+    if vm1_positive { add_assign(&mut c2, &vm1); } else { sub_assign(&mut c2, &vm1); }
+    shr_assign(&mut c2, 1);
+    sub_assign(&mut c2, &c0);
+    sub_assign(&mut c2, &c4);
+    if vm1_positive { sub_assign(&mut v2, &vm1); } else { add_assign(&mut v2, &vm1); }
+    div_exact_assign(&mut v2, 3, inv3);
+    sub_assign(&mut v2, &t1);
+    sub_assign(&mut v2, &c2);
+    submul_assign(&mut v2, &c4, 5);
+    shr_assign(&mut v2, 1);
+    sub_assign(&mut t1, &v2);
+    let mut r: Vec<u64> = vec![0; la + lb];
+    r[..2 * k].copy_from_slice(&c0);
+    add_at(&mut r, 4 * k, &c4);
+    add_at(&mut r, k, &t1);
+    add_at(&mut r, 2 * k, &c2);
+    add_at(&mut r, 3 * k, &v2);
     r
 }
 
@@ -431,7 +624,7 @@ fn mul(th: &Th, a: &[u64], b: &[u64]) -> Vec<u64> {
 
 /// `a · b` from `a₀b₀`, `a₁b₁` and `|a₀ − a₁| · |b₁ − b₀|`: the middle coefficient
 /// `a₀b₁ + a₁b₀ = a₀b₀ + a₁b₁ + (a₀ − a₁)(b₁ − b₀)`, and the differences need no carry limb.
-fn karatsuba(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
+fn karatsuba(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64], sq: bool) {
     let n = a.len();
     let m = n / 2;
     let k = n - m;
@@ -443,12 +636,12 @@ fn karatsuba(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) 
     let (u, rest) = rest.split_at_mut(2 * k + 1);
     // (a₀ − a₁)(b₁ − b₀) = −(a₀ − a₁)(b₀ − b₁): positive when exactly one difference is.
     let a_down = abs_diff(da, a0, a1);
-    let b_down = abs_diff(db, b0, b1);
-    mul_balanced(th, t, da, db, rest);
+    let b_down = if sq { a_down } else { abs_diff(db, b0, b1) };
+    mul_balanced(th, t, da, if sq { &*da } else { &*db }, rest, sq);
     {
         let (rlo, rhi) = r.split_at_mut(2 * k);
-        mul_balanced(th, rlo, a0, b0, rest);
-        mul_balanced(th, rhi, a1, b1, rest);
+        mul_balanced(th, rlo, a0, b0, rest, sq);
+        mul_balanced(th, rhi, a1, b1, rest, sq);
     }
     // u = a₀b₀ + a₁b₁ ± t
     u[..2 * k].copy_from_slice(&r[..2 * k]);
@@ -464,7 +657,7 @@ fn karatsuba(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) 
 
 // ---- Toom-3 (MCA Algorithm 1.4; points 0, 1, −1, 2, ∞)
 
-fn toom3(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
+fn toom3(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64], sq: bool) {
     let n = a.len();
     let k = (n + 2) / 3;
     let m = n - 2 * k;
@@ -479,16 +672,16 @@ fn toom3(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
     let (v2, rest) = rest.split_at_mut(2 * k + 2);
     let (t1, rest) = rest.split_at_mut(2 * k + 2);
     let sa = eval3(ea1, eam, ea2, a, k, m);
-    let sb = eval3(eb1, ebm, eb2, b, k, m);
-    mul_balanced(th, v1, ea1, eb1, rest);
-    mul_balanced(th, vm1, eam, ebm, rest);
-    mul_balanced(th, v2, ea2, eb2, rest);
+    let sb = if sq { sa } else { eval3(eb1, ebm, eb2, b, k, m) };
+    mul_balanced(th, v1, ea1, if sq { &*ea1 } else { &*eb1 }, rest, sq);
+    mul_balanced(th, vm1, eam, if sq { &*eam } else { &*ebm }, rest, sq);
+    mul_balanced(th, v2, ea2, if sq { &*ea2 } else { &*eb2 }, rest, sq);
     let vm1_positive = sa == sb;
     {
         let (r0, r_rest) = r.split_at_mut(2 * k);
-        mul_balanced(th, r0, &a[..k], &b[..k], rest);
+        mul_balanced(th, r0, &a[..k], &b[..k], rest, sq);
         let (r_mid, r4) = r_rest.split_at_mut(2 * k);
-        mul_balanced(th, r4, &a[2 * k..], &b[2 * k..], rest);
+        mul_balanced(th, r4, &a[2 * k..], &b[2 * k..], rest, sq);
         let mut i = 0;
         while i < r_mid.len() {
             r_mid[i] = 0;
@@ -588,7 +781,7 @@ fn addlsh1_in_place(r: &mut [u64], a: &[u64]) {
 
 // ---- Toom-4 (points 0, ±1, ±2, 1/2, ∞; Bodrato and Zanoni's set, the sequence of scripts/toom.py)
 
-fn toom4(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
+fn toom4(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64], sq: bool) {
     let n = a.len();
     let k = (n + 3) / 4;
     let m = n - 3 * k;
@@ -603,29 +796,30 @@ fn toom4(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
     let (o1, rest) = rest.split_at_mut(w);
     let (o2, rest) = rest.split_at_mut(w);
     let (sa1, sa2) = eval4(ea, a, k, m);
-    let (sb1, sb2) = eval4(eb, b, k, m);
+    let (sb1, sb2) = if sq { (sa1, sa2) } else { eval4(eb, b, k, m) };
+    let eb: &[u64] = if sq { &*ea } else { &*eb };
     let k1 = k + 1;
-    mul_balanced(th, v1, &ea[..k1], &eb[..k1], rest);
-    mul_balanced(th, vm1, &ea[k1..2 * k1], &eb[k1..2 * k1], rest);
-    mul_balanced(th, v2, &ea[2 * k1..3 * k1], &eb[2 * k1..3 * k1], rest);
+    mul_balanced(th, v1, &ea[..k1], &eb[..k1], rest, sq);
+    mul_balanced(th, vm1, &ea[k1..2 * k1], &eb[k1..2 * k1], rest, sq);
+    mul_balanced(th, v2, &ea[2 * k1..3 * k1], &eb[2 * k1..3 * k1], rest, sq);
     // the −2 values went into the same buffers' halves: recompute below
     let mut am2: Vec<u64> = vec![0; k1];
     let mut bm2: Vec<u64> = vec![0; k1];
     let mut ah: Vec<u64> = vec![0; k1];
     let mut bh: Vec<u64> = vec![0; k1];
     let sam2 = eval4_more(&mut am2, &mut ah, a, k, m);
-    let sbm2 = eval4_more(&mut bm2, &mut bh, b, k, m);
-    mul_balanced(th, vm2, &am2, &bm2, rest);
-    mul_balanced(th, vh, &ah, &bh, rest);
+    let sbm2 = if sq { sam2 } else { eval4_more(&mut bm2, &mut bh, b, k, m) };
+    mul_balanced(th, vm2, &am2, if sq { &am2 } else { &bm2 }, rest, sq);
+    mul_balanced(th, vh, &ah, if sq { &ah } else { &bh }, rest, sq);
     let _ = (sa2, sb2);
     let pm1 = sa1 == sb1;
     let pm2 = sam2 == sbm2;
     let c6_at = 6 * k;
     {
         let (r0, r_rest) = r.split_at_mut(2 * k);
-        mul_balanced(th, r0, &a[..k], &b[..k], rest);
+        mul_balanced(th, r0, &a[..k], &b[..k], rest, sq);
         let (r_mid, r6) = r_rest.split_at_mut(4 * k);
-        mul_balanced(th, r6, &a[3 * k..], &b[3 * k..], rest);
+        mul_balanced(th, r6, &a[3 * k..], &b[3 * k..], rest, sq);
         let mut i = 0;
         while i < r_mid.len() {
             r_mid[i] = 0;
@@ -917,7 +1111,7 @@ struct Inv {
     i255: u64,
 }
 
-fn toom6(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
+fn toom6(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64], sq: bool) {
     let n = a.len();
     let k = (n + 5) / 6;
     let k1 = k + 1;
@@ -935,11 +1129,11 @@ fn toom6(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
         let (pa, ma) = ea.split_at_mut(k1);
         let (pb, mb) = eb.split_at_mut(k1);
         let sa = eval6(pa, ma, &ab, sh, rev);
-        let sb = eval6(pb, mb, &bb, sh, rev);
+        let sb = if sq { sa } else { eval6(pb, mb, &bb, sh, rev) };
         let (vp, rest) = regs[2 * pi * w..].split_at_mut(w);
         let vmn = &mut rest[..w];
-        mul_balanced(th, vp, pa, pb, scratch);
-        mul_balanced(th, vmn, ma, mb, scratch);
+        mul_balanced(th, vp, pa, if sq { &*pa } else { &*pb }, scratch, sq);
+        mul_balanced(th, vmn, ma, if sq { &*ma } else { &*mb }, scratch, sq);
         if sa != sb {
             neg(vmn);
         }
@@ -947,7 +1141,7 @@ fn toom6(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
         pi += 1;
     }
     let mut c0: Vec<u64> = vec![0; 2 * k];
-    mul_balanced(th, &mut c0, ab[0], bb[0], scratch);
+    mul_balanced(th, &mut c0, ab[0], bb[0], scratch, sq);
     let inv = Inv { i9: inverse(9), i15: inverse(15), i189: inverse(189), i225: inverse(225), i255: inverse(255) };
     let (e1, rest) = regs.split_at_mut(w);
     let (o1, rest) = rest.split_at_mut(w);
@@ -1649,7 +1843,9 @@ fn combine(f: Field, half: f64, pieces: &[(usize, bool)], parts: &[Vec<f64>]) ->
     acc
 }
 
-fn ntt_mul_pieces(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
+/// `a · b`, or `a²` when `sq` (then `b` is ignored): one forward transform per prime fewer.
+fn ntt_mul_pieces(pls: &[Plan; 3], a: &[u64], b: &[u64], sq: bool) -> Vec<u64> {
+    let b = if sq { a } else { b };
     let total = a.len() + b.len();
     let (pieces, three) = choose_pieces(total);
     let mut tp = 0;
@@ -1661,7 +1857,9 @@ fn ntt_mul_pieces(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
     let mut bh: Vec<f64> = vec![0.0; tp];
     let mut bl: Vec<f64> = vec![0.0; tp];
     halves(a, &mut ah, &mut al);
-    halves(b, &mut bh, &mut bl);
+    if !sq {
+        halves(b, &mut bh, &mut bl);
+    }
     let mut ra: Vec<f64> = vec![0.0; tp];
     let mut rb: Vec<f64> = vec![0.0; tp];
     let mut res: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
@@ -1672,33 +1870,42 @@ fn ntt_mul_pieces(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
         let vp = V4::splat(f.p);
         let vpinv = V4::splat(f.pinv);
         residues(f, &mut ra, &ah, &al);
-        residues(f, &mut rb, &bh, &bl);
+        if !sq {
+            residues(f, &mut rb, &bh, &bl);
+        }
         let mut parts: Vec<Vec<f64>> = Vec::new();
         for &(n, nega) in pieces.iter() {
             // One piece: the residues themselves, moved rather than copied.
             let single = pieces.len() == 1;
             let mut fa = if single { core::mem::take(&mut ra) } else { fold(f, &ra, n, nega) };
-            let mut fb = if single { core::mem::take(&mut rb) } else { fold(f, &rb, n, nega) };
+            let mut fb = if sq { Vec::new() } else if single { core::mem::take(&mut rb) } else { fold(f, &rb, n, nega) };
             // A twist by ω_{2n}^i: for n = 3·2^k, the radix-3 table of length 2n = 3·2^(k+1).
             let k3 = if three { (n / 3).trailing_zeros() as usize } else { 0 };
             if nega {
                 let t: &[f64] = if three { &pl.r3[k3 + 1][..n] } else { &pl.fwd[n - 1..2 * n - 1] };
                 twist(f, &mut fa, t);
-                twist(f, &mut fb, t);
+                if !sq {
+                    twist(f, &mut fb, t);
+                }
             }
             if three {
                 forward3(pl, &mut fa, k3);
-                forward3(pl, &mut fb, k3);
+                if !sq {
+                    forward3(pl, &mut fb, k3);
+                }
             } else {
                 forward_rec(pl, &mut fa);
-                forward_rec(pl, &mut fb);
+                if !sq {
+                    forward_rec(pl, &mut fb);
+                }
             }
             let scale = pow_mod(n as u64 % pl.p, pl.p - 2, pl.p);
             let vs = V4::splat(symmetric(scale, pl.p));
             let mut i = 0;
             while i < n {
-                let x = vmulmod(vp, vpinv, V4::from_slice(&fa[i..i + 4]), V4::from_slice(&fb[i..i + 4]));
-                vmulmod(vp, vpinv, x, vs).copy_to_slice(&mut fa[i..i + 4]);
+                let x = V4::from_slice(&fa[i..i + 4]);
+                let y = if sq { x } else { V4::from_slice(&fb[i..i + 4]) };
+                vmulmod(vp, vpinv, vmulmod(vp, vpinv, x, y), vs).copy_to_slice(&mut fa[i..i + 4]);
                 i += 4;
             }
             if three {
@@ -1711,7 +1918,9 @@ fn ntt_mul_pieces(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
                 twist(f, &mut fa, t);
             }
             if single {
-                rb = fb;
+                if !sq {
+                    rb = fb;
+                }
                 ra = vec![0.0; tp];
             }
             parts.push(fa);
@@ -1724,9 +1933,130 @@ fn ntt_mul_pieces(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
     crt(r0, r1, r2, total)
 }
 
-/// The multiplication the timings and tests use: pieces, or lengths 2^k and 3·2^k.
+/// Points of a transform, times its levels: the cost estimate for choosing lengths.
+fn transform_cost(len: usize) -> usize {
+    let three = len % 3 == 0;
+    let m = if three { len / 3 } else { len };
+    len * (m.trailing_zeros() as usize + 3 + if three { 2 } else { 0 })
+}
+
+/// For a short operand of `m` limbs and a long one of `n`: the transform length `L` (2^k or 3·2^k)
+/// for chunks of `L − m` limbs of the long operand, each with two transforms against the short
+/// one's, transformed once; or 0 when the whole product in one go is estimated cheaper.
+fn choose_chunks(n: usize, m: usize) -> usize {
+    // The whole product: the pieces `choose_pieces` would take, three transforms each.
+    let (pieces, _) = choose_pieces(n + m);
+    let mut whole = 0;
+    let mut tp = 0;
+    for &(len, _) in pieces.iter() {
+        whole += 3 * transform_cost(len);
+        tp += len;
+    }
+    whole += PIECE_OVERHEAD * tp * (pieces.len() - 1);
+    let mut best = 0;
+    let mut best_cost = whole;
+    let mut k = 3;
+    while (1usize << k) < 2 * (n + m) {
+        let mut t = 0;
+        while t < 2 {
+            let len = if t == 0 { 1usize << k } else { 3usize << k };
+            if len >= 2 * m && len < n + m {
+                let c = len - m;
+                let chunks = (n + c - 1) / c;
+                let cost = transform_cost(len) * (1 + 2 * chunks) + CHUNK_OVERHEAD * len * chunks;
+                if cost < best_cost {
+                    best_cost = cost;
+                    best = len;
+                }
+            }
+            t += 1;
+        }
+        k += 1;
+    }
+    best
+}
+
+/// Per point of each chunk, the residues, pointwise products and adding up, in transform levels.
+const CHUNK_OVERHEAD: usize = 2;
+
+/// `a · b` for `a` much longer than `b`: `b` transformed once per prime, `a` in chunks.
+fn ntt_mul_chunked(pls: &[Plan; 3], a: &[u64], b: &[u64], len: usize) -> Vec<u64> {
+    let n = a.len();
+    let m = b.len();
+    let total = n + m;
+    let c = len - m;
+    let three = len % 3 == 0;
+    let k3 = if three { (len / 3).trailing_zeros() as usize } else { 0 };
+    let padded = (total + 3) / 4 * 4;
+    let mut bh: Vec<f64> = vec![0.0; len];
+    let mut bl: Vec<f64> = vec![0.0; len];
+    halves(b, &mut bh, &mut bl);
+    let mut ch: Vec<f64> = vec![0.0; len];
+    let mut cl: Vec<f64> = vec![0.0; len];
+    let mut tb: Vec<f64> = vec![0.0; len];
+    let mut ta: Vec<f64> = vec![0.0; len];
+    let mut res: [Vec<f64>; 3] = [vec![0.0; padded], vec![0.0; padded], vec![0.0; padded]];
+    let mut which = 0;
+    while which < 3 {
+        let pl = &pls[which];
+        let f = pl.f;
+        let vp = V4::splat(f.p);
+        let vpinv = V4::splat(f.pinv);
+        let scale = pow_mod(len as u64 % pl.p, pl.p - 2, pl.p);
+        let vs = V4::splat(symmetric(scale, pl.p));
+        residues(f, &mut tb, &bh, &bl);
+        if three { forward3(pl, &mut tb, k3) } else { forward_rec(pl, &mut tb) }
+        // The scale goes into b's transform once.
+        let mut i = 0;
+        while i < len {
+            vmulmod(vp, vpinv, V4::from_slice(&tb[i..i + 4]), vs).copy_to_slice(&mut tb[i..i + 4]);
+            i += 4;
+        }
+        let acc = &mut res[which];
+        let mut at = 0;
+        while at < n {
+            let end = if at + c < n { at + c } else { n };
+            halves(&a[at..end], &mut ch, &mut cl);
+            residues(f, &mut ta, &ch, &cl);
+            if three { forward3(pl, &mut ta, k3) } else { forward_rec(pl, &mut ta) }
+            i = 0;
+            while i < len {
+                let x = vmulmod(vp, vpinv, V4::from_slice(&ta[i..i + 4]), V4::from_slice(&tb[i..i + 4]));
+                x.copy_to_slice(&mut ta[i..i + 4]);
+                i += 4;
+            }
+            if three { backward3(pl, &mut ta, k3) } else { backward_rec(pl, &mut ta) }
+            // Add the chunk's product (end − at + m − 1 coefficients) in at `at`.
+            let used = end - at + m;
+            let mut t = 0;
+            while t < used {
+                acc[at + t] = reduce(f, acc[at + t] + ta[t]);
+                t += 1;
+            }
+            at = end;
+        }
+        which += 1;
+    }
+    let [r0, r1, r2] = &mut res;
+    crt(r0, r1, r2, total)
+}
+
+/// The multiplication the timings and tests use: chunks of the longer operand when the estimate
+/// says so, else pieces (or lengths 2^k and 3·2^k).
 fn ntt(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
-    if PIECES { ntt_mul_pieces(pls, a, b) } else { ntt_mul(pls, a, b) }
+    let (a, b) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let len = if CHUNKS { choose_chunks(a.len(), b.len()) } else { 0 };
+    if len != 0 {
+        ntt_mul_chunked(pls, a, b, len)
+    } else if PIECES {
+        ntt_mul_pieces(pls, a, b, false)
+    } else {
+        ntt_mul(pls, a, b)
+    }
+}
+
+fn ntt_square(pls: &[Plan; 3], a: &[u64]) -> Vec<u64> {
+    ntt_mul_pieces(pls, a, a, true)
 }
 
 /// 2^52: a double in [0, 2^52) plus this has the integer in its low mantissa bits.
@@ -1902,7 +2232,7 @@ fn f_mul(th: &Th, x: &mut [u64], y: &[u64], prod: &mut [u64], scratch: &mut [u64
         f_neg(x);
         return;
     }
-    mul_balanced(th, prod, &x[..n], &y[..n], scratch);
+    mul_balanced(th, prod, &x[..n], &y[..n], scratch, false);
     x[..n].copy_from_slice(&prod[..n]);
     x[n] = 0;
     let mut hi: Vec<u64> = vec![0; n + 1];
@@ -2014,6 +2344,45 @@ fn ssa_backward(e: &mut [u64], n1: usize, big_k: usize, step: usize, tmp: &mut [
     }
 }
 
+fn test_square() {
+    let mut state: u64 = 0x5eed_0f5e_ed0f_5eed;
+    let ladders = [
+        Th { kara: 4, toom3: 1000000, toom4: 1000000, toom6: 1000000 },
+        Th { kara: 4, toom3: 9, toom4: 16, toom6: 1000000 },
+        Th { kara: 4, toom3: 9, toom4: 16, toom6: 26 },
+        Th { kara: 1000000, toom3: 6, toom4: 1000000, toom6: 1000000 },
+        Th { kara: 1000000, toom3: 1000000, toom4: 12, toom6: 1000000 },
+        Th { kara: 1000000, toom3: 1000000, toom4: 1000000, toom6: 26 },
+        Th { kara: 24, toom3: 60, toom4: 120, toom6: 200 },
+    ];
+    let pls = plans(13);
+    let mut checked = 0;
+    let mut failed = 0;
+    let mut n = 1;
+    while n < 1500 {
+        let a = random_limbs(&mut state, n);
+        let want = limbs_mul::square(&a);
+        for th in ladders.iter() {
+            checked += 1;
+            if square(th, &a) != want {
+                failed += 1;
+                if failed < 10 {
+                    println!("SQUARE MISMATCH length {}", n);
+                }
+            }
+        }
+        checked += 1;
+        if ntt_square(&pls, &a) != want {
+            failed += 1;
+            if failed < 10 {
+                println!("NTT SQUARE MISMATCH length {}", n);
+            }
+        }
+        n += if n < 60 { 1 } else { 1 + n / 10 };
+    }
+    println!("{} squares checked, {} wrong", checked, failed);
+}
+
 fn test_fft() {
     let mut state: u64 = 0x1234_5678_9abc_def1;
     let th = Th { kara: 24, toom3: 130, toom4: 400, toom6: 300 };
@@ -2021,7 +2390,15 @@ fn test_fft() {
     let mut checked = 0;
     let mut failed = 0;
     // Totals that take lengths 3·2^k (24, 48, .., 3072) and 2^k, at both radix-4 settings.
-    let fixed: [(usize, usize); 10] = [(13, 7), (17, 23), (40, 50), (700, 700), (1100, 1100), (2000, 900), (1, 1), (4, 4), (2048, 2048), (1500, 1400)];
+    let fixed: [(usize, usize); 17] = [(13, 7), (17, 23), (40, 50), (700, 700), (1100, 1100), (2000, 900), (1, 1), (4, 4), (2048, 2048), (1500, 1400), (4000, 100), (3000, 37), (5000, 1000), (2000, 8), (6000, 300), (4097, 255), (300, 5000)];
+    let mut chunked = 0;
+    for &(la, lb) in fixed.iter() {
+        let (x, y) = if la >= lb { (la, lb) } else { (lb, la) };
+        if choose_chunks(x, y) != 0 {
+            chunked += 1;
+        }
+    }
+    println!("{} of the fixed products take chunks", chunked);
     for &(la, lb) in fixed.iter() {
         let a = random_limbs(&mut state, la);
         let b = random_limbs(&mut state, lb);
@@ -2194,6 +2571,58 @@ fn sweep() {
     println!("checksum {}", checksum);
 }
 
+/// Squares and unbalanced products: the Toom ladder (chunks of the longer operand) and the
+/// transform; the same list as the Malachite and GMP harnesses.
+fn shapes() {
+    let list: [(usize, usize); 21] = [
+        (32, 0), (64, 0), (128, 0), (256, 0), (512, 0), (1024, 0), (2048, 0), (4096, 0), (8192, 0),
+        (256, 128), (256, 64), (256, 16), (1024, 512), (1024, 256), (1024, 64),
+        (4096, 2048), (4096, 1024), (4096, 256), (16384, 8192), (16384, 4096), (16384, 1024),
+    ];
+    let th = Th { kara: 32, toom3: 130, toom4: 400, toom6: 300 };
+    let pls = plans(15);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut checksum: u64 = 0;
+    for &(n, m0) in list.iter() {
+        let sq = m0 == 0;
+        let m = if sq { n } else { m0 };
+        let a = random_limbs(&mut state, n);
+        let b = random_limbs(&mut state, m);
+        let rounds = core::cmp::max(4, (1usize << 27) / (n * m));
+        let mut best = [f64::MAX; 2];
+        let mut rep = 0;
+        while rep < 3 {
+            let mut alg = 0;
+            while alg < 2 {
+                let start = Instant::now();
+                let mut r = 0;
+                while r < rounds {
+                    let p = match (alg, sq) {
+                        (0, true) => square(&th, &a),
+                        (0, false) => mul(&th, &a, &b),
+                        (_, true) => ntt_square(&pls, &a),
+                        _ => ntt(&pls, &a, &b),
+                    };
+                    checksum = checksum.wrapping_add(p[n / 2]);
+                    r += 1;
+                }
+                let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+                if ns < best[alg] {
+                    best[alg] = ns;
+                }
+                alg += 1;
+            }
+            rep += 1;
+        }
+        if sq {
+            println!("sq {} {:.0} {:.0}", n, best[0], best[1]);
+        } else {
+            println!("mul {} {} {:.0} {:.0}", n, m, best[0], best[1]);
+        }
+    }
+    println!("checksum {}", checksum);
+}
+
 // ---- Testing and timing
 
 fn next(state: &mut u64) -> u64 {
@@ -2320,6 +2749,9 @@ fn main() {
     if what == "test" {
         test();
         test_fft();
+        test_square();
+    } else if what == "shapes" {
+        shapes();
     } else if what == "sweep" {
         sweep();
     } else if what == "fft" {
