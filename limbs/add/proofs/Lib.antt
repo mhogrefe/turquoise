@@ -6,11 +6,12 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.limbs_value.specs.Value use value
-from Rattle.limbs_value.specs.Lemmas.Value use value-append, value-take-suc, weight-suc
-from native.List use elements, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append, lengths, take, take-length, take_of_length-le
-from Rattle.limbs_add.crate.needs use add-loop-i-preserved-goal, add-returns-goal
+from Rattle.limbs_value.specs.Lemmas.Value use value-append, value-replicate-zero, value-set, value-take-suc, weight-suc
+from native.List use length-replicate, replicate, set, length-set, elements, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append, lengths, take, take-length, take_of_length-le
+from Rattle.limbs_add.crate.needs use add-loop-i-preserved-goal, add-returns-goal, add_in_place-loop-i-init-goal,
+    add_in_place-loop-i-preserved-goal, add_in_place-returns-goal
 from std.Bool use Bool, cond, false, true
-from std.List use [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
@@ -89,4 +90,108 @@ add-returns known =
               ∙ ap (λ k. value out + 2 ^ (64 * k) * (1 + 0)) inv.1 ∙ omega in
         grind (pushed, whole, way.if-carry.is)
     | inr way ↦ grind (way.out-is, whole, way.if-carry.is)
+    ]
+
+-- ---- Adding in place
+
+-- Padding with zero limbs keeps the value.
+pad : (xs : List ℕ) (k : ℕ) → length xs ≤ k
+    → (value (take k xs ++ replicate (k - length xs) 0) ≡ value xs) × (length (take k xs ++ replicate (k - length xs) 0) ≡ k)
+pad xs k le =
+    let t : take k xs ≡ xs = take_of_length-le xs le in
+    let v : value (take k xs ++ replicate (k - length xs) 0) ≡ value xs =
+        value-append (take k xs) (replicate (k - length xs) 0) ∙ ap (λ l. value l + 2 ^ (64 * length l) * value (replicate (k - length xs) 0)) t
+        ∙ ap (λ z. value xs + 2 ^ (64 * length xs) * z) (value-replicate-zero (k - length xs)) ∙ omega in
+    (v, length-append (take k xs) (replicate (k - length xs) 0) ∙ ap (λ l. length l + length (replicate (k - length xs) 0)) t
+        ∙ ap (λ r. length xs + r) (length-replicate {A = ℕ} (k - length xs) 0) ∙ omega)
+
+pub add_in_place-loop-i-init {𝓁} : add_in_place-loop-i-init-goal {𝓁}
+add_in_place-loop-i-init known =
+    let xs = known.args.xs.old in
+    let ys = known.args.ys.now in
+    let m-is : known.len-m.result ≡ length ys = known.len-m.ensures.value in
+    let n-is : known.len-n.result ≡ length known.if-len-len.xs = known.len-n.ensures.value in
+    elim known.if-len-len.branch [
+      inl way ↦
+        let k = way.len-then-len-len.result in
+        let short : length xs ≤ k = omega (way.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value,
+            way.len-then-len-len.ensures.value) in
+        let padded = pad xs k short in
+        let grown : known.if-len-len.xs ≡ take k xs ++ replicate (k - length xs) 0 =
+            way.xs-is ∙ way.resize_with_copies.ensures.value in
+        let k-is : k ≡ length ys = way.len-then-len-len.ensures.value in
+        ( omega, omega (n-is, ap length grown, padded.1), omega (n-is, ap length grown, padded.1, m-is, k-is), m-is
+        , grind (ap value grown, padded.0))
+    | inr way ↦
+        let same : known.if-len-len.xs ≡ xs = way.xs-is in
+        ( omega, omega (n-is, ap length same), omega (n-is, ap length same, m-is, way.if-len-len.is, known.len.ensures.value,
+            known.len-2.ensures.value), m-is
+        , grind (ap value same))
+    ]
+
+pub add_in_place-loop-i-preserved {𝓁} : add_in_place-loop-i-preserved-goal {𝓁}
+add_in_place-loop-i-preserved known =
+    let cur = known.loop-i.xs in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let inside : i < length cur = omega (known.if-i-n.is, inv.1) in
+    let x = known.element-value.value in
+    let x-at : get_or cur i 0 ≡ x =
+        cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-value.is, known.deref.ensures.value) in
+    let y-at : known.if-i-m-then-carry.y ≡ get_or ys i 0 = elim known.if-i-m-then-carry.branch [
+        inl way ↦ cc (get_elem?-eq-get_or ys 0 {n = i} (omega (way.if-i-m-then-carry.is, inv.3)), way.element-ys.is, way.y-is)
+      | inr way ↦ way.y-is ∙ sym (get_or-eq_default ys 0 {n = i} (omega (way.if-i-m-then-carry.is, inv.3)))
+      ] in
+    let sum = known.carrying_add-sum.result.0 in
+    let new : known.borrow-deref_mut.new ≡ set cur i sum =
+        grind_qf (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
+    let written : value (set cur i sum) + 2 ^ (64 * i) * get_or cur i 0 ≡ value cur + 2 ^ (64 * i) * sum =
+        value-set cur i sum inside in
+    let step = known.carrying_add-sum.ensures.value in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let weight : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * 2 ^ (64 * i) = ap (λ k. 2 ^ (64 * k)) next ∙ weight-suc i in
+    let ys-next : value (take known.i.result ys) ≡ value (take i ys) + 2 ^ (64 * i) * get_or ys i 0 =
+        ap (λ k. value (take k ys)) next ∙ value-take-suc i ys in
+    let W = 2 ^ (64 * i) in
+    let c = known.carrying_add-sum.result.1 in
+    let scaled : W * (sum + cond c (2 ^ 64) 0) ≡ W * (x + get_or ys i 0 + cond known.loop-i.carry 1 0) =
+        ap (λ t. W * t) (grind (step, y-at)) in
+    let new-carry : cond c (2 ^ (64 * known.i.result)) 0 ≡ W * cond c (2 ^ 64) 0 =
+        let comm : 2 ^ 64 * W ≡ W * 2 ^ 64 = omega in
+        ap (λ w. cond c w 0) (weight ∙ comm) ∙ cond-mul c W (2 ^ 64) in
+    let old-carry : cond known.loop-i.carry W 0 ≡ W * cond known.loop-i.carry 1 0 =
+        ap (λ w. cond known.loop-i.carry w 0) (omega) ∙ cond-mul known.loop-i.carry W 1 in
+    let wx : W * get_or cur i 0 ≡ W * x = ap (λ t. W * t) x-at in
+    let new-length : length known.borrow-deref_mut.new ≡ length cur = ap length new ∙ length-set cur i sum in
+    ( omega (next, known.if-i-n.is), omega (new-length, inv.1), inv.2, inv.3
+    , omega (ap value new, written, wx, new-carry, old-carry, scaled, ys-next, inv.4)
+    )
+
+pub add_in_place-returns {𝓁} : add_in_place-returns-goal {𝓁}
+add_in_place-returns known =
+    let cur = known.loop-i.xs in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    -- The loop ends with all of `ys` added: at the end of `xs`, or past `ys` with no carry.
+    let all-ys : value (take i ys) ≡ value ys =
+        let past : length ys ≤ i = elim known.not-then-i-n.branch [
+            inl way ↦ omega (way.if-i-n.is, inv.2, inv.3)
+          | inr way ↦ omega (way.if-i-m.is, inv.3)
+          ] in
+        ap value (take_of_length-le ys past) in
+    let whole : value cur + cond known.loop-i.carry (2 ^ (64 * i)) 0 ≡ value known.args.xs.old + value ys =
+        inv.4 ∙ ap (λ v. value known.args.xs.old + v) all-ys in
+    elim known.if-carry-2.branch [
+      inl way ↦
+        let at-end : i ≡ length cur = elim known.not-then-i-n.branch [
+            inl w ↦ omega (w.if-i-n.is, inv.0, inv.1)
+          | inr w ↦ absurd (grind (w.if-carry.is, way.if-carry-2.is))
+          ] in
+        let pushed : value known.args.xs.new ≡ value cur + 2 ^ (64 * i) =
+            ap value way.push.ensures.value ∙ value-append cur (1 ∷ [])
+            ∙ ap (λ k. value cur + 2 ^ (64 * k) * (1 + 0)) (sym at-end) ∙ omega in
+        grind (pushed, whole, way.if-carry-2.is)
+    | inr way ↦ grind (ap value way.end-xs, whole, way.if-carry-2.is)
     ]

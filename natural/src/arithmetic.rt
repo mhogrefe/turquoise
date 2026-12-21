@@ -34,9 +34,13 @@ impl Add<Natural> for Natural {
 
     ghost gives = { λ a b result. result ≡ a + b };
 
+    /// Adds into whichever operand has limbs to reuse.
     #[total]
     fn add(self, other: Natural) -> Natural {
-        &self + &other
+        match self {
+            Natural::Small(x) => other.add_owned(&Natural::Small(x)),
+            Natural::Large { limbs, .. } => Natural::Large { limbs }.add_owned(&other),
+        }
     }
 }
 
@@ -47,7 +51,7 @@ impl<'a> Add<&'a Natural> for Natural {
 
     #[total]
     fn add(self, other: &'a Natural) -> Natural {
-        &self + other
+        self.add_owned(other)
     }
 }
 
@@ -58,7 +62,7 @@ impl<'a> Add<Natural> for &'a Natural {
 
     #[total]
     fn add(self, other: Natural) -> Natural {
-        self + &other
+        other.add_owned(self)
     }
 }
 
@@ -67,7 +71,8 @@ impl AddAssign<Natural> for Natural {
 
     #[total]
     fn add_assign(&mut self, other: Natural) {
-        *self = &*self + &other;
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this + other;
     }
 }
 
@@ -76,12 +81,49 @@ impl<'a> AddAssign<&'a Natural> for Natural {
 
     #[total]
     fn add_assign(&mut self, other: &'a Natural) {
-        *self = &*self + other;
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.add_owned(other);
     }
 }
 
 impl Natural {
-    /// The difference, when it is a natural number. Every subtraction ends here.
+    /// The sum, adding into this number's own limbs when it has them: no new buffer unless the
+    /// sum outgrows its capacity.
+    #[total]
+    fn add_owned(self, other: &Natural) -> Natural
+        ensures { result ≡ self + other.now }
+    {
+        match self {
+            Natural::Small(x) => &Natural::Small(x) + other,
+            Natural::Large { mut limbs, .. } => {
+                match other {
+                    Natural::Small(y) => limbs_add::add_in_place(&mut limbs, &[*y]),
+                    Natural::Large { limbs: ys, .. } => limbs_add::add_in_place(&mut limbs, ys),
+                }
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+
+    /// The difference, when it is a natural number, subtracting in this number's own limbs.
+    #[total]
+    fn sub_owned(self, other: &Natural) -> Natural
+        requires { other.now ≤ self }
+        ensures { result ≡ self - other.now }
+    {
+        match self {
+            Natural::Small(x) => Natural::Small(x).sub_ref(other),
+            Natural::Large { mut limbs, .. } => {
+                match other {
+                    Natural::Small(y) => limbs_sub::sub_in_place(&mut limbs, &[*y]),
+                    Natural::Large { limbs: ys, .. } => limbs_sub::sub_in_place(&mut limbs, ys),
+                }
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+
+    /// The difference, when it is a natural number. Every subtraction by reference ends here.
     #[total]
     pub(crate) fn sub_ref(&self, other: &Natural) -> Natural
         requires { other.now ≤ self.now }
@@ -177,7 +219,10 @@ impl Sub<Natural> for Natural {
     fn sub(self, other: Natural) -> Natural
         panics_only_if { self < other }
     {
-        &self - &other
+        if self < other {
+            panic!("subtracting a Natural from a smaller one");
+        }
+        self.sub_owned(&other)
     }
 }
 
@@ -189,7 +234,10 @@ impl<'a> Sub<&'a Natural> for Natural {
     fn sub(self, other: &'a Natural) -> Natural
         panics_only_if { self < other.now }
     {
-        &self - other
+        if &self < other {
+            panic!("subtracting a Natural from a smaller one");
+        }
+        self.sub_owned(other)
     }
 }
 
@@ -211,7 +259,11 @@ impl SubAssign<Natural> for Natural {
     fn sub_assign(&mut self, other: Natural)
         panics_only_if { self.old < other }
     {
-        *self = &*self - &other;
+        if &*self < &other {
+            panic!("subtracting a Natural from a smaller one");
+        }
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.sub_owned(&other);
     }
 }
 
@@ -221,7 +273,11 @@ impl<'a> SubAssign<&'a Natural> for Natural {
     fn sub_assign(&mut self, other: &'a Natural)
         panics_only_if { self.old < other.now }
     {
-        *self = &*self - other;
+        if &*self < other {
+            panic!("subtracting a Natural from a smaller one");
+        }
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.sub_owned(other);
     }
 }
 

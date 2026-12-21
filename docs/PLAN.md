@@ -101,11 +101,16 @@ unused.
   - Not yet ported: that the naturals with `-∞` are a rounding target for every `x` (it needs the
     Archimedean property), Extent's finiteness results, Rat (no rational target: `√2`), and Int,
     IntIcc, IntPrecision, Sci, SciPrecision, FixedWidth: they come with integers and floats.
-- `natural`: `ShrRound` by `u8`…`u64` and `usize`, by value and by reference, returning the
-  result and its order against the exact quotient; panics only for an inexact Exact.
+- `natural`: `ShrRound` by `u8`…`u64` and `usize`, by value and by reference, and
+  `ShrRoundAssign` (a new trait in `base`), returning the result and its order against the exact
+  quotient; panics only for an inexact Exact.
+- In place: `limbs_add::add_in_place`, `limbs_sub::sub_in_place`,
+  `limbs_shift::{shl,shr}_in_place` (with `{shl,shr}_bits_in_place`),
+  `limbs_logic::{and,or,xor}_in_place` and `{set,clear,flip}_bit_in_place`. Every assign
+  operator of `Natural` (`+=`, `-=`, `<<=`, `>>=`, `&=`, `|=`, `^=`, `set_bit`, `clear_bit`,
+  `flip_bit`, `shr_round_assign`) and every by-value form works in the limbs it owns.
 
-Next: shifts by `u128` and signed amounts, `ShrRoundAssign`, and in-place forms of the
-operators; then Milestone 3.
+Next: shifts by `u128` and signed amounts; then Milestone 3.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

@@ -138,6 +138,38 @@ found here.
 - A signature that names a record in a `mod _ {R} ⦃𝓕⦄` needs `RoundingTarget {R = R} numbers`
   when the target alone doesn't fix `R`.
 
+## In place
+
+- **Work on owned values through `mem::replace`.** `*self` can't be moved out of a `&mut`, and
+  editing a `Large`'s limbs through the reference would have to re-prove its invariant. Every
+  assign operator is `let this = core::mem::replace(self, Natural::Small(0)); *self =
+  this.op_owned(..)`, where `op_owned(self, ..)` matches `Natural::Large { mut limbs, .. }`,
+  works on `limbs` in place and ends in `from_owned_limbs_asc`. These usually prove by the
+  default tactic alone.
+- **A new `impl Natural` block renumbers the later ones** in its module (`impl-Natural-2-…`),
+  which breaks the names of their answers. Add a method to an existing block instead.
+- **An in-place loop's invariant names the input, not the buffer at the loop's start:** "limbs
+  from `i` up are as on entry" as `(j : ℕ) → i ≤ j → get_or cur j 0 ≡ get_or args.xs.old j 0`,
+  which also holds after padding with zeros. `get_or-set-ne` keeps it, `take-set_of_le` and
+  `get_or-set_same` give the new prefix, and lists that agree at every index have one value
+  (`value-of-get_or` in `limbs/logic`), whatever their lengths.
+- **Facts through `deref`/`deref_mut` of a `Vec`** are `has_elements` relations; turn them into
+  list equations with `grind_qf (known.deref_mut.ensures.before, ….after, known.end-value)`.
+  After an `if` joins, the branch record and its result share a name (`known.if-i-len.xs` with
+  `.branch`); an arm's own `way.if-i-len` has only `is`.
+- **Moving whole limbs:** `rotate_right` and `rotate_left` on slices have plain contracts
+  (`drop k xs ++ take k xs`), easier to use than `copy_within`'s range bounds, though slower.
+- **Split a decision from the arithmetic.** `ShrRound` was one function computing the floor and
+  then testing bits of the input; for an in-place form the tests must come first. As
+  `shr_round_up(&self) -> (exact, up)`, whose contract is `round_div … ≡ n / 2 ^ k + cond up 1
+  0`, the by-reference, by-value and assign forms all prove by the default tactic.
+- **Bits of a 128-bit word.** For a right shift in place, limb `i` becomes
+  `((h · 2^64 + x) >> b) mod 2^64` for `x` the limb and `h` the one above, and
+  `2^b · that + x mod 2^b ≡ x + 2^64 · (h mod 2^b)` (`shr-word`). With `x` and `h` split by
+  `div-add-mod` and `2^64 ≡ 2^b · 2^(64-b)`, each step is `mul-add`, `mul_assoc` or
+  `mul_left_comm` given to `omega` as an equation; `omega` alone can't multiply out products of
+  unknowns.
+
 ## Comparisons and clone
 
 - **A written `PartialEq`/`Ord` states its functions in `specs/Impls.antt` and proves its laws in

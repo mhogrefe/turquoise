@@ -10,21 +10,25 @@
 //! - `c A… ; B…`: compare two `Natural`s; print `cmp`, `==`, `<`, `<=`, `>`, `>=`, and whether a
 //!   clone of the first equals it.
 //! - `a A… ; B…`: add and subtract two `Natural`s; print `A + B` by reference and by value,
-//!   `+=`, `checked_sub`, `saturating_sub`, and `A - B` when it isn't negative (else `-`).
+//!   `+=`, `checked_sub`, `saturating_sub`, and `A - B` when it isn't negative (else `-`); then
+//!   `A + B` with each one owned, `+=` by value, and when `A - B` isn't negative, `A - B` with
+//!   each one owned and `-=` both ways (else `-` for each).
 //! - `s K A…`: shift a `Natural` by `K`; print `<<` by reference, by value and `<<=`, the same
 //!   for `>>`, and `<<` and `>>` with `K` as a `u32`.
 //! - `l A… ; B…`: `&`, `|`, `^` (by reference, by value, assigned), and for each bit index in
-//!   0..(bits of A) + 2: `get_bit`, then A after `set_bit`, `clear_bit`, `flip_bit`.
+//!   0..(bits of A) + 2: `get_bit`, then A after `set_bit`, `clear_bit`, `flip_bit`; then `&`,
+//!   `|`, `^` with each one owned in turn, and assigned by value.
 //! - `m D A…`: `limbs_mul::mul_limb` and `limbs_div::div_mod_limb` of A by the limb D (D > 0).
 //! - `r K E A…`: `shr_round` of A by K in the modes Down, Up, Floor, Ceiling and Nearest, each
 //!   as the result's limbs and the order (-1, 0, 1); then Nearest by value and with K as a
-//!   `u32`; then, if `E` is 1, Exact.
+//!   `u32`; then the five modes by value, and in place with `shr_round_assign`; then, if `E` is
+//!   1, Exact by reference, by value and in place.
 //! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
 //! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
 
 use base::arithmetic::{CheckedSub, SaturatingSub};
 use base::bits::BitAccess;
-use base::rounding::{RoundingMode, ShrRound};
+use base::rounding::{RoundingMode, ShrRound, ShrRoundAssign};
 use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
 use natural::Natural;
 use std::cmp::Ordering;
@@ -108,14 +112,36 @@ fn arithmetic_line(words: &[&str]) -> String {
     let mut assigned = a.clone();
     assigned += &b;
     let difference = if a >= b { limbs_text(&(&a - &b)) } else { "-".to_string() };
+    let mut assigned_by_value = a.clone();
+    assigned_by_value += b.clone();
+    let owned_differences = if a >= b {
+        let mut less = a.clone();
+        less -= &b;
+        let mut less_by_value = a.clone();
+        less_by_value -= b.clone();
+        format!(
+            "{} {} {} {} {}",
+            limbs_text(&(a.clone() - b.clone())),
+            limbs_text(&(a.clone() - &b)),
+            limbs_text(&(&a - b.clone())),
+            limbs_text(&less),
+            limbs_text(&less_by_value)
+        )
+    } else {
+        "- - - - -".to_string()
+    };
     format!(
-        "{} {} {} {} {} {}",
+        "{} {} {} {} {} {} {} {} {} {}",
         limbs_text(&(&a + &b)),
         limbs_text(&by_value),
         limbs_text(&assigned),
         checked_text((&a).checked_sub(&b)),
         limbs_text(&(&a).saturating_sub(&b)),
-        difference
+        difference,
+        limbs_text(&(a.clone() + &b)),
+        limbs_text(&(&a + b.clone())),
+        limbs_text(&assigned_by_value),
+        owned_differences
     )
 }
 
@@ -141,8 +167,18 @@ fn round_line(words: &[&str]) -> String {
     }
     parts.push(rounded_text(a.clone().shr_round(k, RoundingMode::Nearest)));
     parts.push(rounded_text((&a).shr_round(k as u32, RoundingMode::Nearest)));
+    for rm in [RoundingMode::Down, RoundingMode::Up, RoundingMode::Floor, RoundingMode::Ceiling, RoundingMode::Nearest] {
+        parts.push(rounded_text(a.clone().shr_round(k, rm)));
+        let mut b = a.clone();
+        let order = b.shr_round_assign(k, rm);
+        parts.push(rounded_text((b, order)));
+    }
     if exact {
         parts.push(rounded_text((&a).shr_round(k, RoundingMode::Exact)));
+        parts.push(rounded_text(a.clone().shr_round(k, RoundingMode::Exact)));
+        let mut b = a.clone();
+        let order = b.shr_round_assign(k, RoundingMode::Exact);
+        parts.push(rounded_text((b, order)));
     }
     parts.join(" ")
 }
@@ -210,6 +246,21 @@ fn logic_line(words: &[&str]) -> String {
         ));
         i += 1;
     }
+    let mut and_by_value = a.clone();
+    and_by_value &= b.clone();
+    let mut xor_by_value = a.clone();
+    xor_by_value ^= b.clone();
+    let mut or_by_reference = a.clone();
+    or_by_reference |= &b;
+    parts.push(limbs_text(&(a.clone() & &b)));
+    parts.push(limbs_text(&(&a & b.clone())));
+    parts.push(limbs_text(&and_by_value));
+    parts.push(limbs_text(&(a.clone() | b.clone())));
+    parts.push(limbs_text(&(&a | b.clone())));
+    parts.push(limbs_text(&or_by_reference));
+    parts.push(limbs_text(&(a.clone() ^ b.clone())));
+    parts.push(limbs_text(&(a.clone() ^ &b)));
+    parts.push(limbs_text(&xor_by_value));
     parts.join(" ")
 }
 

@@ -36,7 +36,7 @@ macro_rules! shifts {
 
             #[total]
             fn shl(self, bits: $T) -> Natural {
-                &self << bits
+                self.shl_owned(bits as u64)
             }
         }
 
@@ -45,7 +45,8 @@ macro_rules! shifts {
 
             #[total]
             fn shl_assign(&mut self, bits: $T) {
-                *self = &*self << bits;
+                let this = core::mem::replace(self, Natural::Small(0));
+                *self = this.shl_owned(bits as u64);
             }
         }
 
@@ -76,7 +77,7 @@ macro_rules! shifts {
 
             #[total]
             fn shr(self, bits: $T) -> Natural {
-                &self >> bits
+                self.shr_owned(bits as u64)
             }
         }
 
@@ -85,7 +86,8 @@ macro_rules! shifts {
 
             #[total]
             fn shr_assign(&mut self, bits: $T) {
-                *self = &*self >> bits;
+                let this = core::mem::replace(self, Natural::Small(0));
+                *self = this.shr_owned(bits as u64);
             }
         }
     )*};
@@ -94,12 +96,98 @@ macro_rules! shifts {
 shifts!(u8 u16 u32 u64 usize);
 
 impl Natural {
-    /// The number `2 ^ index`.
+    /// The number times `2 ^ bits`, shifting this number's own limbs in place.
     #[total]
-    fn power_of_two(index: u64) -> Natural
-        ensures { result ≡ 2 ^ index }
+    fn shl_owned(self, bits: u64) -> Natural
+        ensures { result ≡ self * 2 ^ bits }
     {
-        &Natural::Small(1) << index
+        match self {
+            Natural::Small(x) => &Natural::Small(x) << bits,
+            Natural::Large { mut limbs, .. } => {
+                limbs_shift::shl_in_place(&mut limbs, bits);
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+
+    /// The number with bit `index` set, in its own limbs.
+    #[total]
+    fn set_bit_owned(self, index: u64) -> Natural
+        ensures { result ≡ bit_or self (2 ^ index) }
+    {
+        match self {
+            Natural::Small(x) => {
+                if index < 64 {
+                    Natural::Small(x | (1u64 << index))
+                } else {
+                    let mut limbs = Vec::new();
+                    limbs.push(x);
+                    limbs_logic::set_bit_in_place(&mut limbs, index);
+                    Natural::from_owned_limbs_asc(limbs)
+                }
+            }
+            Natural::Large { mut limbs, .. } => {
+                limbs_logic::set_bit_in_place(&mut limbs, index);
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+
+    /// The number with bit `index` flipped, in its own limbs.
+    #[total]
+    fn flip_bit_owned(self, index: u64) -> Natural
+        ensures { result ≡ bit_xor self (2 ^ index) }
+    {
+        match self {
+            Natural::Small(x) => {
+                if index < 64 {
+                    Natural::Small(x ^ (1u64 << index))
+                } else {
+                    let mut limbs = Vec::new();
+                    limbs.push(x);
+                    limbs_logic::flip_bit_in_place(&mut limbs, index);
+                    Natural::from_owned_limbs_asc(limbs)
+                }
+            }
+            Natural::Large { mut limbs, .. } => {
+                limbs_logic::flip_bit_in_place(&mut limbs, index);
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+
+    /// The number with bit `index` cleared, in its own limbs.
+    #[total]
+    fn clear_bit_owned(self, index: u64) -> Natural
+        ensures { result ≡ self - bit_and self (2 ^ index) }
+    {
+        match self {
+            Natural::Small(x) => {
+                if index < 64 {
+                    Natural::Small(x - (x & (1u64 << index)))
+                } else {
+                    Natural::Small(x)
+                }
+            }
+            Natural::Large { mut limbs, .. } => {
+                limbs_logic::clear_bit_in_place(&mut limbs, index);
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+
+    /// The number divided by `2 ^ bits`, rounded down, shifting its own limbs in place.
+    #[total]
+    pub(crate) fn shr_owned(self, bits: u64) -> Natural
+        ensures { result ≡ self / 2 ^ bits }
+    {
+        match self {
+            Natural::Small(x) => &Natural::Small(x) >> bits,
+            Natural::Large { mut limbs, .. } => {
+                limbs_shift::shr_in_place(&mut limbs, bits);
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
     }
 }
 
@@ -136,14 +224,14 @@ impl BitAccess for Natural {
 
     #[total]
     fn set_bit(&mut self, index: u64) {
-        *self = &*self | &Natural::power_of_two(index);
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.set_bit_owned(index);
     }
 
     #[total]
     fn clear_bit(&mut self, index: u64) {
-        if self.get_bit(index) {
-            *self = self.sub_ref(&Natural::power_of_two(index));
-        }
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.clear_bit_owned(index);
     }
 
     #[total]
@@ -157,6 +245,7 @@ impl BitAccess for Natural {
 
     #[total]
     fn flip_bit(&mut self, index: u64) {
-        *self = &*self ^ &Natural::power_of_two(index);
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.flip_bit_owned(index);
     }
 }

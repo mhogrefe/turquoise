@@ -90,7 +90,8 @@ def arithmetic_answer(a_limbs, b_limbs):
     a, b = value_of(a_limbs), value_of(b_limbs)
     total = limbs_text(a + b)
     checked = limbs_text(a - b) if a >= b else "none"
-    return f"{total} {total} {total} {checked} {limbs_text(max(a - b, 0))} {limbs_text(a - b) if a >= b else '-'}"
+    difference = limbs_text(a - b) if a >= b else "-"
+    return " ".join([total] * 3 + [checked, limbs_text(max(a - b, 0)), difference] + [total] * 3 + [difference] * 5)
 
 
 def shift_answer(k, limbs):
@@ -116,9 +117,12 @@ def round_answer(k, limbs):
         exact = v << k
         return f"{limbs_text(v)}:{(exact > a) - (exact < a)}"
 
-    parts = [text(q), text(up), text(q), text(up), text(nearest), text(nearest), text(nearest)]
+    modes = [text(q), text(up), text(q), text(up), text(nearest)]
+    parts = modes + [text(nearest), text(nearest)]
+    for m in modes:
+        parts += [m, m]
     if r == 0:
-        parts.append(text(q))
+        parts += [text(q)] * 3
     return " ".join(parts)
 
 
@@ -145,6 +149,7 @@ def logic_answer(a_limbs, b_limbs):
         bit = 1 << i
         assigned = a | bit if i % 3 == 0 else a & ~bit
         parts.append(f"{(a >> i) & 1}:{limbs_text(a | bit)}:{limbs_text(a & ~bit)}:{limbs_text(a ^ bit)}:{limbs_text(assigned)}")
+    parts += [limbs_text(a & b)] * 3 + [limbs_text(a | b)] * 3 + [limbs_text(a ^ b)] * 3
     return " ".join(parts)
 
 

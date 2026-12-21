@@ -13,13 +13,23 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 | Function | Algorithm | Time | Alloc | Known costs |
 |---|---|---|---|---|
 | `limbs_cmp::cmp_same_length` | Compare from the top limb down | O(n) | 0 | — |
-| `limbs_add::add` | Schoolbook with carry (Knuth §4.3.1 A); takes either operand as the longer | O(n) | 1 | Branches on `i < len` for both inputs every limb, where two loops (common part, then carry through the rest) would not. No in-place form (`xs += ys`), which `AddAssign` needs. |
-| `limbs_sub::sub` | Schoolbook with borrow (Knuth §4.3.1 S); requires `ys ≤ xs` | O(n) | 1 | As `add`: a branch per limb on `i < ys.len()`, no in-place form. Doesn't stop early once `ys` is used up and no borrow remains, so subtracting a small number from a large one still costs O(n) work plus the copy. |
+| `limbs_add::add` | Schoolbook with carry (Knuth §4.3.1 A); takes either operand as the longer | O(n) | 1 | Branches on `i < len` for both inputs every limb, where two loops (common part, then carry through the rest) would not. |
+| `limbs_add::add_in_place` | `xs += ys` in place: grows `xs` with zeros if `ys` is longer, then adds with carry, stopping once `ys` is used up and no carry is left; pushes a final carry | O(m + carry run) | 0, or 1 if `xs` outgrows its capacity | A branch per limb on `i < m`; two loops (add, then propagate the carry) would not. |
+| `limbs_sub::sub` | Schoolbook with borrow (Knuth §4.3.1 S); requires `ys ≤ xs` | O(n) | 1 | As `add`: a branch per limb on `i < ys.len()`. Doesn't stop early once `ys` is used up and no borrow remains, so subtracting a small number from a large one still costs O(n) work plus the copy. |
+| `limbs_sub::sub_in_place` | `xs -= ys` in place, on a slice; stops once `ys` is used up and no borrow is left | O(m + borrow run) | 0 | As `add_in_place`. |
 | `limbs_shift::shl` | Zero limbs for the whole-limb part (`vec!`), then each limb through a 128-bit word: low half out, high half carried | O(n + k/64) | 1 | When `k % 64 == 0` it still does the 128-bit shift per limb, where a plain copy would do. |
 | `limbs_shift::shr` | From the top down through a 128-bit word, remainder below `2 ^ (k % 64)` carried down; zero-filled output written by index | O(n − k/64) | 1 | Zero-fills the output before writing every limb. Same `k % 64 == 0` case as `shl`. |
+| `limbs_shift::shl_bits_in_place` | Shift by `b < 64` bits in place, bottom up, each limb through a 128-bit word; returns the carry out | O(n) | 0 | Does the 128-bit shift when `b == 0`, where nothing needs doing. |
+| `limbs_shift::shr_bits_in_place` | Shift right by `b < 64` bits in place, bottom up: each limb takes the low bits of the one above before that one changes | O(n) | 0 | Reads each limb twice (as the high half, then the low half); keeping it in a register across iterations would halve the loads. |
+| `limbs_shift::shl_in_place` | `shl_bits_in_place`, push the carry, then for the whole limbs grow by `k/64` zeros and `rotate_right` | O(n + k/64) | 0, or 1 if it outgrows its capacity | `rotate_right` reverses three times (about 2n moves) where a `copy_within` toward the top (n moves) would do. |
+| `limbs_shift::shr_in_place` | For the whole limbs `rotate_left` and `truncate`, then `shr_bits_in_place` | O(n) | 0 | `rotate_left` moves the dropped low limbs to the top only to truncate them: a `copy_within` would do half the moves. |
 | `limbs_shift::divisible_by_power_of_two` | Test the whole limbs below bit `k` for zero, then mask the low `k % 64` bits of the next | O(min(n, k/64)) | 0 | — |
 | `limbs_logic::and` | Limb by limb over the shorter operand | O(m) | 1 | — |
 | `limbs_logic::or`, `limbs_logic::xor` | Limb by limb over the longer operand, missing limbs read as 0 | O(n) | 1 | A branch per limb on `i < len` for both inputs; two loops (common part, then copy the rest) would not. |
+| `limbs_logic::and_in_place` | Truncate `xs` to the shorter length, then mask limb by limb | O(m) | 0 | — |
+| `limbs_logic::or_in_place`, `limbs_logic::xor_in_place` | Grow `xs` with zeros to `ys`'s length if shorter, then combine the limbs `ys` has; the rest stay | O(m) | 0, or 1 if `xs` grows | — |
+| `limbs_logic::set_bit_in_place`, `flip_bit_in_place` | Grow with zeros if bit `k` is past the end, then `\|` or `^` one limb | O(1), or O(k/64) to grow | 0, or 1 to grow | — |
+| `limbs_logic::clear_bit_in_place` | If bit `k` is within the slice, clear it in its limb | O(1) | 0 | — |
 | `limbs_mul::mul_limb` | Schoolbook with one-limb multiplier (`carrying_mul` per limb) | O(n) | 1 | — |
 | `limbs_div::div_mod_limb` | `div_mod_limb_hardware` below `DIV_MOD_LIMB_THRESHOLD` (5) limbs, else `div_mod_limb_reciprocal` | O(n) | 1 | On Sapphire Rapids (`benches/div_limb`, ns/limb): 1 limb 14.0, 4 limbs 7.8, 16 limbs 5.2, 1024 limbs 5.7; the hardware division alone was 13.4, 7.6, 5.8, 7.5. Short dividends lose 2–6% to the extra call. The threshold was measured on one machine only. |
 | `limbs_div::div_mod_limb_hardware` | One 128-by-64-bit hardware division per limb, from the top limb down | O(n) | 1 | Latency-bound on `div` (about 20 cycles a limb here; much more on older x86). Zero-fills the output before writing it. |
@@ -49,29 +59,33 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 | Function | Algorithm | Time | Alloc | Known costs |
 |---|---|---|---|---|
 | `&a + &b` | `limbs_add::add`, then trim; two `Small`s through `u128` | O(n) | 1 | See `limbs_add::add`. |
-| `a + b`, `a + &b`, `&a + b` | Through `&a + &b` | O(n) | 1 | Don't reuse the buffer of an operand they own; Malachite adds in place into the larger. |
-| `a += b`, `a += &b` | `*a = &*a + &b` | O(n) | 1 | Allocates a new vector instead of adding in place: O(n) even when `b` is small, where in-place is O(m) plus the carry. Matters most in loops. |
+| `a + b`, `a + &b`, `&a + b` | `add_owned`: `limbs_add::add_in_place` into the owned `Large` operand's limbs (for `a + b`, whichever is `Large`), then trim; a `Small` owned operand goes through `&a + &b` | O(m + carry run) when the owned operand is `Large` | 0, or 1 to grow | When both are owned and `Large`, adds into `a` even if `b` is longer, where Malachite adds into the longer to avoid growing. |
+| `a += b`, `a += &b` | Move `a` out (`mem::replace`), then `add_owned` | as `a + &b` | as `a + &b` | As `a + &b`. |
 | `sub_ref` (internal) | `limbs_sub::sub`, then trim; requires `b ≤ a` | O(n) | 1 | See `limbs_sub::sub`. |
-| `&a - &b` and the other forms, `-=` | Compare (`<`), panic if `a < b`, then `sub_ref` | O(n) | 1 | The comparison is a second O(n) pass. A subtraction that reports a final borrow could do without it. By-value forms and `-=` don't reuse buffers, as for `+`. |
+| `&a - &b`, `&a - b` | Compare (`<`), panic if `a < b`, then `sub_ref` | O(n) | 1 | The comparison is a second O(n) pass. A subtraction that reports a final borrow could do without it. `&a - b` can't reuse `b`'s buffer the way it is written (Malachite subtracts into it in reverse). |
+| `a - b`, `a - &b`, `a -= b`, `a -= &b` | Compare, panic if `a < b`, then `sub_owned`: `limbs_sub::sub_in_place` into `a`'s limbs, then trim | O(m + borrow run), plus the O(n) comparison | 0 | The comparison is a second pass, as above; it dominates when `b` is small. |
 | `CheckedSub`, `SaturatingSub` | Compare, then `sub_ref` | O(n) | 1 | As `-`. |
 
 ## `natural`: shifts
 
 | Function | Algorithm | Time | Alloc | Known costs |
 |---|---|---|---|---|
-| `&a << k`, `a << k`, `a <<= k` (k: `u8`…`u64`, `usize`) | `limbs_shift::shl`, then trim; zero stays zero | O(n + k/64) | 1 | A `Small` value with a small `k` goes through a vector where a `u128` would do. By-value and assign forms don't reuse the buffer, where in place is possible. Shifts by `u128` and by signed amounts (Malachite has both) are not yet written. |
-| `&a >> k`, `a >> k`, `a >>= k` | `Small`: the primitive shift, or 0 for `k ≥ 64`; `Large`: `limbs_shift::shr`, then trim | O(n) | 0 or 1 | As `<<`: no reuse of the buffer. |
-| `ShrRound`: `(&a).shr_round(k, rm)`, `a.shr_round(k, rm)` (k: `u8`…`u64`, `usize`) | Azurite's `shiftRightRound`: `a >> k`; then exact if the low `k` bits are zero (`divisible_by_power_of_two`); else Down/Floor keep it, Up/Ceiling add one, Nearest reads bit `k − 1`, then whether the bits below it are zero, then the quotient's parity on a tie; Exact panics | O(n) | 1 or 2 | Adding one allocates a second number, where an in-place increment would do. Scans the low limbs twice for Nearest (`k` and `k − 1`); one scan could find the lowest set bit and answer both. `ShrRoundAssign` and shifts by signed amounts (Malachite has both) are not yet written. |
+| `&a << k` (k: `u8`…`u64`, `usize`) | `limbs_shift::shl`, then trim; zero stays zero | O(n + k/64) | 1 | A `Small` value with a small `k` goes through a vector where a `u128` would do. Shifts by `u128` and by signed amounts (Malachite has both) are not yet written. |
+| `a << k`, `a <<= k` | `shl_owned`: `limbs_shift::shl_in_place` on a `Large` value's limbs, then trim; a `Small` value goes through `&a << k` | O(n + k/64) | 0, or 1 to grow | As `limbs_shift::shl_in_place`. |
+| `&a >> k` | `Small`: the primitive shift, or 0 for `k ≥ 64`; `Large`: `limbs_shift::shr`, then trim | O(n) | 0 or 1 | — |
+| `a >> k`, `a >>= k` | `shr_owned`: `limbs_shift::shr_in_place` on a `Large` value's limbs, then trim | O(n) | 0 | As `limbs_shift::shr_in_place`. |
+| `ShrRound`: `(&a).shr_round(k, rm)`, `a.shr_round(k, rm)`; `ShrRoundAssign`: `a.shr_round_assign(k, rm)` (k: `u8`…`u64`, `usize`) | Azurite's `shiftRightRound`. First `shr_round_up` reads only bits: exact if the low `k` bits are zero (`divisible_by_power_of_two`); else Down/Floor keep the floor, Up/Ceiling add one, Nearest reads bit `k − 1`, then whether the bits below it are zero, then bit `k` (the floor's parity) on a tie; Exact panics. Then the floor: `&a >> k` by reference, `shr_owned` in place by value and assigned; and `+ 1` in place if needed | O(n) | by reference 1 or 2; by value and assigned 0, or 1 if the increment grows | Scans the low limbs twice for Nearest (`k` and `k − 1`); one scan could find the lowest set bit and answer both. Shifts by signed amounts (Malachite has them) are not yet written. |
 | `Natural::divisible_by_power_of_two` (internal) | `Small`: mask; `Large`: `limbs_shift::divisible_by_power_of_two` | O(min(n, k/64)) | 0 | — |
 
 ## `natural`: logic and bits
 
 | Function | Algorithm | Time | Alloc | Known costs |
 |---|---|---|---|---|
-| `&`, `\|`, `^` and their assign forms | `limbs_logic`, then trim; a `Small` operand as a one-limb slice | O(m) for `&`, O(n) otherwise | 1 | Two `Small`s go through vectors where one machine instruction would do. No in-place forms; by-value forms don't reuse buffers. |
+| `&a & &b`, `&a \| &b`, `&a ^ &b` | `limbs_logic`, then trim; a `Small` operand as a one-limb slice | O(m) for `&`, O(n) otherwise | 1 | Two `Small`s go through vectors where one machine instruction would do. No in-place forms; by-value forms don't reuse buffers. |
+| By-value and assign forms of `&`, `\|`, `^` | Into the owned `Large` operand's limbs with `limbs_logic::*_in_place` (for two owned operands, whichever is `Large`), then trim; otherwise by reference | O(m) | 0, or 1 to grow for `\|`, `^` | Two `Small`s still go through vectors. |
 | `BitAccess::get_bit` | Read limb `i / 64`, shift and mask | O(1) | 0 | — |
-| `set_bit`, `flip_bit` | `\|` or `^` with `2 ^ i`, built by a shift | O(n + i/64) | 2 | Builds `2 ^ i` and a new vector; in place is O(1) unless the number must grow. |
-| `clear_bit` | `get_bit`, then subtract `2 ^ i` | O(n) | 2 | As `set_bit`; in place is O(1) plus a trim. |
+| `set_bit`, `flip_bit` | `Small` with `i < 64`: one instruction; else `limbs_logic::set_bit_in_place` / `flip_bit_in_place` on the number's own limbs, then trim | O(1), or O(i/64) to grow | 0, or 1 to grow | A `Small` value with `i ≥ 64` builds a one-limb vector first. |
+| `clear_bit` | `Small`: one instruction; `Large`: `limbs_logic::clear_bit_in_place`, then trim | O(1) plus the trim | 0 | — |
 | `assign_bit` | `set_bit` or `clear_bit` | as those | 2 | As those. |
 
 ## `natural`: by one limb (internal)
