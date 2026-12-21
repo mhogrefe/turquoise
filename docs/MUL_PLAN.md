@@ -227,15 +227,69 @@ and `3·2^k`.
 |---|---|---|---|---|---|---|---|---|---|---|
 | transform / Toom | 1.21 | 1.04 | 0.99 | 1.22 | 0.88 | 0.76 | 0.70 | 0.90 | 0.70 | 0.60 |
 
+### Butterfly cost and the sawtooth (2026-12-21)
+
+**Butterfly cost.** A four-lane butterfly is about 15 operations:
+- a sum, reduced in four;
+- a difference fed straight into a modular product of about eight.
+
+Lazy reduction of sums is ruled out by the worst-case bounds:
+- A modular product of an input `Kp` by a twiddle below `p/2` returns at most `(0.5 + 0.19K)p`.
+  Of the `0.19`, `0.125` comes from rounding `h/p` and `0.0625` from the low part `l`.
+- Skipping the reduction of sums every other level makes the bound grow by `0.5 + 0.76B` for
+  each pair of levels.
+- After four levels a difference reaches `4.6p`, past the `3.5p` the rounding trick allows.
+
+Fusing two levels with the `±i` trick has the same problem. So the butterfly stays as it is.
+
+The profile at 1,024 limbs showed the stages around the transforms taking a third of the time:
+- residues 16%;
+- the Chinese remainder step 15%.
+
+Splitting each limb into 32-bit halves as doubles once per operand, rather than once per prime,
+lets the residues run in lanes. That took 1,024 limbs from 109,049 to 103,623 ns.
+
+Depth-first transforms (one level across the array, then each half on its own, below 4,096 points
+in L1) made no difference up to 8,192 limbs. They stay for larger sizes, where they should.
+
+**The sawtooth.** The cyclic modulus is split into pieces (Bernstein, *Fast multiplication and its
+applications*, 2008):
+- `x^T' − 1` becomes the coprime `x^(2^j) − 1` and `x^(2^i) + 1` (`i ≥ j`, distinct), whose
+  degrees add up to any multiple of `2^j`.
+- A negacyclic piece of size `n` is a cyclic transform after a twist by `ω_{2n}^i`, which is the
+  forward table's level `n`.
+- The pieces are combined smallest first, by a polynomial CRT derived here. If `B`, the product of
+  the smaller pieces, divides `x^N − 1`, then `c ≡ u (mod x^N + 1)` and `c ≡ v (mod B)` give
+  `c = u + (x^N + 1)·w` with `w = (v − u mod B)/2 (mod B)`. `u mod B` comes from folding `u`
+  into the smaller pieces and combining those.
+- The same works with every size multiplied by 3, with the radix-3 pass in each piece and twists
+  from the radix-3 tables.
+- A cost estimate chooses among both families. It charges `n·(log₂ n + 3)` per piece, plus two
+  levels for a radix-3 pass, plus `2·T'` per extra piece for folding and combining.
+- Up to 6,000 coefficients it uses one to three pieces of `2^k` and one or two of `3·2^k`.
+  `mul_proto test` checks a product of every shape it makes.
+
+| limbs | 1,024 | 1,100 | 2,048 | 3,000 | 4,096 | 8,192 |
+|---|---|---|---|---|---|---|
+| before (ns) | 109,049 | 162,262 | 232,476 | 372,690 | 495,907 | 1,051,757 |
+| now (ns) | 104,714 | 131,285 | 224,352 | 366,767 | 473,565 | 1,001,239 |
+| Malachite (ns) | 95,885 | – | 201,343 | – | 419,312 | – |
+
+| limbs | 255 | 361 | 456 | 513 | 577 | 649 | 730 | 923 | 1,038 | 1,167 | 1,312 | 1,476 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| transform / Toom, before | 1.21 | 1.04 | 0.99 | 1.22 | 1.04 | 0.88 | 0.76 | 0.70 | 0.90 | – | 0.70 | 0.60 |
+| transform / Toom, now | 1.18 | 0.99 | 0.96 | 1.06 | 0.94 | 0.86 | 0.74 | 0.69 | 0.70 | 0.73 | 0.71 | 0.58 |
+
+The crossover from the Toom ladder is now about 450–550 limbs for balanced operands. Above 650
+limbs the ratio stays between 0.58 and 0.86.
+
 Left for the small-prime transform:
-1. Smoothing the sawtooth, with one of:
-   - a fifth length, `5·2^k`, which needs three primes with `15 | p − 1`;
-   - a truncated transform (van der Hoeven, *The truncated Fourier transform and applications*,
-     ISSAC 2004).
-2. Fewer operations per butterfly. Lazily reducing the sums at alternate levels would grow the
-   bounds, which then need checking against exactness.
-3. Squaring with two transforms instead of three, and unbalanced operands.
-4. Beyond `2^20` points, a fourth prime.
+1. Squaring with two transforms instead of three, and unbalanced operands.
+2. Beyond `2^20` points, a fourth prime.
+3. The remaining 9–13% to Malachite at exact sizes. The candidates are:
+   - fewer passes around the transforms: residues straight into the first level, and the
+     pointwise scale folded into Garner's constants;
+   - AVX-512 (eight lanes), where the build allows it.
 
 ## Milestones
 

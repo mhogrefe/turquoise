@@ -315,6 +315,7 @@ fn mul_basecase(r: &mut [u64], a: &[u64], b: &[u64]) {
 
 const BASE2: bool = true;
 const RADIX3: bool = true;
+const PIECES: bool = true;
 /// Transforms of at least this many points fuse two levels per pass (measured: from 4096).
 const RADIX4_FROM: usize = 4096;
 
@@ -1065,7 +1066,8 @@ fn canonical(f: Field, x: f64) -> u64 {
 
 /// Twiddles for transforms of length up to `2^lg`: level `h` (a power of two) holds `ω_{2h}^j` for
 /// `j < h` at offset `h − 1`, where `ω_{2h} = g^((p − 1)/2h)` does not depend on the length.
-/// For lengths `L = 3·2^k`: `r3[k]` holds `ω_L^j` and `r3sq[k]` holds `ω_L^2j` for `j < 2^k`, and
+/// For lengths `L = 3·2^k`: `r3[k]` holds `ω_L^j` for `j < L` and `r3sq[k]` holds `ω_L^2j` for
+/// `j < 2^k`, and
 /// `i3`, `i3sq` the inverses; `w3` is `ω_3 = ω_L^(L/3)` and `w3i` its inverse.
 struct Plan {
     f: Field,
@@ -1126,9 +1128,9 @@ fn plan(which: usize, lg: u32) -> Plan {
         let m = 1u64 << k;
         let w = pow_mod(g, (p - 1) / (3 * m), p);
         let wi = pow_mod(w, p - 2, p);
-        r3.push(powers(w, m, p));
+        r3.push(powers(w, 3 * m, p));
         r3sq.push(powers((w as u128 * w as u128 % p as u128) as u64, m, p));
-        i3.push(powers(wi, m, p));
+        i3.push(powers(wi, 3 * m, p));
         i3sq.push(powers((wi as u128 * wi as u128 % p as u128) as u64, m, p));
         k += 1;
     }
@@ -1167,6 +1169,7 @@ fn vreduce(p: V4, pinv: V4, x: V4) -> V4 {
 /// Decimation in frequency: natural order in, bit-reversed out; the length is a power of two, at
 /// least 8. Two levels `h` and `h/2` go in one pass (radix 4) while `h/2 ≥ 4`; the arithmetic is
 /// exactly that of the two radix-2 levels.
+#[inline(never)]
 fn forward(pl: &Plan, a: &mut [f64]) {
     let f = pl.f;
     let p = V4::splat(f.p);
@@ -1255,6 +1258,7 @@ fn forward(pl: &Plan, a: &mut [f64]) {
 
 /// Decimation in time with inverse twiddles: bit-reversed in, natural order out, times the length.
 /// The mirror of `forward`.
+#[inline(never)]
 fn backward(pl: &Plan, a: &mut [f64]) {
     let p = V4::splat(pl.f.p);
     let pinv = V4::splat(pl.f.pinv);
@@ -1328,8 +1332,61 @@ fn backward(pl: &Plan, a: &mut [f64]) {
     }
 }
 
+/// Transforms longer than this many points go depth first: one level across the whole array,
+/// then each half on its own, so that every transform at or below it runs in L1.
+const BLOCK: usize = 4096;
+
+/// `forward`, depth first above `BLOCK` points.
+fn forward_rec(pl: &Plan, a: &mut [f64]) {
+    if a.len() <= BLOCK {
+        forward(pl, a);
+        return;
+    }
+    let h = a.len() / 2;
+    let p = V4::splat(pl.f.p);
+    let pinv = V4::splat(pl.f.pinv);
+    let tw = &pl.fwd[h - 1..2 * h - 1];
+    {
+        let (lo, hi) = a.split_at_mut(h);
+        let mut j = 0;
+        while j < h {
+            let x = V4::from_slice(&lo[j..j + 4]);
+            let y = V4::from_slice(&hi[j..j + 4]);
+            vreduce(p, pinv, x + y).copy_to_slice(&mut lo[j..j + 4]);
+            vmulmod(p, pinv, x - y, V4::from_slice(&tw[j..j + 4])).copy_to_slice(&mut hi[j..j + 4]);
+            j += 4;
+        }
+    }
+    forward_rec(pl, &mut a[..h]);
+    forward_rec(pl, &mut a[h..]);
+}
+
+/// `backward`, depth first above `BLOCK` points.
+fn backward_rec(pl: &Plan, a: &mut [f64]) {
+    if a.len() <= BLOCK {
+        backward(pl, a);
+        return;
+    }
+    let h = a.len() / 2;
+    backward_rec(pl, &mut a[..h]);
+    backward_rec(pl, &mut a[h..]);
+    let p = V4::splat(pl.f.p);
+    let pinv = V4::splat(pl.f.pinv);
+    let tw = &pl.inv[h - 1..2 * h - 1];
+    let (lo, hi) = a.split_at_mut(h);
+    let mut j = 0;
+    while j < h {
+        let x = V4::from_slice(&lo[j..j + 4]);
+        let y = vmulmod(p, pinv, V4::from_slice(&hi[j..j + 4]), V4::from_slice(&tw[j..j + 4]));
+        vreduce(p, pinv, x + y).copy_to_slice(&mut lo[j..j + 4]);
+        vreduce(p, pinv, x - y).copy_to_slice(&mut hi[j..j + 4]);
+        j += 4;
+    }
+}
+
 /// The radix-3 step of a transform of length 3m (m = 2^k): y_r[j] = Σ_s x_s[j] ω_3^(rs) ω_L^(rj),
 /// into three blocks; each block then has a power-of-two transform.
+#[inline(never)]
 fn forward3(pl: &Plan, a: &mut [f64], k: usize) {
     let m = a.len() / 3;
     let p = V4::splat(pl.f.p);
@@ -1349,17 +1406,18 @@ fn forward3(pl: &Plan, a: &mut [f64], k: usize) {
         vmulmod(p, pinv, y2, V4::from_slice(&r2[j..j + 4])).copy_to_slice(&mut a[j + 2 * m..j + 2 * m + 4]);
         j += 4;
     }
-    forward(pl, &mut a[..m]);
-    forward(pl, &mut a[m..2 * m]);
-    forward(pl, &mut a[2 * m..]);
+    forward_rec(pl, &mut a[..m]);
+    forward_rec(pl, &mut a[m..2 * m]);
+    forward_rec(pl, &mut a[2 * m..]);
 }
 
 /// The inverse of `forward3`, times the length.
+#[inline(never)]
 fn backward3(pl: &Plan, a: &mut [f64], k: usize) {
     let m = a.len() / 3;
-    backward(pl, &mut a[..m]);
-    backward(pl, &mut a[m..2 * m]);
-    backward(pl, &mut a[2 * m..]);
+    backward_rec(pl, &mut a[..m]);
+    backward_rec(pl, &mut a[m..2 * m]);
+    backward_rec(pl, &mut a[2 * m..]);
     let p = V4::splat(pl.f.p);
     let pinv = V4::splat(pl.f.pinv);
     let c = V4::splat(pl.w3i);
@@ -1377,19 +1435,33 @@ fn backward3(pl: &Plan, a: &mut [f64], k: usize) {
     }
 }
 
-/// The residues of the limbs of `x`, zero-padded to `out`'s length.
-fn residues(f: Field, out: &mut [f64], x: &[u64]) {
-    let two32 = reduce(f, 4294967296.0);
+/// The halves of each limb as doubles, once per operand: `hi[i] · 2^32 + lo[i]` is limb `i`.
+#[inline(never)]
+fn halves(x: &[u64], hi: &mut [f64], lo: &mut [f64]) {
     let mut i = 0;
     while i < x.len() {
-        let hi = (x[i] >> 32) as f64;
-        let lo = (x[i] & 0xffff_ffff) as f64;
-        out[i] = addmod(f, mulmod(f, hi, two32), lo);
+        hi[i] = (x[i] >> 32) as f64;
+        lo[i] = (x[i] & 0xffff_ffff) as f64;
         i += 1;
     }
-    while i < out.len() {
-        out[i] = 0.0;
+    while i < hi.len() {
+        hi[i] = 0.0;
+        lo[i] = 0.0;
         i += 1;
+    }
+}
+
+/// The residues of the limbs, from their halves (zero beyond the operand).
+#[inline(never)]
+fn residues(f: Field, out: &mut [f64], hi: &[f64], lo: &[f64]) {
+    let p = V4::splat(f.p);
+    let pinv = V4::splat(f.pinv);
+    let two32 = V4::splat(reduce(f, 4294967296.0));
+    let mut i = 0;
+    while i < out.len() {
+        let h = vmulmod(p, pinv, V4::from_slice(&hi[i..i + 4]), two32);
+        vreduce(p, pinv, h + V4::from_slice(&lo[i..i + 4])).copy_to_slice(&mut out[i..i + 4]);
+        i += 4;
     }
 }
 
@@ -1405,20 +1477,26 @@ fn ntt_mul(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
     let k3 = (lg - 2) as usize;
     let mut res: [Vec<f64>; 3] = [vec![0.0; len], vec![0.0; len], vec![0.0; len]];
     let mut tb: Vec<f64> = vec![0.0; len];
+    let mut ah: Vec<f64> = vec![0.0; len];
+    let mut al: Vec<f64> = vec![0.0; len];
+    let mut bh: Vec<f64> = vec![0.0; len];
+    let mut bl: Vec<f64> = vec![0.0; len];
+    halves(a, &mut ah, &mut al);
+    halves(b, &mut bh, &mut bl);
     let mut which = 0;
     while which < 3 {
         let pl = &pls[which];
         let f = pl.f;
         let scale = pow_mod(len as u64 % pl.p, pl.p - 2, pl.p) as f64;
         let ta = &mut res[which];
-        residues(f, ta, a);
-        residues(f, &mut tb, b);
+        residues(f, ta, &ah, &al);
+        residues(f, &mut tb, &bh, &bl);
         if three {
             forward3(pl, ta, k3);
             forward3(pl, &mut tb, k3);
         } else {
-            forward(pl, ta);
-            forward(pl, &mut tb);
+            forward_rec(pl, ta);
+            forward_rec(pl, &mut tb);
         }
         let vp = V4::splat(f.p);
         let vpinv = V4::splat(f.pinv);
@@ -1432,12 +1510,223 @@ fn ntt_mul(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
         if three {
             backward3(pl, ta, k3);
         } else {
-            backward(pl, ta);
+            backward_rec(pl, ta);
         }
         which += 1;
     }
     let [r0, r1, r2] = &mut res;
     crt(r0, r1, r2, total)
+}
+
+// ---- Pieces: x^T' − 1 replaced by coprime x^(2^j) − 1 and x^(2^i) + 1 (i ≥ j, distinct)
+//
+// Their degrees add up to T', any multiple of 2^j, so the padding is fine. A negacyclic piece of
+// size n is a cyclic transform after a twist by ω_{2n}^i (the forward table's level n). The pieces
+// are combined in order of size: if B, the product of the smaller ones, divides x^N − 1, then
+// c ≡ u (mod x^N + 1) and c ≡ v (mod B) give c = u + (x^N + 1) w with w = (v − u mod B)/2 mod B.
+
+/// At most this many pieces.
+const MAX_PIECES: usize = 4;
+
+/// The pieces for a product of `total` coefficients: (size, negacyclic), smallest first, and
+/// whether every size is 3·2^i (each piece then has a radix-3 pass) rather than 2^i.
+fn choose_pieces(total: usize) -> (Vec<(usize, bool)>, bool) {
+    let mut best: Vec<(usize, bool)> = Vec::new();
+    let mut best_three = false;
+    let mut best_cost = usize::MAX;
+    let mut three = 0;
+    while three < 2 {
+        let unit = if three == 1 { 3 } else { 1 };
+        // Sizes unit·2^i with 2^i at least 8; the cyclic piece alone, or with smaller ones.
+        let mut lg = 3;
+        while (unit << lg) < total {
+            lg += 1;
+        }
+        let mut j = 3;
+        while j <= lg {
+            let g = unit << j;
+            let tp = (total + g - 1) / g * g;
+            let mut pieces: Vec<(usize, bool)> = vec![(g, false)];
+            if tp > g {
+                let m = (tp - g) / unit;
+                let mut i = j;
+                while (1usize << i) <= m {
+                    if (m >> i) & 1 == 1 {
+                        pieces.push((unit << i, true));
+                    }
+                    i += 1;
+                }
+            }
+            if pieces.len() <= MAX_PIECES {
+                let mut c = 0;
+                for &(n, _) in pieces.iter() {
+                    let levels = (n / unit).trailing_zeros() as usize + 3 + if unit == 3 { 2 } else { 0 };
+                    c += n * levels;
+                }
+                c += PIECE_OVERHEAD * tp * (pieces.len() - 1);
+                if c < best_cost {
+                    best_cost = c;
+                    best = pieces;
+                    best_three = three == 1;
+                }
+            }
+            j += 1;
+        }
+        three += 1;
+    }
+    (best, best_three)
+}
+
+/// Per point and piece, the folding and combining, in units of a transform level.
+const PIECE_OVERHEAD: usize = 2;
+
+/// `src` reduced modulo x^n − 1 or x^n + 1 (`nega`); `src.len()` and `n` are multiples of 4.
+fn fold(f: Field, src: &[f64], n: usize, nega: bool) -> Vec<f64> {
+    let p = V4::splat(f.p);
+    let pinv = V4::splat(f.pinv);
+    let mut out: Vec<f64> = vec![0.0; n];
+    let first = if src.len() < n { src.len() } else { n };
+    out[..first].copy_from_slice(&src[..first]);
+    let mut t = 1;
+    while t * n < src.len() {
+        let end = if (t + 1) * n < src.len() { (t + 1) * n } else { src.len() };
+        let chunk = &src[t * n..end];
+        let sub = nega && t % 2 == 1;
+        let mut i = 0;
+        while i < chunk.len() {
+            let x = V4::from_slice(&out[i..i + 4]);
+            let y = V4::from_slice(&chunk[i..i + 4]);
+            let r = if sub { x - y } else { x + y };
+            vreduce(p, pinv, r).copy_to_slice(&mut out[i..i + 4]);
+            i += 4;
+        }
+        t += 1;
+    }
+    out
+}
+
+/// `x[i] ← x[i] · t[i]`.
+fn twist(f: Field, x: &mut [f64], t: &[f64]) {
+    let p = V4::splat(f.p);
+    let pinv = V4::splat(f.pinv);
+    let mut i = 0;
+    while i < x.len() {
+        vmulmod(p, pinv, V4::from_slice(&x[i..i + 4]), V4::from_slice(&t[i..i + 4])).copy_to_slice(&mut x[i..i + 4]);
+        i += 4;
+    }
+}
+
+/// The coefficients modulo the product of `pieces`, from those modulo each piece.
+fn combine(f: Field, half: f64, pieces: &[(usize, bool)], parts: &[Vec<f64>]) -> Vec<f64> {
+    let p = V4::splat(f.p);
+    let pinv = V4::splat(f.pinv);
+    let vh = V4::splat(half);
+    let mut acc: Vec<f64> = parts[0].clone();
+    let mut i = 1;
+    while i < pieces.len() {
+        let nn = pieces[i].0;
+        let u = &parts[i];
+        let mut folds: Vec<Vec<f64>> = Vec::new();
+        let mut k = 0;
+        while k < i {
+            folds.push(fold(f, u, pieces[k].0, pieces[k].1));
+            k += 1;
+        }
+        let umod = combine(f, half, &pieces[..i], &folds);
+        let db = acc.len();
+        let mut out: Vec<f64> = vec![0.0; nn + db];
+        out[..nn].copy_from_slice(u);
+        let mut t = 0;
+        while t < db {
+            let w = vmulmod(p, pinv, V4::from_slice(&acc[t..t + 4]) - V4::from_slice(&umod[t..t + 4]), vh);
+            vreduce(p, pinv, V4::from_slice(&out[t..t + 4]) + w).copy_to_slice(&mut out[t..t + 4]);
+            w.copy_to_slice(&mut out[nn + t..nn + t + 4]);
+            t += 4;
+        }
+        acc = out;
+        i += 1;
+    }
+    acc
+}
+
+fn ntt_mul_pieces(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
+    let total = a.len() + b.len();
+    let (pieces, three) = choose_pieces(total);
+    let mut tp = 0;
+    for &(n, _) in pieces.iter() {
+        tp += n;
+    }
+    let mut ah: Vec<f64> = vec![0.0; tp];
+    let mut al: Vec<f64> = vec![0.0; tp];
+    let mut bh: Vec<f64> = vec![0.0; tp];
+    let mut bl: Vec<f64> = vec![0.0; tp];
+    halves(a, &mut ah, &mut al);
+    halves(b, &mut bh, &mut bl);
+    let mut ra: Vec<f64> = vec![0.0; tp];
+    let mut rb: Vec<f64> = vec![0.0; tp];
+    let mut res: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut which = 0;
+    while which < 3 {
+        let pl = &pls[which];
+        let f = pl.f;
+        let vp = V4::splat(f.p);
+        let vpinv = V4::splat(f.pinv);
+        residues(f, &mut ra, &ah, &al);
+        residues(f, &mut rb, &bh, &bl);
+        let mut parts: Vec<Vec<f64>> = Vec::new();
+        for &(n, nega) in pieces.iter() {
+            // One piece: the residues themselves, moved rather than copied.
+            let single = pieces.len() == 1;
+            let mut fa = if single { core::mem::take(&mut ra) } else { fold(f, &ra, n, nega) };
+            let mut fb = if single { core::mem::take(&mut rb) } else { fold(f, &rb, n, nega) };
+            // A twist by ω_{2n}^i: for n = 3·2^k, the radix-3 table of length 2n = 3·2^(k+1).
+            let k3 = if three { (n / 3).trailing_zeros() as usize } else { 0 };
+            if nega {
+                let t: &[f64] = if three { &pl.r3[k3 + 1][..n] } else { &pl.fwd[n - 1..2 * n - 1] };
+                twist(f, &mut fa, t);
+                twist(f, &mut fb, t);
+            }
+            if three {
+                forward3(pl, &mut fa, k3);
+                forward3(pl, &mut fb, k3);
+            } else {
+                forward_rec(pl, &mut fa);
+                forward_rec(pl, &mut fb);
+            }
+            let scale = pow_mod(n as u64 % pl.p, pl.p - 2, pl.p);
+            let vs = V4::splat(symmetric(scale, pl.p));
+            let mut i = 0;
+            while i < n {
+                let x = vmulmod(vp, vpinv, V4::from_slice(&fa[i..i + 4]), V4::from_slice(&fb[i..i + 4]));
+                vmulmod(vp, vpinv, x, vs).copy_to_slice(&mut fa[i..i + 4]);
+                i += 4;
+            }
+            if three {
+                backward3(pl, &mut fa, k3);
+            } else {
+                backward_rec(pl, &mut fa);
+            }
+            if nega {
+                let t: &[f64] = if three { &pl.i3[k3 + 1][..n] } else { &pl.inv[n - 1..2 * n - 1] };
+                twist(f, &mut fa, t);
+            }
+            if single {
+                rb = fb;
+                ra = vec![0.0; tp];
+            }
+            parts.push(fa);
+        }
+        let half = symmetric((pl.p + 1) / 2, pl.p);
+        res[which] = if parts.len() == 1 { parts.pop().unwrap() } else { combine(f, half, &pieces, &parts) };
+        which += 1;
+    }
+    let [r0, r1, r2] = &mut res;
+    crt(r0, r1, r2, total)
+}
+
+/// The multiplication the timings and tests use: pieces, or lengths 2^k and 3·2^k.
+fn ntt(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
+    if PIECES { ntt_mul_pieces(pls, a, b) } else { ntt_mul(pls, a, b) }
 }
 
 /// 2^52: a double in [0, 2^52) plus this has the integer in its low mantissa bits.
@@ -1453,6 +1742,7 @@ fn vcanonical_biased(p: V4, pinv: V4, x: V4) -> V4 {
 
 /// Garner's method, x = t0 + t1 p0 + t2 p0 p1, in lanes; then x is added into the result at each
 /// limb. The residue arrays are overwritten by t0, t1 and t2 plus 2^52.
+#[inline(never)]
 fn crt(r0: &mut [f64], r1: &mut [f64], r2: &mut [f64], total: usize) -> Vec<u64> {
     let (p0, p1, p2) = (PRIMES[0], PRIMES[1], PRIMES[2]);
     let inv01 = V4::splat(pow_mod(p0 % p1, p1 - 2, p1) as f64);
@@ -1736,7 +2026,7 @@ fn test_fft() {
         let a = random_limbs(&mut state, la);
         let b = random_limbs(&mut state, lb);
         checked += 1;
-        if ntt_mul(&pls, &a, &b) != limbs_mul::mul(&a, &b) {
+        if ntt(&pls, &a, &b) != limbs_mul::mul(&a, &b) {
             failed += 1;
             println!("NTT MISMATCH lengths {} {}", la, lb);
         }
@@ -1748,7 +2038,7 @@ fn test_fft() {
         let a = random_limbs(&mut state, la);
         let b = random_limbs(&mut state, lb);
         let want = limbs_mul::mul(&a, &b);
-        let got = ntt_mul(&pls, &a, &b);
+        let got = ntt(&pls, &a, &b);
         checked += 1;
         if got != want {
             failed += 1;
@@ -1767,7 +2057,37 @@ fn test_fft() {
         }
         rep += 1;
     }
-    println!("{} transform products checked, {} wrong", checked, failed);
+    // Which shapes the random products took: [power-of-two family, 3·2^k family] × piece count.
+    let mut shapes = [[0usize; MAX_PIECES + 1]; 2];
+    let mut st: u64 = 0x1234_5678_9abc_def1;
+    let mut r = 0;
+    while r < 120 {
+        let lb = 1 + (next(&mut st) % 1500) as usize;
+        let la = lb + (next(&mut st) % 3) as usize * (next(&mut st) % (lb as u64 + 1)) as usize;
+        let (pieces, three) = choose_pieces(la + lb);
+        shapes[three as usize][pieces.len()] += 1;
+        r += 1;
+    }
+    // One product for each shape the chooser makes, for totals up to 6000.
+    let mut seen = [[false; MAX_PIECES + 1]; 2];
+    let mut total = 16;
+    while total <= 6000 {
+        let (pieces, three) = choose_pieces(total);
+        if !seen[three as usize][pieces.len()] {
+            seen[three as usize][pieces.len()] = true;
+            shapes[three as usize][pieces.len()] += 1000;
+            let la = total / 2 + 1;
+            let a = random_limbs(&mut state, la);
+            let b = random_limbs(&mut state, total - la);
+            checked += 1;
+            if ntt(&pls, &a, &b) != limbs_mul::mul(&a, &b) {
+                failed += 1;
+                println!("NTT MISMATCH total {} pieces {:?} three {}", total, pieces, three);
+            }
+        }
+        total += 1;
+    }
+    println!("{} transform products checked, {} wrong; shapes (2^k, 3·2^k by pieces; +1000 per fixed test) {:?}", checked, failed, shapes);
 }
 
 fn time_fft() {
@@ -1810,7 +2130,7 @@ fn time_fft() {
                     while r < rounds {
                         let p = match alg {
                             0 => mul(&th, &a, &b),
-                            1 => ntt_mul(&pls, &a, &b),
+                            1 => ntt(&pls, &a, &b),
                             _ => ssa_mul(&th, &a, &b, k),
                         };
                         checksum = checksum.wrapping_add(p[n]);
@@ -1856,7 +2176,7 @@ fn sweep() {
                 let start = Instant::now();
                 let mut r = 0;
                 while r < rounds {
-                    let p = if alg == 0 { mul(&th, &a, &b) } else { ntt_mul(&pls, &a, &b) };
+                    let p = if alg == 0 { mul(&th, &a, &b) } else { ntt(&pls, &a, &b) };
                     checksum = checksum.wrapping_add(p[n]);
                     r += 1;
                 }
