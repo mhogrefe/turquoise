@@ -443,6 +443,39 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   4,037 disagreements) to see that the test can fail. Proved code can't be broken that way,
   since a planted bug doesn't build.
 
+## Machine code
+
+`limbs_asm` holds `asm fn`s proved against their reference bodies (`proofs/AddInto.antt`,
+`proofs/Mul1.antt`, shared parts in `proofs/Machine.antt`).
+
+- **Where it runs.** The machine code runs only in a proved binary that sets
+  `processor = "x86-64-v3"`. An unproved build runs the reference, so time kernels from a proved
+  binary. A harness keeps its proof small by checking lengths at run time before each call.
+- **One lemma a limb.** State `one`: from any state that meets the loop's record, the code
+  `limb off rest` runs, given a continuation for `rest` from any state that meets the record one
+  limb on. A block of four is then four calls, and the code after the block is a pair of branches.
+  - Name the code's tails in the spec (`after_block`, `after_single`) and pass them explicitly. A
+    `_` for `rest` is solved only after the continuation has been checked, which is too late.
+- **The carry flag at a label.** At a label, `s.flags.carry` is a variable, and `adc`'s
+  `if_known` is stuck on it. Keep `s.flags.carry ≡ some flag` in the loop's record, and transport
+  along it with `with_flag`. That lemma rebuilds the state with `carry = some flag`; records have
+  eta, so `subst` over `ap (λ o. record s { flags = record s.flags { carry = o } })` lands on `s`.
+- **Elaboration order.** `omega` can't be postponed, so a field whose type mentions an unsolved
+  state fails. A `_` inside a `subst` motive is not solved from the result. Give the count and an
+  equation (`by_finish k … (k ≡ length ys)`), or a `fills-to` with the target count, instead of
+  `subst (λ j. Mid j _ _)`.
+- **Native `+` in counts.** Native `+` is not `suc`. `fills` gives `index + 1`, and the next
+  limb wants `base + (off + 1)`. Keep counts as variables with equations (`k + 1 ≡ k'`).
+- **Uniqueness.** `Implements` asks that the answer be the only one the contract allows.
+  - With an offset, the value equation alone does not fix it: a carry trades against the limbs
+    above. Use the `above` clause, split each value with `value-take-drop`, and apply
+    `div-unique` to the low parts.
+  - Several `ensures` clauses reach `Implements` as a record with a field per clause. Prove
+    `implements` for any `Allows`, with maps to and from your own pair.
+- **Arithmetic.** `omega` handles the `% 2 ^ 64` of `wrap` and `effective` given the address
+  bounds from `Passes`. When a bound computes to a literal, give `mul-le-mul`'s implicit
+  arguments. `grind` proves one limb's carry step (`limb-step`, `mul-step`) by cases on the flag.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

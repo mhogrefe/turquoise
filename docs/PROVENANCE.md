@@ -53,3 +53,9 @@ What is always fine:
   Python's integers), or taken from Azurite — not copied from Malachite, GMP, MPFR or FLINT.
 - If you recognise that something you are about to write is a recollection of GMP or Malachite
   code rather than a derivation from a paper, stop and derive it instead.
+
+## Machine code
+
+Kernels in `limbs_asm` are written from the processor manuals' descriptions of each instruction,
+and from timings of probe loops on our own machine. Don't reproduce another library's assembly,
+from its source or from memory; GMP's and FLINT's assembly falls under the rule above.

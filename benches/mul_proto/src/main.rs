@@ -2731,6 +2731,47 @@ fn parts(n: usize) {
     println!("sink {}", sink);
 }
 
+/// The schoolbook kernels at small lengths: ns per product, and per limb².
+fn base() {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let lengths: [usize; 9] = [2, 4, 8, 12, 16, 24, 32, 48, 64];
+    let mut checksum: u64 = 0;
+    println!("{:>4} {:>9} {:>7} {:>9} {:>7} {:>9} {:>7}", "n", "mul2", "/n²", "mul1", "/n²", "sqr", "/n²");
+    for &n in lengths.iter() {
+        let a = random_limbs(&mut state, n);
+        let b = random_limbs(&mut state, n);
+        let mut r: Vec<u64> = vec![0; 2 * n];
+        let rounds = (1usize << 24) / (n * n);
+        let mut best = [f64::MAX; 3];
+        let mut rep = 0;
+        while rep < 5 {
+            let mut alg = 0;
+            while alg < 3 {
+                let start = Instant::now();
+                let mut k = 0;
+                while k < rounds {
+                    match alg {
+                        0 => mul_basecase2(&mut r, &a, &b),
+                        1 => mul_basecase(&mut r, &a, &b),
+                        _ => sqr_basecase(&mut r, &a),
+                    }
+                    checksum = checksum.wrapping_add(r[n]);
+                    k += 1;
+                }
+                let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+                if ns < best[alg] {
+                    best[alg] = ns;
+                }
+                alg += 1;
+            }
+            rep += 1;
+        }
+        let nn = (n * n) as f64;
+        println!("{:>4} {:>9.1} {:>7.3} {:>9.1} {:>7.3} {:>9.1} {:>7.3}", n, best[0], best[0] / nn, best[1], best[1] / nn, best[2], best[2] / nn);
+    }
+    println!("checksum {}", checksum);
+}
+
 /// Where the transform overtakes the ladder: for each ratio `la/lb` (0 for squares), `lb` grows
 /// by eighths and each line gives transform time / ladder time.
 fn crossover() {
@@ -2966,6 +3007,8 @@ fn main() {
         shapes();
     } else if what == "sweep" {
         sweep();
+    } else if what == "base" {
+        base();
     } else if what == "loop" {
         // One shape many times, for profiles: `loop la lb count`.
         let pls = plans(17);

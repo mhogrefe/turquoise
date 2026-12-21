@@ -19,7 +19,9 @@ from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-from Rattle.limbs_mul.crate.needs use mul_add_mul-loop-i-preserved-goal, mul_add_mul-returns-goal, neg_in_place-loop-i-preserved-goal, mul_sub_mul-loop-i-preserved-goal, mul_sub_mul-cast-owed-else-cp-owed-goal, mul_sub_mul-returns-goal,
+from Rattle.limbs_mul.crate.needs use
+    mul_basecase-overflow_add-deref_mut-goal, mul_basecase-loop-j-preserved-goal, mul_basecase-returns-goal,
+    mul_add_mul-loop-i-preserved-goal, mul_add_mul-returns-goal, neg_in_place-loop-i-preserved-goal, mul_sub_mul-loop-i-preserved-goal, mul_sub_mul-cast-owed-else-cp-owed-goal, mul_sub_mul-returns-goal,
     mul_limb-loop-i-preserved-goal, mul_limb-returns-goal,
     add_mul_limb_at-loop-i-preserved-goal, add_mul_limb_at-returns-goal, sub_mul_limb_at-loop-i-preserved-goal, sub_mul_limb_at-returns-goal, mul-loop-j-preserved-goal, mul-returns-goal,
     square-loop-i-preserved-goal, square-loop-k-init-goal, square-loop-k-preserved-goal, square-returns-goal
@@ -202,6 +204,152 @@ mul-returns known =
     let ended : known.loop-j.j ≡ length ys = omega (inv.0, inv.1, known.loop-j-test.is) in
     inv.5 ∙ ap (λ l. value known.args.xs.now * value l) (take_of_length-le ys (omega ended))
 
+-- ---- The basecase on the machine-code kernels
+
+-- Row `j`: `mul_1` gave `R` and its top limb `h`, and `add_into` added `R` into `O` at limb `j`
+-- with carry `c`. The two top limbs make limb `j + n`, and their sum fits in one limb, since the
+-- product so far is below `2 ^ (64 * (n + j + 1))`.
+row-top : (X Vj y R O P h c n j : ℕ)
+    → X < 2 ^ (64 * n)
+    → Vj + 2 ^ (64 * j) * y < 2 ^ (64 * (j + 1))
+    → R + 2 ^ (64 * n) * h ≡ X * y
+    → O + 2 ^ (64 * (j + n)) * c ≡ P + 2 ^ (64 * j) * R
+    → P ≡ X * Vj
+    → (O + 2 ^ (64 * (j + n)) * (h + c) ≡ X * (Vj + 2 ^ (64 * j) * y)) × (h + c < 2 ^ 64)
+row-top X Vj y R O P h c n j xfit yfit row added before =
+    let Wj = 2 ^ (64 * j) in
+    let A = 2 ^ (64 * n) in
+    let B = 2 ^ (64 * (j + n)) in
+    let C = 2 ^ (64 * (j + 1)) in
+    let ba : B ≡ Wj * A = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * j) (64 * n) in
+    let scaled : Wj * R + B * h ≡ Wj * (X * y) =
+        ap (λ t. Wj * R + t * h) ba ∙ ap (λ t. Wj * R + t) (mul_assoc Wj A h)
+        ∙ sym (mul-add Wj R (A * h)) ∙ ap (λ t. Wj * t) row in
+    let spread : X * (Vj + Wj * y) ≡ X * Vj + Wj * (X * y) =
+        mul-add X Vj (Wj * y) ∙ ap (λ t. X * Vj + t) (mul_left_comm X Wj y) in
+    let split : B * (h + c) ≡ B * h + B * c = mul-add B h c in
+    let total : O + B * (h + c) ≡ X * (Vj + Wj * y) = omega (scaled, spread, split, added, before) in
+    let c_pos : 0 < C = omega in
+    let le : X * (Vj + Wj * y) ≤ X * C = mul-le-mul_left X (omega yfit) in
+    let lt : X * C < A * C = mul-lt-mul_of_pos_right xfit c_pos in
+    let ac : A * C ≡ B * 2 ^ 64 =
+        sym (pow-add 2 (64 * n) (64 * (j + 1))) ∙ ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * (j + n)) 64 in
+    let cases : (h + c < 2 ^ 64) ⊎ (2 ^ 64 ≤ h + c) = omega in
+    let fits : h + c < 2 ^ 64 = elim cases [
+        | inl small ↦ small
+        | inr big ↦ absurd (omega (mul-le-mul_left B big, total, le, lt, ac))
+      ] in
+    (total, fits)
+
+pub mul_basecase-overflow_add-deref_mut {𝓁} : mul_basecase-overflow_add-deref_mut-goal {𝓁}
+mul_basecase-overflow_add-deref_mut known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let j = known.loop-j.j in
+    let n = known.len-n.result in
+    let inv = known.loop-j.invariant in
+    let y = known.element-ys.value in
+    let h = known.mul_1-high.result in
+    let c = known.add_into-carry.result in
+    let row_old : known.deref_mut.result.old ≡ known.loop-j.row = grind_qf (known.deref_mut.ensures.before) in
+    let row_same : known.deref.result.now ≡ known.deref_mut.result.new =
+        grind_qf (known.deref.ensures.value, known.deref_mut.ensures.after) in
+    let out_old : known.deref_mut-2.result.old ≡ known.loop-j.out = grind_qf (known.deref_mut-2.ensures.before) in
+    let n-is : n ≡ length xs = known.len-n.ensures.value in
+    let rlen : length known.deref.result.now ≡ n =
+        ap length row_same ∙ known.deref_mut.range-last_length ∙ ap length row_old ∙ inv.6 in
+    let X = value xs in
+    let Vj = value (take j ys) in
+    let R = value known.deref_mut.result.new in
+    let O = value known.deref_mut-2.result.new in
+    let P = value known.deref_mut-2.result.old in
+    let xfit : X < 2 ^ (64 * n) =
+        subst (λ k. X < 2 ^ (64 * k)) (sym n-is) (value-lt xs (limbs-of-items xs known.ranges.xs-items)) in
+    let inside : j < length ys = omega (known.loop-j-test.is, inv.1, known.len-m.ensures.value) in
+    let y-at : get_or ys j 0 ≡ y = cc (get_elem?-eq-get_or ys 0 {n = j} inside, known.element-ys.is) in
+    let take-next : value (take (suc j) ys) ≡ Vj + 2 ^ (64 * j) * y =
+        value-take-suc j ys ∙ ap (λ t. Vj + 2 ^ (64 * j) * t) y-at in
+    let tlen : length (take (suc j) ys) ≡ j + 1 = length-take (suc j) ys ∙ omega inside in
+    let tfit = value-lt (take (suc j) ys) (limbs-take (suc j) ys (limbs-of-items ys known.ranges.ys-items)) in
+    let yfit : Vj + 2 ^ (64 * j) * y < 2 ^ (64 * (j + 1)) = rw (take-next, tlen) at tfit in
+    let row : R + 2 ^ (64 * n) * h ≡ X * y =
+        ap (λ k. R + 2 ^ (64 * k) * h) n-is ∙ known.mul_1-high.ensures.value in
+    let added : O + 2 ^ (64 * (j + n)) * c ≡ P + 2 ^ (64 * j) * R =
+        ap (λ k. O + 2 ^ (64 * (j + k)) * c) (sym rlen) ∙ known.add_into-carry.ensures.value
+        ∙ ap (λ l. P + 2 ^ (64 * j) * value l) row_same in
+    let before : P ≡ X * Vj = ap value out_old ∙ inv.5 in
+    let top = row-top X Vj y R O P h c n j xfit yfit row added before in
+    top.1
+
+pub mul_basecase-loop-j-preserved {𝓁} : mul_basecase-loop-j-preserved-goal {𝓁}
+mul_basecase-loop-j-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let j = known.loop-j.j in
+    let n = known.len-n.result in
+    let inv = known.loop-j.invariant in
+    let y = known.element-ys.value in
+    let h = known.mul_1-high.result in
+    let c = known.add_into-carry.result in
+    let row_old : known.deref_mut.result.old ≡ known.loop-j.row = grind_qf (known.deref_mut.ensures.before) in
+    let row_same : known.deref.result.now ≡ known.deref_mut.result.new =
+        grind_qf (known.deref.ensures.value, known.deref_mut.ensures.after) in
+    let out_old : known.deref_mut-2.result.old ≡ known.loop-j.out = grind_qf (known.deref_mut-2.ensures.before) in
+    let n-is : n ≡ length xs = known.len-n.ensures.value in
+    let rlen : length known.deref.result.now ≡ n =
+        ap length row_same ∙ known.deref_mut.range-last_length ∙ ap length row_old ∙ inv.6 in
+    let X = value xs in
+    let Vj = value (take j ys) in
+    let R = value known.deref_mut.result.new in
+    let O = value known.deref_mut-2.result.new in
+    let P = value known.deref_mut-2.result.old in
+    let xfit : X < 2 ^ (64 * n) =
+        subst (λ k. X < 2 ^ (64 * k)) (sym n-is) (value-lt xs (limbs-of-items xs known.ranges.xs-items)) in
+    let inside : j < length ys = omega (known.loop-j-test.is, inv.1, known.len-m.ensures.value) in
+    let y-at : get_or ys j 0 ≡ y = cc (get_elem?-eq-get_or ys 0 {n = j} inside, known.element-ys.is) in
+    let take-next : value (take (suc j) ys) ≡ Vj + 2 ^ (64 * j) * y =
+        value-take-suc j ys ∙ ap (λ t. Vj + 2 ^ (64 * j) * t) y-at in
+    let tlen : length (take (suc j) ys) ≡ j + 1 = length-take (suc j) ys ∙ omega inside in
+    let tfit = value-lt (take (suc j) ys) (limbs-take (suc j) ys (limbs-of-items ys known.ranges.ys-items)) in
+    let yfit : Vj + 2 ^ (64 * j) * y < 2 ^ (64 * (j + 1)) = rw (take-next, tlen) at tfit in
+    let row : R + 2 ^ (64 * n) * h ≡ X * y =
+        ap (λ k. R + 2 ^ (64 * k) * h) n-is ∙ known.mul_1-high.ensures.value in
+    let added : O + 2 ^ (64 * (j + n)) * c ≡ P + 2 ^ (64 * j) * R =
+        ap (λ k. O + 2 ^ (64 * (j + k)) * c) (sym rlen) ∙ known.add_into-carry.ensures.value
+        ∙ ap (λ l. P + 2 ^ (64 * j) * value l) row_same in
+    let before : P ≡ X * Vj = ap value out_old ∙ inv.5 in
+    let top = row-top X Vj y R O P h c n j xfit yfit row added before in
+    let A = known.deref_mut-2.result.new in
+    let final : known.borrow-deref_mut-3.new ≡ set A (j + n) (h + c) =
+        grind_qf (known.deref_mut-2.ensures.after, known.deref_mut-3.ensures.before,
+          known.deref_mut-3.ensures.after, known.end-value) in
+    let alen : length A ≡ length known.loop-j.out = known.deref_mut-2.range-last_length ∙ ap length out_old in
+    let above : (k : ℕ) → j + n ≤ k → get_or A k 0 ≡ get_or known.loop-j.out k 0 = λ k later.
+        known.add_into-carry.ensures.above k (omega (later, rlen)) ∙ ap (λ l. get_or l k 0) out_old in
+    let empty : get_or A (j + n) 0 ≡ 0 = above (j + n) omega ∙ inv.4 (j + n) omega in
+    let a_inside : j + n < length A = omega (alen, inv.3, inside, inv.1, known.len-m.ensures.value) in
+    let B = 2 ^ (64 * (j + n)) in
+    let placed : value (set A (j + n) (h + c)) ≡ O + B * (h + c) =
+        omega (value-set A (j + n) (h + c) a_inside, ap (λ t. B * t) empty) in
+    let next : known.j.result ≡ suc j = omega known.j.is in
+    ( omega (next, known.loop-j-test.is, inv.1, known.len-m.ensures.value)
+    , inv.1
+    , inv.2
+    , ap length final ∙ length-set A (j + n) (h + c) ∙ alen ∙ inv.3
+    , λ k later.
+        ap (λ l. get_or l k 0) final ∙ get_or-set-ne A (j + n) k (h + c) 0 (λ e. omega (e, later, next))
+        ∙ above k (omega (later, next)) ∙ inv.4 k (omega (later, next))
+    , ap value final ∙ placed ∙ top.0 ∙ ap (λ t. X * t) (sym take-next)
+        ∙ ap (λ i. X * value (take i ys)) (sym next)
+    , grind_qf (known.deref_mut.ensures.after) ∙ known.deref_mut.range-last_length ∙ ap length row_old ∙ inv.6
+    )
+
+pub mul_basecase-returns {𝓁} : mul_basecase-returns-goal {𝓁}
+mul_basecase-returns known =
+    let ys = known.args.ys.now in
+    let inv = known.loop-j.invariant in
+    let ended : known.loop-j.j ≡ length ys = omega (inv.0, inv.1, known.loop-j-test.is) in
+    inv.5 ∙ ap (λ l. value known.args.xs.now * value l) (take_of_length-le ys (omega ended))
 -- ---- Squaring
 
 -- One more limb of a prefix adds its square at twice its weight.

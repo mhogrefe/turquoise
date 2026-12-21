@@ -435,6 +435,51 @@ Left for the small-prime transform:
 Left for the ladder: the basecase and the small Toom variants, against GMP's 0.6–0.7 of our time
 below a few hundred limbs.
 
+### The basecase in machine code (2026-12-21)
+
+The machine is a Sapphire Rapids Xeon at about 2.98 GHz, run as a VM. Measured with probe loops:
+
+- `mulx` issues one a cycle.
+- `adc` shares two ports with taken branches: four independent add/adc pairs take 2.5 cycles.
+- One carry chain is bound by `adc`'s latency, one cycle a limb.
+- Without ADX there is one carry flag. A row of `addmul_1` therefore needs two chains (the
+  product's high words, and the sum into the accumulator), and a straight single pass serializes
+  them.
+
+Rattle's `asm fn` runs its machine code only in a proved build whose binary names the processor,
+here `processor = "x86-64-v3"`. An unproved build, such as `mul_proto`, runs the reference body.
+So the kernels sit in a proved crate, `limbs_asm`, and are timed from proved binaries
+(`benches/add_into`, `benches/basecase`).
+
+| kernel | cycles a limb | compiled Rattle |
+|---|---|---|
+| `add_into`, 128 limbs | 1.04 | 1.28 |
+| `add_into`, 1024 limbs | 1.03 | 1.51 |
+| `mul_1` | about 1 | — |
+
+`limbs_mul::mul_basecase` does each row as `mul_1` into a scratch row, then `add_into`. In ns
+a limb product:
+
+| shape | `mul_basecase` | `mul` (compiled) | GMP `mul_n` |
+|---|---|---|---|
+| 8×8 | 1.43 | 1.09 | 0.59 |
+| 16×16 | 1.04 | 0.95 | 0.60 |
+| 24×24 | 0.90 | 0.96 | 0.61 |
+| 32×32 | 0.84 | 0.94 | 0.48 (Karatsuba) |
+| 64×64 | 0.77 | 0.97 | — |
+
+At 64 limbs a row takes about 130 cycles: both passes are at the one-chain floor. Below about
+20 limbs the scratch allocation and two calls a row cost more than they save.
+
+Next:
+
+1. A single-pass `addmul_1`. It alternates blocks of the multiply chain and of the add chain,
+   and saves each chain's CF in a register (`setc`, restored by `bt`). Flags are renamed, so the
+   two chains overlap. The estimate is 1.25–1.5 cycles a limb product, about 0.45 ns, and no
+   scratch row.
+2. The same for squaring.
+3. Toom's additions on `add_into` and a matching subtraction kernel.
+
 ## Milestones
 
 1. **Prototype ladder (unproved):**

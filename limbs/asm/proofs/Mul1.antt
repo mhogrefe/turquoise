@@ -1,0 +1,410 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `mul_1`'s code meets its contract.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleAssembly.Body use Argument, Implements, by_value, passed, shared_slice, unique_slice, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved, word
+from RattleAssembly.Machine use Instruction
+from RattleAssembly.Proofs.Filling use IsFilled, get_or-tabulated, length-tabulated, tabulated, unfilled
+from RattleAssembly.Proofs.Lanes use lane-first
+from RattleAssembly.Proofs.Running use Block, Contents, From, Job, begin, job, run, within
+from RattleAssembly.State use Registers, lane, r10, r11, r8, r9, rax, rdi, rdx, rsi, size64
+from Rattle.limbs_asm.crate.proofs.Machine use
+    Fit, div-unique, eqb-zero, fills-to, limbs-of-get_or, not-eqb, with_flag
+from Rattle.limbs_asm.specs.Mul1 use
+    after_block, after_single, blocks, body, check, code, finish, limb, singles
+from Rattle.limbs_value.specs.Lemmas.Value use value-injective, value-lt, value-take-suc, weight-suc
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from native.Bits use bit_and-two-pow-sub-one, bit_and_self
+from native.Bool use leb
+from native.List use get_or, length, take, take_of_length-le
+from native.Nat use add-mul, mod-add-div, mul-add, mul-le-mul, mul_assoc, mul_comm
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The product, limb by limb
+
+-- The limb carried into limb `i` of `xs * y`.
+pub carry_at : List ℕ → ℕ → ℕ → ℕ
+carry_at xs y zero = 0
+carry_at xs y (suc i) = (y * get_or xs i 0 + carry_at xs y i) / 2 ^ 64
+
+pub carry_at-zero : (xs : List ℕ) (y : ℕ) → carry_at xs y 0 ≡ 0
+unfolding carry_at
+carry_at-zero xs y = refl
+
+pub carry_at-next : (xs : List ℕ) (y i : ℕ)
+    → carry_at xs y (i + 1) ≡ (y * get_or xs i 0 + carry_at xs y i) / 2 ^ 64
+unfolding carry_at
+carry_at-next xs y i = let e : i + 1 ≡ suc i = omega in ap (carry_at xs y) e
+
+abbrev pub prod_limb : List ℕ → ℕ → ℕ → ℕ
+prod_limb xs y i = (y * get_or xs i 0 + carry_at xs y i) % 2 ^ 64
+
+pub carry_at-lt : (xs : List ℕ) (y : ℕ) → Fit xs → y < 2 ^ 64 → (i : ℕ) → carry_at xs y i < 2 ^ 64
+carry_at-lt xs y xf yf zero = omega (carry_at-zero xs y)
+carry_at-lt xs y xf yf (suc i) =
+    let step = carry_at-next xs y i in
+    let below = carry_at-lt xs y xf yf i in
+    let p : y * get_or xs i 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+        mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf i)) in
+    let e : i + 1 ≡ suc i = omega in
+    rw (← (ap (carry_at xs y) e)) (omega (step, below, p))
+
+mod _ (xs : List ℕ) (y : ℕ) where
+  abbrev T : List ℕ
+  T = tabulated (length xs) (prod_limb xs y)
+
+  prefix : (i : ℕ) → i ≤ length xs
+      → value (take i T) + 2 ^ (64 * i) * carry_at xs y i ≡ value (take i xs) * y
+  prefix zero _ = omega (carry_at-zero xs y)
+  prefix (suc i) is_in =
+      let W = 2 ^ (64 * i) in
+      let x = get_or xs i 0 in
+      let c = carry_at xs y i in
+      let s = y * x + c in
+      let V = value (take i xs) in
+      let before = prefix i omega in
+      let limb : get_or T i 0 ≡ s % 2 ^ 64 = get_or-tabulated (length xs) (prod_limb xs y) i omega in
+      let n1 : suc i ≡ i + 1 = omega in
+      let carry : carry_at xs y (suc i) ≡ s / 2 ^ 64 = ap (carry_at xs y) n1 ∙ carry_at-next xs y i in
+      let split : s % 2 ^ 64 + 2 ^ 64 * (s / 2 ^ 64) ≡ s = mod-add-div s (2 ^ 64) in
+      let e1 : W * (s % 2 ^ 64) + W * (2 ^ 64 * (s / 2 ^ 64)) ≡ W * s =
+          sym (mul-add W (s % 2 ^ 64) (2 ^ 64 * (s / 2 ^ 64))) ∙ ap (λ t. W * t) split in
+      let e2 : W * s ≡ W * (y * x) + W * c = mul-add W (y * x) c in
+      let e3 : 2 ^ 64 * W * (s / 2 ^ 64) ≡ W * (2 ^ 64 * (s / 2 ^ 64)) =
+          ap (λ t. t * (s / 2 ^ 64)) (mul_comm (2 ^ 64) W) ∙ mul_assoc W (2 ^ 64) (s / 2 ^ 64) in
+      let e4 : (V + W * x) * y ≡ V * y + W * (y * x) =
+          add-mul V (W * x) y ∙ ap (λ t. V * y + t) (mul_assoc W x y ∙ ap (λ t. W * t) (mul_comm x y)) in
+      rw (value-take-suc i T, value-take-suc i xs, limb, carry, weight-suc i)
+        (omega (before, e1, e2, e3, e4))
+
+  pub whole : value T + 2 ^ (64 * length xs) * carry_at xs y (length xs) ≡ value xs * y
+  whole =
+      let all = prefix (length xs) omega in
+      rw (take_of_length-le T (omega (length-tabulated (length xs) (prod_limb xs y))),
+          take_of_length-le xs omega) at all
+
+mul-step : (P h c : ℕ) (flag : Bool) → h + cond flag 1 0 ≡ c → c < 2 ^ 64
+    → ((P % 2 ^ 64 + (h + cond flag 1 0)) % 2 ^ 64 ≡ (P + c) % 2 ^ 64)
+      × (P / 2 ^ 64 + cond (leb (2 ^ 64) (P % 2 ^ 64 + (h + cond flag 1 0))) 1 0 ≡ (P + c) / 2 ^ 64)
+mul-step P h c true is small = grind
+mul-step P h c false is small = grind
+
+-- ## The code
+
+mod _ (out xs : List ℕ) (y : ℕ) where
+  abbrev pub arguments : List Argument
+  arguments = [ unique_slice (unsigned size64) out, shared_slice (unsigned size64) xs,
+      by_value (unsigned size64) y ]
+
+  abbrev pub products : List ℕ
+  products = tabulated (length xs) (prod_limb xs y)
+
+  abbrev call : List Passed
+  call = passed arguments (products, tt)
+
+  -- Limbs below `count` are done; r8 and the flag hold limb `count`'s carry; rax is `base`.
+  record Mid (entry : Entry) (base count : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    rdi_is : s.general rdi ≡ entry.general rdi
+    r9_is : s.general r9 ≡ entry.general rdx
+    rdx_is : s.general rdx ≡ y
+    rax_is : s.general rax ≡ base
+    within_n : count ≤ length xs
+    flag : Bool
+    has_flag : s.flags.carry ≡ some flag
+    carried : s.general r8 + cond flag 1 0 ≡ carry_at xs y count
+    has_source : (j : ℕ) → c 1 j ≡ get_or xs j 0
+    filled : IsFilled count (λ j. get_or out j 0) (prod_limb xs y) (c 0)
+
+  mod _ (entry : Entry)
+      (bounds : (length out ≡ length xs)
+        × entry.general rdi + 8 * length out < 2 ^ 64
+        × entry.general rdx + 8 * length xs < 2 ^ 64
+        × 8 * length out < 2 ^ 63)
+      (xf : Fit xs) (yf : y < 2 ^ 64) where
+    abbrev this : Job
+    this = job code call (some (word size64 (carry_at xs y (length xs)))) entry
+
+    one : (off : ℕ) (rest : List Instruction) (base k k' : ℕ) (s : Registers) (c : Contents)
+        → k ≡ base + off
+        → k + 1 ≡ k'
+        → k < length xs
+        → Mid entry base k s c
+        → ((s' : Registers) (c' : Contents) → Mid entry base k' s' c'
+            → s'.general r10 ≡ s.general r10 → s'.general r11 ≡ s.general r11
+            → Block this rest s' c')
+        → Block this (limb off rest) s c
+    one off rest base k k' s c is_k is_next fits now next =
+        let rdi_is = now.rdi_is in
+        let r9_is = now.r9_is in
+        let rax_is = now.rax_is in
+        let x_is = now.has_source k in
+        let P = s.general rdx * c 1 k in
+        let p_is : P ≡ y * get_or xs k 0 = rw (now.rdx_is, x_is) in
+        let below = carry_at-lt xs y xf yf k in
+        let step = mul-step P (s.general r8) (carry_at xs y k) now.flag now.carried below in
+        with_flag s now.flag now.has_flag (λ t. Block this (limb off rest) t c)
+          (within 1 k omega (within 0 k omega
+            (next _ _
+              (subst (λ j. Mid entry base j _ _) is_next (record {
+                kept = now.kept;
+                rdi_is = now.rdi_is;
+                r9_is = now.r9_is;
+                rdx_is = now.rdx_is;
+                rax_is = now.rax_is;
+                within_n = omega;
+                flag = _;
+                has_flag = refl;
+                carried = omega (step.1, p_is, carry_at-next xs y k);
+                has_source = now.has_source;
+                filled = fills-to now.filled
+                  (λ i is_in.
+                    let first : k + i ≡ k = omega in
+                    rw (lane-first size64 i _ is_in, first) (omega (step.0, p_is)))
+                  omega;
+              }))
+              refl refl)))
+
+    by_finish : (k : ℕ) (s : Registers) (c : Contents) → k ≡ length xs → Mid entry k k s c
+        → From this finish s c
+    by_finish k s c at_end now =
+        let lt = carry_at-lt xs y xf yf k in
+        let ends = ap (carry_at xs y) at_end in
+        with_flag s now.flag now.has_flag (λ t. From this finish t c)
+          (run (now.kept,
+            omega (now.carried, lt, ends),
+            (λ j is_in.
+                now.filled.below j (omega (at_end, is_in, bounds.0))
+                ∙ sym (get_or-tabulated (length xs) (prod_limb xs y) j (omega (is_in, bounds.0))),
+              tt)))
+
+    by_singles : (left base : ℕ) (s : Registers) (c : Contents)
+        → s.general r11 ≤ left
+        → 1 ≤ s.general r11
+        → base + s.general r11 ≡ length xs
+        → Mid entry base base s c
+        → From this singles s c
+    by_singles zero base s c fuel pos total now = absurd (omega)
+    by_singles (suc left) base s c fuel pos total now =
+        run (one 0 after_single base base (base + 1) s c omega omega omega now λ s1 c1 m1 a1 b1.
+          let r = s1.general r11 in
+          let after = (r + 2 ^ 64 - 1) % 2 ^ 64 in
+          let lower : after ≡ r - 1 = omega (b1, pos, total) in
+          ( λ again.
+              let is_more : 1 ≤ after = not-eqb after true again in
+              by_singles left (base + 1) _ _ omega omega omega (record {
+                kept = m1.kept;
+                rdi_is = m1.rdi_is;
+                r9_is = m1.r9_is;
+                rdx_is = m1.rdx_is;
+                rax_is = omega (m1.rax_is, total, pos);
+                within_n = m1.within_n;
+                flag = m1.flag;
+                has_flag = m1.has_flag;
+                carried = m1.carried;
+                has_source = m1.has_source;
+                filled = m1.filled;
+              })
+          , λ ended.
+              let is_last : after ≡ 0 = not-eqb after false ended in
+              let at_end : base + 1 ≡ length xs = omega (is_last, lower, b1, total) in
+              by_finish (base + 1) _ _ at_end (record {
+                kept = m1.kept;
+                rdi_is = m1.rdi_is;
+                r9_is = m1.r9_is;
+                rdx_is = m1.rdx_is;
+                rax_is = omega (m1.rax_is, total, pos);
+                within_n = m1.within_n;
+                flag = m1.flag;
+                has_flag = m1.has_flag;
+                carried = m1.carried;
+                has_source = m1.has_source;
+                filled = m1.filled;
+              })
+          ))
+
+    by_check : (base : ℕ) (s : Registers) (c : Contents)
+        → base + s.general r11 ≡ length xs
+        → s.general r11 < 4
+        → Mid entry base base s c
+        → From this check s c
+    by_check base s c total small now =
+        let r = s.general r11 in
+        let same : ((r + 1) % 2 ^ 64 + 2 ^ 64 - 1) % 2 ^ 64 ≡ r = omega small in
+        run
+          ( λ none_left.
+              let raw : ((r + 1) % 2 ^ 64 + 2 ^ 64 - 1) % 2 ^ 64 ≡ 0 = eqb-zero _ true none_left in
+              by_finish base _ _ (omega (total, raw, same)) (record {
+                kept = now.kept;
+                rdi_is = now.rdi_is;
+                r9_is = now.r9_is;
+                rdx_is = now.rdx_is;
+                rax_is = now.rax_is;
+                within_n = now.within_n;
+                flag = now.flag;
+                has_flag = now.has_flag;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+          , λ some_left.
+              let raw : 1 ≤ ((r + 1) % 2 ^ 64 + 2 ^ 64 - 1) % 2 ^ 64 = eqb-zero _ false some_left in
+              by_singles 4 base _ _ (omega (raw, same, small)) (omega (raw, same))
+                (omega (raw, same, total)) (record {
+                kept = now.kept;
+                rdi_is = now.rdi_is;
+                r9_is = now.r9_is;
+                rdx_is = now.rdx_is;
+                rax_is = now.rax_is;
+                within_n = now.within_n;
+                flag = now.flag;
+                has_flag = now.has_flag;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+          )
+
+    by_blocks : (left base : ℕ) (s : Registers) (c : Contents)
+        → s.general r10 ≤ left
+        → 1 ≤ s.general r10
+        → base + 4 * s.general r10 + s.general r11 ≡ length xs
+        → s.general r11 < 4
+        → Mid entry base base s c
+        → From this blocks s c
+    by_blocks zero base s c fuel pos total small now = absurd (omega)
+    by_blocks (suc left) base s c fuel pos total small now =
+        run (one 0 (limb 1 (limb 2 (limb 3 after_block))) base base (base + 1) s c omega omega omega now
+          λ s1 c1 m1 a1 b1.
+          one 1 (limb 2 (limb 3 after_block)) base (base + 1) (base + 2) s1 c1 omega omega omega m1
+          λ s2 c2 m2 a2 b2.
+          one 2 (limb 3 after_block) base (base + 2) (base + 3) s2 c2 omega omega omega m2
+          λ s3 c3 m3 a3 b3.
+          one 3 after_block base (base + 3) (base + 4) s3 c3 omega omega omega m3
+          λ s4 c4 m4 a4 b4.
+          let r10_is : s4.general r10 ≡ s.general r10 = a4 ∙ a3 ∙ a2 ∙ a1 in
+          let r11_is : s4.general r11 ≡ s.general r11 = b4 ∙ b3 ∙ b2 ∙ b1 in
+          let after = (s4.general r10 + 2 ^ 64 - 1) % 2 ^ 64 in
+          let lower : after ≡ s.general r10 - 1 = omega (r10_is, pos, total) in
+          ( λ again.
+              let is_more : 1 ≤ after = not-eqb after true again in
+              by_blocks left (base + 4) _ _ omega omega omega omega (record {
+                kept = m4.kept;
+                rdi_is = m4.rdi_is;
+                r9_is = m4.r9_is;
+                rdx_is = m4.rdx_is;
+                rax_is = omega (m4.rax_is, total, pos);
+                within_n = m4.within_n;
+                flag = m4.flag;
+                has_flag = m4.has_flag;
+                carried = m4.carried;
+                has_source = m4.has_source;
+                filled = m4.filled;
+              })
+          , λ ended.
+              let is_last : after ≡ 0 = not-eqb after false ended in
+              by_check (base + 4) _ _ omega omega (record {
+                kept = m4.kept;
+                rdi_is = m4.rdi_is;
+                r9_is = m4.r9_is;
+                rdx_is = m4.rdx_is;
+                rax_is = omega (m4.rax_is, total, pos);
+                within_n = m4.within_n;
+                flag = m4.flag;
+                has_flag = m4.has_flag;
+                carried = m4.carried;
+                has_source = m4.has_source;
+                filled = m4.filled;
+              })
+          ))
+
+  abbrev pub Allowed : ℕ → List ℕ × Unit {0} → Type 0
+  Allowed r left = value left.0 + 2 ^ (64 * length xs) * r ≡ value xs * y
+
+  products-fit : (i : ℕ) → i < length products → get_or products i 0 < 2 ^ 64
+  products-fit i is_in =
+      let L = length xs in
+      let at_i = get_or-tabulated L (prod_limb xs y) i (omega (length-tabulated L (prod_limb xs y))) in
+      omega at_i
+
+  pub implements : (Allows : ℕ → List ℕ × Unit {0} → Type 0)
+      → ((r : ℕ) (left : List ℕ × Unit {0}) → Allowed r left → Allows r left)
+      → ((r : ℕ) (left : List ℕ × Unit {0}) → Allows r left → Allowed r left)
+      → length out ≡ length xs → Fit xs → y < 2 ^ 64
+      → Implements body arguments (some (unsigned size64)) Allows
+  implements Allows into from same xf yf = record {
+    result = carry_at xs y (length xs);
+    left = (products, tt);
+    is_valid =
+        (carry_at-lt xs y xf yf (length xs),
+          ((length-tabulated _ _ ∙ sym same,
+              λ i is_in. products-fit i (omega (is_in, same, length-tabulated (length xs) (prod_limb xs y)))),
+            tt));
+    is_allowed = into _ _ (whole xs y);
+    is_only = λ other others valid given.
+        let allows = from other others given in
+        let n = length xs in
+        let lm = length-tabulated n (prod_limb xs y) in
+        let fo = limbs-of-get_or others.0 (λ i is_in. valid.1.0.1 i (omega valid.1.0.0)) in
+        let fm = limbs-of-get_or products products-fit in
+        let lto = value-lt others.0 fo in
+        let ltm = value-lt products fm in
+        let lo : length others.0 ≡ n = valid.1.0.0 ∙ same in
+        let both = div-unique (2 ^ (64 * n)) (value others.0) (value products) other
+            (carry_at xs y n) omega (rw lo at lto) (rw lm at ltm) (allows ∙ sym (whole xs y)) in
+        let lists = value-injective others.0 products fo fm (lo ∙ sym lm) both.1 in
+        (both.0, λ i. (lists i, tt));
+    computes = begin omega λ entry known.
+        let passes = known.passes in
+        let n = length out in
+        let rsi_is : entry.general rsi ≡ n = omega in
+        let y_is : entry.general r8 ≡ y = omega in
+        let q = entry.general rsi / 4 in
+        let low : bit_and (entry.general rsi) 3 ≡ entry.general rsi % 4 =
+            bit_and-two-pow-sub-one 2 (entry.general rsi) in
+        let bounds : (length out ≡ length xs)
+            × entry.general rdi + 8 * length out < 2 ^ 64
+            × entry.general rdx + 8 * length xs < 2 ^ 64
+            × 8 * length out < 2 ^ 63 = (same, omega, omega, omega) in
+        ( λ no_blocks.
+            let raw : bit_and q q ≡ 0 = eqb-zero _ true no_blocks in
+            let none : q ≡ 0 = sym (bit_and_self q) ∙ raw in
+            by_check entry bounds xf yf 0 _ _ (omega (low, none, rsi_is, same)) (omega low) (record {
+              kept = refl;
+              rdi_is = refl;
+              r9_is = refl;
+              rdx_is = y_is;
+              rax_is = omega;
+              within_n = omega;
+              flag = false;
+              has_flag = refl;
+              carried = omega (carry_at-zero xs y);
+              has_source = λ _. refl;
+              filled = unfilled;
+            })
+        , λ has_blocks.
+            let raw : 1 ≤ bit_and q q = eqb-zero _ false has_blocks in
+            let some_blocks : 1 ≤ q = rw (bit_and_self q) at raw in
+            by_blocks entry bounds xf yf n 0 _ _ (omega rsi_is) some_blocks (omega (low, rsi_is, same))
+              (omega low) (record {
+              kept = refl;
+              rdi_is = refl;
+              r9_is = refl;
+              rdx_is = y_is;
+              rax_is = omega;
+              within_n = omega;
+              flag = false;
+              has_flag = refl;
+              carried = omega (carry_at-zero xs y);
+              has_source = λ _. refl;
+              filled = unfilled;
+            })
+        );
+  }

@@ -1,0 +1,67 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the kernels' proofs share: flags at a label, tests of a counter, and limbs that fit.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleAssembly.Proofs.Filling use IsFilled, fills
+from RattleAssembly.Proofs.Running use stored
+from RattleAssembly.State use Registers, Size, lane
+from Rattle.limbs_value.specs.Value use AreLimbs
+from native.Bool use eqb
+from native.List use get_or, get_or-eq_default, length
+from native.Nat use div-eq_of_lt, mul-add-div
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- At a label the carry flag is a variable, and an `adc` needs it known: this puts it in the state.
+pub with_flag : (s : Registers) (flag : Bool) → s.flags.carry ≡ some flag → (P : Registers → Type 0)
+    → P (record s { flags = record s.flags { carry = some flag } }) → P s
+with_flag s flag has P met =
+    subst P (ap (λ o. record s { flags = record s.flags { carry = o } }) (sym has)) met
+
+-- The zero flag after `dec`, as `jne` reads it, and as `je` reads it.
+pub not-eqb : (a : ℕ) (b : Bool) → not (eqb a 0) ≡ b → cond b (1 ≤ a) (a ≡ 0)
+not-eqb a true is = grind
+not-eqb a false is = grind
+
+pub eqb-zero : (a : ℕ) (b : Bool) → eqb a 0 ≡ b → cond b (a ≡ 0) (1 ≤ a)
+eqb-zero a true is = grind
+eqb-zero a false is = grind
+
+-- One more element stored, counted as the caller counts.
+pub fills-to : {index index' : ℕ} {before after elements : ℕ → ℕ} {size : Size} {value : ℕ}
+    → IsFilled index before after elements
+    → ((k : ℕ) → k < 1 → lane size k value ≡ after (index + k))
+    → index + 1 ≡ index'
+    → IsFilled index' before after (stored size index 1 value elements)
+fills-to filled lanes is_next = subst (λ j. IsFilled j _ _ _) is_next (fills filled lanes)
+
+-- Every limb fits, also past the end.
+abbrev pub Fit : List ℕ → Type 0
+Fit xs = (j : ℕ) → get_or xs j 0 < 2 ^ 64
+
+pub fit-of : (l : List ℕ) → ((i : ℕ) → i < length l → get_or l i 0 < 2 ^ 64) → Fit l
+fit-of l each j =
+    let cases : (j < length l) ⊎ (length l ≤ j) = omega in
+    elim cases [
+      | inl is_in ↦ each j is_in
+      | inr past ↦ omega (get_or-eq_default l 0 {n = j} past)
+    ]
+
+pub limbs-of-get_or : (l : List ℕ) → ((i : ℕ) → i < length l → get_or l i 0 < 2 ^ 64) → AreLimbs l
+limbs-of-get_or [] _ = tt
+limbs-of-get_or (x ∷ l) each =
+    (each 0 omega, limbs-of-get_or l (λ i is_in. each (suc i) omega))
+
+-- Two numbers below `W` with their multiples of `W` agree.
+pub div-unique : (W a b r t : ℕ) → 0 < W → a < W → b < W → a + W * r ≡ b + W * t
+    → (r ≡ t) × (a ≡ b)
+div-unique W a b r t pos ha hb same =
+    let of_r : (W * r + a) / W ≡ r = mul-add-div pos r a ∙ ap (λ q. r + q) (div-eq_of_lt ha) ∙ omega in
+    let of_t : (W * t + b) / W ≡ t = mul-add-div pos t b ∙ ap (λ q. t + q) (div-eq_of_lt hb) ∙ omega in
+    let rt : r ≡ t = sym of_r ∙ ap (λ q. q / W) (omega same) ∙ of_t in
+    (rt, omega (same, ap (λ q. W * q) rt))
