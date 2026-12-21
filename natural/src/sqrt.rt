@@ -1,0 +1,201 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Square roots. The algorithm is Zimmermann's divide-and-conquer square root (Brent–Zimmermann,
+//! MCA Algorithm 1.12; Azurite's `AzNat.sqrtRem`): the root of the top half, then one division
+//! and one squaring give the root of the whole, which is right or one too large. Below `2 ^ 128`,
+//! the root is the core library's `isqrt`, a table guess and one Newton step. Azurite splits at
+//! limbs and has a Newton base case; Turquoise splits at bits, so that the top half always holds
+//! a quarter of the split's square and the recursion reaches 128 bits.
+
+use base::arithmetic::{CeilingSqrt, CeilingSqrtAssign, CheckedSqrt, FloorSqrt, FloorSqrtAssign, Square, SqrtAssignRem, SqrtRem};
+
+use crate::Natural;
+
+impl Natural {
+    /// The number shifted left by a `u128` count whose limbs fit a `u64`, through `shl_parts`.
+    #[total]
+    fn shl_by(self, bits: u128) -> Natural
+        requires { bits / 64 < 2 ^ 64 }
+        ensures { result ≡ self * 2 ^ bits }
+    {
+        self.shl_parts((bits / 64) as usize, (bits % 64) as u64)
+    }
+
+    /// The floor `s` of the square root and the remainder `r`: `s² + r` is the number, and
+    /// `r ≤ 2 s`. A number of `L > 128` bits is split at `b = ⌊(L − 2) / 4⌋` bits into
+    /// `N' · 2 ^ (2b) + a₁ · 2 ^ b + a₀`; with `(s', r')` the root of `N'` and `(q, u)` the
+    /// quotient and remainder of `r' · 2 ^ b + a₁` by `2 s'`, the root is `s' · 2 ^ b + q` and the
+    /// remainder `u · 2 ^ b + a₀ − q²`, or one less and `2 s − 1` more when that is negative.
+    #[total]
+    pub(crate) fn sqrt_rem_ref(&self) -> (Natural, Natural)
+        ensures root { result.0 * result.0 + result.1 ≡ self.now }
+        ensures rest { result.1 ≤ 2 * result.0 }
+    {
+        let (x, fits) = self.low_u128();
+        if fits {
+            let s = x.isqrt();
+            return (Natural::from_u128(s), Natural::from_u128(x - s * s));
+        }
+        let count = self.limb_count();
+        let bits = self.significant_bits();
+        let b = (bits - 2) / 4;
+        let mid = self.shr_ref(b);
+        let top = mid.shr_ref(b);
+        let (s1, r1) = top.sqrt_rem_ref();
+        let a1 = mid.sub_ref(&top.shl_by(b));
+        let a0 = self.sub_ref(&mid.shl_by(b));
+        let (q, u) = (r1.shl_by(b) + &a1).div_rem_ref(&s1.shl_ref(1));
+        let s = s1.shl_by(b) + &q;
+        let lhs = u.shl_by(b) + &a0;
+        let rhs = (&q).square();
+        if rhs <= lhs {
+            (s, lhs.sub_owned(&rhs))
+        } else {
+            let deficit = rhs.sub_owned(&lhs);
+            let twice = s.shl_ref(1);
+            (s.sub_owned(&Natural::Small(1)), twice.sub_owned(&Natural::Small(1)).sub_owned(&deficit))
+        }
+    }
+}
+
+/// `⌊√n⌋`.
+impl<'a> FloorSqrt for &'a Natural {
+    type Output = Natural;
+
+    ghost floor_sqrt_gives = { λ n s. (s * s ≤ n.now) × (n.now < (s + 1) * (s + 1)) };
+
+    #[total]
+    fn floor_sqrt(self) -> Natural {
+        self.sqrt_rem_ref().0
+    }
+}
+
+impl FloorSqrt for Natural {
+    type Output = Natural;
+
+    ghost floor_sqrt_gives = { λ n s. (s * s ≤ n) × (n < (s + 1) * (s + 1)) };
+
+    #[total]
+    fn floor_sqrt(self) -> Natural {
+        (&self).floor_sqrt()
+    }
+}
+
+impl FloorSqrtAssign for Natural {
+    ghost floor_sqrt_assign_gives = { λ n s. (s * s ≤ n) × (n < (s + 1) * (s + 1)) };
+
+    #[total]
+    fn floor_sqrt_assign(&mut self) {
+        let root = (&*self).floor_sqrt();
+        *self = root;
+    }
+}
+
+/// `⌈√n⌉`: the floor, plus one unless the remainder is zero.
+impl<'a> CeilingSqrt for &'a Natural {
+    type Output = Natural;
+
+    ghost ceiling_sqrt_gives = { λ n s. (n.now ≤ s * s) × (0 < s → (s - 1) * (s - 1) < n.now) };
+
+    #[total]
+    fn ceiling_sqrt(self) -> Natural {
+        let (s, r) = self.sqrt_rem_ref();
+        if r == Natural::Small(0) {
+            s
+        } else {
+            s + Natural::Small(1)
+        }
+    }
+}
+
+impl CeilingSqrt for Natural {
+    type Output = Natural;
+
+    ghost ceiling_sqrt_gives = { λ n s. (n ≤ s * s) × (0 < s → (s - 1) * (s - 1) < n) };
+
+    #[total]
+    fn ceiling_sqrt(self) -> Natural {
+        (&self).ceiling_sqrt()
+    }
+}
+
+impl CeilingSqrtAssign for Natural {
+    ghost ceiling_sqrt_assign_gives = { λ n s. (n ≤ s * s) × (0 < s → (s - 1) * (s - 1) < n) };
+
+    #[total]
+    fn ceiling_sqrt_assign(&mut self) {
+        let root = (&*self).ceiling_sqrt();
+        *self = root;
+    }
+}
+
+/// The root of a perfect square, and `None` for any other number.
+impl<'a> CheckedSqrt for &'a Natural {
+    type Output = Natural;
+
+    ghost checked_sqrt_gives = {
+        λ n result. ((s : ℕ) → result ≡ Some s → s * s ≡ n.now) × (result ≡ None → (s : ℕ) → s * s ≢ n.now)
+    };
+
+    #[total]
+    fn checked_sqrt(self) -> Option<Natural> {
+        let (s, r) = self.sqrt_rem_ref();
+        if r == Natural::Small(0) {
+            Some(s)
+        } else {
+            None
+        }
+    }
+}
+
+impl CheckedSqrt for Natural {
+    type Output = Natural;
+
+    ghost checked_sqrt_gives = {
+        λ n result. ((s : ℕ) → result ≡ Some s → s * s ≡ n) × (result ≡ None → (s : ℕ) → s * s ≢ n)
+    };
+
+    #[total]
+    fn checked_sqrt(self) -> Option<Natural> {
+        (&self).checked_sqrt()
+    }
+}
+
+/// `(⌊√n⌋, n − ⌊√n⌋²)`.
+impl<'a> SqrtRem for &'a Natural {
+    type SqrtOutput = Natural;
+    type RemOutput = Natural;
+
+    ghost sqrt_rem_gives = { λ n s r. (s * s + r ≡ n.now) × (r ≤ 2 * s) };
+
+    #[total]
+    fn sqrt_rem(self) -> (Natural, Natural) {
+        self.sqrt_rem_ref()
+    }
+}
+
+impl SqrtRem for Natural {
+    type SqrtOutput = Natural;
+    type RemOutput = Natural;
+
+    ghost sqrt_rem_gives = { λ n s r. (s * s + r ≡ n) × (r ≤ 2 * s) };
+
+    #[total]
+    fn sqrt_rem(self) -> (Natural, Natural) {
+        self.sqrt_rem_ref()
+    }
+}
+
+impl SqrtAssignRem for Natural {
+    type RemOutput = Natural;
+
+    ghost sqrt_assign_rem_gives = { λ n s r. (s * s + r ≡ n) × (r ≤ 2 * s) };
+
+    #[total]
+    fn sqrt_assign_rem(&mut self) -> Natural {
+        let (s, r) = self.sqrt_rem_ref();
+        *self = s;
+        r
+    }
+}

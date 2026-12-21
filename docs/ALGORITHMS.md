@@ -114,6 +114,16 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 | `trailing_zeros` | `Small`: hardware; `Large`: `limbs_shift::trailing_zeros`; `None` for zero | O(zero limbs + 1) | 0 | — |
 | `shl_parts` (internal) | Shift by `bits < 64`, then put `limbs` zero limbs underneath with `Vec::append` | O(n + limbs) | 2 | Two buffers where one would do. It exists so a shift by `2 ^ 64` bits or more can be expressed for a number already in memory. |
 
+## `natural`: square roots
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `sqrt_rem_ref` (internal) | Below `2 ^ 128`, the core library's `u128::isqrt` (a 17-bit table guess, one Newton step, a correction). Above, Zimmermann's divide-and-conquer step (MCA Algorithm 1.12; Azurite's `sqrtRem`): for `L` bits, split at `b = ⌊(L − 2) / 4⌋` bits into `N' · 2 ^ (2b) + a₁ · 2 ^ b + a₀` (`N'` then holds `2 ^ (2b)`, so its root `s'` is at least `2 ^ b`), recurse on `N'`, divide `r' · 2 ^ b + a₁` by `2 s'` (`div_rem_ref`) for `(q, u)`, and take `s = s' · 2 ^ b + q`, `r = u · 2 ^ b + a₀ − q²`; when that is negative, `s − 1` and `r + 2 s − 1` | `T(n) = T(n/2) + D(n/2, n/4) + S(n/4)`: with long division and schoolbook squaring, O(n²), dominated by the top level's division | about 12 numbers a level (two shifts down, two shifted back for the low digits, the dividend, `2 s'`, the quotient and remainder, `s`, `u · 2 ^ b + a₀`, `q²`, the result) | Splits at bits rather than limbs, so every level shifts: GMP-style code normalizes once (shift by an even count so the top limb is large) and then splits at limbs with no shifts, working in one scratch buffer. The division isn't divide-and-conquer, and `q²` is a schoolbook square. The low digits `a₁` and `a₀` are formed by subtracting a shifted copy, where a mask of the low bits would do. |
+| `FloorSqrt`, `FloorSqrtAssign` | `sqrt_rem_ref`, dropping the remainder | as `sqrt_rem_ref` | as `sqrt_rem_ref` | The top level's remainder isn't needed: only its sign decides the correction, and comparing `q²` with `u · 2 ^ b + a₀` could stop at the first differing limb. |
+| `CeilingSqrt`, `CeilingSqrtAssign` | The floor, plus one unless the remainder is zero | as `sqrt_rem_ref` | as `sqrt_rem_ref`, plus 1 | — |
+| `CheckedSqrt` | The floor if the remainder is zero, else `None` | as `sqrt_rem_ref` | as `sqrt_rem_ref` | No cheap filter first: most non-squares can be rejected by their residues mod 64, 63, 65 and 11 (as GMP's and Malachite's `is_square` do) before any root is taken. |
+| `SqrtRem`, `SqrtAssignRem` | `sqrt_rem_ref` | as `sqrt_rem_ref` | as `sqrt_rem_ref` | The by-value forms don't reuse the input's buffer. |
+
 ## `natural`: shifts
 
 | Function | Algorithm | Time | Alloc | Known costs |

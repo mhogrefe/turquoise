@@ -150,6 +150,42 @@ def gcd_answer(a_limbs, b_limbs):
     return " ".join([limbs_text(g)] * 6 + [limbs_text(lcm)] * 6 + [tz])
 
 
+def root_answer(limbs):
+    n = value_of(limbs)
+    s = math.isqrt(n)
+    c = s if s * s == n else s + 1
+    checked = limbs_text(s) if s * s == n else "none"
+    r = n - s * s
+    return " ".join([limbs_text(s)] * 3 + [limbs_text(c)] * 3 + [checked] * 2 + [limbs_text(s), limbs_text(r)] * 3)
+
+
+def random_root(rng):
+    """A number for `o`: of up to 60 limbs, often a square, one off a square, or just below the
+    next one (the largest remainder), or near a power of 2."""
+    kind = rng.random()
+    if kind < 0.2:
+        return random_limbs(rng)
+    bits = rng.choice([rng.randrange(1, 140), rng.randrange(120, 600), rng.randrange(500, 3900)])
+    if kind < 0.3:
+        n = (1 << bits) + rng.choice([-2, -1, 0, 1])
+        return limbs_of(max(n, 0))
+    s = rng.getrandbits(bits // 2 + 1) | (1 << (bits // 2))
+    if rng.random() < 0.3:
+        s = (1 << (bits // 2 + 1)) - 1 - rng.randrange(3)
+    choice = rng.random()
+    if choice < 0.25:
+        n = s * s
+    elif choice < 0.4:
+        n = s * s - 1
+    elif choice < 0.55:
+        n = s * s + 1
+    elif choice < 0.7:
+        n = s * s + 2 * s
+    else:
+        n = s * s + rng.randrange(2 * s + 1)
+    return limbs_of(n)
+
+
 def random_gcd_pair(rng):
     """Two numbers, often with a large common factor: a random number, a power of 2 (to test the
     shared trailing zeros, sometimes past a limb), or a product of both."""
@@ -454,6 +490,9 @@ def requests(rng, count):
     for _ in range(count // 2):
         a, b = random_gcd_pair(rng)
         out.append((f"g {' '.join(map(str, a))} ; {' '.join(map(str, b))}", gcd_answer(a, b)))
+    for _ in range(count // 2):
+        limbs = random_root(rng)
+        out.append((f"o {' '.join(map(str, limbs))}", root_answer(limbs)))
     for _ in range(count // 4):
         limbs = random_limbs(rng)[:3]
         e = rng.choice([0, 1, 2, 3, rng.randrange(64), rng.randrange(300)])

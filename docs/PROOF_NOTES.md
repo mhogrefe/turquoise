@@ -347,6 +347,23 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
 - **A flat `A × (F : ℕ) × B F` is a triple**; `A × ((F : ℕ) × B F)` is a pair, and the tuple
   must nest to match.
 
+## Square roots
+
+- **Zimmermann's step needs only `β² ≤ 4 N'`, not four digits.** Split a number at bits as
+  `N' β² + a₁ β + a₀` with any `N'` large enough that its root is at least `β / 2` (here `β`
+  itself, since the split is at `⌊(L − 2) / 4⌋`), and the identity
+  `s² + (u β + a₀) = N + q²` with `u β + a₀ < 2 s' β` and `q² ≤ s' β` shows at once that the
+  candidate is the root or one too large (`proofs/Sqrt.antt`: `sqrt-step`, `sqrt-finish`).
+- **Join a long chain of code facts in one lemma that takes them in the code's own shape**
+  (`sqrt-chain`: `mid ≡ N / 2 ^ b`, `a1 ≡ mid - top * 2 ^ b`, …) and `rw` them into the
+  algebra lemma's variables. The answers then only pass `known` fields, and the same `let`
+  serves every goal of the function.
+- **A recursive `&self` method's measure** is `abbrev pub f-size : RefValue ℕ → ℕ` (for a
+  type whose model is `ℕ`), with `RefValue` from `RattleOwnership.References`.
+- **A three-way `match` that joins into a `bool`** gives the branch as
+  `inl Less | inr (inl Equal | inr (nested match on the rest))`, and the arms' fields are
+  `in-Some`, `in-Less`, … without the suffix that a two-way match adds.
+
 ## GCD
 
 - **`native.Gcd` gives `gcd` by three properties** (divides both; every common divisor divides

@@ -154,7 +154,13 @@ for `/`.
 Decided 2026-12-21: no Euclidean GCD (the author: it is slow). The quadratic GCD is binary; the
 faster quadratic form is the half-binary GCD's word rounds (Azurite's `HalfBinary`), next to do.
 
-Next: sqrt and radix conversion; then the word-round GCD.
+- `base`: the traits `FloorSqrt`, `CeilingSqrt`, `CheckedSqrt`, `SqrtRem`, and the assign forms
+  `FloorSqrtAssign`, `CeilingSqrtAssign` and `SqrtAssignRem`.
+- `natural`: square roots in all those forms, by Zimmermann's divide-and-conquer step (MCA
+  Algorithm 1.12, Azurite's `sqrtRem`) down to the core library's `u128::isqrt`
+  (`proofs/Sqrt.antt`: the step's identity, and why one correction is enough).
+
+Next: radix conversion; then the word-round GCD.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed
