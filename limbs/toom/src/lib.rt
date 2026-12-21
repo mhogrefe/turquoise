@@ -27,6 +27,13 @@ pub const SQUARE_KARATSUBA_THRESHOLD: usize = 64;
 /// which `toom3_step` requires.
 pub const TOOM3_SQUARE_THRESHOLD: usize = 300;
 
+/// Balanced products of at least this many limbs use Toom-4. It must be at least 64, which
+/// `toom4_step` requires.
+pub const TOOM4_THRESHOLD: usize = 600;
+
+/// From this many limbs, squaring uses Toom-4 (`toom4_step` with `square`); at least 64.
+pub const TOOM4_SQUARE_THRESHOLD: usize = 1500;
+
 /// Adds `c` into `xs` at limb `at`, the carry running up until it is spent, and returns the
 /// carry out of the top.
 #[total]
@@ -217,6 +224,10 @@ fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
         basecase_into(out, xs, ys);
         return;
     }
+    if n >= TOOM4_THRESHOLD {
+        toom4_step(out, xs, ys, scratch, false);
+        return;
+    }
     if n >= TOOM3_THRESHOLD {
         toom3_step(out, xs, ys, scratch, false);
         return;
@@ -372,6 +383,410 @@ fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64], squa
     add_to(at3, c3);
 }
 
+/// `xs -= ys`, where `ys` is at most `xs`.
+#[total]
+fn sub_exact(xs: &mut [u64], ys: &[u64])
+    requires { length ys.now ≤ length xs.old }
+    requires { value ys.now ≤ value xs.old }
+    ensures { value xs.new + value ys.now ≡ value xs.old }
+{
+    sub_to(xs, ys);
+}
+
+/// `xs = ys - xs`, where `xs` is at most `ys`.
+#[total]
+fn rsub_exact(xs: &mut [u64], ys: &[u64])
+    requires { length ys.now ≤ length xs.old }
+    requires { value xs.old ≤ value ys.now }
+    ensures { value xs.new + value xs.old ≡ value ys.now }
+{
+    rsub_to(xs, ys);
+}
+
+/// `xs += ys`, where the sum fits.
+#[total]
+fn add_exact(xs: &mut [u64], ys: &[u64])
+    requires { length ys.now ≤ length xs.old }
+    requires { value xs.old + value ys.now < 2 ^ (64 * length xs.old) }
+    ensures { value xs.new ≡ value xs.old + value ys.now }
+{
+    add_to(xs, ys);
+}
+
+/// `xs -= ys * q`, where that is at most `xs`.
+#[total]
+fn sub_mul_exact(xs: &mut [u64], ys: &[u64], q: u64)
+    requires { length ys.now ≤ length xs.old }
+    requires { value ys.now * q ≤ value xs.old }
+    ensures { value xs.new + value ys.now * q ≡ value xs.old }
+{
+    let owed = limbs_mul::sub_mul_limb_at(xs, 0, ys, q);
+    sub_carry(xs, ys.len(), owed);
+}
+
+/// Toom-4's interpolation (points 0, ±1, ±2, 1/2, ∞), in place: from the values at the points,
+/// the five middle coefficients. `c0` and `c6` are the outer two; `v1`, `vm1`, `v2`, `vm2` and
+/// `vh` hold `v(1)`, `|v(−1)|`, `v(2)`, `|v(−2)|` and `2⁶ v(1/2)`, with `neg1` and `neg2` the signs
+/// at −1 and −2, and end as `c₂`, `c₃`, `c₄`, `c₅` and `c₁`. `xs`, `ys` and `k` name the
+/// coefficients in the contract only. Every step is exact: no subtraction borrows, no sum
+/// carries, and each division by 2, 3, 4, 5 or 16 leaves no remainder (checked against random and
+/// all-ones operands in exact arithmetic before the proof).
+#[total]
+fn interpolate4(c0: &[u64], c6: &[u64], v1: &mut [u64], vm1: &mut [u64], v2: &mut [u64], vm2: &mut [u64],
+    vh: &mut [u64], neg1: bool, neg2: bool, xs: &[u64], ys: &[u64], k: usize)
+    requires { length vm1.old ≡ length v1.old × length v2.old ≡ length v1.old × length vm2.old ≡ length v1.old × length vh.old ≡ length v1.old }
+    requires { length c0.now ≤ length v1.old × length c6.now ≤ length v1.old }
+    requires { (j : ℕ) → 256 * specs.t4 j xs.now ys.now k < 2 ^ (64 * length v1.old) }
+    requires { value c0.now ≡ specs.t4 0 xs.now ys.now k × value c6.now ≡ specs.t4 6 xs.now ys.now k }
+    requires { value v1.old ≡ specs.t4 0 xs.now ys.now k + specs.t4 1 xs.now ys.now k + specs.t4 2 xs.now ys.now k + specs.t4 3 xs.now ys.now k + specs.t4 4 xs.now ys.now k + specs.t4 5 xs.now ys.now k + specs.t4 6 xs.now ys.now k }
+    requires { neg1 ≡ true → value vm1.old + (specs.t4 0 xs.now ys.now k + specs.t4 2 xs.now ys.now k + specs.t4 4 xs.now ys.now k + specs.t4 6 xs.now ys.now k) ≡ specs.t4 1 xs.now ys.now k + specs.t4 3 xs.now ys.now k + specs.t4 5 xs.now ys.now k }
+    requires { neg1 ≡ false → value vm1.old + (specs.t4 1 xs.now ys.now k + specs.t4 3 xs.now ys.now k + specs.t4 5 xs.now ys.now k) ≡ specs.t4 0 xs.now ys.now k + specs.t4 2 xs.now ys.now k + specs.t4 4 xs.now ys.now k + specs.t4 6 xs.now ys.now k }
+    requires { value v2.old ≡ specs.t4 0 xs.now ys.now k + 2 * specs.t4 1 xs.now ys.now k + 4 * specs.t4 2 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 16 * specs.t4 4 xs.now ys.now k + 32 * specs.t4 5 xs.now ys.now k + 64 * specs.t4 6 xs.now ys.now k }
+    requires { neg2 ≡ true → value vm2.old + (specs.t4 0 xs.now ys.now k + 4 * specs.t4 2 xs.now ys.now k + 16 * specs.t4 4 xs.now ys.now k + 64 * specs.t4 6 xs.now ys.now k) ≡ 2 * specs.t4 1 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 32 * specs.t4 5 xs.now ys.now k }
+    requires { neg2 ≡ false → value vm2.old + (2 * specs.t4 1 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 32 * specs.t4 5 xs.now ys.now k) ≡ specs.t4 0 xs.now ys.now k + 4 * specs.t4 2 xs.now ys.now k + 16 * specs.t4 4 xs.now ys.now k + 64 * specs.t4 6 xs.now ys.now k }
+    requires { value vh.old ≡ 64 * specs.t4 0 xs.now ys.now k + 32 * specs.t4 1 xs.now ys.now k + 16 * specs.t4 2 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 4 * specs.t4 4 xs.now ys.now k + 2 * specs.t4 5 xs.now ys.now k + specs.t4 6 xs.now ys.now k }
+    ensures { value vh.new ≡ specs.t4 1 xs.now ys.now k × value v1.new ≡ specs.t4 2 xs.now ys.now k × value vm1.new ≡ specs.t4 3 xs.now ys.now k × value v2.new ≡ specs.t4 4 xs.now ys.now k × value vm2.new ≡ specs.t4 5 xs.now ys.now k }
+{
+    // vm1 = (v(1) − v(−1)) / 2 = c₁ + c₃ + c₅; v1 = c₀ + c₂ + c₄ + c₆
+    if neg1 {
+        add_exact(vm1, v1);
+    } else {
+        rsub_exact(vm1, v1);
+    }
+    limbs_shift::shr_bits_in_place(vm1, 1);
+    sub_exact(v1, vm1);
+    // vm2 = (v(2) − v(−2)) / 4 = c₁ + 4c₃ + 16c₅; v2 = c₀ + 4c₂ + 16c₄ + 64c₆
+    if neg2 {
+        add_exact(vm2, v2);
+    } else {
+        rsub_exact(vm2, v2);
+    }
+    limbs_shift::shr_bits_in_place(vm2, 2);
+    sub_mul_exact(v2, vm2, 2);
+    // v1 = c₂ + c₄; v2 = c₂ + 4c₄; then v2 = c₄ and v1 = c₂
+    sub_exact(v1, c0);
+    sub_exact(v1, c6);
+    sub_exact(v2, c0);
+    sub_mul_exact(v2, c6, 64);
+    limbs_shift::shr_bits_in_place(v2, 2);
+    sub_exact(v2, v1);
+    limbs_div::div_exact_limb_in_place(v2, 3);
+    sub_exact(v1, v2);
+    // vh = 16c₁ + 4c₃ + c₅
+    sub_mul_exact(vh, c0, 64);
+    sub_mul_exact(vh, v1, 16);
+    sub_mul_exact(vh, v2, 4);
+    sub_exact(vh, c6);
+    limbs_shift::shr_bits_in_place(vh, 1);
+    // vm2 = c₃ + 5c₅; vm1 = 4c₃ + 5c₅
+    sub_exact(vm2, vm1);
+    limbs_div::div_exact_limb_in_place(vm2, 3);
+    shl_exact(vm1, 4);
+    sub_exact(vm1, vh);
+    limbs_div::div_exact_limb_in_place(vm1, 3);
+    // vm1 = c₃; vm2 = c₅; vh = c₁
+    sub_exact(vm1, vm2);
+    limbs_div::div_exact_limb_in_place(vm1, 3);
+    sub_exact(vm2, vm1);
+    limbs_div::div_exact_limb_in_place(vm2, 5);
+    sub_mul_exact(vh, vm1, 4);
+    sub_exact(vh, vm2);
+    limbs_shift::shr_bits_in_place(vh, 4);
+}
+
+/// `xs += ys * 2 ^ (64 at)`, where the sum fits.
+#[total]
+fn add_at_exact(xs: &mut [u64], at: usize, ys: &[u64])
+    requires { at + length ys.now ≤ length xs.old }
+    requires { value xs.old + 2 ^ (64 * at) * value ys.now < 2 ^ (64 * length xs.old) }
+    ensures { value xs.new ≡ value xs.old + 2 ^ (64 * at) * value ys.now }
+{
+    let (_, high) = xs.split_at_mut(at);
+    add_to(high, ys);
+}
+
+/// `xs = xs * 2 ^ b`, where that fits.
+#[total]
+fn shl_exact(xs: &mut [u64], b: u64)
+    requires { b < 64 }
+    requires { value xs.old * 2 ^ b < 2 ^ (64 * length xs.old) }
+    ensures { value xs.new ≡ value xs.old * 2 ^ b }
+{
+    limbs_shift::shl_bits_in_place(xs, b);
+}
+
+/// `plus = e + o` and `minus = |e − o|`, the two values at a pair of points `±t` from their even
+/// and odd parts, and whether `e < o`.
+#[total]
+fn plus_minus(plus: &mut [u64], minus: &mut [u64], e: &[u64], o: &[u64]) -> bool
+    requires { length e.now ≡ length plus.old × length o.now ≡ length plus.old × length minus.old ≡ length plus.old }
+    requires { value e.now + value o.now < 2 ^ (64 * length plus.old) }
+    ensures value { value plus.new ≡ value e.now + value o.now }
+    ensures diff { value minus.new ≡ cond result (value o.now - value e.now) (value e.now - value o.now) }
+    ensures sign { result ≡ ltb (value e.now) (value o.now) }
+{
+    copy_into(plus, e);
+    add_exact(plus, o);
+    abs_diff(minus, e, o)
+}
+
+/// The values of `x₀ + x₁ y + x₂ y² + x₃ y³` at 1 and −1 (as a magnitude and whether it is
+/// negative), in `k + 1` limbs for pieces of at most `k`; `t` is room for the even and odd parts
+/// `x₀ + x₂` and `x₁ + x₃`.
+#[total]
+fn eval_pm1(plus: &mut [u64], minus: &mut [u64], t: &mut [u64], x0: &[u64], x1: &[u64], x2: &[u64], x3: &[u64]) -> bool
+    requires { length x0.now + 1 ≡ length plus.old × length minus.old ≡ length plus.old × length t.old ≡ 2 * length plus.old }
+    requires { length x1.now ≤ length x0.now × length x2.now ≤ length x0.now × length x3.now ≤ length x0.now }
+    ensures value { value plus.new ≡ (value x0.now + value x2.now) + (value x1.now + value x3.now) }
+    ensures diff {
+        value minus.new ≡ cond result (value x1.now + value x3.now - (value x0.now + value x2.now))
+            (value x0.now + value x2.now - (value x1.now + value x3.now))
+    }
+    ensures sign { result ≡ ltb (value x0.now + value x2.now) (value x1.now + value x3.now) }
+{
+    prove! {
+        value x0.now < 2 ^ (64 * length x0.now) × value x1.now < 2 ^ (64 * length x0.now)
+        × value x2.now < 2 ^ (64 * length x0.now) × value x3.now < 2 ^ (64 * length x0.now)
+    };
+    prove! { 2 ^ (64 * length plus.old) ≡ 2 ^ 64 * 2 ^ (64 * length x0.now) };
+    let (e, o) = t.split_at_mut(plus.len());
+    copy_into(e, x0);
+    add_exact(e, x2);
+    copy_into(o, x1);
+    add_exact(o, x3);
+    plus_minus(plus, minus, e, o)
+}
+
+/// As `eval_pm1` at 2 and −2: the even part `x₀ + 4x₂` and the odd part `2x₁ + 8x₃`.
+#[total]
+fn eval_pm2(plus: &mut [u64], minus: &mut [u64], t: &mut [u64], x0: &[u64], x1: &[u64], x2: &[u64], x3: &[u64]) -> bool
+    requires { length x0.now + 1 ≡ length plus.old × length minus.old ≡ length plus.old × length t.old ≡ 2 * length plus.old }
+    requires { length x1.now ≤ length x0.now × length x2.now ≤ length x0.now × length x3.now ≤ length x0.now }
+    ensures value { value plus.new ≡ (value x0.now + 4 * value x2.now) + (2 * value x1.now + 8 * value x3.now) }
+    ensures diff {
+        value minus.new ≡ cond result (2 * value x1.now + 8 * value x3.now - (value x0.now + 4 * value x2.now))
+            (value x0.now + 4 * value x2.now - (2 * value x1.now + 8 * value x3.now))
+    }
+    ensures sign { result ≡ ltb (value x0.now + 4 * value x2.now) (2 * value x1.now + 8 * value x3.now) }
+{
+    prove! {
+        value x0.now < 2 ^ (64 * length x0.now) × value x1.now < 2 ^ (64 * length x0.now)
+        × value x2.now < 2 ^ (64 * length x0.now) × value x3.now < 2 ^ (64 * length x0.now)
+    };
+    prove! { 2 ^ (64 * length plus.old) ≡ 2 ^ 64 * 2 ^ (64 * length x0.now) };
+    let (e, o) = t.split_at_mut(plus.len());
+    copy_into(e, x2);
+    shl_exact(e, 2);
+    add_exact(e, x0);
+    copy_into(o, x3);
+    shl_exact(o, 2);
+    add_exact(o, x1);
+    shl_exact(o, 1);
+    plus_minus(plus, minus, e, o)
+}
+
+/// `e = 8x₀ + 4x₁ + 2x₂ + x₃`, 2³ times the value at 1/2, in `k + 1` limbs for pieces of at most `k`.
+#[total]
+fn eval_half(e: &mut [u64], x0: &[u64], x1: &[u64], x2: &[u64], x3: &[u64])
+    requires { length x0.now + 1 ≡ length e.old }
+    requires { length x1.now ≤ length x0.now × length x2.now ≤ length x0.now × length x3.now ≤ length x0.now }
+    ensures { value e.new ≡ 8 * value x0.now + 4 * value x1.now + 2 * value x2.now + value x3.now }
+{
+    prove! {
+        value x0.now < 2 ^ (64 * length x0.now) × value x1.now < 2 ^ (64 * length x0.now)
+        × value x2.now < 2 ^ (64 * length x0.now) × value x3.now < 2 ^ (64 * length x0.now)
+    };
+    prove! { 2 ^ (64 * length e.old) ≡ 2 ^ 64 * 2 ^ (64 * length x0.now) };
+    copy_into(e, x0);
+    shl_exact(e, 1);
+    add_exact(e, x1);
+    shl_exact(e, 1);
+    add_exact(e, x2);
+    shl_exact(e, 1);
+    add_exact(e, x3);
+}
+
+/// `v = A(1) B(1)` and `vm = |A(−1) B(−1)|`, and whether `A(−1) B(−1)` is negative, for
+/// `A = a₀ + a₁ y + a₂ y² + a₃ y³` and `B` alike, in the terms of the even and odd parts that the
+/// interpolation takes. `w` and `h` are room for the evaluations.
+#[total]
+fn values_pm1(v: &mut [u64], vm: &mut [u64], w: &mut [u64], h: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64], a3: &[u64],
+    b0: &[u64], b1: &[u64], b2: &[u64], b3: &[u64], scratch: &mut [u64], square: bool) -> bool
+    requires { length b0.now ≡ length a0.now }
+    requires {
+        length a1.now ≤ length a0.now × length a2.now ≤ length a0.now × length a3.now ≤ length a0.now
+        × length b1.now ≤ length a0.now × length b2.now ≤ length a0.now × length b3.now ≤ length a0.now
+    }
+    requires { length w.old ≡ 6 * (length a0.now + 1) × length h.old ≡ 2 * (length a0.now + 1) }
+    requires { length v.old ≡ 2 * (length a0.now + 1) × length vm.old ≡ 2 * (length a0.now + 1) }
+    requires { 4 * (length a0.now + 1) ≤ length scratch.old }
+    requires { square ≡ true → (b0.now ≡ a0.now) × (b1.now ≡ a1.now) × (b2.now ≡ a2.now) × (b3.now ≡ a3.now) }
+    ensures value { value v.new ≡ (value a0.now + value a2.now + value a1.now + value a3.now) * (value b0.now + value b2.now + value b1.now + value b3.now) }
+    ensures negative { result ≡ true → value vm.new + ((value a0.now + value a2.now) * (value b0.now + value b2.now) + (value a1.now + value a3.now) * (value b1.now + value b3.now)) ≡ (value a0.now + value a2.now) * (value b1.now + value b3.now) + (value a1.now + value a3.now) * (value b0.now + value b2.now) }
+    ensures positive { result ≡ false → value vm.new + ((value a0.now + value a2.now) * (value b1.now + value b3.now) + (value a1.now + value a3.now) * (value b0.now + value b2.now)) ≡ (value a0.now + value a2.now) * (value b0.now + value b2.now) + (value a1.now + value a3.now) * (value b1.now + value b3.now) }
+{
+    let k1 = a0.len() + 1;
+    let (ta, rest) = w.split_at_mut(2 * k1);
+    let (tb, rest) = rest.split_at_mut(2 * k1);
+    let (ma, mb) = rest.split_at_mut(k1);
+    let (ea, eb) = h.split_at_mut(k1);
+    let sa = eval_pm1(ea, ma, ta, a0, a1, a2, a3);
+    let sb = eval_pm1(eb, mb, tb, b0, b1, b2, b3);
+    product(v, ea, eb, scratch, square);
+    product(vm, ma, mb, scratch, square);
+    sa != sb
+}
+
+/// As `values_pm1` at 2 and −2.
+#[total]
+fn values_pm2(v: &mut [u64], vm: &mut [u64], w: &mut [u64], h: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64], a3: &[u64],
+    b0: &[u64], b1: &[u64], b2: &[u64], b3: &[u64], scratch: &mut [u64], square: bool) -> bool
+    requires { length b0.now ≡ length a0.now }
+    requires {
+        length a1.now ≤ length a0.now × length a2.now ≤ length a0.now × length a3.now ≤ length a0.now
+        × length b1.now ≤ length a0.now × length b2.now ≤ length a0.now × length b3.now ≤ length a0.now
+    }
+    requires { length w.old ≡ 6 * (length a0.now + 1) × length h.old ≡ 2 * (length a0.now + 1) }
+    requires { length v.old ≡ 2 * (length a0.now + 1) × length vm.old ≡ 2 * (length a0.now + 1) }
+    requires { 4 * (length a0.now + 1) ≤ length scratch.old }
+    requires { square ≡ true → (b0.now ≡ a0.now) × (b1.now ≡ a1.now) × (b2.now ≡ a2.now) × (b3.now ≡ a3.now) }
+    ensures value { value v.new ≡ (value a0.now + 4 * value a2.now + 2 * value a1.now + 8 * value a3.now) * (value b0.now + 4 * value b2.now + 2 * value b1.now + 8 * value b3.now) }
+    ensures negative { result ≡ true → value vm.new + ((value a0.now + 4 * value a2.now) * (value b0.now + 4 * value b2.now) + (2 * value a1.now + 8 * value a3.now) * (2 * value b1.now + 8 * value b3.now)) ≡ (value a0.now + 4 * value a2.now) * (2 * value b1.now + 8 * value b3.now) + (2 * value a1.now + 8 * value a3.now) * (value b0.now + 4 * value b2.now) }
+    ensures positive { result ≡ false → value vm.new + ((value a0.now + 4 * value a2.now) * (2 * value b1.now + 8 * value b3.now) + (2 * value a1.now + 8 * value a3.now) * (value b0.now + 4 * value b2.now)) ≡ (value a0.now + 4 * value a2.now) * (value b0.now + 4 * value b2.now) + (2 * value a1.now + 8 * value a3.now) * (2 * value b1.now + 8 * value b3.now) }
+{
+    let k1 = a0.len() + 1;
+    let (ta, rest) = w.split_at_mut(2 * k1);
+    let (tb, rest) = rest.split_at_mut(2 * k1);
+    let (ma, mb) = rest.split_at_mut(k1);
+    let (ea, eb) = h.split_at_mut(k1);
+    let sa = eval_pm2(ea, ma, ta, a0, a1, a2, a3);
+    let sb = eval_pm2(eb, mb, tb, b0, b1, b2, b3);
+    product(v, ea, eb, scratch, square);
+    product(vm, ma, mb, scratch, square);
+    sa != sb
+}
+
+/// `v = 2⁶ A(1/2) B(1/2)`, as `(8a₀ + 4a₁ + 2a₂ + a₃)(8b₀ + 4b₁ + 2b₂ + b₃)`; `w` is room for the
+/// evaluations.
+#[total]
+fn value_half(v: &mut [u64], w: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64], a3: &[u64],
+    b0: &[u64], b1: &[u64], b2: &[u64], b3: &[u64], scratch: &mut [u64], square: bool)
+    requires { length b0.now ≡ length a0.now }
+    requires {
+        length a1.now ≤ length a0.now × length a2.now ≤ length a0.now × length a3.now ≤ length a0.now
+        × length b1.now ≤ length a0.now × length b2.now ≤ length a0.now × length b3.now ≤ length a0.now
+    }
+    requires { length w.old ≡ 2 * (length a0.now + 1) × length v.old ≡ 2 * (length a0.now + 1) }
+    requires { 4 * (length a0.now + 1) ≤ length scratch.old }
+    requires { square ≡ true → (b0.now ≡ a0.now) × (b1.now ≡ a1.now) × (b2.now ≡ a2.now) × (b3.now ≡ a3.now) }
+    ensures {
+        value v.new ≡ (8 * value a0.now + 4 * value a1.now + 2 * value a2.now + value a3.now) * (8 * value b0.now + 4 * value b1.now + 2 * value b2.now + value b3.now)
+    }
+{
+    let k1 = a0.len() + 1;
+    let (ea, eb) = w.split_at_mut(k1);
+    eval_half(ea, a0, a1, a2, a3);
+    eval_half(eb, b0, b1, b2, b3);
+    product(v, ea, eb, scratch, square);
+}
+
+/// `out = xs * ys` for `xs` and `ys` of one length `n` by Toom-4 (Bodrato and Zanoni's points 0,
+/// ±1, ±2, 1/2, ∞), with `k = ⌈n/4⌉`-limb pieces. The seven values of the product are products of
+/// `k + 1` limbs by `product`; the evaluations use `out` and the value buffers not yet filled, and
+/// `interpolate4` turns the values into the coefficients in place. The five value buffers and the
+/// recursion's scratch fit in `4n` from `k = 13`.
+#[total]
+fn toom4_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64], square: bool)
+    requires { length ys.now ≡ length xs.now }
+    requires { length out.old ≡ 2 * length xs.now }
+    requires { 4 * length xs.now ≤ length scratch.old }
+    requires { 64 ≤ length xs.now }
+    requires { square ≡ true → ys.now ≡ xs.now }
+    ensures { value out.new ≡ value xs.now * value ys.now }
+{
+    let n = xs.len();
+    let k = (n + 3) / 4;
+    let (a0, a123) = xs.split_at(k);
+    let (a1, a23) = a123.split_at(k);
+    let (a2, a3) = a23.split_at(k);
+    let (b0, b123) = ys.split_at(k);
+    let (b1, b23) = b123.split_at(k);
+    let (b2, b3) = b23.split_at(k);
+    let k1 = k + 1;
+    let (v1, rest) = scratch.split_at_mut(2 * k1);
+    let (vm1, rest) = rest.split_at_mut(2 * k1);
+    let (v2, rest) = rest.split_at_mut(2 * k1);
+    let (vm2, rest) = rest.split_at_mut(2 * k1);
+    let (vh, rest) = rest.split_at_mut(2 * k1);
+    prove! { n ≤ 4 * k × 4 * k ≤ n + 3 × 0 < length a3.now × length a3.now ≤ k × 16 ≤ k };
+    prove! { 4 * k1 ≤ length rest.old };
+    prove! {
+        value a0.now ≡ specs.piece xs.now k 0 × value a1.now ≡ specs.piece xs.now k 1
+        × value a2.now ≡ specs.piece xs.now k 2 × value a3.now ≡ specs.piece xs.now k 3
+        × value xs.now ≡ value a0.now + 2 ^ (64 * k) * (value a1.now + 2 ^ (64 * k) * (value a2.now + 2 ^ (64 * k) * value a3.now))
+    };
+    prove! {
+        value b0.now ≡ specs.piece ys.now k 0 × value b1.now ≡ specs.piece ys.now k 1
+        × value b2.now ≡ specs.piece ys.now k 2 × value b3.now ≡ specs.piece ys.now k 3
+        × value ys.now ≡ value b0.now + 2 ^ (64 * k) * (value b1.now + 2 ^ (64 * k) * (value b2.now + 2 ^ (64 * k) * value b3.now))
+    };
+    prove! {
+        value a0.now < 2 ^ (64 * k) × value a1.now < 2 ^ (64 * k) × value a2.now < 2 ^ (64 * k) × value a3.now < 2 ^ (64 * k)
+        × value b0.now < 2 ^ (64 * k) × value b1.now < 2 ^ (64 * k) × value b2.now < 2 ^ (64 * k) × value b3.now < 2 ^ (64 * k)
+    };
+    prove! {
+        value a0.now * cond square (value a0.now) (value b0.now) ≡ value a0.now * value b0.now
+        × value a3.now * cond square (value a3.now) (value b3.now) ≡ value a3.now * value b3.now
+    };
+    let neg1 = {
+        let (w, _) = out.split_at_mut(6 * k1);
+        values_pm1(v1, vm1, w, v2, a0, a1, a2, a3, b0, b1, b2, b3, rest, square)
+    };
+    let neg2 = {
+        let (w, _) = out.split_at_mut(6 * k1);
+        values_pm2(v2, vm2, w, vh, a0, a1, a2, a3, b0, b1, b2, b3, rest, square)
+    };
+    {
+        let (w, _) = out.split_at_mut(2 * k1);
+        value_half(vh, w, a0, a1, a2, a3, b0, b1, b2, b3, rest, square);
+    }
+    {
+        let (low, high) = out.split_at_mut(2 * k);
+        product(low, a0, b0, rest, square);
+        let (middle, top) = high.split_at_mut(4 * k);
+        product(top, a3, b3, rest, square);
+        zero_fill(middle);
+    }
+    prove! { value (take (2 * k) out.old) ≡ value a0.now * value b0.now };
+    prove! { value (take (4 * k) (drop (2 * k) out.old)) ≡ 0 };
+    prove! { value (drop (6 * k) out.old) ≡ value a3.now * value b3.now };
+    prove! { length v1.old ≡ 2 * k1 × length vm1.old ≡ 2 * k1 × length v2.old ≡ 2 * k1 × length vm2.old ≡ 2 * k1 × length vh.old ≡ 2 * k1 };
+    prove! { (j : ℕ) → 256 * specs.t4 j xs.now ys.now k < 2 ^ (64 * (2 * k1)) };
+    prove! { specs.t4 0 xs.now ys.now k ≡ value a0.now * value b0.now × specs.t4 6 xs.now ys.now k ≡ value a3.now * value b3.now };
+    prove! { value v1.old ≡ specs.t4 0 xs.now ys.now k + specs.t4 1 xs.now ys.now k + specs.t4 2 xs.now ys.now k + specs.t4 3 xs.now ys.now k + specs.t4 4 xs.now ys.now k + specs.t4 5 xs.now ys.now k + specs.t4 6 xs.now ys.now k };
+    prove! { neg1 ≡ true → value vm1.old + (specs.t4 0 xs.now ys.now k + specs.t4 2 xs.now ys.now k + specs.t4 4 xs.now ys.now k + specs.t4 6 xs.now ys.now k) ≡ specs.t4 1 xs.now ys.now k + specs.t4 3 xs.now ys.now k + specs.t4 5 xs.now ys.now k };
+    prove! { neg1 ≡ false → value vm1.old + (specs.t4 1 xs.now ys.now k + specs.t4 3 xs.now ys.now k + specs.t4 5 xs.now ys.now k) ≡ specs.t4 0 xs.now ys.now k + specs.t4 2 xs.now ys.now k + specs.t4 4 xs.now ys.now k + specs.t4 6 xs.now ys.now k };
+    prove! { value v2.old ≡ specs.t4 0 xs.now ys.now k + 2 * specs.t4 1 xs.now ys.now k + 4 * specs.t4 2 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 16 * specs.t4 4 xs.now ys.now k + 32 * specs.t4 5 xs.now ys.now k + 64 * specs.t4 6 xs.now ys.now k };
+    prove! { neg2 ≡ true → value vm2.old + (specs.t4 0 xs.now ys.now k + 4 * specs.t4 2 xs.now ys.now k + 16 * specs.t4 4 xs.now ys.now k + 64 * specs.t4 6 xs.now ys.now k) ≡ 2 * specs.t4 1 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 32 * specs.t4 5 xs.now ys.now k };
+    prove! { neg2 ≡ false → value vm2.old + (2 * specs.t4 1 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 32 * specs.t4 5 xs.now ys.now k) ≡ specs.t4 0 xs.now ys.now k + 4 * specs.t4 2 xs.now ys.now k + 16 * specs.t4 4 xs.now ys.now k + 64 * specs.t4 6 xs.now ys.now k };
+    prove! { value vh.old ≡ 64 * specs.t4 0 xs.now ys.now k + 32 * specs.t4 1 xs.now ys.now k + 16 * specs.t4 2 xs.now ys.now k + 8 * specs.t4 3 xs.now ys.now k + 4 * specs.t4 4 xs.now ys.now k + 2 * specs.t4 5 xs.now ys.now k + specs.t4 6 xs.now ys.now k };
+    {
+        let (c0, high) = out.split_at(2 * k);
+        let (_, c6) = high.split_at(4 * k);
+        prove! { length c0.now ≤ 2 * k1 × length c6.now ≤ 2 * k1 };
+        prove! { value c0.now ≡ specs.t4 0 xs.now ys.now k × value c6.now ≡ specs.t4 6 xs.now ys.now k };
+        interpolate4(c0, c6, v1, vm1, v2, vm2, vh, neg1, neg2, xs, ys, k);
+    }
+    prove! { value xs.now * value ys.now ≡ specs.t4 0 xs.now ys.now k + 2 ^ (64 * k) * specs.t4 1 xs.now ys.now k + 2 ^ (64 * (2 * k)) * specs.t4 2 xs.now ys.now k + 2 ^ (64 * (3 * k)) * specs.t4 3 xs.now ys.now k + 2 ^ (64 * (4 * k)) * specs.t4 4 xs.now ys.now k + 2 ^ (64 * (5 * k)) * specs.t4 5 xs.now ys.now k + 2 ^ (64 * (6 * k)) * specs.t4 6 xs.now ys.now k };
+    prove! { value out.old ≡ specs.t4 0 xs.now ys.now k + 2 ^ (64 * (6 * k)) * specs.t4 6 xs.now ys.now k };
+    prove! { value xs.now * value ys.now < 2 ^ (64 * length out.old) };
+    add_at_exact(out, k, vh);
+    add_at_exact(out, 2 * k, v1);
+    add_at_exact(out, 3 * k, vm1);
+    add_at_exact(out, 4 * k, v2);
+    add_at_exact(out, 5 * k, vm2);
+}
+
 /// `xs = 0`.
 #[total]
 fn zero_fill(xs: &mut [u64])
@@ -477,6 +892,10 @@ fn karatsuba_square(out: &mut [u64], xs: &[u64], scratch: &mut [u64])
     if n < SQUARE_KARATSUBA_THRESHOLD {
         let squared = limbs_mul::square(xs);
         copy_into(out, &squared);
+        return;
+    }
+    if n >= TOOM4_SQUARE_THRESHOLD {
+        toom4_step(out, xs, xs, scratch, true);
         return;
     }
     if n >= TOOM3_SQUARE_THRESHOLD {

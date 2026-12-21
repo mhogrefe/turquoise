@@ -45,6 +45,28 @@ fn main() {
             }
         }
     }
+    // Toom-3 and Toom-4 sizes, through two levels of Toom-4 (a piece of `k + 1` limbs is itself
+    // above the threshold from about 1600 limbs).
+    let mut n = 300;
+    while n < 4200 {
+        for kind in 0..3 {
+            let xs = limbs(&mut state, n, kind);
+            let ys = limbs(&mut state, n, (kind + 1) % 3);
+            if limbs_toom::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
+                if wrong < 5 {
+                    println!("wrong product at {} by {}, kind {}", n, n, kind);
+                }
+                wrong += 1;
+            }
+            if limbs_toom::square(&xs) != limbs_mul::mul(&xs, &xs) {
+                if wrong < 5 {
+                    println!("wrong square at {}, kind {}", n, kind);
+                }
+                wrong += 1;
+            }
+        }
+        n += if n < 1300 { 7 } else { 191 };
+    }
     let mut n = 40;
     while n < 700 {
         for m in [40, 41, 57, 80, 123] {
@@ -62,7 +84,7 @@ fn main() {
     println!("{:>5} {:>5} {:>9} {:>9} {:>9} {:>9}", "n", "m", "toom", "mul", "toom sq", "sq");
     let shapes: Vec<(usize, usize)> = vec![
         (32, 32), (48, 48), (64, 64), (80, 80), (96, 96), (128, 128), (160, 160), (192, 192),
-        (256, 256), (512, 512), (1024, 1024), (128, 64), (256, 64), (512, 128), (1024, 256), (100, 60),
+        (256, 256), (384, 384), (512, 512), (768, 768), (1024, 1024), (2048, 2048), (4096, 4096), (128, 64), (256, 64), (512, 128), (1024, 256), (100, 60),
     ];
     for &(n, m) in shapes.iter() {
         let xs = limbs(&mut state, n, 0);

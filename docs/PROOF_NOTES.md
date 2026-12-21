@@ -550,6 +550,33 @@ about 500 lines, with the arithmetic in `proofs/Toom3.antt`. What helped:
   `karatsuba`, `2n` for `toom3_step`, whose calls are on `⌈n/3⌉ + 1` limbs.
 - AnTT has no `(e : T)` ascription in a term: `let e : T = omega in`.
 
+## Toom-4
+
+`toom4_step` and its helpers took about 35 answers, most of them a few lines. What helped, beyond
+the Toom-3 notes:
+
+- **A shut spec for the coefficients.** `specs.t4 j xs ys k` names coefficient `j` in terms of
+  `piece xs k i = value (take k (drop (i * k) xs))`. `interpolate4`'s contract is stated in the
+  seven `t4 j` alone. Its 25 steps were then proved by the default tactic with no answer: a
+  linear system in seven atoms is what `omega` is best at. `t4` is `unfoldable pub`, and only
+  `t4-values` opens it.
+- **One claim per requirement.** In place of answering `interpolate4`'s eleven `requires` at
+  once, the caller states each one in a `prove!` just before the call, in the callee's words. The
+  tactic then matches them to the `requires`, and each claim's answer is two or three facts
+  chained. The tactic proved the length claims itself.
+- **Match the contract's grouping.** A clause written `({Ea} + {Oa})` with `Ea = a₀ + a₂`
+  expands to `a₀ + a₂ + a₁ + a₃`, which parses as `((a₀ + a₂) + a₁) + a₃`. Inside a product,
+  `omega` treats that as a different atom from `(a₀ + a₂) + (a₁ + a₃)`. State the lemma the way
+  the contract prints.
+- **Small helpers with exact contracts** (`add_exact`, `sub_exact`, `rsub_exact`,
+  `sub_mul_exact`, `shl_exact`, `add_at_exact`): each says `new ≡ old ± y` under a `requires` that
+  rules out the carry. Callers never see a carry or borrow. The no-carry proof is one `omega` once
+  `(A·W)·c ≥ A·W` for `c > 0` is supplied (`le-mul_of_pos_right`), since `omega` does not
+  multiply.
+- `grind` proved the degree-6 identity for the product of two four-piece numbers in two seconds,
+  given the powers as names (`K2 ≡ K * K`, …, `K6 ≡ K5 * K`) and rewritten away first.
+- A planted bug (`c₃` added at limb `4k`) was refused.
+
 ## Subtraction kernels
 
 - **A machine-code kernel ports by substitution.** `sub_from` is `add_into`'s spec with `sbb`, and

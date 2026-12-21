@@ -642,13 +642,44 @@ Squares (ns a limb product): 32 0.413 → 0.353, 64 0.341 → 0.308; Karatsuba a
 128 0.278 → 0.244, 256 0.212 → 0.187, 512 0.156 → 0.142, 1024 0.116 → 0.108 (Malachite 0.074,
 GMP 0.070). `SQUARE_KARATSUBA_THRESHOLD` moved from 80 to 64.
 
+### Toom-4, proved (2026-12-21)
+
+`toom4_step` evaluates at 0, ±1, ±2, 1/2 and ∞ (Bodrato and Zanoni; the half point is taken as
+`2³A(1/2) = 8a₀ + 4a₁ + 2a₂ + a₃`, so the value of the product is `2⁶` times the true one and
+every coefficient stays whole). The interpolation sequence was derived here and checked with exact
+arithmetic over 20,000 random and all-ones cases (`scripts/toom4_check.py`, a model of the in-place steps) before it
+was written in Rattle. It never wraps: each pair `v(±t)` is split by the sign of `v(−t)` into
+add-or-reverse-subtract, so every later subtraction is of a smaller number, and the four
+divisions (by 3, 3, 3, 5) are exact.
+
+Threshold sweep (ns a limb product; Toom-3 alone, then Toom-4 from 400, 600, 800):
+
+| n | Toom-3 | 400 | 600 | 800 |
+|---|---|---|---|---|
+| 500 | 0.187 | 0.193 | 0.188 | 0.187 |
+| 640 | 0.170 | 0.167 | 0.167 | 0.169 |
+| 800 | 0.157 | 0.150 | 0.150 | 0.150 |
+| 1024 | 0.137 | 0.133 | 0.133 | 0.133 |
+| 1300 | 0.127 | 0.119 | 0.119 | 0.119 |
+| 2048 | 0.099 | 0.095 | 0.093 | 0.093 |
+
+`TOOM4_THRESHOLD` is 600. Squares gain only at 1024 and above (2048: 0.077 → 0.074), and lose at
+800 and 1300 by 2–3%, since the squaring form still evaluates `ys`: `TOOM4_SQUARE_THRESHOLD` is
+1500 until it doesn't. Against Malachite and GMP (black boxes): 768² 0.152 against 0.166 and
+0.115; 1024² 0.133 against 0.095 and 0.100; 2048² 0.093 against 0.049 and 0.066. From 1024
+limbs, Malachite's transform is ahead, and the gap grows with `n`. Closing it is milestone 4's
+job; Toom-6.5 and Toom-8.5 would only narrow it.
+
 Next:
 
-1. Toom-4 with its squaring form; the evaluations' fused passes (`a + 2b`, one pass for `x₀ + x₂`).
-2. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
-3. `limbs_mul::square` into a slice, so that Karatsuba's leaves don't allocate.
-4. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
+1. Toom squaring that evaluates once (Toom-3 and Toom-4), then lower `TOOM4_SQUARE_THRESHOLD`.
+2. Fused evaluation passes (`a + 2b`, `a + 4b`, one pass for both parts of an evaluation), and
+   the shifts in machine code: most of `toom4_step`'s 50 linear passes are Rattle loops.
+3. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
+4. `limbs_mul::square` into a slice, so that Karatsuba's leaves don't allocate.
+5. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
    product.
+6. The small-prime transform (milestone 4), which is where the large sizes are decided.
 
 ## Milestones
 
@@ -660,8 +691,7 @@ Next:
    - measured against schoolbook, Malachite and GMP.
 2. **The rest, prototyped and measured:** Toom-6.5 and Toom-8.5, with the systematic sequence
    in `scripts/toom.py`, and Toom-(4,3), (5,3) and (6,3) if the ratio sweep leaves gaps.
-3. **Proofs, in ladder order:** Karatsuba and Toom-3 (done, `limbs/toom`), the unbalanced variants and the dispatcher,
-   Toom-4, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the
+3. **Proofs, in ladder order:** Karatsuba, Toom-3 and Toom-4 (done, `limbs/toom`), the unbalanced variants and the dispatcher, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the
    differential test and planted bugs.
 4. **The small-prime transform**, after the prototype above. Azurite's DFT and
    convolution-theorem results (`Mul/SchonhageStrassen.lean` and its ring lemmas) are the
