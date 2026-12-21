@@ -6,9 +6,11 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from Rattle.limbs_value.specs.Value use value
+from native.Nat use add-mul, mul-add, mul_assoc, mul_comm, pow-add
+from native.List use get_or-set-ne, take_of_length-le
 from Rattle.limbs_value.specs.Lemmas.Value use value-append, value-replicate-zero, value-set, value-take-suc, weight-suc
 from native.List use length-replicate, replicate, set, length-set, elements, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append, lengths, take, take-length, take_of_length-le
-from Rattle.limbs_add.crate.needs use add-loop-i-preserved-goal, add-returns-goal, add_in_place-loop-i-init-goal,
+from Rattle.limbs_add.crate.needs use add_at-loop-i-preserved-goal, add_at-returns-goal, add-loop-i-preserved-goal, add-returns-goal, add_in_place-loop-i-init-goal,
     add_in_place-loop-i-preserved-goal, add_in_place-returns-goal
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -195,3 +197,79 @@ add_in_place-returns known =
         grind (pushed, whole, way.if-carry-2.is)
     | inr way ↦ grind (ap value way.end-xs, whole, way.if-carry-2.is)
     ]
+
+-- ---- Adding at an offset
+
+-- A carry as a limb's worth.
+carry-weight : (c : Bool) (B : ℕ) → cond c B 0 ≡ cond c 1 0 * B
+carry-weight true B = omega
+carry-weight false B = omega
+
+-- One step: limb `at + i` takes the low word of `v + y + c`, where `v` was there, and the
+-- carry `cb` goes on. `K = Wat * Wi` is that limb's weight.
+add-step : (N C O T y c v s cb Wat Wi : ℕ)
+    → N + Wat * Wi * v ≡ C + Wat * Wi * s
+    → s + cb * 2 ^ 64 ≡ v + y + c
+    → C + Wat * Wi * c ≡ O + Wat * T
+    → N + 2 ^ 64 * (Wat * Wi) * cb ≡ O + Wat * (T + Wi * y)
+add-step N C O T y c v s cb Wat Wi set-at halves before =
+    let K = Wat * Wi in
+    let e1 : K * (s + cb * 2 ^ 64) ≡ K * (v + y + c) = ap (λ t. K * t) halves in
+    let e2 : K * (s + cb * 2 ^ 64) ≡ K * s + K * (cb * 2 ^ 64) = mul-add K s (cb * 2 ^ 64) in
+    let e3 : K * (v + y + c) ≡ K * v + K * y + K * c = mul-add K (v + y) c ∙ ap (λ t. t + K * c) (mul-add K v y) in
+    let e4 : 2 ^ 64 * K * cb ≡ K * (cb * 2 ^ 64) =
+        ap (λ t. t * cb) (mul_comm (2 ^ 64) K) ∙ mul_assoc K (2 ^ 64) cb ∙ ap (λ t. K * t) (mul_comm (2 ^ 64) cb) in
+    let e5 : Wat * (T + Wi * y) ≡ Wat * T + K * y = mul-add Wat T (Wi * y) ∙ ap (λ t. Wat * T + t) (sym (mul_assoc Wat Wi y)) in
+    omega (set-at, before, e1, e2, e3, e4, e5)
+
+pub add_at-loop-i-preserved {𝓁} : add_at-loop-i-preserved-goal {𝓁}
+add_at-loop-i-preserved known =
+    let ys = known.args.ys.now in
+    let orig = known.args.xs.old in
+    let cur = known.loop-i.xs in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let k = at + i in
+    let inside : k < length cur = omega (known.loop-i-test.is, inv.1, inv.2, inv.3) in
+    let y = known.element-ys.value in
+    let v = known.element-xs.value in
+    let s = known.carrying_add-sum.result.0 in
+    let next = known.carrying_add-sum.result.1 in
+    let y-at : get_or ys i 0 ≡ y =
+        cc (get_elem?-eq-get_or ys 0 {n = i} (omega (known.loop-i-test.is, inv.1)), known.element-ys.is) in
+    let v-at : get_or cur k 0 ≡ v = cc (get_elem?-eq-get_or cur 0 {n = k} inside, known.element-xs.is) in
+    let Wat = 2 ^ (64 * at) in
+    let Wi = 2 ^ (64 * i) in
+    let weight : 2 ^ (64 * k) ≡ Wat * Wi = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * at) (64 * i) in
+    let set-at : value (set cur k s) + Wat * Wi * v ≡ value cur + Wat * Wi * s =
+        rw (← weight) (rw (← v-at) (value-set cur k s inside)) in
+    let halves : s + cond next 1 0 * 2 ^ 64 ≡ v + y + cond known.loop-i.carry 1 0 =
+        ap (λ t. s + t) (sym (carry-weight next (2 ^ 64))) ∙ grind known.carrying_add-sum.ensures.value in
+    let before : value cur + Wat * Wi * cond known.loop-i.carry 1 0 ≡ value orig + Wat * value (take i ys) =
+        rw (← weight) inv.5 in
+    let nx : known.i.result ≡ suc i = omega known.i.is in
+    let take-next : value (take known.i.result ys) ≡ value (take i ys) + Wi * y =
+        ap (λ j. value (take j ys)) nx ∙ value-take-suc i ys ∙ ap (λ t. value (take i ys) + Wi * t) y-at in
+    let top : 2 ^ (64 * (at + known.i.result)) ≡ 2 ^ 64 * (Wat * Wi) =
+        ap (λ e. 2 ^ e) (omega nx) ∙ weight-suc k ∙ ap (λ t. 2 ^ 64 * t) weight in
+    let step = add-step (value (set cur k s)) (value cur) (value orig) (value (take i ys)) y
+        (cond known.loop-i.carry 1 0) v s (cond next 1 0) Wat Wi set-at halves before in
+    ( omega (nx, known.loop-i-test.is)
+    , inv.1
+    , length-set cur k s ∙ inv.2
+    , inv.3
+    , λ j later. get_or-set-ne cur k j s 0 (λ e. omega (e, later, nx)) ∙ inv.4 j (omega (later, nx))
+    , ap (λ t. value (set cur k s) + t * cond next 1 0) top ∙ step ∙ ap (λ t. value orig + Wat * t) (sym take-next)
+    )
+
+pub add_at-returns {𝓁} : add_at-returns-goal {𝓁}
+add_at-returns known =
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ended : i ≡ length ys = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let whole : take i ys ≡ ys = take_of_length-le ys (omega ended) in
+    ap (λ l. value l + 2 ^ (64 * (known.args.at + length ys)) * cond known.loop-i.carry 1 0) known.end-xs
+    ∙ ap (λ j. value known.loop-i.xs + 2 ^ (64 * (known.args.at + j)) * cond known.loop-i.carry 1 0) (sym ended)
+    ∙ inv.5 ∙ ap (λ l. value known.args.xs.old + 2 ^ (64 * known.args.at) * value l) whole

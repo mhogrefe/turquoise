@@ -9,6 +9,7 @@
 #![targets("x86_64-linux")]
 
 ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
 
 /// Below this many limbs, dividing by one limb uses the hardware division: the reciprocal costs
 /// more than it saves. Measured by `benches/div_limb` on Sapphire Rapids.
@@ -178,4 +179,139 @@ pub fn div_2_by_1(hi: u64, lo: u64, d: u64, inv: u64) -> (u64, u64)
     let q = qhi + (1 - over);
     let r = r.wrapping_add(0u64.wrapping_sub(over) & d);
     if r >= d { (q + 1, r - d) } else { (q, r) }
+}
+
+/// The reciprocal of a normalized two-limb divisor `d = d1 * 2 ^ 64 + d0`,
+/// `⌊(2 ^ 192 − 1) / d⌋ − 2 ^ 64`, which fits in a limb (Möller–Granlund, Algorithm 6, as Azurite
+/// has it in `Azurite/UInt64/Reciprocal3By2.lean`). The reciprocal of `d1` is at least the answer
+/// and at most two more, and is lowered while `(2 ^ 64 + v) * d` reaches `2 ^ 192`: first by the
+/// carry out of adding `d0`, then by that of adding the high word of `v * d0`.
+#[total]
+pub fn reciprocal_3_by_2(d1: u64, d0: u64) -> u64
+    requires { 2 ^ 63 ≤ d1 }
+    ensures below { (2 ^ 64 + result) * (d1 * 2 ^ 64 + d0) < 2 ^ 192 }
+    ensures above { 2 ^ 192 ≤ (2 ^ 64 + result + 1) * (d1 * 2 ^ 64 + d0) }
+{
+    let v0 = reciprocal(d1);
+    let (p0, _high) = d1.carrying_mul(v0, 0);
+    let (p1, over) = p0.carrying_add(d0, false);
+    let mut v = v0;
+    let mut p = p1;
+    if over {
+        v -= 1;
+        if p >= d1 {
+            v -= 1;
+            p -= d1;
+        }
+        let (wrapped, _borrow) = p.borrowing_sub(d1, false);
+        p = wrapped;
+    }
+    let (t0, t1) = v.carrying_mul(d0, 0);
+    let (p2, over2) = p.carrying_add(t1, false);
+    if over2 {
+        v -= 1;
+        if p2 > d1 || (p2 == d1 && t0 >= d0) {
+            v -= 1;
+        }
+    }
+    v
+}
+
+/// The quotient and remainder of the three limbs `u2, u1, u0` by a normalized two-limb divisor
+/// `d = d1 * 2 ^ 64 + d0` above `u2, u1`, given its reciprocal from `reciprocal_3_by_2`
+/// (Möller–Granlund, Algorithm 5, as Azurite has it in `Azurite/UInt64/Div3By2.lean`). The
+/// estimate `q1` is the high word of `(2 ^ 64 + v) * u2 + u1`, and the remainder of `q1 + 1` is
+/// computed modulo `2 ^ 128`, wrapping. By Theorem 3 it is negative exactly when its high word
+/// reaches the estimate's low word `q0`, or else below `2 ^ 128 - d`; adding `d` back then
+/// leaves it below `2 * d`, and one more step makes it exact.
+#[total]
+pub fn div_3_by_2(u2: u64, u1: u64, u0: u64, d1: u64, d0: u64, v: u64) -> (u64, u64, u64)
+    requires { 2 ^ 63 ≤ d1 }
+    requires { u2 * 2 ^ 64 + u1 < d1 * 2 ^ 64 + d0 }
+    requires { (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) < 2 ^ 192 }
+    requires { 2 ^ 192 ≤ (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0) }
+    ensures quotient {
+        result.0 * (d1 * 2 ^ 64 + d0) + (result.1 * 2 ^ 64 + result.2) ≡ (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0
+    }
+    ensures remainder { result.1 * 2 ^ 64 + result.2 < d1 * 2 ^ 64 + d0 }
+{
+    let d = ((d1 as u128) << 64) + d0 as u128;
+    let (q0, high) = v.carrying_mul(u2, u1);
+    let q1 = high + u2;
+    let (low, _high) = q1.carrying_mul(d1, 0);
+    let (r1, _borrow) = u1.borrowing_sub(low, false);
+    let t = d0 as u128 * q1 as u128;
+    let r = (((r1 as u128) << 64) + u0 as u128).wrapping_sub(t).wrapping_sub(d);
+    let (q, r) = if (r >> 64) as u64 >= q0 { (q1, r.wrapping_add(d)) } else { (q1.wrapping_add(1), r) };
+    if r >= d {
+        let s = r - d;
+        (q.wrapping_add(1), (s >> 64) as u64, (s & (u64::MAX as u128)) as u64)
+    } else {
+        (q, (r >> 64) as u64, (r & (u64::MAX as u128)) as u64)
+    }
+}
+
+/// The quotient and remainder of `xs` by `ys`, which has at least two limbs and a nonzero top
+/// limb, by Knuth's Algorithm D (TAOCP 4.3.1) with Möller and Granlund's division of three limbs
+/// by two for each quotient limb, after Azurite's `schoolbookDivModLimbs`. Both numbers are
+/// shifted left until the divisor's top bit is set. Each quotient limb is estimated from the top
+/// three limbs of the remainder and the top two of the divisor, which also gives the remainder's
+/// top two limbs, so only the divisor's other limbs are multiplied and subtracted; when the
+/// remainder's top two limbs equal the divisor's, the estimate is `2 ^ 64 - 1` and the whole
+/// divisor is subtracted. The estimate is never too small, and while it is too large the divisor
+/// is added back. The quotient has `xs.len() - ys.len() + 1` limbs and the remainder `ys.len()`.
+#[total]
+pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
+    requires { 2 ≤ length ys.now }
+    requires { length ys.now ≤ length xs.now }
+    requires { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures quotient { value result.0 ≡ value xs.now / value ys.now }
+    ensures remainder { value result.1 ≡ value xs.now % value ys.now }
+{
+    let n = ys.len();
+    let l = xs.len();
+    let s = ys[n - 1].leading_zeros() as u64;
+    let mut d = limbs_shift::shl(ys, s);
+    d.truncate(n);
+    let d1 = d[n - 1];
+    let d0 = d[n - 2];
+    let v = reciprocal_3_by_2(d1, d0);
+    let mut u = limbs_shift::shl(xs, s);
+    let mut q = vec![0; l - n + 1];
+    let mut i = l - n + 1;
+    while i > 0 {
+        let j = i - 1;
+        let u2 = u[j + n];
+        let u1 = u[j + n - 1];
+        let u0 = u[j + n - 2];
+        let (estimate, negative) = if u2 == d1 && u1 == d0 {
+            let c = limbs_mul::sub_mul_limb_at(&mut u, j, &d, u64::MAX);
+            let (top, b) = u2.borrowing_sub(c, false);
+            u[j + n] = top;
+            (u64::MAX, b)
+        } else {
+            let (q_hat, r1, r0) = div_3_by_2(u2, u1, u0, d1, d0, v);
+            let c = limbs_mul::sub_mul_limb_at(&mut u, j, &d[..n - 2], q_hat);
+            let (low, b0) = r0.borrowing_sub(c, false);
+            let (high, b1) = r1.borrowing_sub(0, b0);
+            u[j + n - 2] = low;
+            u[j + n - 1] = high;
+            u[j + n] = if b1 { u64::MAX } else { 0 };
+            (q_hat, b1)
+        };
+        let mut q_hat = estimate;
+        let mut borrow = negative;
+        while borrow {
+            q_hat -= 1;
+            let carry = limbs_add::add_at(&mut u, j, &d);
+            let (top, over) = u[j + n].carrying_add(0, carry);
+            u[j + n] = top;
+            borrow = !over;
+        }
+        q[j] = q_hat;
+        u.truncate(j + n);
+        i = j;
+    }
+    limbs_shift::shr_bits_in_place(&mut u, s);
+    (q, u)
 }

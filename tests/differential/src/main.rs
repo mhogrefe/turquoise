@@ -32,10 +32,13 @@
 //!   run out of memory.
 //! - `x A… ; B…`: `A * B` by reference, with each one owned, both owned, and `*=` by value
 //!   and by reference; then `A` squared by reference, by value and with `square_assign`.
+//! - `v A… ; B…` (B > 0): `A / B` by reference, with each one owned and both owned; the same
+//!   for `A % B`, then `div_rem` (quotient and remainder) the same four ways; then `/=`, `%=`
+//!   and `div_assign_rem` (quotient and remainder), each by value and by reference.
 //! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
 //! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
 
-use base::arithmetic::{CheckedSub, SaturatingSub, Square, SquareAssign};
+use base::arithmetic::{CheckedSub, DivAssignRem, DivRem, SaturatingSub, Square, SquareAssign};
 use base::bits::BitAccess;
 use base::rounding::{RoundingMode, ShlRound, ShlRoundAssign, ShrRound, ShrRoundAssign};
 use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
@@ -228,6 +231,34 @@ fn product_line(words: &[&str]) -> String {
         .map(limbs_text)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn quotient_line(words: &[&str]) -> String {
+    let split = words.iter().position(|w| *w == ";").unwrap();
+    let a = parse_natural(&words[..split]);
+    let b = parse_natural(&words[split + 1..]);
+    let mut out = vec![&a / &b, a.clone() / &b, &a / b.clone(), a.clone() / b.clone()];
+    out.extend([&a % &b, a.clone() % &b, &a % b.clone(), a.clone() % b.clone()]);
+    for (q, r) in [(&a).div_rem(&b), a.clone().div_rem(&b), (&a).div_rem(b.clone()), a.clone().div_rem(b.clone())] {
+        out.push(q);
+        out.push(r);
+    }
+    let mut c = a.clone();
+    c /= b.clone();
+    let mut d = a.clone();
+    d /= &b;
+    let mut e = a.clone();
+    e %= b.clone();
+    let mut f = a.clone();
+    f %= &b;
+    out.extend([c, d, e, f]);
+    let mut g = a.clone();
+    let r = g.div_assign_rem(b.clone());
+    out.extend([g, r]);
+    let mut h = a.clone();
+    let r = h.div_assign_rem(&b);
+    out.extend([h, r]);
+    out.iter().map(limbs_text).collect::<Vec<_>>().join(" ")
 }
 
 fn dashes(parts: &mut Vec<String>, count: usize) {
@@ -508,6 +539,7 @@ fn main() {
             "r" => round_line(&words[1..]),
             "t" => signed_line(&words[1..]),
             "x" => product_line(&words[1..]),
+            "v" => quotient_line(&words[1..]),
             "m" => limb_line(&words[1..]),
             "p" => into_line(&words[1..]),
             "q" => primitive_line(&words[1..]),

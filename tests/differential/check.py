@@ -131,6 +131,29 @@ def product_answer(a_limbs, b_limbs):
     return " ".join([limbs_text(a * value_of(b_limbs))] * 6 + [limbs_text(a * a)] * 3)
 
 
+def quotient_answer(a_limbs, b_limbs):
+    a, b = value_of(a_limbs), value_of(b_limbs)
+    q, r = limbs_text(a // b), limbs_text(a % b)
+    return " ".join([q] * 4 + [r] * 4 + [q, r] * 4 + [q, q, r, r] + [q, r] * 2)
+
+
+def random_division(rng):
+    """A dividend and a nonzero divisor. Half are `b * q + r` with limbs of `b` and `q` drawn
+    from 0, all ones, the top bit alone and random words, so that estimates of `2 ^ 64 - 1`,
+    remainders whose top limbs equal the divisor's, and add-backs all come up."""
+    if rng.random() < 0.5:
+        a, b = random_pair(rng)
+        if value_of(b) == 0:
+            b = [rng.randrange(1, LIMB)]
+        return a, b
+    words = lambda k: [rng.choice([0, LIMB - 1, 2**63, 1, rng.randrange(LIMB)]) for _ in range(k)]
+    b_limbs = words(rng.randint(1, 6)) + [rng.choice([LIMB - 1, 2**63, 1, rng.randrange(1, LIMB)])]
+    b = value_of(b_limbs)
+    q = value_of(words(rng.randint(1, 6)))
+    r = rng.choice([0, b - 1, rng.randrange(b)])
+    return limbs_of(b * q + r), b_limbs
+
+
 def shifted(a, k):
     """`a * 2 ^ k` for `k ≥ 0`, else `a / 2 ^ -k` rounded down."""
     if a == 0:
@@ -353,6 +376,9 @@ def requests(rng, count):
         if rng.random() < 0.15:  # all ones times all ones: every row carries as far as it can
             a, b = [LIMB - 1] * rng.randint(1, 6), [LIMB - 1] * rng.randint(1, 6)
         out.append((f"x {' '.join(map(str, a))} ; {' '.join(map(str, b))}", product_answer(a, b)))
+    for _ in range(count):
+        a, b = random_division(rng)
+        out.append((f"v {' '.join(map(str, a))} ; {' '.join(map(str, b))}", quotient_answer(a, b)))
     for _ in range(count):
         k = random_signed_shift(rng)
         limbs = random_round(rng)[1] if 0 <= k < 400 and rng.random() < 0.5 else random_limbs(rng)

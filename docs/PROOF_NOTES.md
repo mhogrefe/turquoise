@@ -298,6 +298,39 @@ found here.
   an unknown of its own: hand it `ap (λ t. 2 ^ j * t) b-is`. It also can't use a hypothesis of
   function type such as `n % m ≡ 0 → ⊥`; split on the case and apply it yourself.
 
+## Division
+
+Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/ThreeByTwo.antt`,
+`proofs/Schoolbook.antt`) went in with no surprises in the code, and these lessons in the proofs:
+
+- **`omega` multiplies out a product of sums, but treats each product of unknowns as one atom,
+  and a substitution does not reach inside one.** From `v ≡ v0` it can't get `v * D ≡ v0 * D`:
+  hand it `ap (λ x. x * D) e`. It multiplies one level only: `P * ((y + 1) * S)` stayed an atom,
+  and `grind` with the same facts closed it.
+- **A quantity subtracted with truncation inside a product is opaque** (`(2 ^ 128 - t) * D`).
+  Make it a lemma parameter, with an equation that pins it, as `K` and `A` are in
+  `three-by-two-core`.
+- **Make every power of `2 ^ 64` a variable** in a step lemma (`Pj`, `Pk`, `Pn`) with its
+  relations as hypotheses (`Pk ≡ Pj * P2`), and prove those relations once (`weight-add`,
+  `weight-one`). Each step of Algorithm D is then a short lemma that `omega` closes from
+  `ap`-scaled facts (`step-max`, `step-3by2`, `step-back`, `step-done`), and the answers are
+  only plumbing.
+- **Put the facts every iteration needs in the outer invariant,** proved once at entry: the
+  divisor's top bit, its length, its top two limbs as `d1` and `d0`, and its value as the shifted
+  `ys` (`div_mod`'s `loop-i`). Facts from before the loop stay known inside it; facts from an
+  outer loop's body stay known inside an inner loop.
+- **An `as` cast to a narrower type is a goal, not a truncation.** Mask to truncate:
+  `(x & (u64::MAX as u128)) as u64`, then `bit_and-two-pow-sub-one 64 x`.
+- **A Vec read through `deref` or `deref_mut`:** `grind_qf (known.deref-x.ensures.value)` gives
+  `vec ≡ slice`; carry the element fact over with `subst`, then turn `get_elem? l i ≡ some x` into
+  `get_or l i 0 ≡ x` with a small lemma (`read` in `Schoolbook.antt`). `v[..k]` gives
+  `picks`, which is `slice ≡ take k vec`.
+- **Several unnamed `requires` are `known.requires.unnamed-1`, `-2`, …,** and a callee's
+  `requires` goal is a record with those fields, not a tuple.
+- **A planted change that proves wrong may not be a bug.** Taking the estimate `2 ^ 64 - 1`
+  whenever `u2 == d1` (ignoring `u1`) was refused, but only because the answers name the other
+  branch's facts: it is still correct, just slower.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and

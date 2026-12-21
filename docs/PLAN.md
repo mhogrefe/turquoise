@@ -121,11 +121,16 @@ Milestone 3 is under way:
 - `limbs/mul`: `add_mul_limb_at` (one row of Algorithm M), `mul` (schoolbook, Knuth §4.3.1
   Algorithm M) and `square` (after Azurite's `schoolbookSquareLimbs`: off-diagonal rows,
   doubled, then the diagonal), with the spec `diagonal`.
-- `base`: the traits `Square` and `SquareAssign`.
-- `natural`: `Mul` and `MulAssign` in all forms; `Square` and `SquareAssign`.
+- `limbs/add`: `add_at`; `limbs/mul`: `sub_mul_limb_at`; `limbs/shift`: `shl` states its length.
+- `limbs/div`: Möller–Granlund's `reciprocal_3_by_2` (Algorithm 6) and `div_3_by_2`
+  (Algorithm 5, Theorem 3), proved after Azurite's `Reciprocal3By2` and `Div3By2`
+  (`proofs/ThreeByTwo.antt`); `div_mod`, Knuth's Algorithm D with the 3-by-2 step, after
+  Azurite's `schoolbookDivModLimbs` (`proofs/Schoolbook.antt`).
+- `base`: the traits `Square`, `SquareAssign`, `DivRem` and `DivAssignRem`.
+- `natural`: `Mul` and `MulAssign` in all forms; `Square` and `SquareAssign`; `Div`, `Rem`,
+  `DivRem`, `DivAssign`, `RemAssign` and `DivAssignRem` in all forms, panicking on a zero divisor.
 
-Next: long division (Knuth's Algorithm D with Möller–Granlund's 3-by-2 step, after Azurite's
-`AzNat/Div`), then pow, GCD, sqrt and radix conversion.
+Next: pow, GCD, sqrt and radix conversion.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

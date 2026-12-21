@@ -1,0 +1,281 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Long division, after Azurite's `schoolbookDivModLimbs` (`Azurite/AzNat/Div/Schoolbook.lean`)
+-- with Möller and Granlund's three-by-two step: the facts about limbs that the loop needs, and
+-- each step's arithmetic as a lemma about numbers, with the powers of `2 ^ 64` as numbers of
+-- their own.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-take, value-drop-suc, value-lt, value-take-drop, value-take-lt, weight-suc
+from native.List use drop, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length, length-take, take
+from native.Nat use div-add-mod', div-mul-le_self, mod-eq_of_lt, mod-lt, mul-add-div, mul-div_left, mul-le-mul, mul-le-mul_left, mul-le-mul_right, pow-add
+from native.Bits use two-pow-pos
+from std.List use List, []
+from std.Option use none, some
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Splitting off the top limbs
+
+drop-zero : (xs : List ℕ) (k : ℕ) → length xs ≤ k → value (drop k xs) ≡ 0
+drop-zero xs k short = ap value (drop_of_length-le xs short)
+
+pub split-one : (xs : List ℕ) (k : ℕ) → length xs ≡ suc k
+    → value xs ≡ value (take k xs) + 2 ^ (64 * k) * get_or xs k 0
+split-one xs k long =
+    let top : value (drop k xs) ≡ get_or xs k 0 =
+        omega (value-drop-suc k xs, drop-zero xs (suc k) (omega long)) in
+    value-take-drop k xs ∙ ap (λ t. value (take k xs) + 2 ^ (64 * k) * t) top
+
+pub split-two : (xs : List ℕ) (k : ℕ) → length xs ≡ suc (suc k)
+    → value xs ≡ value (take k xs) + 2 ^ (64 * k) * (get_or xs (suc k) 0 * 2 ^ 64 + get_or xs k 0)
+split-two xs k long =
+    let top : value (drop k xs) ≡ get_or xs (suc k) 0 * 2 ^ 64 + get_or xs k 0 =
+        omega (value-drop-suc k xs, value-drop-suc (suc k) xs, drop-zero xs (suc (suc k)) (omega long)) in
+    value-take-drop k xs ∙ ap (λ t. value (take k xs) + 2 ^ (64 * k) * t) top
+
+pub split-three : (xs : List ℕ) (k : ℕ) → length xs ≡ suc (suc (suc k))
+    → value xs ≡ value (take k xs)
+        + 2 ^ (64 * k) * ((get_or xs (suc (suc k)) 0 * 2 ^ 64 + get_or xs (suc k) 0) * 2 ^ 64 + get_or xs k 0)
+split-three xs k long =
+    let top : value (drop k xs) ≡ (get_or xs (suc (suc k)) 0 * 2 ^ 64 + get_or xs (suc k) 0) * 2 ^ 64 + get_or xs k 0 =
+        omega (value-drop-suc k xs, value-drop-suc (suc k) xs, value-drop-suc (suc (suc k)) xs,
+               drop-zero xs (suc (suc (suc k))) (omega long)) in
+    value-take-drop k xs ∙ ap (λ t. value (take k xs) + 2 ^ (64 * k) * t) top
+
+-- A prefix as long as the number's value allows is the whole value.
+pub take-of-lt : (xs : List ℕ) (k : ℕ) → value xs < 2 ^ (64 * k) → value (take k xs) ≡ value xs
+take-of-lt xs k small =
+    let split = value-take-drop k xs in
+    let cases : (value (drop k xs) ≡ 0) ⊎ (1 ≤ value (drop k xs)) = omega in
+    elim cases [
+      | inl z ↦ omega (split, ap (λ t. 2 ^ (64 * k) * t) z)
+      | inr one ↦ absurd (omega (split, small, mul-le-mul_left (2 ^ (64 * k)) one))
+    ]
+
+-- ---- Weights
+
+pub weight-add : (a b c : ℕ) → c ≡ a + b → 2 ^ (64 * c) ≡ 2 ^ (64 * a) * 2 ^ (64 * b)
+weight-add a b c e =
+    let x : 64 * c ≡ 64 * a + 64 * b = omega e in
+    ap (λ t. 2 ^ t) x ∙ pow-add 2 (64 * a) (64 * b)
+
+pub weight-one : (a c : ℕ) → c ≡ suc a → 2 ^ (64 * c) ≡ 2 ^ 64 * 2 ^ (64 * a)
+weight-one a c e = ap (λ t. 2 ^ (64 * t)) e ∙ weight-suc a
+
+pub cond-weight : (c : Bool) (W : ℕ) → cond c W 0 ≡ cond c 1 0 * W
+cond-weight true W = omega
+cond-weight false W = omega
+
+pub not-weight : (c : Bool) (W : ℕ) → cond (not c) W 0 + cond c 1 0 * W ≡ W
+not-weight true W = omega
+not-weight false W = omega
+
+-- The top three limbs of the remainder `u` at limb `j`, the top two of the divisor `d`, and the
+-- weights that relate them.
+pub windows : (u d : List ℕ) (j n : ℕ) → 2 ≤ n → length u ≡ j + n + 1 → length d ≡ n
+    → (value u ≡ value (take (j + n - 2) u)
+        + 2 ^ (64 * (j + n - 2)) * ((get_or u (j + n) 0 * 2 ^ 64 + get_or u (j + n - 1) 0) * 2 ^ 64 + get_or u (j + n - 2) 0))
+    × (value d ≡ value (take (n - 2) d) + 2 ^ (64 * (n - 2)) * (get_or d (n - 1) 0 * 2 ^ 64 + get_or d (n - 2) 0))
+    × (2 ^ (64 * (j + n - 2)) ≡ 2 ^ (64 * j) * 2 ^ (64 * (n - 2)))
+windows u d j n two u-long d-long =
+    let k = j + n - 2 in
+    let su = split-three u k (omega (two, u-long)) in
+    let e2 : get_or u (suc (suc k)) 0 ≡ get_or u (j + n) 0 = ap (λ m. get_or u m 0) (omega two) in
+    let e1 : get_or u (suc k) 0 ≡ get_or u (j + n - 1) 0 = ap (λ m. get_or u m 0) (omega two) in
+    let inner : (get_or u (suc (suc k)) 0 * 2 ^ 64 + get_or u (suc k) 0) * 2 ^ 64 + get_or u k 0
+        ≡ (get_or u (j + n) 0 * 2 ^ 64 + get_or u (j + n - 1) 0) * 2 ^ 64 + get_or u (j + n - 2) 0 = omega (e1, e2) in
+    let sd = split-two d (n - 2) (omega (two, d-long)) in
+    let f1 : get_or d (suc (n - 2)) 0 ≡ get_or d (n - 1) 0 = ap (λ m. get_or d m 0) (omega two) in
+    let dinner : get_or d (suc (n - 2)) 0 * 2 ^ 64 + get_or d (n - 2) 0 ≡ get_or d (n - 1) 0 * 2 ^ 64 + get_or d (n - 2) 0 = omega f1 in
+    ( su ∙ ap (λ t. value (take k u) + 2 ^ (64 * k) * t) inner
+    , sd ∙ ap (λ t. value (take (n - 2) d) + 2 ^ (64 * (n - 2)) * t) dinner
+    , weight-add j (n - 2) k (omega two)
+    )
+
+-- ---- Reading limbs
+
+pub read : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → get_or l i 0 ≡ x
+read l i x at =
+    let cases : (i < length l) ⊎ (length l ≤ i) = omega in
+    elim cases [
+      | inl inside ↦ cc (at, get_elem?-eq-get_or l 0 {n = i} inside)
+      | inr outside ↦ absurd (cc (at, get_elem?-eq-none l {n = i} outside))
+    ]
+
+-- ---- The arithmetic of each step
+
+-- The divisor `Y = T + P * y` shifted by `S`, where `(y + 1) * S` fits in a word, fits in one
+-- more limb than `T`.
+pub normalized-fits : (Y T P S y : ℕ) → Y ≡ T + P * y → T < P → (y + 1) * S ≤ 2 ^ 64 → Y * S < 2 ^ 64 * P
+normalized-fits Y T P S y split rest room =
+    let ys : Y * S ≡ (T + P * y) * S = ap (λ t. t * S) split in
+    let m1 : (T + 1) * S ≤ P * S = mul-le-mul_right S (omega rest) in
+    let m2 : P * ((y + 1) * S) ≤ P * 2 ^ 64 = mul-le-mul_left P room in
+    grind (ys, m1, m2)
+
+-- If `y * S` has its top bit set and `Dv = Y * S` is `Td + P * d1` with `Td < P`, so has `d1`.
+pub normalized-top : (Y T P S y Dv Td d1 : ℕ) → Y ≡ T + P * y → 2 ^ 63 ≤ y * S
+    → Dv ≡ Y * S → Dv ≡ Td + P * d1 → Td < P → 2 ^ 63 ≤ d1
+normalized-top Y T P S y Dv Td d1 split low shifted d-split d-rest =
+    let ys : Y * S ≡ (T + P * y) * S = ap (λ t. t * S) split in
+    let cases : (2 ^ 63 ≤ d1) ⊎ (d1 + 1 ≤ y * S) = omega low in
+    elim cases [
+      | inl ok ↦ ok
+      | inr bad ↦ absurd (omega (mul-le-mul_left P bad, ys, shifted, d-split, d-rest))
+    ]
+
+-- The dividend fits below the divisor times `2 ^ (64 * i)` before the first step.
+pub first-bound : (Xs Y S P1 Pl Pi : ℕ) → Xs < Pl → P1 ≤ Y → Pl ≡ P1 * Pi → 0 < S → Xs * S < Y * S * Pi
+first-bound Xs Y S P1 Pl Pi small top powers positive =
+    let m1 : (Xs + 1) * S ≤ Pl * S = mul-le-mul_right S (omega small) in
+    let m2 : P1 * Pi * S ≤ Y * Pi * S = mul-le-mul_right S (mul-le-mul_right Pi top) in
+    let e : Pl * S ≡ P1 * Pi * S = ap (λ t. t * S) powers in
+    omega (m1, m2, e, positive)
+
+-- The top two limbs `T2` of the remainder are at most the divisor's `D2`, as the remainder is
+-- below the divisor times `2 ^ (64 * (j + 1))`. `Pk = Pj * P2` is the weight of limb `j + n - 2`.
+pub window-le : (V D Dl D2 P2 Pj Pk Tu T2 u0 : ℕ) → Pk ≡ Pj * P2 → V ≡ Tu + Pk * (T2 * 2 ^ 64 + u0)
+    → V < D * (2 ^ 64 * Pj) → D ≡ Dl + P2 * D2 → Dl < P2 → T2 ≤ D2
+window-le V D Dl D2 P2 Pj Pk Tu T2 u0 powers split below d-split d-rest =
+    let cases : (T2 ≤ D2) ⊎ (D2 + 1 ≤ T2) = omega in
+    elim cases [
+      | inl ok ↦ ok
+      | inr bad ↦
+          let f1 : Pk * (D2 + 1) ≤ Pk * T2 = mul-le-mul_left Pk bad in
+          let f2 : (Dl + 1) * (2 ^ 64 * Pj) ≤ P2 * (2 ^ 64 * Pj) = mul-le-mul_right (2 ^ 64 * Pj) (omega d-rest) in
+          let f3 : Pk * (D2 + 1) ≡ Pj * P2 * (D2 + 1) = ap (λ x. x * (D2 + 1)) powers in
+          let f4 : D * (2 ^ 64 * Pj) ≡ (Dl + P2 * D2) * (2 ^ 64 * Pj) = ap (λ x. x * (2 ^ 64 * Pj)) d-split in
+          absurd (omega (f1, f2, f3, f4, split, below))
+    ]
+
+-- The estimate from three limbs by two is never too small: the remainder is below the divisor
+-- times one more than it, at limb `j`.
+pub estimate-bound : (V D Dl D2 P2 Pj Pk Tu T3 q R2 : ℕ) → Pk ≡ Pj * P2 → V ≡ Tu + Pk * T3 → Tu < Pk
+    → D ≡ Dl + P2 * D2 → q * D2 + R2 ≡ T3 → R2 < D2 → V < Pj * (D * (q + 1))
+estimate-bound V D Dl D2 P2 Pj Pk Tu T3 q R2 powers split rest d-split divided small =
+    let m1 : Pk * (T3 + 1) ≤ Pk * ((q + 1) * D2) = mul-le-mul_left Pk (omega (divided, small)) in
+    let m2 : Pk * ((q + 1) * D2) ≡ Pj * (P2 * D2 * (q + 1)) = ap (λ x. x * ((q + 1) * D2)) powers ∙ omega in
+    let m3 : Pj * (P2 * D2 * (q + 1)) ≤ Pj * (D * (q + 1)) = mul-le-mul_left Pj (mul-le-mul_right (q + 1) (omega d-split)) in
+    omega (m1, m2, m3, split, rest)
+
+-- The step when the remainder's top two limbs are the divisor's: the whole divisor times
+-- `2 ^ 64 - 1` is subtracted at limb `j`, leaving `c` to take from the top limb `u2` at weight `Pn`.
+pub step-max : (V U1 U2 D Pj Pn c u2 top b : ℕ)
+    → U1 + Pj * (D * (2 ^ 64 - 1)) ≡ V + Pn * c
+    → U2 + Pn * u2 ≡ U1 + Pn * top
+    → top + c ≡ u2 + b * 2 ^ 64
+    → U2 + Pj * (D * (2 ^ 64 - 1)) ≡ V + b * (2 ^ 64 * Pn)
+step-max V U1 U2 D Pj Pn c u2 top b sub set borrowed =
+    let e : Pn * (top + c) ≡ Pn * (u2 + b * 2 ^ 64) = ap (λ t. Pn * t) borrowed in
+    omega (sub, set, e)
+
+-- The step from three limbs by two: `q * D2 + R2 = T3` gave the top two limbs of the
+-- remainder, so only the divisor's low limbs `Dl` are multiplied and subtracted at limb `j`.
+-- The carry `c` comes off `R2 = r1 * 2 ^ 64 + r0`, which is written back with the top limb set to
+-- all ones on a borrow. `Pk` is the weight of limb `j + n - 2`.
+pub step-3by2 : (V U1 U2 U3 U4 D Dl D2 P2 Pj Pk q c u2 u1 u0 r1 r0 low high top b0 b1 : ℕ)
+    → Pk ≡ Pj * P2 → D ≡ Dl + P2 * D2
+    → q * D2 + (r1 * 2 ^ 64 + r0) ≡ (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0
+    → U1 + Pj * (Dl * q) ≡ V + Pk * c
+    → U2 + Pk * u0 ≡ U1 + Pk * low
+    → U3 + 2 ^ 64 * Pk * u1 ≡ U2 + 2 ^ 64 * Pk * high
+    → U4 + 2 ^ 64 * 2 ^ 64 * Pk * u2 ≡ U3 + 2 ^ 64 * 2 ^ 64 * Pk * top
+    → low + c ≡ r0 + b0 * 2 ^ 64
+    → high + b0 ≡ r1 + b1 * 2 ^ 64
+    → top ≡ b1 * (2 ^ 64 - 1)
+    → U4 + Pj * (D * q) ≡ V + b1 * (2 ^ 64 * 2 ^ 64 * 2 ^ 64 * Pk)
+step-3by2 V U1 U2 U3 U4 D Dl D2 P2 Pj Pk q c u2 u1 u0 r1 r0 low high top b0 b1 powers d-split divided sub s1 s2 s3 e0 e1 et =
+    let f1 : Pj * (D * q) ≡ Pj * ((Dl + P2 * D2) * q) = ap (λ x. Pj * (x * q)) d-split in
+    let f2 : Pk * (D2 * q) ≡ Pj * P2 * (D2 * q) = ap (λ x. x * (D2 * q)) powers in
+    let f3 : Pk * (q * D2 + (r1 * 2 ^ 64 + r0)) ≡ Pk * ((u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0) = ap (λ t. Pk * t) divided in
+    let f4 : Pk * (low + c) ≡ Pk * (r0 + b0 * 2 ^ 64) = ap (λ t. Pk * t) e0 in
+    let f5 : Pk * (high + b0) ≡ Pk * (r1 + b1 * 2 ^ 64) = ap (λ t. Pk * t) e1 in
+    let f6 : Pk * top ≡ Pk * (b1 * (2 ^ 64 - 1)) = ap (λ t. Pk * t) et in
+    omega (f1, f2, f3, f4, f5, f6, sub, s1, s2, s3)
+
+-- One add-back: `D` is added at limb `j`, with the carry `cy` going into the top limb `v`, which
+-- may carry out once more. The estimate `q` is lowered by one.
+pub step-back : (U Ua Ub D DQ X Pj Pn q cy v top over : ℕ) → 1 ≤ q
+    → U + Pj * (D * q) + DQ ≡ X + 2 ^ 64 * Pn
+    → Ua + Pn * cy ≡ U + Pj * D
+    → Ub + Pn * v ≡ Ua + Pn * top
+    → top + over * 2 ^ 64 ≡ v + cy
+    → Ub + Pj * (D * (q - 1)) + DQ + over * (2 ^ 64 * Pn) ≡ X + 2 ^ 64 * Pn
+step-back U Ua Ub D DQ X Pj Pn q cy v top over positive before added set carried =
+    let f1 : Pj * (D * q) ≡ Pj * (D * (q - 1 + 1)) = ap (λ x. Pj * (D * x)) (omega positive) in
+    let f2 : Pn * (top + over * 2 ^ 64) ≡ Pn * (v + cy) = ap (λ t. Pn * t) carried in
+    omega (f1, f2, before, added, set)
+
+-- While the remainder is negative, the estimate is not zero.
+pub positive : (U Pj D q DQ X W : ℕ) → U + Pj * (D * q) + DQ ≡ X + W → U < W → DQ ≤ X → 1 ≤ q
+positive U Pj D q DQ X W sum small enough =
+    let cases : (q ≡ 0) ⊎ (1 ≤ q) = omega in
+    elim cases [
+      | inl z ↦ absurd (omega (sum, small, enough, ap (λ x. Pj * (D * x)) z))
+      | inr ok ↦ ok
+    ]
+
+-- The end of a step: the quotient limb `q` goes in at limb `j`, where `Q` had 0, and what is
+-- left is below the divisor at limb `j`.
+pub step-done : (U Pj D q Q Q' X : ℕ) → U + Pj * (D * q) + D * Q ≡ X → X < D * Q + Pj * (D * (q + 1))
+    → Q' + Pj * 0 ≡ Q + Pj * q
+    → (U + D * Q' ≡ X) × (U < D * Pj)
+step-done U Pj D q Q Q' X sum below set =
+    let e : D * (Q' + Pj * 0) ≡ D * (Q + Pj * q) = ap (λ t. D * t) set in
+    (omega (e, sum), omega (e, sum, below))
+
+-- Undoing the shift: if `r + Y * S * Q = Xs * S` with `r < Y * S`, then `Q` and `r / S` are the
+-- quotient and remainder of `Xs` by `Y`.
+pub unshift : (Xs Y S Q r : ℕ) → 0 < S → r + Y * S * Q ≡ Xs * S → r < Y * S
+    → (Q * Y + r / S ≡ Xs) × (r / S < Y)
+unshift Xs Y S Q r positive sum small =
+    let k = r / S in
+    let m = r % S in
+    let split : k * S + m ≡ r = div-add-mod' r S in
+    let m-small : m < S = mod-lt r {m = S} positive in
+    let order : (Xs ≡ k + Y * Q) ⊎ (Xs + 1 ≤ k + Y * Q) ⊎ (k + Y * Q + 1 ≤ Xs) = omega in
+    let exact : Xs ≡ k + Y * Q = elim order [
+      | inl ok ↦ ok
+      | inr rest ↦ elim rest [
+          | inl low ↦ absurd (omega (mul-le-mul_left S low, split, sum, m-small))
+          | inr high ↦ absurd (omega (mul-le-mul_left S high, split, sum, m-small))
+        ]
+    ] in
+    let k-small : k < Y =
+        let cases : (k < Y) ⊎ (Y ≤ k) = omega in
+        elim cases [
+          | inl ok ↦ ok
+          | inr bad ↦ absurd (omega (mul-le-mul_left S bad, split, small))
+        ] in
+    (omega exact, k-small)
+
+-- ---- Before the loop
+
+-- `ys`, of `n` limbs, shifted left by the `s` leading zeros of its top limb, into `sh`, and cut
+-- back to `n` limbs as `d`: nothing is lost, and the top limb of `d` has its top bit set.
+pub setup : (ys sh d : List ℕ) (n s : ℕ) → AreLimbs ys → AreLimbs sh → length ys ≡ n → 2 ≤ n
+    → 2 ^ 63 ≤ get_or ys (n - 1) 0 * 2 ^ s → (get_or ys (n - 1) 0 + 1) * 2 ^ s ≤ 2 ^ 64 → s < 64
+    → value sh ≡ value ys * 2 ^ s → length sh ≡ s / 64 + n + 1 → d ≡ take n sh
+    → (value d ≡ value ys * 2 ^ s) × (length d ≡ n) × (2 ^ 63 ≤ get_or d (n - 1) 0) × (value d < 2 ^ (64 * n))
+setup ys sh d n s ys-limbs sh-limbs long two low room small shifted sh-long d-is =
+    let P = 2 ^ (64 * (n - 1)) in
+    let y = get_or ys (n - 1) 0 in
+    let T = value (take (n - 1) ys) in
+    let split : value ys ≡ T + P * y = split-one ys (n - 1) (omega (long, two)) in
+    let rest : T < P = value-take-lt (n - 1) ys ys-limbs in
+    let w : 2 ^ (64 * n) ≡ 2 ^ 64 * P = weight-one (n - 1) n (omega two) in
+    let fits : value ys * 2 ^ s < 2 ^ (64 * n) = omega (normalized-fits (value ys) T P (2 ^ s) y split rest room, w) in
+    let whole : value d ≡ value ys * 2 ^ s = ap value d-is ∙ take-of-lt sh n (omega (shifted, fits)) ∙ shifted in
+    let d-long : length d ≡ n = ap length d-is ∙ length-take n sh ∙ omega (sh-long, small) in
+    let d-limbs : AreLimbs d = subst AreLimbs (sym d-is) (limbs-take n sh sh-limbs) in
+    let d-split = split-one d (n - 1) (omega (d-long, two)) in
+    let d-rest : value (take (n - 1) d) < P = value-take-lt (n - 1) d d-limbs in
+    ( whole
+    , d-long
+    , normalized-top (value ys) T P (2 ^ s) y (value d) (value (take (n - 1) d)) (get_or d (n - 1) 0) split low whole d-split d-rest
+    , omega (whole, fits)
+    )

@@ -1,0 +1,348 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Division of three limbs by two, after Möller and Granlund, "Improved division by invariant
+-- integers" (2011), Algorithms 5 and 6 and Theorem 3, in the form Azurite proves them
+-- (`Azurite/UInt64/Equiv/Reciprocal3By2.lean`, `Azurite/UInt64/Equiv/Div3By2.lean`). As in
+-- `Estimate`, each product that a step bounds is a fact of its own, and `omega`, which
+-- multiplies out, does the rest. `B` is `2 ^ 64` throughout, and `D = d1 * B + d0`.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use mod-eq_of_lt, mul-le-mul_left, mul-le-mul_right
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+from Rattle.limbs_div.crate.proofs.Estimate use reciprocal-bounds
+
+-- ---- The reciprocal (Algorithm 6)
+
+split : (v k : ℕ) → k ≤ v → v ≡ v - k + k
+split v k below = omega below
+
+-- Steps 1 to 4. `v0` is the reciprocal of `d1`, `p0` and `h` the low and high words of
+-- `d1 * v0`, and `p1` with carry `o` the sum `p0 + d0`. On a carry `v` is lowered once or twice,
+-- and `P` is what is left of `p1 + B`. Then `(B + v) * D = B ^ 3 - B ^ 2 + B * P + v * d0`, and
+-- `v` is not yet too small.
+pub reciprocal-step-4 : (d1 d0 v0 p0 h p1 o v P : ℕ)
+    → 2 ^ 63 ≤ d1 → d1 < 2 ^ 64 → d0 < 2 ^ 64
+    → v0 ≡ (2 ^ 128 - 1) / d1 - 2 ^ 64
+    → p0 + h * 2 ^ 64 ≡ d1 * v0 → p0 < 2 ^ 64
+    → p1 + o * 2 ^ 64 ≡ p0 + d0 → p1 < 2 ^ 64 → o ≤ 1
+    → ((o ≡ 0) × (v ≡ v0) × (P ≡ p1))
+      ⊎ ((o ≡ 1) × (((d1 ≤ p1) × (v ≡ v0 - 1 - 1) × (P + d1 + d1 ≡ p1 + 2 ^ 64))
+                   ⊎ ((p1 < d1) × (v ≡ v0 - 1) × (P + d1 ≡ p1 + 2 ^ 64))))
+    → ((2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) + 2 ^ 128 ≡ 2 ^ 192 + 2 ^ 64 * P + v * d0)
+    × (P < 2 ^ 64)
+    × (2 ^ 192 ≤ (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0))
+reciprocal-step-4 d1 d0 v0 p0 h p1 o v P low high small inverse product p0-small sum p1-small o-bit taken =
+    let M = (2 ^ 128 - 1) / d1 in
+    let r = reciprocal-bounds d1 low high in
+    let whole : M ≡ v0 + 2 ^ 64 = omega (inverse, r.0) in
+    let dm : d1 * M ≡ d1 * v0 + 2 ^ 64 * d1 = ap (λ m. d1 * m) whole ∙ omega in
+    let tie : d1 + h + 1 ≡ 2 ^ 64 = omega (dm, r.1, r.2, product, p0-small, high) in
+    -- `v0` times each word of `D`.
+    let at : (k : ℕ) → k ≤ v0 → (2 ^ 64 + v0) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + (v0 - k)) * (d1 * 2 ^ 64 + d0) + k * (d1 * 2 ^ 64 + d0) =
+        λ k below. ap (λ x. (2 ^ 64 + x) * (d1 * 2 ^ 64 + d0)) (split v0 k below) ∙ omega in
+    let at-d0 : (k : ℕ) → k ≤ v0 → v0 * d0 ≡ (v0 - k) * d0 + k * d0 =
+        λ k below. ap (λ x. x * d0) (split v0 k below) ∙ omega in
+    let start : (2 ^ 64 + v0) * (d1 * 2 ^ 64 + d0) + 2 ^ 128 ≡ 2 ^ 192 + 2 ^ 64 * (p0 + d0) + v0 * d0 =
+        omega (product, tie) in
+    let start-above : 2 ^ 192 ≤ (2 ^ 64 + v0 + 1) * (d1 * 2 ^ 64 + d0) = omega (product, tie, dm, r.2) in
+    -- `v0` is at least one, and at least two when the carry leaves `p1` above `d1`.
+    let small-v0 : (v0 ≡ 0) ⊎ (v0 ≡ 1) ⊎ (2 ≤ v0) = omega in
+    let not-zero : v0 ≡ 0 → (2 ≤ 1) = λ z.
+        let zm : d1 * v0 ≡ 0 = ap (λ x. d1 * x) z ∙ omega in
+        omega (zm, dm, r.2, r.1, product, tie, z) in
+    let one-case : v0 ≡ 1 → o ≡ 1 → p1 < d1 = λ z on.
+        let zm : d1 * v0 ≡ d1 = ap (λ x. d1 * x) z ∙ omega in
+        omega (zm, product, tie, sum, on, p0-small, small) in
+    elim taken [
+      | inl none ↦
+          let same : (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + v0) * (d1 * 2 ^ 64 + d0) =
+              ap (λ x. (2 ^ 64 + x) * (d1 * 2 ^ 64 + d0)) none.1 in
+          let same-d0 : v * d0 ≡ v0 * d0 = ap (λ x. x * d0) none.1 in
+          let same-up : (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + v0 + 1) * (d1 * 2 ^ 64 + d0) =
+              ap (λ x. (2 ^ 64 + x + 1) * (d1 * 2 ^ 64 + d0)) none.1 in
+          ( omega (start, same, same-d0, none.0, none.2, sum)
+          , omega (p1-small, none.2)
+          , omega (start-above, same-up)
+          )
+      | inr carried ↦
+          let positive : 1 ≤ v0 = elim small-v0 [
+            | inl z ↦ absurd (omega (not-zero z))
+            | inr rest ↦ omega rest
+          ] in
+          elim carried.1 [
+            | inl twice ↦
+                let two : 2 ≤ v0 = elim small-v0 [
+                  | inl z ↦ absurd (omega (not-zero z))
+                  | inr rest ↦ elim rest [
+                      | inl one ↦ absurd (omega (one-case one carried.0, twice.0))
+                      | inr two ↦ two
+                    ]
+                ] in
+                let a2 = at 2 two in
+                let b2 = at-d0 2 two in
+                let a1 = at 1 positive in
+                let b1 = at-d0 1 positive in
+                let one-less : (2 ^ 64 + (v0 - 1)) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + (v0 - 2)) * (d1 * 2 ^ 64 + d0) + (d1 * 2 ^ 64 + d0) =
+                    omega (a1, a2) in
+                let v-is : v ≡ v0 - 2 = omega twice.1 in
+                let same : (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + (v0 - 2)) * (d1 * 2 ^ 64 + d0) =
+                    ap (λ x. (2 ^ 64 + x) * (d1 * 2 ^ 64 + d0)) v-is in
+                let same-d0 : v * d0 ≡ (v0 - 2) * d0 = ap (λ x. x * d0) v-is in
+                let up : 2 ^ 64 + v + 1 ≡ 2 ^ 64 + (v0 - 1) = omega (v-is, two) in
+                let same-up : (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + (v0 - 1)) * (d1 * 2 ^ 64 + d0) =
+                    ap (λ x. x * (d1 * 2 ^ 64 + d0)) up in
+                ( omega (start, a2, b2, same, same-d0, sum, carried.0, twice.2)
+                , omega (twice.0, twice.2, p1-small, low)
+                , omega (start, a1, b1, same-up, sum, carried.0, twice.0, twice.2, b2, a2, one-less)
+                )
+            | inr once ↦
+                let a1 = at 1 positive in
+                let b1 = at-d0 1 positive in
+                let v-is : v ≡ v0 - 1 = once.1 in
+                let same : (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + (v0 - 1)) * (d1 * 2 ^ 64 + d0) =
+                    ap (λ x. (2 ^ 64 + x) * (d1 * 2 ^ 64 + d0)) v-is in
+                let same-d0 : v * d0 ≡ (v0 - 1) * d0 = ap (λ x. x * d0) v-is in
+                let up : 2 ^ 64 + v + 1 ≡ 2 ^ 64 + v0 = omega (v-is, positive) in
+                let same-up : (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0) ≡ (2 ^ 64 + v0) * (d1 * 2 ^ 64 + d0) =
+                    ap (λ x. x * (d1 * 2 ^ 64 + d0)) up in
+                ( omega (start, a1, b1, same, same-d0, sum, carried.0, once.2)
+                , omega (once.0, once.2, p1-small)
+                , omega (start, same-up, sum, carried.0, once.0, once.2)
+                )
+          ]
+    ]
+
+-- Steps 5 to 7: `t0` and `t1` are the words of `v * d0`, and `p2` with carry `o` the sum
+-- `P + t1`. A carry means that `(B + v) * D` reached `B ^ 3`, so `v` is lowered, and lowered
+-- again if `B * p2 + t0` reaches `D`. Then `v` is the reciprocal of `D`.
+pub reciprocal-step-7 : (d1 d0 v P t0 t1 p2 o r : ℕ)
+    → 2 ^ 63 ≤ d1 → d1 < 2 ^ 64 → d0 < 2 ^ 64
+    → (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) + 2 ^ 128 ≡ 2 ^ 192 + 2 ^ 64 * P + v * d0
+    → P < 2 ^ 64
+    → 2 ^ 192 ≤ (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0)
+    → t0 + t1 * 2 ^ 64 ≡ v * d0 → t0 < 2 ^ 64
+    → p2 + o * 2 ^ 64 ≡ P + t1 → p2 < 2 ^ 64 → o ≤ 1
+    → ((o ≡ 0) × (r ≡ v))
+      ⊎ ((o ≡ 1) × (((d1 * 2 ^ 64 + d0 ≤ p2 * 2 ^ 64 + t0) × (r ≡ v - 1 - 1))
+                   ⊎ ((p2 * 2 ^ 64 + t0 < d1 * 2 ^ 64 + d0) × (r ≡ v - 1))))
+    → ((2 ^ 64 + r) * (d1 * 2 ^ 64 + d0) < 2 ^ 192) × (2 ^ 192 ≤ (2 ^ 64 + r + 1) * (d1 * 2 ^ 64 + d0))
+reciprocal-step-7 d1 d0 v P t0 t1 p2 o r low high small key P-small above words t0-small sum p2-small o-bit taken =
+    let D = d1 * 2 ^ 64 + d0 in
+    let at : (k : ℕ) → k ≤ v → (2 ^ 64 + v) * D ≡ (2 ^ 64 + (v - k)) * D + k * D =
+        λ k below. ap (λ x. (2 ^ 64 + x) * D) (split v k below) ∙ omega in
+    let reached : o ≡ 1 → 2 ^ 192 + p2 * 2 ^ 64 + t0 ≡ (2 ^ 64 + v) * D = λ on. omega (key, words, sum, on) in
+    let small-v : (v ≡ 0) ⊎ (v ≡ 1) ⊎ (2 ≤ v) = omega in
+    let not-zero : o ≡ 1 → v ≡ 0 → (2 ≤ 1) = λ on z.
+        let zm : (2 ^ 64 + v) * D ≡ 2 ^ 64 * D = ap (λ x. (2 ^ 64 + x) * D) z ∙ omega in
+        omega (reached on, zm, high) in
+    elim taken [
+      | inl none ↦
+          let r-is : (2 ^ 64 + r) * D ≡ (2 ^ 64 + v) * D = ap (λ x. (2 ^ 64 + x) * D) none.1 in
+          let r-up : (2 ^ 64 + r + 1) * D ≡ (2 ^ 64 + v + 1) * D = ap (λ x. (2 ^ 64 + x + 1) * D) none.1 in
+          (omega (key, words, sum, none.0, r-is, p2-small, t0-small), omega (above, r-up))
+      | inr carried ↦
+          let positive : 1 ≤ v = elim small-v [
+            | inl z ↦ absurd (omega (not-zero carried.0 z))
+            | inr rest ↦ omega rest
+          ] in
+          let a1 = at 1 positive in
+          let hit = reached carried.0 in
+          elim carried.1 [
+            | inl twice ↦
+                let two : 2 ≤ v = elim small-v [
+                  | inl z ↦ absurd (omega (not-zero carried.0 z))
+                  | inr rest ↦ elim rest [
+                      | inl one ↦
+                          let om : (2 ^ 64 + v) * D ≡ (2 ^ 64 + 1) * D = ap (λ x. (2 ^ 64 + x) * D) one in
+                          absurd (omega (hit, om, twice.0, high))
+                      | inr two ↦ two
+                    ]
+                ] in
+                let a2 = at 2 two in
+                let r2 : r ≡ v - 2 = omega twice.1 in
+                let r-is : (2 ^ 64 + r) * D ≡ (2 ^ 64 + (v - 2)) * D = ap (λ x. (2 ^ 64 + x) * D) r2 in
+                let up : 2 ^ 64 + r + 1 ≡ 2 ^ 64 + (v - 1) = omega (twice.1, two) in
+                let r-up : (2 ^ 64 + r + 1) * D ≡ (2 ^ 64 + (v - 1)) * D = ap (λ x. x * D) up in
+                ( omega (hit, a2, r-is, p2-small, t0-small, low)
+                , omega (hit, a1, r-up, twice.0)
+                )
+            | inr once ↦
+                let r-is : (2 ^ 64 + r) * D ≡ (2 ^ 64 + (v - 1)) * D = ap (λ x. (2 ^ 64 + x) * D) once.1 in
+                let up : 2 ^ 64 + r + 1 ≡ 2 ^ 64 + v = omega (once.1, positive) in
+                let r-up : (2 ^ 64 + r + 1) * D ≡ (2 ^ 64 + v) * D = ap (λ x. x * D) up in
+                ( omega (hit, a1, r-is, once.0)
+                , omega (hit, r-up)
+                )
+          ]
+    ]
+
+-- ---- Three limbs by two (Algorithm 5)
+
+-- The upper bound of Theorem 3, for any `c` at least `A` and `q0 * B`, in Azurite's three cases
+-- (`div3By2_rtilde_upper_case_lt_d1`, `_eq_d1`, `_borderline`): `u2 < d1`; `u2 = d1` with
+-- `A ≥ B`; and `u2 = d1` with `A < B`, where `v = 0` and `R` is negative outright.
+three-by-two-upper : (d1 d0 u2 u1 u0 v q1 q0 K A c : ℕ)
+    → 2 ^ 63 ≤ d1 → d1 < 2 ^ 64 → d0 < 2 ^ 64 → u1 < 2 ^ 64 → u0 < 2 ^ 64 → q0 < 2 ^ 64
+    → u2 * 2 ^ 64 + u1 < d1 * 2 ^ 64 + d0
+    → (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) + K ≡ 2 ^ 192 → 1 ≤ K → K ≤ d1 * 2 ^ 64 + d0
+    → d1 * 2 ^ 64 + d0 + A ≡ 2 ^ 128
+    → q1 * 2 ^ 64 + q0 ≡ (2 ^ 64 + v) * u2 + u1
+    → A * A ≤ c * A → q0 * 2 ^ 64 * (d1 * 2 ^ 64 + d0) ≤ c * (d1 * 2 ^ 64 + d0)
+    → (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0 < q1 * (d1 * 2 ^ 64 + d0) + (d1 * 2 ^ 64 + d0) + c
+three-by-two-upper d1 d0 u2 u1 u0 v q1 q0 K A c low high d0-small u1-small u0-small q0-small above k-is k-pos k-le a-is sum cA cD =
+    let D = d1 * 2 ^ 64 + d0 in
+    let e1 : (q1 * 2 ^ 64 + q0) * D ≡ ((2 ^ 64 + v) * u2 + u1) * D = ap (λ t. t * D) sum in
+    let e2 : ((2 ^ 64 + v) * D + K) * u2 ≡ 2 ^ 192 * u2 = ap (λ t. t * u2) k-is in
+    let h1 : A * (D + A) ≡ A * 2 ^ 128 = ap (λ t. A * t) a-is in
+    let h2 : (D + A) * D ≡ 2 ^ 128 * D = ap (λ t. t * D) a-is in
+    let hc : c * (D + A) ≡ c * 2 ^ 128 = ap (λ t. c * t) a-is in
+    let h4 : K * u2 ≤ D * u2 = mul-le-mul_right u2 k-le in
+    let g1 : u1 * (D + A) ≡ u1 * 2 ^ 128 = ap (λ t. u1 * t) a-is in
+    let u2-le : u2 ≤ d1 = omega (above, d0-small, u1-small) in
+    let cases : (u2 + 1 ≤ d1) ⊎ (u2 ≡ d1) = omega u2-le in
+    elim cases [
+      | inl lower ↦
+          let h5 : D * (u2 + 1) ≤ D * d1 = mul-le-mul_left D lower in
+          let h6 : u1 * A ≤ (2 ^ 64 - 1) * A = mul-le-mul_right A (omega u1-small) in
+          omega (e1, e2, g1, h1, h2, hc, h4, h5, h6, cA, cD, u0-small, a-is)
+      | inr top ↦
+          let u1-lt : u1 + 1 ≤ d0 = omega (above, top) in
+          let du : D * u2 ≡ D * d1 = ap (λ x. D * x) top in
+          let wide : (2 ^ 64 ≤ A) ⊎ (A < 2 ^ 64) = omega in
+          elim wide [
+            | inl roomy ↦
+                let h7 : (u1 + 1) * A ≤ d0 * A = mul-le-mul_right A u1-lt in
+                let with-y : (Y : ℕ) → Y + D ≡ 2 ^ 64 * A
+                    → (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0 < q1 * D + D + c = λ Y y-is.
+                    let dy : d0 * Y ≤ 2 ^ 64 * Y = mul-le-mul_right Y (omega d0-small) in
+                    let dy' : d0 * (Y + D) ≡ d0 * (2 ^ 64 * A) = ap (λ t. d0 * t) y-is in
+                    omega (e1, e2, h1, h2, hc, h4, du, h7, dy, dy', y-is, cA, cD, u0-small, a-is) in
+                with-y (2 ^ 64 * A - D) (omega (roomy, a-is, high))
+            | inr tight ↦
+                let v-zero : v ≡ 0 =
+                    let small-v : (v ≡ 0) ⊎ (1 ≤ v) = omega in
+                    elim small-v [
+                      | inl z ↦ z
+                      | inr pos ↦
+                          let m : (2 ^ 64 + 1) * D ≤ (2 ^ 64 + v) * D = mul-le-mul_right D (omega pos) in
+                          absurd (omega (m, k-is, k-pos, tight, a-is))
+                    ] in
+                let s0 : (2 ^ 64 + v) * u2 ≡ (2 ^ 64 + 0) * u2 = ap (λ x. (2 ^ 64 + x) * u2) v-zero in
+                let q1-is : q1 ≡ 2 ^ 64 - 1 = omega (sum, s0, q0-small, u1-small, top, tight, a-is, d0-small, high) in
+                let qd : q1 * D ≡ (2 ^ 64 - 1) * D = ap (λ x. x * D) q1-is in
+                omega (qd, top, tight, a-is, d0-small, high, u1-lt, u0-small)
+          ]
+    ]
+
+-- Theorem 3 with Azurite's lower bounds (`div3By2_rtilde_lower_bound`).
+three-by-two-core : (d1 d0 u2 u1 u0 v q1 q0 K A : ℕ)
+    → 2 ^ 63 ≤ d1 → d1 < 2 ^ 64 → d0 < 2 ^ 64 → u1 < 2 ^ 64 → u0 < 2 ^ 64 → q0 < 2 ^ 64
+    → u2 * 2 ^ 64 + u1 < d1 * 2 ^ 64 + d0
+    → (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) + K ≡ 2 ^ 192 → 1 ≤ K → K ≤ d1 * 2 ^ 64 + d0
+    → d1 * 2 ^ 64 + d0 + A ≡ 2 ^ 128
+    → q1 * 2 ^ 64 + q0 ≡ (2 ^ 64 + v) * u2 + u1
+    → (q1 * (d1 * 2 ^ 64 + d0) ≤ (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0)
+    × (q1 * (d1 * 2 ^ 64 + d0) + (d1 * 2 ^ 64 + d0) + q0 * 2 ^ 64 < (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0 + 2 ^ 128)
+    × (((u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0 < q1 * (d1 * 2 ^ 64 + d0) + (d1 * 2 ^ 64 + d0) + A)
+      ⊎ ((u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0 < q1 * (d1 * 2 ^ 64 + d0) + (d1 * 2 ^ 64 + d0) + q0 * 2 ^ 64))
+three-by-two-core d1 d0 u2 u1 u0 v q1 q0 K A low high d0-small u1-small u0-small q0-small above k-is k-pos k-le a-is sum =
+    let D = d1 * 2 ^ 64 + d0 in
+    -- The key identity: `B * (q1 * D) + q0 * D + K * u2 = B ^ 3 * u2 + u1 * D`.
+    let e1 : (q1 * 2 ^ 64 + q0) * D ≡ ((2 ^ 64 + v) * u2 + u1) * D = ap (λ t. t * D) sum in
+    let e2 : ((2 ^ 64 + v) * D + K) * u2 ≡ 2 ^ 192 * u2 = ap (λ t. t * u2) k-is in
+    let f1 : u1 * D ≤ u1 * 2 ^ 128 = mul-le-mul_left u1 (omega a-is) in
+    let g1 : u1 * (D + A) ≡ u1 * 2 ^ 128 = ap (λ t. u1 * t) a-is in
+    let g2 : q0 * (D + A) ≡ q0 * 2 ^ 128 = ap (λ t. q0 * t) a-is in
+    let g3 : (q0 + 1) * A ≤ 2 ^ 64 * A = mul-le-mul_right A (omega q0-small) in
+    let a-pos : 1 ≤ A = omega (a-is, high, d0-small) in
+    let up = three-by-two-upper d1 d0 u2 u1 u0 v q1 q0 K A in
+    let which : (q0 * 2 ^ 64 ≤ A) ⊎ (A < q0 * 2 ^ 64) = omega in
+    ( omega (e1, e2, f1)
+    , omega (e1, e2, g1, g2, g3, a-pos, a-is)
+    , elim which [
+        | inl by-a ↦ inl (up A low high d0-small u1-small u0-small q0-small above k-is k-pos k-le a-is sum
+            (omega) (mul-le-mul_right D by-a))
+        | inr by-q ↦ inr (up (q0 * 2 ^ 64) low high d0-small u1-small u0-small q0-small above k-is k-pos k-le a-is sum
+            (mul-le-mul_right A (omega by-q)) (omega))
+      ]
+    )
+
+-- Steps 2 to 7 of Algorithm 5. `R` is the remainder of `q1 + 1` modulo `B ^ 2`; it is `U` less
+-- `(q1 + 1) * D` when that is nonnegative, and `B ^ 2` more otherwise. If its high word reaches
+-- `q0` the estimate is lowered to `q1` and `D` added back, modulo `B ^ 2`; Theorem 3 says this
+-- happens whenever `R` was negative, and that it then leaves a remainder below `B ^ 2`. One step
+-- more makes the remainder `Rf` less than `D`.
+pub three-by-two-finish : (d1 d0 u2 u1 u0 v q1 q0 R E1 E2 q R' qf Rf : ℕ)
+    → 2 ^ 63 ≤ d1 → d1 < 2 ^ 64 → d0 < 2 ^ 64 → u1 < 2 ^ 64 → u0 < 2 ^ 64 → q0 < 2 ^ 64
+    → u2 * 2 ^ 64 + u1 < d1 * 2 ^ 64 + d0
+    → (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) < 2 ^ 192
+    → 2 ^ 192 ≤ (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0)
+    → q1 * 2 ^ 64 + q0 ≡ (2 ^ 64 + v) * u2 + u1
+    → R < 2 ^ 128
+    → R + (q1 + 1) * (d1 * 2 ^ 64 + d0) + 2 ^ 128 * E1 ≡ (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0 + 2 ^ 128 * E2
+    → ((q0 ≤ R / 2 ^ 64) × (q ≡ q1) × (R' ≡ (R + (d1 * 2 ^ 64 + d0)) % 2 ^ 128))
+      ⊎ ((R / 2 ^ 64 < q0) × (q ≡ (q1 + 1) % 2 ^ 64) × (R' ≡ R))
+    → ((d1 * 2 ^ 64 + d0 ≤ R') × (qf ≡ (q + 1) % 2 ^ 64) × (Rf ≡ R' - (d1 * 2 ^ 64 + d0)))
+      ⊎ ((R' < d1 * 2 ^ 64 + d0) × (qf ≡ q) × (Rf ≡ R'))
+    → qf * (d1 * 2 ^ 64 + d0) + Rf ≡ (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0
+three-by-two-finish d1 d0 u2 u1 u0 v q1 q0 R E1 E2 q R' qf Rf low high d0-small u1-small u0-small q0-small above inv-low inv-high sum
+    R-small eq adjust final =
+    let D = d1 * 2 ^ 64 + d0 in
+    let U = (u2 * 2 ^ 64 + u1) * 2 ^ 64 + u0 in
+    let T = three-by-two-core d1 d0 u2 u1 u0 v q1 q0 (2 ^ 192 - (2 ^ 64 + v) * D) (2 ^ 128 - D)
+        low high d0-small u1-small u0-small q0-small above (omega inv-low) (omega inv-low) (omega (inv-low, inv-high))
+        (omega (high, d0-small)) sum in
+    let D-small : D < 2 ^ 128 = omega (high, d0-small) in
+    let U-lt : U < 2 ^ 64 * D = omega (above, u0-small) in
+    let fits : (n : ℕ) → n * D ≤ U → n < 2 ^ 64 = λ n below.
+        let cases : (n < 2 ^ 64) ⊎ (2 ^ 64 ≤ n) = omega in
+        elim cases [
+          | inl x ↦ x
+          | inr x ↦ absurd (omega (mul-le-mul_right D x, below, U-lt))
+        ] in
+    let up-any : U < q1 * D + D + 2 ^ 128 = elim T.2 [
+      | inl x ↦ omega (x, D-small)
+      | inr x ↦ omega (x, q0-small)
+    ] in
+    let sign : ((q1 + 1) * D ≤ U) ⊎ (U < (q1 + 1) * D) = omega in
+    let mid : (q * D + R' ≡ U) × (R' < 2 ^ 128) = elim sign [
+      | inl nonneg ↦
+          let exact : R + (q1 + 1) * D ≡ U = omega (eq, nonneg, up-any, R-small) in
+          elim adjust [
+            | inl a ↦
+                let R-ge : q0 * 2 ^ 64 ≤ R = omega a.0 in
+                let small : R + D < 2 ^ 128 = elim T.2 [
+                  | inl x ↦ omega (x, exact)
+                  | inr x ↦ absurd (omega (x, exact, R-ge))
+                ] in
+                let R'-is : R' ≡ R + D = a.2 ∙ mod-eq_of_lt small in
+                let qd : q * D ≡ q1 * D = ap (λ x. x * D) a.1 in
+                (omega (qd, R'-is, exact), omega (R'-is, small))
+            | inr a ↦
+                let q-fit : q1 + 1 < 2 ^ 64 = fits (q1 + 1) (omega exact) in
+                let q-is : q ≡ q1 + 1 = a.1 ∙ mod-eq_of_lt q-fit in
+                let qd : q * D ≡ (q1 + 1) * D = ap (λ x. x * D) q-is in
+                (omega (qd, a.2, exact), omega (a.2, R-small))
+          ]
+      | inr neg ↦
+          let wrapped : R + (q1 + 1) * D ≡ U + 2 ^ 128 = omega (eq, neg, T.0, R-small, D-small) in
+          elim adjust [
+            | inl a ↦
+                let R'-is : R' + 2 ^ 128 ≡ R + D = omega (a.2, wrapped, T.0, R-small, D-small) in
+                let qd : q * D ≡ q1 * D = ap (λ x. x * D) a.1 in
+                (omega (qd, R'-is, wrapped), omega (R'-is, wrapped, T.0, D-small))
+            | inr a ↦ absurd (omega (a.0, wrapped, T.1))
+          ]
+    ] in
+    elim final [
+      | inl f ↦
+          let q-fit : q + 1 < 2 ^ 64 = fits (q + 1) (omega (mid.0, f.0)) in
+          let qf-is : qf ≡ q + 1 = f.1 ∙ mod-eq_of_lt q-fit in
+          let qd : qf * D ≡ (q + 1) * D = ap (λ x. x * D) qf-is in
+          omega (qd, f.2, f.0, mid.0)
+      | inr f ↦
+          let qd : qf * D ≡ q * D = ap (λ x. x * D) f.1 in
+          omega (qd, f.2, mid.0)
+    ]
