@@ -9,7 +9,10 @@
 
 ghost { from Rattle.limbs_value.specs.Value use value };
 ghost { from native.List use get_or };
-ghost { from native.Bool use ltb };
+ghost { from native.Bool use eqb, ltb };
+
+use core::cmp::Ordering;
+use limbs_cmp::cmp_same_length;
 
 /// Balanced products of fewer limbs than this are schoolbook.
 pub const KARATSUBA_THRESHOLD: usize = 40;
@@ -56,18 +59,9 @@ fn sub_to(xs: &mut [u64], ys: &[u64]) -> bool
     requires { length ys.now ≤ length xs.old }
     ensures { value xs.new + value ys.now ≡ value xs.old + 2 ^ (64 * length xs.old) * cond result 1 0 }
 {
-    let n = xs.len();
     let m = ys.len();
-    let mut borrow = false;
-    let mut i = 0;
-    while i < n {
-        let y = if i < m { ys[i] } else { 0 };
-        let (difference, next) = xs[i].borrowing_sub(y, borrow);
-        xs[i] = difference;
-        borrow = next;
-        i += 1;
-    }
-    borrow
+    let b = limbs_asm::sub_from(xs, 0, ys);
+    sub_carry(xs, m, b) != 0
 }
 
 /// `xs = ys - xs` modulo `2 ^ (64 * xs.len())`, the two of one length, and the borrow out of
@@ -108,30 +102,6 @@ fn sub_carry(xs: &mut [u64], at: usize, b: u64) -> u64
     borrow
 }
 
-/// `d = x - y` modulo `2 ^ (64 * d.len())`, for `x` as long as `d` and `y` no longer, and the
-/// borrow out of the top.
-#[total]
-fn sub_into(d: &mut [u64], x: &[u64], y: &[u64]) -> bool
-    requires { length x.now ≡ length d.old }
-    requires { length y.now ≤ length x.now }
-    ensures value {
-        value d.new + value y.now ≡ value x.now + 2 ^ (64 * length x.now) * cond result 1 0
-    }
-{
-    let n = x.len();
-    let m = y.len();
-    let mut borrow = false;
-    let mut i = 0;
-    while i < n {
-        let b = if i < m { y[i] } else { 0 };
-        let (difference, next) = x[i].borrowing_sub(b, borrow);
-        d[i] = difference;
-        borrow = next;
-        i += 1;
-    }
-    borrow
-}
-
 /// `xs = 2 ^ (64 * xs.len()) - xs`, the two's complement, and whether `xs` was nonzero.
 #[total]
 fn negate(xs: &mut [u64]) -> bool
@@ -149,8 +119,42 @@ fn negate(xs: &mut [u64]) -> bool
     borrow
 }
 
-/// `d = |x - y|`, for `x` as long as `d` and `y` no longer, and whether `x < y`. The difference
-/// is formed with a borrow and negated if it went below zero, which saves comparing first.
+/// Whether every limb is zero.
+#[total]
+fn all_zero(xs: &[u64]) -> bool
+    ensures { result ≡ eqb (value xs.now) 0 }
+{
+    let n = xs.len();
+    let mut i = 0;
+    while i < n {
+        if xs[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `x < y`, for `y` no longer than `x`: `x`'s limbs above `y`'s length must be zero, and
+/// then the rest is compared from the top.
+#[total]
+fn less_than(x: &[u64], y: &[u64]) -> bool
+    requires { length y.now ≤ length x.now }
+    ensures { result ≡ ltb (value x.now) (value y.now) }
+{
+    let (x_lo, x_hi) = x.split_at(y.len());
+    if !all_zero(x_hi) {
+        return false;
+    }
+    match cmp_same_length(x_lo, y) {
+        Ordering::Less => true,
+        _ => false,
+    }
+}
+
+/// `d = |x − y|` for `y` no longer than `x` and `d` as long as `x`, and whether `x < y`. It
+/// compares first, from the top, and then subtracts the smaller from the larger with the machine
+/// code's `sub_n`, so that no pass negates.
 #[total]
 fn abs_diff(d: &mut [u64], x: &[u64], y: &[u64]) -> bool
     requires { length x.now ≡ length d.old }
@@ -158,9 +162,17 @@ fn abs_diff(d: &mut [u64], x: &[u64], y: &[u64]) -> bool
     ensures value { value d.new ≡ cond result (value y.now - value x.now) (value x.now - value y.now) }
     ensures order { result ≡ ltb (value x.now) (value y.now) }
 {
-    let below = sub_into(d, x, y);
+    let below = less_than(x, y);
+    let m = y.len();
+    let (x_lo, x_hi) = x.split_at(m);
+    let (d_lo, d_hi) = d.split_at_mut(m);
     if below {
-        negate(d);
+        limbs_asm::sub_n(d_lo, y, x_lo);
+        zero_fill(d_hi);
+    } else {
+        let b = limbs_asm::sub_n(d_lo, x_lo, y);
+        copy_into(d_hi, x_hi);
+        sub_carry(d_hi, 0, b);
     }
     below
 }

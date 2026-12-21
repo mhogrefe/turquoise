@@ -550,6 +550,24 @@ about 500 lines, with the arithmetic in `proofs/Toom3.antt`. What helped:
   `karatsuba`, `2n` for `toom3_step`, whose calls are on `⌈n/3⌉ + 1` limbs.
 - AnTT has no `(e : T)` ascription in a term: `let e : T = omega in`.
 
+## Subtraction kernels
+
+- **A machine-code kernel ports by substitution.** `sub_from` is `add_into`'s spec with `sbb`, and
+  its proof is `AddInto.antt` with `borrow_at` for `carry_at`, the value equation turned around
+  (`new + 2^(64·at)·ys ≡ old + 2^(64·(at+n))·borrow`), and the per-limb step stated over
+  `ltb x (y + b)` and `(x + 2^64 − (y + b)) % 2^64`. Only `diff-split` (one limb: low word plus
+  `y + b` is `x` plus `2^64` times the borrow) needed thought. `sub_n` then reuses `SubFrom`'s
+  `whole` at `at = 0`, so its proof is `Mul1.antt`'s loops with two source slices.
+- **A `bool` result from a word.** `sub_to` returns `sub_carry(...) != 0`, which needs the borrow
+  word to be at most 1. The kernel gained `ensures small { result ≤ 1 }`, and the rest follows from
+  the value equation: with `value xs.new < W`, `W·r < 2W`.
+- **`a && f(b)` makes a join.** The short circuit becomes an `if` whose value is a fact of its own
+  (`after-if-…`), with the call's facts only in one branch. A separate function (`less_than`) with a
+  plain contract kept `abs_diff`'s proof to two arithmetic lemmas, one for each branch.
+- **`split_at` and `split_at_mut` facts** are `ensures.front`, `ensures.rest` and, for the mutable
+  one, `ensures.writes_back` (the whole after, as the parts' `new` joined), with `end-PART` facts in
+  each branch tying the parts' `new` to the last call that wrote them.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

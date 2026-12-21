@@ -583,13 +583,34 @@ gain, before Toom-4.
 Against Malachite and GMP, 512² is now 0.213 against 0.217 and 0.148, and 1024² 0.156 against
 0.095 and 0.099.
 
+### Subtraction in machine code (2026-12-21)
+
+Two proved kernels in `limbs_asm`: `sub_from` (`xs[at..] -= ys`, `add_into`'s code with `sbb`) and
+`sub_n` (`out = xs − ys`). Toom's `sub_to` is `sub_from` plus `sub_carry`; `abs_diff` compares from
+the top (`all_zero` on the high limbs, then `limbs_cmp::cmp_same_length`) and subtracts the smaller
+from the larger with `sub_n`, so it no longer negates.
+
+| balanced `n` | before | `sub_to` on `sub_from` | and `abs_diff` on `sub_n` |
+|---|---|---|---|
+| 160 | 0.341 | 0.341 | 0.319 |
+| 256 | 0.290 | 0.282 | 0.271 |
+| 512 | 0.213 | 0.208 | 0.204 |
+| 1024 | 0.156 | 0.148 | 0.143 |
+
+At 1024 limbs `karatsuba` and its inlined helpers fell from 36% of the time to 22%; `add_mul_1` is
+63%. What is left in the 22%: the middle product's negation (a fifth), `div_exact_limb_in_place` (a
+seventh) and the leaves' row-call overhead (a sixth).
+
 Next:
 
-1. A subtraction kernel in machine code, and fused linear passes for Toom (`a + 2b`, the halving
-   folded into a subtraction, one pass for `x₀ + x₂`); then the Toom-3 threshold again.
+1. A reversed in-place subtraction kernel (`xs = ys − xs`): the middle product as `t = lo − t`
+   with no negation, and `rsub_to`. Then a faster exact division by 3, the evaluations' fused
+   passes (`a + 2b`, one pass for `x₀ + x₂`), and the Toom-3 threshold again.
 2. Toom-3 squaring, then Toom-4 with its squaring form.
 3. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
 4. A squaring kernel that fuses the doubling and the diagonal, writing into a slice.
+5. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
+   product.
 
 ## Milestones
 

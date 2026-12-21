@@ -6,6 +6,8 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Machine
 pub mod AddInto
+pub mod SubFrom
+pub mod SubN
 pub mod Mul1
 pub mod AddMul1
 
@@ -13,7 +15,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
 use Rattle.limbs_asm.crate.assembly as assembly
 from Rattle.limbs_asm.crate.needs use
-    add_into-loop-i-preserved-goal, add_into-returns-goal, mul_1-loop-i-preserved-goal, mul_1-returns-goal,
+    add_into-loop-i-preserved-goal, add_into-returns-goal, sub_from-loop-i-preserved-goal, sub_from-returns-goal,
+    sub_n-loop-i-preserved-goal, sub_n-returns-goal, mul_1-loop-i-preserved-goal, mul_1-returns-goal,
     add_mul_1-loop-i-preserved-goal, add_mul_1-returns-goal
 from Rattle.limbs_value.specs.Lemmas.Value use value-set, value-take-suc, weight-suc
 from Rattle.limbs_value.specs.Value use value
@@ -23,6 +26,7 @@ from native.List use
 from native.Nat use add-mul, mul-add, mul_assoc, mul_comm, pow-add
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr
+from std.List use List
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-take-suc, weight-suc)
@@ -111,6 +115,167 @@ add_into-asm-by_hand _ xs at ys valid fits =
       (λ r left it. record { value = it.0; above = it.1 }) (λ r left it. (it.value, it.above))
       fits (Machine.fit-of xs.old valid.0.1)
       (Machine.fit-of ys.now valid.1.1.0.1)
+
+-- One step of the subtraction: limb `at + i` takes the low word of `v − y − c`, and the borrow
+-- `cb` goes on.
+sub-step : (N C O T y c v s cb Wat Wi : ℕ)
+    → N + Wat * Wi * v ≡ C + Wat * Wi * s
+    → s + y + c ≡ v + cb * 2 ^ 64
+    → C + Wat * T ≡ O + Wat * Wi * c
+    → N + Wat * (T + Wi * y) ≡ O + 2 ^ 64 * (Wat * Wi) * cb
+sub-step N C O T y c v s cb Wat Wi set-at halves before =
+    let K = Wat * Wi in
+    let e1 : K * (s + y + c) ≡ K * (v + cb * 2 ^ 64) = ap (λ t. K * t) halves in
+    let e2 : K * (v + cb * 2 ^ 64) ≡ K * v + K * (cb * 2 ^ 64) = mul-add K v (cb * 2 ^ 64) in
+    let e3 : K * (s + y + c) ≡ K * s + K * y + K * c = mul-add K (s + y) c ∙ ap (λ t. t + K * c) (mul-add K s y) in
+    let e4 : 2 ^ 64 * K * cb ≡ K * (cb * 2 ^ 64) =
+        ap (λ t. t * cb) (mul_comm (2 ^ 64) K) ∙ mul_assoc K (2 ^ 64) cb ∙ ap (λ t. K * t) (mul_comm (2 ^ 64) cb) in
+    let e5 : Wat * (T + Wi * y) ≡ Wat * T + K * y = mul-add Wat T (Wi * y) ∙ ap (λ t. Wat * T + t) (sym (mul_assoc Wat Wi y)) in
+    omega (set-at, before, e1, e2, e3, e4, e5)
+
+pub sub_from-loop-i-preserved {𝓁} : sub_from-loop-i-preserved-goal {𝓁}
+sub_from-loop-i-preserved known =
+    let ys = known.args.ys.now in
+    let orig = known.args.xs.old in
+    let cur = known.loop-i.xs in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let k = at + i in
+    let inside : k < length cur = omega (known.loop-i-test.is, inv.1, inv.2, inv.3) in
+    let y = known.element-ys.value in
+    let v = known.element-xs.value in
+    let s = known.borrowing_sub-difference.result.0 in
+    let next = known.borrowing_sub-difference.result.1 in
+    let y-at : get_or ys i 0 ≡ y =
+        cc (get_elem?-eq-get_or ys 0 {n = i} (omega (known.loop-i-test.is, inv.1)), known.element-ys.is) in
+    let v-at : get_or cur k 0 ≡ v = cc (get_elem?-eq-get_or cur 0 {n = k} inside, known.element-xs.is) in
+    let Wat = 2 ^ (64 * at) in
+    let Wi = 2 ^ (64 * i) in
+    let weight : 2 ^ (64 * k) ≡ Wat * Wi = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * at) (64 * i) in
+    let set-at : value (set cur k s) + Wat * Wi * v ≡ value cur + Wat * Wi * s =
+        rw (← weight) (rw (← v-at) (value-set cur k s inside)) in
+    let halves : s + y + cond known.loop-i.borrow 1 0 ≡ v + cond next 1 0 * 2 ^ 64 =
+        grind known.borrowing_sub-difference.ensures.value ∙ ap (λ t. v + t) (carry-weight next (2 ^ 64)) in
+    let before : value cur + Wat * value (take i ys) ≡ value orig + Wat * Wi * cond known.loop-i.borrow 1 0 =
+        rw (← weight) inv.5 in
+    let nx : known.i.result ≡ suc i = omega known.i.is in
+    let take-next : value (take known.i.result ys) ≡ value (take i ys) + Wi * y =
+        ap (λ j. value (take j ys)) nx ∙ value-take-suc i ys ∙ ap (λ t. value (take i ys) + Wi * t) y-at in
+    let top : 2 ^ (64 * (at + known.i.result)) ≡ 2 ^ 64 * (Wat * Wi) =
+        ap (λ e. 2 ^ e) (omega nx) ∙ weight-suc k ∙ ap (λ t. 2 ^ 64 * t) weight in
+    let step = sub-step (value (set cur k s)) (value cur) (value orig) (value (take i ys)) y
+        (cond known.loop-i.borrow 1 0) v s (cond next 1 0) Wat Wi set-at halves before in
+    ( omega (nx, known.loop-i-test.is)
+    , inv.1
+    , length-set cur k s ∙ inv.2
+    , inv.3
+    , λ j later. get_or-set-ne cur k j s 0 (λ e. omega (e, later, nx)) ∙ inv.4 j (omega (later, nx))
+    , ap (λ t. value (set cur k s) + Wat * t) take-next ∙ step ∙ ap (λ t. value orig + t * cond next 1 0) (sym top)
+    )
+
+pub sub_from-returns {𝓁} : sub_from-returns-goal {𝓁}
+sub_from-returns known =
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ended : i ≡ length ys = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let whole : take i ys ≡ ys = take_of_length-le ys (omega ended) in
+    let r-is : known.if-borrow.value ≡ cond known.loop-i.borrow 1 0 = elim known.if-borrow.branch [
+        inl way ↦ way.value-is ∙ ap (λ b. cond b 1 0) (sym way.if-borrow.is)
+      | inr way ↦ way.value-is ∙ ap (λ b. cond b 1 0) (sym way.if-borrow.is)
+      ] in
+    ap (λ l. value l + 2 ^ (64 * known.args.at) * value ys) known.end-xs
+    ∙ ap (λ l. value known.loop-i.xs + 2 ^ (64 * known.args.at) * value l) (sym whole)
+    ∙ inv.5 ∙ ap (λ j. value known.args.xs.old + 2 ^ (64 * (known.args.at + j)) * cond known.loop-i.borrow 1 0) ended
+    ∙ ap (λ r. value known.args.xs.old + 2 ^ (64 * (known.args.at + length ys)) * r) (sym r-is)
+
+pub sub_from-asm-by_hand {𝓁} : assembly.sub_from {𝓁}
+sub_from-asm-by_hand _ xs at ys valid fits =
+    SubFrom.implements xs.old at ys.now _
+      (λ r left it. record { value = it.0; above = it.1; small = it.2 }) (λ r left it. (it.value, it.above, it.small))
+      fits (Machine.fit-of xs.old valid.0.1)
+      (Machine.fit-of ys.now valid.1.1.0.1)
+
+cond-mul : (b : Bool) (w a : ℕ) → cond b (w * a) 0 ≡ w * cond b a 0
+cond-mul true w a = refl
+cond-mul false w a = omega
+
+take-set-suc : (i : ℕ) (xs : List ℕ) (v : ℕ) → i < length xs
+    → value (take (suc i) (set xs i v)) ≡ value (take i xs) + 2 ^ (64 * i) * v
+take-set-suc i xs v inside =
+    value-take-suc i (set xs i v)
+    ∙ ap (λ l. value l + 2 ^ (64 * i) * get_or (set xs i v) i 0) (take-set_of_le i xs i v (omega))
+    ∙ ap (λ t. value (take i xs) + 2 ^ (64 * i) * t) (get_or-set_same xs i v 0 inside)
+
+pub sub_n-loop-i-preserved {𝓁} : sub_n-loop-i-preserved-goal {𝓁}
+sub_n-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let cur = known.loop-i.out in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let inside : i < length cur = omega (known.loop-i-test.is, inv.1, inv.3) in
+    let x = known.element-xs.value in
+    let y = known.element-ys.value in
+    let x-at : get_or xs i 0 ≡ x =
+        cc (get_elem?-eq-get_or xs 0 {n = i} (omega (known.loop-i-test.is, inv.1)), known.element-xs.is) in
+    let y-at : get_or ys i 0 ≡ y =
+        cc (get_elem?-eq-get_or ys 0 {n = i} (omega (known.loop-i-test.is, inv.1, inv.2)), known.element-ys.is) in
+    let difference = known.borrowing_sub-difference.result.0 in
+    let b = known.borrowing_sub-difference.result.1 in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let W = 2 ^ (64 * i) in
+    let weight : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * W = ap (λ k. 2 ^ (64 * k)) next ∙ weight-suc i in
+    let cur-next : value (take known.i.result (set cur i difference)) ≡ value (take i cur) + W * difference =
+        ap (λ k. value (take k (set cur i difference))) next ∙ take-set-suc i cur difference inside in
+    let ys-next : value (take known.i.result ys) ≡ value (take i ys) + W * y =
+        ap (λ k. value (take k ys)) next ∙ value-take-suc i ys ∙ ap (λ t. value (take i ys) + W * t) y-at in
+    let xs-next : value (take known.i.result xs) ≡ value (take i xs) + W * x =
+        ap (λ k. value (take k xs)) next ∙ value-take-suc i xs ∙ ap (λ t. value (take i xs) + W * t) x-at in
+    let step = known.borrowing_sub-difference.ensures.value in
+    let scaled : W * (difference + y + cond known.loop-i.borrow 1 0) ≡ W * (x + cond b (2 ^ 64) 0) =
+        ap (λ t. W * t) (grind step) in
+    let new-borrow : cond b (2 ^ (64 * known.i.result)) 0 ≡ W * cond b (2 ^ 64) 0 =
+        let comm : 2 ^ 64 * W ≡ W * 2 ^ 64 = omega in
+        ap (λ w. cond b w 0) (weight ∙ comm) ∙ cond-mul b W (2 ^ 64) in
+    let old-borrow : cond known.loop-i.borrow W 0 ≡ W * cond known.loop-i.borrow 1 0 =
+        ap (λ w. cond known.loop-i.borrow w 0) (omega) ∙ cond-mul known.loop-i.borrow W 1 in
+    ( omega (next, known.loop-i-test.is)
+    , inv.1, inv.2
+    , length-set cur i difference ∙ inv.3
+    , omega (cur-next, ys-next, xs-next, scaled, new-borrow, old-borrow, inv.4)
+    )
+
+pub sub_n-returns {𝓁} : sub_n-returns-goal {𝓁}
+sub_n-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let cur = known.loop-i.out in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ended : i ≡ length xs = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let d-all : take i cur ≡ cur = take_of_length-le cur {i = i} (omega (ended, inv.1, inv.3)) in
+    let y-all : take i ys ≡ ys = take_of_length-le ys {i = i} (omega (ended, inv.1, inv.2)) in
+    let x-all : take i xs ≡ xs = take_of_length-le xs {i = i} (omega ended) in
+    let weight : 2 ^ (64 * i) ≡ 2 ^ (64 * length xs) = ap (λ k. 2 ^ (64 * k)) ended in
+    let borrow : cond known.loop-i.borrow (2 ^ (64 * length xs)) 0 ≡ 2 ^ (64 * length xs) * cond known.loop-i.borrow 1 0 =
+        ap (λ w. cond known.loop-i.borrow w 0) (omega) ∙ cond-mul known.loop-i.borrow (2 ^ (64 * length xs)) 1 in
+    let r-is : known.if-borrow.value ≡ cond known.loop-i.borrow 1 0 = elim known.if-borrow.branch [
+        inl way ↦ way.value-is ∙ ap (λ b. cond b 1 0) (sym way.if-borrow.is)
+      | inr way ↦ way.value-is ∙ ap (λ b. cond b 1 0) (sym way.if-borrow.is)
+      ] in
+    ap (λ l. value l + value ys) known.end-out
+    ∙ omega (ap value d-all, ap value y-all, ap value x-all, inv.4, ap (λ w. cond known.loop-i.borrow w 0) weight, borrow,
+        ap (λ r. 2 ^ (64 * length xs) * r) r-is)
+
+pub sub_n-asm-by_hand {𝓁} : assembly.sub_n {𝓁}
+sub_n-asm-by_hand _ out xs ys valid needs =
+    let same = needs.unnamed-1 in
+    let same_y = needs.unnamed-2 in
+    SubN.implements out.old xs.now ys.now _
+      (λ r left it. record { value = it.0; small = it.1 }) (λ r left it. (it.value, it.small))
+      same same_y (Machine.fit-of xs.now valid.1.0.1) (Machine.fit-of ys.now valid.1.1.0.1)
 
 pub mul_1-loop-i-preserved {𝓁} : mul_1-loop-i-preserved-goal {𝓁}
 mul_1-loop-i-preserved known =
