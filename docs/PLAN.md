@@ -187,11 +187,11 @@ leading zeros, and takes no sign or spaces; `FromStr`'s error is `()`.
 - `limbs/asm`: `add_into`, `mul_1` and `add_mul_1` in machine code for x86-64-v3, proved against
   Rattle's assembly model; `limbs_mul::mul` and `square` run their rows on `add_mul_1`.
 - `limbs/toom` (Milestone 5 begins): Karatsuba's method (MCA Algorithm 1.2, subtractive) and
-  its squaring form on slices, and `mul`, which cuts the longer operand into pieces as long as
-  the shorter. `natural` multiplies and squares through it. Plan and measurements:
-  [MUL_PLAN.md](MUL_PLAN.md).
+  its squaring form on slices, Toom-3 (MCA Algorithm 1.4) from 300 limbs, and `mul`, which cuts
+  the longer operand into pieces as long as the shorter. `natural` multiplies and squares
+  through it. Plan and measurements: [MUL_PLAN.md](MUL_PLAN.md).
 
-Next: Toom-3 and Toom-4, proved (MUL_PLAN.md, milestone 3).
+Next: faster linear kernels for Toom, then Toom-3 squaring and Toom-4 (MUL_PLAN.md).
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

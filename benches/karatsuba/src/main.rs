@@ -35,6 +35,9 @@ fn main() {
             let xs = limbs(&mut state, n, kind);
             let ys = limbs(&mut state, n, (kind + 1) % 3);
             if limbs_toom::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
+                if wrong < 5 {
+                    println!("wrong product at {} by {}, kind {}", n, n, kind);
+                }
                 wrong += 1;
             }
             if limbs_toom::square(&xs) != limbs_mul::mul(&xs, &xs) {

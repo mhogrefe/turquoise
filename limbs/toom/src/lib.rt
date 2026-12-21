@@ -9,9 +9,13 @@
 
 ghost { from Rattle.limbs_value.specs.Value use value };
 ghost { from native.List use get_or };
+ghost { from native.Bool use ltb };
 
 /// Balanced products of fewer limbs than this are schoolbook.
 pub const KARATSUBA_THRESHOLD: usize = 40;
+
+/// Balanced products of at least this many limbs use Toom-3.
+pub const TOOM3_THRESHOLD: usize = 300;
 
 /// Squares of fewer limbs than this are schoolbook (`limbs_mul::square`).
 pub const SQUARE_KARATSUBA_THRESHOLD: usize = 80;
@@ -44,6 +48,64 @@ fn add_to(xs: &mut [u64], ys: &[u64]) -> u64
 {
     let c = limbs_asm::add_into(xs, 0, ys);
     add_carry(xs, ys.len(), c)
+}
+
+/// `xs -= ys` modulo `2 ^ (64 * xs.len())`, `ys` no longer, and the borrow out of the top.
+#[total]
+fn sub_to(xs: &mut [u64], ys: &[u64]) -> bool
+    requires { length ys.now ≤ length xs.old }
+    ensures { value xs.new + value ys.now ≡ value xs.old + 2 ^ (64 * length xs.old) * cond result 1 0 }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut borrow = false;
+    let mut i = 0;
+    while i < n {
+        let y = if i < m { ys[i] } else { 0 };
+        let (difference, next) = xs[i].borrowing_sub(y, borrow);
+        xs[i] = difference;
+        borrow = next;
+        i += 1;
+    }
+    borrow
+}
+
+/// `xs = ys - xs` modulo `2 ^ (64 * xs.len())`, the two of one length, and the borrow out of
+/// the top.
+#[total]
+fn rsub_to(xs: &mut [u64], ys: &[u64]) -> bool
+    requires { length ys.now ≡ length xs.old }
+    ensures { value xs.new + value xs.old ≡ value ys.now + 2 ^ (64 * length xs.old) * cond result 1 0 }
+{
+    let n = xs.len();
+    let mut borrow = false;
+    let mut i = 0;
+    while i < n {
+        let (difference, next) = ys[i].borrowing_sub(xs[i], borrow);
+        xs[i] = difference;
+        borrow = next;
+        i += 1;
+    }
+    borrow
+}
+
+/// Subtracts `b` from `xs` at limb `at`, the borrow running up until it is spent, and returns
+/// the borrow out of the top.
+#[total]
+fn sub_carry(xs: &mut [u64], at: usize, b: u64) -> u64
+    requires { at ≤ length xs.old }
+    ensures { value xs.new + 2 ^ (64 * at) * b ≡ value xs.old + 2 ^ (64 * length xs.old) * result }
+{
+    let n = xs.len();
+    let mut borrow = b;
+    let mut i = at;
+    while i < n && borrow != 0 {
+        let (difference, under) = xs[i].borrowing_sub(borrow, false);
+        xs[i] = difference;
+        borrow = if under { 1 } else { 0 };
+        i += 1;
+    }
+    borrow
 }
 
 /// `d = x - y` modulo `2 ^ (64 * d.len())`, for `x` as long as `d` and `y` no longer, and the
@@ -137,12 +199,16 @@ fn basecase_into(out: &mut [u64], xs: &[u64], ys: &[u64])
 fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
     requires { length ys.now ≡ length xs.now }
     requires { length out.old ≡ 2 * length xs.now }
-    requires { 3 * length xs.now ≤ length scratch.old }
+    requires { 4 * length xs.now ≤ length scratch.old }
     ensures { value out.new ≡ value xs.now * value ys.now }
 {
     let n = xs.len();
     if n < KARATSUBA_THRESHOLD {
         basecase_into(out, xs, ys);
+        return;
+    }
+    if n >= TOOM3_THRESHOLD {
+        toom3_step(out, xs, ys, scratch);
         return;
     }
     let k = n - n / 2;
@@ -169,18 +235,203 @@ fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
     add_to(middle, t);
 }
 
-/// `xs = ys`, the two of one length.
+/// `out = xs * ys` for `xs` and `ys` of one length `n` by Toom-3 (MCA §1.3.3, Algorithm 1.4) at
+/// the points 0, 1, −1, 2 and ∞, with `k = ⌈n/3⌉`-limb pieces. Each value of the product is a
+/// product of `k + 1` limbs by `karatsuba`, which chooses the method again. The interpolation
+/// branches on the sign of `v(−1)`, so that every step is an exact addition, subtraction, halving
+/// or division by 3 of numbers below `2 ^ (64 (2k + 2))`: no subtraction borrows.
 #[total]
-fn copy_into(xs: &mut [u64], ys: &[u64])
-    requires { length ys.now ≡ length xs.old }
-    ensures { value xs.new ≡ value ys.now }
+fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
+    requires { length ys.now ≡ length xs.now }
+    requires { length out.old ≡ 2 * length xs.now }
+    requires { 4 * length xs.now ≤ length scratch.old }
+    requires { types.TOOM3_THRESHOLD ≤ length xs.now }
+    ensures { value out.new ≡ value xs.now * value ys.now }
+{
+    let n = xs.len();
+    let k = (n + 2) / 3;
+    let (a0, a12) = xs.split_at(k);
+    let (a1, a2) = a12.split_at(k);
+    let (b0, b12) = ys.split_at(k);
+    let (b1, b2) = b12.split_at(k);
+    let m = a2.len();
+    let (v1, rest) = scratch.split_at_mut(2 * k + 2);
+    let (vm1, rest) = rest.split_at_mut(2 * k + 2);
+    let (v2, rest) = rest.split_at_mut(2 * k + 2);
+    prove! { n ≤ 3 * k × 3 * k ≤ n + 2 × m ≤ k × 0 < m };
+    prove! { length v1.old ≡ 2 * k + 2 × length vm1.old ≡ 2 * k + 2 × length v2.old ≡ 2 * k + 2 };
+    prove! { 4 * (k + 1) ≤ length rest.old };
+    {
+        let (ea, eb) = v2.split_at_mut(k + 1);
+        eval_one(ea, a0, a1, a2);
+        eval_one(eb, b0, b1, b2);
+        karatsuba(v1, ea, eb, rest);
+    }
+    let (a_neg, b_neg) = {
+        let (ea, eb) = v2.split_at_mut(k + 1);
+        let (ta, tb) = vm1.split_at_mut(k + 1);
+        let a_neg = eval_minus(ea, ta, a0, a1, a2);
+        let b_neg = eval_minus(eb, tb, b0, b1, b2);
+        (a_neg, b_neg)
+    };
+    prove! { a_neg ≡ ltb (value a0.now + value a2.now) (value a1.now) };
+    prove! { b_neg ≡ ltb (value b0.now + value b2.now) (value b1.now) };
+    {
+        let (ea, eb) = v2.split_at_mut(k + 1);
+        karatsuba(vm1, ea, eb, rest);
+    }
+    prove! {
+        value vm1.old ≡ cond a_neg (value a1.now - (value a0.now + value a2.now)) (value a0.now + value a2.now - value a1.now)
+            * cond b_neg (value b1.now - (value b0.now + value b2.now)) (value b0.now + value b2.now - value b1.now)
+    };
+    {
+        let (e, _) = out.split_at_mut(2 * k + 2);
+        let (ea, eb) = e.split_at_mut(k + 1);
+        eval_two(ea, a0, a1, a2);
+        eval_two(eb, b0, b1, b2);
+        karatsuba(v2, ea, eb, rest);
+    }
+    prove! {
+        value v2.old ≡ (value a0.now + 2 * value a1.now + 4 * value a2.now) * (value b0.now + 2 * value b1.now + 4 * value b2.now)
+    };
+    {
+        let (low, high) = out.split_at_mut(2 * k);
+        karatsuba(low, a0, b0, rest);
+        let (middle, top) = high.split_at_mut(2 * k);
+        karatsuba(top, a2, b2, rest);
+        zero_fill(middle);
+    }
+    prove! { length out.old ≡ 2 * n };
+    prove! { value (take (2 * k) out.old) ≡ value a0.now * value b0.now };
+    prove! { value (take (2 * k) (drop (2 * k) out.old)) ≡ 0 };
+    prove! { value (drop (4 * k) out.old) ≡ value a2.now * value b2.now };
+    prove! { value v1.old ≡ (value a0.now + value a1.now + value a2.now) * (value b0.now + value b1.now + value b2.now) };
+    prove! { length v1.old ≡ 2 * k + 2 × length vm1.old ≡ 2 * k + 2 × length v2.old ≡ 2 * k + 2 };
+    // v(−1) = ±vm1, negative when the two values at −1 differ in sign. Then
+    // v2 = v(2) − v(−1) = 3 (c₁ + c₂ + 3c₃ + 5c₄) and vm1 = (v(1) − v(−1)) / 2 = c₁ + c₃, each
+    // step exact: no subtraction here borrows.
+    if a_neg != b_neg {
+        add_to(v2, vm1);
+        add_to(vm1, v1);
+    } else {
+        sub_to(v2, vm1);
+        rsub_to(vm1, v1);
+    }
+    limbs_shift::shr_bits_in_place(vm1, 1);
+    prove! {
+        value vm1.old ≡ specs.coefficient1 (value a0.now) (value a1.now) (value b0.now) (value b1.now)
+            + specs.coefficient3 (value a1.now) (value a2.now) (value b1.now) (value b2.now)
+        × value v2.old ≡ 3 * (specs.coefficient1 (value a0.now) (value a1.now) (value b0.now) (value b1.now)
+            + specs.coefficient2 (value a0.now) (value a1.now) (value a2.now) (value b0.now) (value b1.now) (value b2.now)
+            + 3 * specs.coefficient3 (value a1.now) (value a2.now) (value b1.now) (value b2.now)
+            + 5 * (value a2.now * value b2.now))
+    };
+    // v1 = v(1) − (c₁ + c₃) − c₀ − c₄ = c₂
+    sub_to(v1, vm1);
+    {
+        let (c0, high) = out.split_at(2 * k);
+        let (_, c4) = high.split_at(2 * k);
+        sub_to(v1, c0);
+        sub_to(v1, c4);
+        // v2 = (c₁ + c₂ + 3c₃ + 5c₄ − (c₁ + c₃) − c₂ − 5c₄) / 2 = c₃
+        limbs_div::div_exact_limb_in_place(v2, 3);
+        sub_to(v2, vm1);
+        sub_to(v2, v1);
+        let owed = limbs_mul::sub_mul_limb_at(v2, 0, c4, 5);
+        sub_carry(v2, 2 * m, owed);
+        limbs_shift::shr_bits_in_place(v2, 1);
+    }
+    // vm1 = c₁
+    sub_to(vm1, v2);
+    prove! {
+        value vm1.old ≡ specs.coefficient1 (value a0.now) (value a1.now) (value b0.now) (value b1.now)
+        × value v1.old ≡ specs.coefficient2 (value a0.now) (value a1.now) (value a2.now) (value b0.now) (value b1.now) (value b2.now)
+        × value v2.old ≡ specs.coefficient3 (value a1.now) (value a2.now) (value b1.now) (value b2.now)
+    };
+    let (_, at1) = out.split_at_mut(k);
+    add_to(at1, vm1);
+    let (_, at2) = out.split_at_mut(2 * k);
+    add_to(at2, v1);
+    let (_, at3) = out.split_at_mut(3 * k);
+    // c₃ < 2 ^ (64 (k + m) + 1) fits in the k + 2m limbs above 3k, but v2 may be shorter.
+    let top = if k + 2 * m < 2 * k + 2 { k + 2 * m } else { 2 * k + 2 };
+    let (c3, _) = v2.split_at(top);
+    add_to(at3, c3);
+}
+
+/// `xs = 0`.
+#[total]
+fn zero_fill(xs: &mut [u64])
+    ensures { value xs.new ≡ 0 }
 {
     let n = xs.len();
     let mut i = 0;
     while i < n {
-        xs[i] = ys[i];
+        xs[i] = 0;
         i += 1;
     }
+}
+
+/// `xs = ys`, zero-extended.
+#[total]
+fn copy_into(xs: &mut [u64], ys: &[u64])
+    requires { length ys.now ≤ length xs.old }
+    ensures { value xs.new ≡ value ys.now }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut i = 0;
+    while i < n {
+        xs[i] = if i < m { ys[i] } else { 0 };
+        i += 1;
+    }
+}
+
+/// `e = x₀ + x₁ + x₂`, the value at 1, in `k + 1` limbs for pieces of at most `k`.
+#[total]
+fn eval_one(e: &mut [u64], x0: &[u64], x1: &[u64], x2: &[u64])
+    requires { length x0.now + 1 ≡ length e.old }
+    requires { length x1.now ≤ length x0.now }
+    requires { length x2.now ≤ length x0.now }
+    ensures { value e.new ≡ value x0.now + value x1.now + value x2.now }
+{
+    copy_into(e, x0);
+    add_to(e, x1);
+    add_to(e, x2);
+}
+
+/// `e = |x₀ − x₁ + x₂|`, the value at −1, and whether it is negative; `t` is room for
+/// `x₀ + x₂`.
+#[total]
+fn eval_minus(e: &mut [u64], t: &mut [u64], x0: &[u64], x1: &[u64], x2: &[u64]) -> bool
+    requires { length x0.now + 1 ≡ length e.old }
+    requires { length t.old ≡ length e.old }
+    requires { length x1.now ≤ length x0.now }
+    requires { length x2.now ≤ length x0.now }
+    ensures value {
+        value e.new ≡ cond result (value x1.now - (value x0.now + value x2.now)) (value x0.now + value x2.now - value x1.now)
+    }
+    ensures sign { result ≡ ltb (value x0.now + value x2.now) (value x1.now) }
+{
+    copy_into(t, x0);
+    add_to(t, x2);
+    abs_diff(e, t, x1)
+}
+
+/// `e = x₀ + 2 x₁ + 4 x₂`, the value at 2, in `k + 1` limbs for pieces of at most `k`:
+/// `((x₂ · 2) + x₁) · 2 + x₀`.
+#[total]
+fn eval_two(e: &mut [u64], x0: &[u64], x1: &[u64], x2: &[u64])
+    requires { length x0.now + 1 ≡ length e.old }
+    requires { length x1.now ≤ length x0.now }
+    requires { length x2.now ≤ length x0.now }
+    ensures { value e.new ≡ value x0.now + 2 * value x1.now + 4 * value x2.now }
+{
+    copy_into(e, x2);
+    limbs_shift::shl_bits_in_place(e, 1);
+    add_to(e, x1);
+    limbs_shift::shl_bits_in_place(e, 1);
+    add_to(e, x0);
 }
 
 /// `out = xs²` by Karatsuba's method, as `karatsuba` with `ys = xs`: the two differences are one,
@@ -242,7 +493,7 @@ pub fn mul(xs: &[u64], ys: &[u64]) -> Vec<u64>
         piece.resize_with_copies(2 * m, 0);
     }
     let mut scratch: Vec<u64> = Vec::new();
-    scratch.resize_with_copies(3 * m, 0);
+    scratch.resize_with_copies(4 * m, 0);
     {
         // The first piece goes straight into the low limbs, which are still zero.
         let (first, _) = xs.split_at(m);

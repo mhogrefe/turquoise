@@ -557,11 +557,38 @@ Against Malachite 0.14 and GMP (black boxes, ns a limb product):
 We are ahead of Malachite up to 256 limbs and behind from 512, where Toom-3 and Toom-4 take over
 in the prototype.
 
+### Toom-3, proved (2026-12-21)
+
+`toom3_step` is MCA's Algorithm 1.4 at 0, 1, −1, 2 and ∞; `karatsuba` hands it sizes from 300
+limbs, and it calls `karatsuba` for its five products, which chooses again. Its interpolation never
+wraps: it branches on the sign of `v(−1)`, so `v(2) − v(−1)` and `v(1) − v(−1)` are an addition or
+a subtraction of magnitudes, and every later step subtracts something no larger. Then the exact
+division by 3 and the two halvings are exact by construction, and the proof needs no modular
+reasoning.
+
+The threshold, in the proved build (ns a limb product, `benches/karatsuba`):
+
+| balanced `n` | Karatsuba only | Toom-3 from 120 | from 200 | from 300 | from 400 |
+|---|---|---|---|---|---|
+| 256 | 0.287 | 0.287 | 0.286 | 0.290 | 0.287 |
+| 512 | 0.213 | 0.222 | 0.214 | 0.213 | 0.217 |
+| 1024 | 0.166 | 0.156 | 0.157 | 0.156 | 0.157 |
+| 1024 × 256 | 0.281 | 0.292 | 0.292 | 0.282 | 0.282 |
+
+Toom-3 wins only from about 500 limbs, and by 6% at 1024. A C mirror of the same code, with
+plain C linear loops, crossed over at about the same size. The products are not the cost: the interpolation and the evaluations make about 30 passes over
+`2k + 2` limbs, mostly in Rattle loops, against Karatsuba's 6. Faster linear kernels are the next
+gain, before Toom-4.
+
+Against Malachite and GMP, 512² is now 0.213 against 0.217 and 0.148, and 1024² 0.156 against
+0.095 and 0.099.
+
 Next:
 
-1. Toom-3 and Toom-4, proved, with their squaring forms.
-2. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
-3. Toom's additions on `add_into`, and a matching subtraction kernel.
+1. A subtraction kernel in machine code, and fused linear passes for Toom (`a + 2b`, the halving
+   folded into a subtraction, one pass for `x₀ + x₂`); then the Toom-3 threshold again.
+2. Toom-3 squaring, then Toom-4 with its squaring form.
+3. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
 4. A squaring kernel that fuses the doubling and the diagonal, writing into a slice.
 
 ## Milestones
@@ -574,7 +601,7 @@ Next:
    - measured against schoolbook, Malachite and GMP.
 2. **The rest, prototyped and measured:** Toom-6.5 and Toom-8.5, with the systematic sequence
    in `scripts/toom.py`, and Toom-(4,3), (5,3) and (6,3) if the ratio sweep leaves gaps.
-3. **Proofs, in ladder order:** Karatsuba (done, `limbs/toom`), Toom-3, the unbalanced variants and the dispatcher,
+3. **Proofs, in ladder order:** Karatsuba and Toom-3 (done, `limbs/toom`), the unbalanced variants and the dispatcher,
    Toom-4, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the
    differential test and planted bugs.
 4. **The small-prime transform**, after the prototype above. Azurite's DFT and

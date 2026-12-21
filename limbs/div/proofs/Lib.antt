@@ -50,6 +50,8 @@ from Rattle.limbs_value.specs.Lemmas.Value use value-ge-top, value-set, value-ta
 from Rattle.limbs_value.specs.Value use AreLimbs
 from native.List use get_elem?, get_or-set-ne
 from std.Bool use not
+from Rattle.limbs_div.crate.needs use div_exact_limb_in_place-loop-i-preserved-goal, div_exact_limb_in_place-returns-goal
+from native.List use drop-drop, drop-set_of_lt, get_or-drop, get_or-set_same, take-set_of_le
 from std.Option use some
 
 pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-append, value-take-suc, weight-suc,
@@ -1770,3 +1772,83 @@ div_exact-returns known =
     let psmall : X / Y < M = quotient-below X Y (64 * m) (64 * (n - 1)) xsmall ybig in
     let yodd : Y % 2 ≡ 1 = omega (value-drop-suc 0 ys, known.requires.odd) in
     exact-quotient-mod X Y (value qs) (value (drop m xs)) E (64 * m) yodd known.requires.divides qsmall psmall eq
+
+
+limb-take-set-suc : (i : ℕ) (xs : List ℕ) (v : ℕ) → i < length xs
+    → value (take (suc i) (set xs i v)) ≡ value (take i xs) + 2 ^ (64 * i) * v
+limb-take-set-suc i xs v inside =
+    value-take-suc i (set xs i v)
+    ∙ ap (λ l. value l + 2 ^ (64 * i) * get_or (set xs i v) i 0) (take-set_of_le i xs i v (omega))
+    ∙ ap (λ t. value (take i xs) + 2 ^ (64 * i) * t) (get_or-set_same xs i v 0 inside)
+
+pub div_exact_limb_in_place-loop-i-preserved {𝓁} : div_exact_limb_in_place-loop-i-preserved-goal {𝓁}
+div_exact_limb_in_place-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs0 = known.args.xs.old in
+    let cur = known.loop-i.xs in
+    let d = known.args.d in
+    let i = known.loop-i.i in
+    let c = known.loop-i.carry in
+    let x = known.element-xs.value in
+    let s = known.overflowing_sub-s.result.0 in
+    let borrow = known.overflowing_sub-s.result.1 in
+    let b = cond borrow 1 0 in
+    let q = known.wrapping_mul-q.result in
+    let lo = known.carrying_mul-_low.result.0 in
+    let hi = known.carrying_mul-_low.result.1 in
+    let N = 2 ^ 64 in
+    let B = 2 ^ (64 * i) in
+    let inside : i < length cur = omega (known.loop-i-test.is, inv.1, inv.2, known.len-n.ensures.value) in
+    let x-cur : get_or cur i 0 ≡ x = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let same : get_or cur i 0 ≡ get_or xs0 i 0 =
+        let z : i + 0 ≡ i = omega in
+        ap (λ j. get_or cur j 0) (sym z) ∙ sym (get_or-drop i cur 0 0) ∙ ap (λ l. get_or l 0 0) inv.4 ∙ get_or-drop i xs0 0 0
+          ∙ ap (λ j. get_or xs0 j 0) z in
+    let x-at : get_or xs0 i 0 ≡ x = sym same ∙ x-cur in
+    let sc : s + c ≡ x + b * N =
+        grind (known.overflowing_sub-s.ensures.value, known.overflowing_sub-s.ensures.overflow) in
+    let qe : q ≡ s * known.limb_inverse-inv.result % N = grind (known.wrapping_mul-q.ensures.value) in
+    let halves : lo + hi * N ≡ q * d = grind (known.carrying_mul-_low.ensures.value) in
+    let low : q * d % N ≡ s = jebelean-low s q d known.limb_inverse-inv.result known.overflowing_sub-s.range-field-0 qe inv.3 in
+    let lo-is : lo ≡ s =
+        sym (mod-eq_of_lt known.carrying_mul-_low.range-field-0) ∙ sym (add-mul-mod_self_right lo hi N)
+          ∙ ap (λ t. t % N) halves ∙ low in
+    let qd : q * d ≡ s + hi * N = sym halves ∙ ap (λ t. t + hi * N) lo-is in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let vout : value (take known.i.result (set cur i q)) ≡ value (take i cur) + B * q =
+        ap (λ j. value (take j (set cur i q))) next ∙ limb-take-set-suc i cur q inside in
+    let vtake : value (take known.i.result xs0) ≡ value (take i xs0) + B * x =
+        ap (λ j. value (take j xs0)) next ∙ value-take-suc i xs0 ∙ ap (λ t. value (take i xs0) + B * t) x-at in
+    let carry' : known.if-borrow.value ≡ hi + b =
+        elim known.if-borrow.branch [
+          inl way ↦ grind (way.value-is, way.if-borrow.is)
+        | inr way ↦ grind (way.value-is, way.if-borrow.is)
+        ] in
+    let w : 2 ^ (64 * known.i.result) ≡ B * N = ap (λ e. 2 ^ e) (omega next) ∙ pow-add 2 (64 * i) 64 in
+    let step = jebelean-step (value (take i cur)) (value (take i xs0)) c s x q d hi B N b inv.5 sc qd in
+    let plus : suc i ≡ i + 1 = omega in
+    let rest : drop known.i.result (set cur i q) ≡ drop known.i.result xs0 =
+        ap (λ j. drop j (set cur i q)) next ∙ drop-set_of_lt (suc i) cur i q (omega)
+          ∙ ap (λ j. drop j cur) plus
+          ∙ sym (drop-drop 1 i cur) ∙ ap (λ l. drop 1 l) inv.4 ∙ drop-drop 1 i xs0 ∙ ap (λ j. drop j xs0) (omega known.i.is) in
+    ( omega (known.i.is, known.loop-i-test.is), inv.1, grind (lengths, inv.2), inv.3, rest
+    , ap (λ v. v * d) vout ∙ step ∙ sym (ap (λ t. t + known.if-borrow.value * 2 ^ (64 * known.i.result)) vtake
+        ∙ ap (λ t. value (take i xs0) + B * x + t) (ap (λ k. k * 2 ^ (64 * known.i.result)) carry' ∙ ap (λ W. (hi + b) * W) w)))
+
+pub div_exact_limb_in_place-returns {𝓁} : div_exact_limb_in_place-returns-goal {𝓁}
+div_exact_limb_in_place-returns known =
+    let inv = known.loop-i.invariant in
+    let xs0 = known.args.xs.old in
+    let cur = known.loop-i.xs in
+    let n = length xs0 in
+    let done : known.loop-i.i ≡ n = omega (known.loop-i-test.is, inv.0, inv.1) in
+    let all0 : take known.loop-i.i xs0 ≡ xs0 = ap (λ j. take j xs0) done ∙ take-length xs0 in
+    let all : take known.loop-i.i cur ≡ cur = ap (λ j. take j cur) (done ∙ sym (inv.2 ∙ inv.1)) ∙ take-length cur in
+    let below : value cur < 2 ^ (64 * n) =
+        subst (λ m. value cur < 2 ^ (64 * m)) (inv.2 ∙ inv.1) (value-lt cur (limbs-of-items cur known.ranges-loop-i.xs-items)) in
+    let eq : value cur * known.args.d ≡ value xs0 + known.loop-i.carry * 2 ^ (64 * n) =
+        ap (λ l. value l * known.args.d) (sym all) ∙ inv.5 ∙ ap (λ t. value t + known.loop-i.carry * 2 ^ (64 * known.loop-i.i)) all0
+          ∙ ap (λ j. value xs0 + known.loop-i.carry * 2 ^ (64 * j)) done in
+    ap value known.end-xs
+      ∙ exact-quotient (value xs0) known.args.d (value cur) known.loop-i.carry (64 * n)
+        known.requires.odd known.requires.divides below eq

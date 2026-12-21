@@ -521,6 +521,35 @@ lines, most of it list plumbing. What helped:
 - **A swap of the operands is recursion on the same input.** Make the size
   `2 (n + m) + cond (ltb n m) 1 0`; then the swap and the call on the last piece both decrease it.
 
+## Toom-3
+
+`toom3_step` has about 90 generated goals; the default tactic proved all but 9, and the answers are
+about 500 lines, with the arithmetic in `proofs/Toom3.antt`. What helped:
+
+- **Choose the algorithm's form for the proof.** The first version wrapped (negate `v(−1)`, then
+  add and subtract modulo `2^(64(2k+2))`). Branching on the sign instead makes every step exact:
+  a subtraction that can't borrow is `exact-difference` (`v + y ≡ x + W·cond r 1 0`, `v < W`,
+  `y ≤ x` give `v + y ≡ x`), with `y ≤ x` from the algebra. A reversed subtraction (`xs = ys −
+  xs`) kept the branch to two calls a side.
+- **Checkpoints with `prove!`.** A function with 40 calls gives each later goal hundreds of facts,
+  and `omega` reads them all. Claims after each stage (the evaluations' values, the out layout,
+  the values after the branch, after the interpolation) cut the final answers to a few chained
+  facts. The tactic proved most claims itself. A claim can join facts with `×`, and its answer
+  is a tuple.
+- **Claims are numbered in order**, so adding one renumbers those after it, and their answers
+  (`toom3_step-prove-10`) must be renamed.
+- **A loop inside a large function needs an invariant naming every fact later code uses**, or
+  nothing after it is tried. A small `zero_fill` with its own contract avoided that.
+- **State the arithmetic on plain numbers.** `branch-values` and `interpolate` take the values and
+  the contracts' equations as hypotheses; the answer only names which fact is which. Each such
+  lemma checked on its first or second try, where the same reasoning inline would have hit
+  `omega`'s atom limits.
+- **`omega` sees `2 ^ (64 * (2 * k)) * c` and `K * K * c` as different atoms**, even given
+  `2 ^ (64 * (2 * k)) ≡ K * K`. Hand it `ap (λ w. w * c) w2`.
+- **Two functions that call each other need sizes that decrease across both:** `2n + 1` for
+  `karatsuba`, `2n` for `toom3_step`, whose calls are on `⌈n/3⌉ + 1` limbs.
+- AnTT has no `(e : T)` ascription in a term: `let e : T = omega in`.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
