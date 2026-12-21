@@ -160,6 +160,52 @@ def random_gcd_pair(rng):
     return a, b
 
 
+def div_round_answer(exact, a_limbs, b_limbs):
+    """`div_round_line`'s answer, from the definitions of the modes (ties to even)."""
+    a, b = value_of(a_limbs), value_of(b_limbs)
+    q, r = divmod(a, b)
+    up = q + (1 if r else 0)
+    if 2 * r < b:
+        nearest = q
+    elif 2 * r > b:
+        nearest = q + 1
+    else:
+        nearest = q + (q & 1)
+
+    def text(v):
+        product = v * b
+        return f"{limbs_text(v)}:{(product > a) - (product < a)}"
+
+    modes = [text(q), text(up), text(q), text(up), text(nearest)]
+    parts = list(modes)
+    for m in modes:
+        parts += [m] * 5
+    if exact:
+        parts += [text(q)] * 6 + [limbs_text(q)] * 6
+    return " ".join(parts)
+
+
+def random_exact_division(rng):
+    """A divisor and a dividend that it often divides, at sizes that reach each of exact
+    division's methods: one odd limb under a long dividend (Jebelean's loop), divisors of 2 to
+    about 100 limbs with quotients shorter and longer than them (the multi-limb rows, and long
+    division past Azurite's ranges), and divisors with trailing zeros, sometimes past a limb."""
+    words = lambda k: [rng.choice([0, LIMB - 1, 2**63, 1, rng.randrange(LIMB)]) for _ in range(k)]
+    shape = rng.random()
+    if shape < 0.3:
+        b = rng.randrange(1, LIMB) | 1
+        q = value_of(words(rng.randint(1, 40)))
+    else:
+        b = value_of(words(rng.randint(1, 100)) + [rng.randrange(1, LIMB)]) | 1
+        q = value_of(words(rng.choice([1, 2, 3, rng.randint(1, 20), rng.randint(1, 150)])))
+    if rng.random() < 0.3:
+        b <<= rng.choice([1, 63, 64, 65, rng.randrange(200)])
+    a = b * q
+    if rng.random() < 0.25:
+        a += rng.choice([1, b - 1, b // 2, rng.randrange(b)])
+    return limbs_of(a), limbs_of(b), 1 if a % b == 0 else 0
+
+
 def random_division(rng):
     """A dividend and a nonzero divisor. Half are `b * q + r` with limbs of `b` and `q` drawn
     from 0, all ones, the top bit alone and random words, so that estimates of `2 ^ 64 - 1`,
@@ -402,6 +448,9 @@ def requests(rng, count):
     for _ in range(count):
         a, b = random_division(rng)
         out.append((f"v {' '.join(map(str, a))} ; {' '.join(map(str, b))}", quotient_answer(a, b)))
+    for _ in range(count // 2):
+        a, b, e = random_exact_division(rng)
+        out.append((f"e {e} {' '.join(map(str, a))} ; {' '.join(map(str, b))}", div_round_answer(e, a, b)))
     for _ in range(count // 2):
         a, b = random_gcd_pair(rng)
         out.append((f"g {' '.join(map(str, a))} ; {' '.join(map(str, b))}", gcd_answer(a, b)))

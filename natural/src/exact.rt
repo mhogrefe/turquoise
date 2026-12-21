@@ -1,0 +1,287 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Exact division, and division rounded by a mode. The algorithm is Azurite's `AzNat.divExact`:
+//! the common power of 2 is shifted out, and an odd divisor goes to Jebelean's division from the
+//! low end (`limbs_div::div_exact_limb` and `limbs_div::div_exact`) where that beats long division,
+//! by Azurite's measurements, and to long division otherwise. `div_round` in `Exact` and
+//! `div_exact` are the same: the caller proves that the division is exact, so neither checks.
+
+use base::rounding::{DivExact, DivExactAssign, DivRound, DivRoundAssign, RoundingMode};
+use core::cmp::Ordering;
+
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from Rattle.base.specs.Rounding use allows_round, round_div };
+
+use crate::Natural;
+
+/// From this many limbs of the dividend, exact division by one odd limb uses Jebelean's loop
+/// (Azurite: 1.3–1.7× faster than long division from 64 limbs, 1.9× for divisors below `2 ^ 32`
+/// from 16).
+const DIV_EXACT_LIMB_THRESHOLD: usize = 16;
+
+impl Natural {
+    /// Whether Jebelean's division by a divisor of `d ≥ 2` limbs, for a quotient of `m` limbs,
+    /// beats long division: Azurite's ranges, measured there for its two-row form.
+    #[total]
+    fn div_exact_multi_pays(m: usize, d: usize) -> bool {
+        if d == 2 {
+            m <= 3
+        } else {
+            d <= 64 || (d <= 1024 && m <= 2 * d + 1) || (d <= 2048 && m <= d + 1) || (m <= d / 2 + 1 && (d <= 4096 || m <= 129))
+        }
+    }
+
+    /// The quotient by an odd divisor of the number.
+    #[total]
+    fn div_exact_odd(&self, other: &Natural) -> Natural
+        requires odd { other.now % 2 ≡ 1 }
+        requires divides { self.now % other.now ≡ 0 }
+        ensures { result ≡ self.now / other.now }
+    {
+        match other {
+            Natural::Small(d) => {
+                if let Natural::Large { limbs: xs, .. } = self {
+                    if xs.len() >= DIV_EXACT_LIMB_THRESHOLD {
+                        return Natural::from_owned_limbs_asc(limbs_div::div_exact_limb(xs, *d));
+                    }
+                }
+            }
+            Natural::Large { limbs: ys, .. } => {
+                if let Natural::Large { limbs: xs, .. } = self {
+                    if ys.len() <= xs.len() && Natural::div_exact_multi_pays(xs.len() - ys.len() + 1, ys.len()) {
+                        return Natural::from_owned_limbs_asc(limbs_div::div_exact(xs, ys));
+                    }
+                }
+            }
+        }
+        self.div_rem_ref(other).0
+    }
+
+    /// The quotient by a nonzero divisor of the number. Short operands use long division;
+    /// otherwise the divisor's trailing zeros, which the number shares, are shifted out of both.
+    #[total]
+    pub(crate) fn div_exact_ref(&self, other: &Natural) -> Natural
+        requires positive { 0 < other.now }
+        requires divides { self.now % other.now ≡ 0 }
+        ensures { result ≡ self.now / other.now }
+    {
+        if self.limb_count() < 16 && other.limb_count() <= 2 {
+            return self.div_rem_ref(other).0;
+        }
+        let t = match other.trailing_zeros() {
+            Some(t) => t,
+            None => 0,
+        };
+        if t == 0 {
+            self.div_exact_odd(other)
+        } else {
+            self.shr_ref(t).div_exact_odd(&other.shr_ref(t))
+        }
+    }
+
+    /// `self / other` rounded by `rm`, and how that compares with the exact quotient.
+    #[total]
+    pub(crate) fn div_round_ref(&self, other: &Natural, rm: RoundingMode) -> (Natural, Ordering)
+        requires positive { 0 < other.now }
+        requires allowed { allows_round rm self.now other.now }
+        ensures { (result.0 ≡ round_div rm self.now other.now) × (result.1 ≡ nat_cmp (result.0 * other.now) self.now) }
+    {
+        if let RoundingMode::Exact = rm {
+            return (self.div_exact_ref(other), Ordering::Equal);
+        }
+        let (q, r) = self.div_rem_ref(other);
+        if r == Natural::Small(0) {
+            return (q, Ordering::Equal);
+        }
+        let up = match rm {
+            RoundingMode::Down => false,
+            RoundingMode::Floor => false,
+            RoundingMode::Exact => false,
+            RoundingMode::Up => true,
+            RoundingMode::Ceiling => true,
+            // The closer of `q` and `q + 1`: twice the remainder against the divisor, and on a
+            // tie the even one.
+            RoundingMode::Nearest => match r.shl_ref(1).cmp(other) {
+                Ordering::Less => false,
+                Ordering::Greater => true,
+                Ordering::Equal => q.bit_at(0),
+            },
+        };
+        if up {
+            (q + Natural::Small(1), Ordering::Greater)
+        } else {
+            (q, Ordering::Less)
+        }
+    }
+}
+
+/// `self / other` for a divisor of `self`, which the caller proves. Panics if `other` is zero.
+impl<'a, 'b> DivExact<&'b Natural> for &'a Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b. a.now % b.now ≡ 0 };
+    ghost gives = { λ a b result. 0 < b.now × (result ≡ a.now / b.now) };
+
+    fn div_exact(self, other: &'b Natural) -> Natural
+        panics_only_if { other.now ≡ 0 }
+    {
+        if other == &Natural::Small(0) {
+            panic!("dividing a Natural by zero");
+        }
+        self.div_exact_ref(other)
+    }
+}
+
+impl<'a> DivExact<Natural> for &'a Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b. a.now % b ≡ 0 };
+    ghost gives = { λ a b result. 0 < b × (result ≡ a.now / b) };
+
+    fn div_exact(self, other: Natural) -> Natural
+        panics_only_if { other ≡ 0 }
+    {
+        self.div_exact(&other)
+    }
+}
+
+impl<'b> DivExact<&'b Natural> for Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b. a % b.now ≡ 0 };
+    ghost gives = { λ a b result. 0 < b.now × (result ≡ a / b.now) };
+
+    fn div_exact(self, other: &'b Natural) -> Natural
+        panics_only_if { other.now ≡ 0 }
+    {
+        (&self).div_exact(other)
+    }
+}
+
+impl DivExact<Natural> for Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b. a % b ≡ 0 };
+    ghost gives = { λ a b result. 0 < b × (result ≡ a / b) };
+
+    fn div_exact(self, other: Natural) -> Natural
+        panics_only_if { other ≡ 0 }
+    {
+        (&self).div_exact(&other)
+    }
+}
+
+/// Divides in place by a divisor of the number, which the caller proves. Panics if `other` is
+/// zero.
+impl<'b> DivExactAssign<&'b Natural> for Natural {
+    ghost allows = { λ a b. a % b.now ≡ 0 };
+    ghost gives = { λ a b after. 0 < b.now × (after ≡ a / b.now) };
+
+    fn div_exact_assign(&mut self, other: &'b Natural)
+        panics_only_if { other.now ≡ 0 }
+    {
+        let quotient = (&*self).div_exact(other);
+        *self = quotient;
+    }
+}
+
+impl DivExactAssign<Natural> for Natural {
+    ghost allows = { λ a b. a % b ≡ 0 };
+    ghost gives = { λ a b after. 0 < b × (after ≡ a / b) };
+
+    fn div_exact_assign(&mut self, other: Natural)
+        panics_only_if { other ≡ 0 }
+    {
+        let quotient = (&*self).div_exact(&other);
+        *self = quotient;
+    }
+}
+
+/// `self / other` rounded by `rm`, and how that compares with the exact quotient. In `Exact`, the
+/// caller proves that `other` divides `self`. Panics if `other` is zero.
+impl<'a, 'b> DivRound<&'b Natural> for &'a Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b rm. allows_round rm a.now b.now };
+    ghost gives = {
+        λ a b rm result order. 0 < b.now × (result ≡ round_div rm a.now b.now) × (order ≡ nat_cmp (result * b.now) a.now)
+    };
+
+    fn div_round(self, other: &'b Natural, rm: RoundingMode) -> (Natural, Ordering)
+        panics_only_if { other.now ≡ 0 }
+    {
+        if other == &Natural::Small(0) {
+            panic!("dividing a Natural by zero");
+        }
+        self.div_round_ref(other, rm)
+    }
+}
+
+impl<'a> DivRound<Natural> for &'a Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b rm. allows_round rm a.now b };
+    ghost gives = { λ a b rm result order. 0 < b × (result ≡ round_div rm a.now b) × (order ≡ nat_cmp (result * b) a.now) };
+
+    fn div_round(self, other: Natural, rm: RoundingMode) -> (Natural, Ordering)
+        panics_only_if { other ≡ 0 }
+    {
+        self.div_round(&other, rm)
+    }
+}
+
+impl<'b> DivRound<&'b Natural> for Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b rm. allows_round rm a b.now };
+    ghost gives = { λ a b rm result order. 0 < b.now × (result ≡ round_div rm a b.now) × (order ≡ nat_cmp (result * b.now) a) };
+
+    fn div_round(self, other: &'b Natural, rm: RoundingMode) -> (Natural, Ordering)
+        panics_only_if { other.now ≡ 0 }
+    {
+        (&self).div_round(other, rm)
+    }
+}
+
+impl DivRound<Natural> for Natural {
+    type Output = Natural;
+
+    ghost allows = { λ a b rm. allows_round rm a b };
+    ghost gives = { λ a b rm result order. 0 < b × (result ≡ round_div rm a b) × (order ≡ nat_cmp (result * b) a) };
+
+    fn div_round(self, other: Natural, rm: RoundingMode) -> (Natural, Ordering)
+        panics_only_if { other ≡ 0 }
+    {
+        (&self).div_round(&other, rm)
+    }
+}
+
+/// Divides in place, rounding by `rm`, and returns how the result compares with the exact
+/// quotient. In `Exact`, the caller proves that `other` divides the number. Panics if `other` is
+/// zero.
+impl<'b> DivRoundAssign<&'b Natural> for Natural {
+    ghost allows = { λ a b rm. allows_round rm a b.now };
+    ghost gives = { λ a b rm after order. 0 < b.now × (after ≡ round_div rm a b.now) × (order ≡ nat_cmp (after * b.now) a) };
+
+    fn div_round_assign(&mut self, other: &'b Natural, rm: RoundingMode) -> Ordering
+        panics_only_if { other.now ≡ 0 }
+    {
+        let (quotient, order) = (&*self).div_round(other, rm);
+        *self = quotient;
+        order
+    }
+}
+
+impl DivRoundAssign<Natural> for Natural {
+    ghost allows = { λ a b rm. allows_round rm a b };
+    ghost gives = { λ a b rm after order. 0 < b × (after ≡ round_div rm a b) × (order ≡ nat_cmp (after * b) a) };
+
+    fn div_round_assign(&mut self, other: Natural, rm: RoundingMode) -> Ordering
+        panics_only_if { other ≡ 0 }
+    {
+        let (quotient, order) = (&*self).div_round(&other, rm);
+        *self = quotient;
+        order
+    }
+}

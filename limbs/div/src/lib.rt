@@ -315,3 +315,101 @@ pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
     limbs_shift::shr_bits_in_place(&mut u, s);
     (q, u)
 }
+
+/// The inverse of an odd limb modulo `2 ^ 64`, by Newton's iteration `x ← x (2 − u x)`, which
+/// doubles the number of correct low bits: from `x = 1`, right modulo 2, six steps reach 64 bits
+/// (Azurite's `limbInverse`).
+#[total]
+pub fn limb_inverse(u: u64) -> u64
+    requires { u % 2 ≡ 1 }
+    ensures { u * result % 2 ^ 64 ≡ 1 }
+{
+    let mut x: u64 = 1;
+    let mut i: u32 = 0;
+    while i < 6 {
+        x = x.wrapping_mul(2u64.wrapping_sub(u.wrapping_mul(x)));
+        i += 1;
+    }
+    x
+}
+
+/// The quotient of a number by an odd limb that divides it, by Jebelean's exact division from the
+/// low end (Jebelean 1993; Brent–Zimmermann, MCA Algorithm 1.10; Azurite's `divExactLimb`): each
+/// quotient limb is `(x_i − c) · d⁻¹ mod 2 ^ 64`, and the next carry `c` is the high word of
+/// `q · d` plus the borrow. The quotient has as many limbs as `xs`.
+#[total]
+pub fn div_exact_limb(xs: &[u64], d: u64) -> Vec<u64>
+    requires odd { d % 2 ≡ 1 }
+    requires divides { value xs.now % d ≡ 0 }
+    ensures { value result ≡ value xs.now / d }
+{
+    let inv = limb_inverse(d);
+    let n = xs.len();
+    let mut out: Vec<u64> = Vec::new();
+    let mut carry: u64 = 0;
+    let mut i = 0;
+    while i < n {
+        let (s, borrow) = xs[i].overflowing_sub(carry);
+        let q = s.wrapping_mul(inv);
+        let (_low, high) = q.carrying_mul(d, 0);
+        out.push(q);
+        carry = if borrow { high + 1 } else { high };
+        i += 1;
+    }
+    out
+}
+
+/// Subtracts the limb `b` from `rs` at limb `at`, passing the borrow up, and returns the borrow out
+/// of the top: the subtraction modulo `2 ^ (64 · rs.len())`.
+#[total]
+fn sub_limb_at(rs: &mut [u64], at: usize, b: u64) -> u64
+    requires { at ≤ length rs.old }
+    ensures value { value rs.new + 2 ^ (64 * at) * b ≡ value rs.old + 2 ^ (64 * length rs.old) * result }
+    ensures length { length rs.new ≡ length rs.old }
+{
+    let n = rs.len();
+    let mut borrow = b;
+    let mut i = at;
+    while i < n && borrow != 0 {
+        let (difference, out) = rs[i].overflowing_sub(borrow);
+        rs[i] = difference;
+        borrow = if out { 1 } else { 0 };
+        i += 1;
+    }
+    borrow
+}
+
+/// The quotient of a number by an odd number of two limbs or more that divides it, by Jebelean's
+/// exact division from the low end (Azurite's `divExactMulti`; MCA §1.4.7). The quotient has
+/// `m = xs.len() − ys.len() + 1` limbs, and is `xs · ys⁻¹ mod 2 ^ (64 m)`: row `i` takes
+/// `q = r_i · y_0⁻¹ mod 2 ^ 64`, which clears limb `i` of the remainder `r`, and subtracts `q · ys`
+/// at limb `i` modulo `2 ^ (64 m)`. Exactness means only the low `m` limbs of `xs` are read, and
+/// each row only `min(ys.len(), m − i)` limbs of `ys`: about `m · min(m, ys.len())` products where
+/// long division takes `m · ys.len()`.
+#[total]
+pub fn div_exact(xs: &[u64], ys: &[u64]) -> Vec<u64>
+    requires two { 2 ≤ length ys.now }
+    requires shorter { length ys.now ≤ length xs.now }
+    requires top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    requires odd { get_or ys.now 0 0 % 2 ≡ 1 }
+    requires divides { value xs.now % value ys.now ≡ 0 }
+    ensures { value result ≡ value xs.now / value ys.now }
+{
+    let n = ys.len();
+    let m = xs.len() - n + 1;
+    let inv = limb_inverse(ys[0]);
+    let mut rs = xs[..m].to_vec();
+    let mut qs: Vec<u64> = Vec::new();
+    let mut i = 0;
+    while i < m {
+        let q = rs[i].wrapping_mul(inv);
+        qs.push(q);
+        let w = if n < m - i { n } else { m - i };
+        let borrow = limbs_mul::sub_mul_limb_at(&mut rs, i, &ys[..w], q);
+        if i + w < m {
+            sub_limb_at(&mut rs, i + w, borrow);
+        }
+        i += 1;
+    }
+    qs
+}

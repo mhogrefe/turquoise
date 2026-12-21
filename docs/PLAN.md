@@ -96,14 +96,15 @@ unused.
   - `lemmas/RoundingReal.antt` (Real): the numbers themselves are a symmetric target with no
     neighbors, and every number rounds to itself.
   - `lemmas/RoundingNat.antt` (Nat): the naturals with `-∞`, ties to even, and the bridge: for
-    `x * m ≡ n`, `round_div rm n m` is the rounding of `x` there in every mode (in Exact, when it
-    doesn't panic). So `ShrRound`'s contracts are this rounding.
+    `x * m ≡ n`, `round_div rm n m` is the rounding of `x` there in every mode (in Exact, when `m`
+    divides `n`, as callers prove). So the contracts of `ShrRound` and `DivRound` are this
+    rounding.
   - Not yet ported: that the naturals with `-∞` are a rounding target for every `x` (it needs the
     Archimedean property), Extent's finiteness results, Rat (no rational target: `√2`), and Int,
     IntIcc, IntPrecision, Sci, SciPrecision, FixedWidth: they come with integers and floats.
 - `natural`: `ShrRound` by `u8`…`u64` and `usize`, by value and by reference, and
   `ShrRoundAssign` (a new trait in `base`), returning the result and its order against the exact
-  quotient; panics only for an inexact Exact.
+  quotient. Since 2026-12-21, `Exact` is a precondition, not a panic (see below).
 - In place: `limbs_add::add_in_place`, `limbs_sub::sub_in_place`,
   `limbs_shift::{shl,shr}_in_place` (with `{shl,shr}_bits_in_place`),
   `limbs_logic::{and,or,xor}_in_place` and `{set,clear,flip}_bit_in_place`. Every assign
@@ -133,6 +134,22 @@ Milestone 3 is under way:
   `DivRem`, `DivAssign`, `RemAssign` and `DivAssignRem` in all forms, panicking on a zero divisor;
   `Pow<u64>` and `PowAssign` (left-to-right binary); `Gcd`, `Lcm` and their assign forms (Stein's
   binary GCD after Azurite's `gcdBinary`, lemmas in `proofs/Gcd.antt`); `trailing_zeros`.
+
+Decided 2026-12-21 (the author): **`Exact` is a precondition.** Every rounding trait (`DivRound`,
+`ShrRound`, `ShlRound` and their assign forms) has a ghost member `allows`, which its method
+requires; for `Natural` it is `allows_round rm n m` (`base/specs/Rounding.antt`): in `Exact`, that
+`m` divides `n`, and nothing in the other modes. So no rounding operation checks exactness or
+panics for it, and `Exact` can dispatch straight to exact division, which Malachite can't do
+since its callers may pass `Exact` wrongly. `DivExact` and `DivExactAssign` do the same as
+`div_round(…, Exact)`, under a name that is easier to find. A divisor of zero still panics, as
+for `/`.
+
+- `limbs/div`: `limb_inverse`, `div_exact_limb` (Jebelean, one odd limb) and `div_exact`
+  (Jebelean's rows, an odd divisor of two limbs or more), after Azurite's `DivExact.lean`, with
+  the uniqueness argument (`proofs/Exact.antt`): a quotient right modulo `2 ^ (64 m)` and below
+  it is the quotient, since an odd divisor can't help a power of 2 divide.
+- `natural`: `DivExact`, `DivExactAssign`, `DivRound` and `DivRoundAssign` in all forms, and
+  `lcm` by exact division.
 
 Decided 2026-12-21: no Euclidean GCD (the author: it is slow). The quadratic GCD is binary; the
 faster quadratic form is the half-binary GCD's word rounds (Azurite's `HalfBinary`), next to do.

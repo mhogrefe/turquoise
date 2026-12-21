@@ -331,6 +331,22 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   whenever `u2 == d1` (ignoring `u1`) was refused, but only because the answers name the other
   branch's facts: it is still correct, just slower.
 
+## Exact division
+
+- **Work modulo a power of 2 through equations with a slack multiple, not through `%`.** The
+  rows' invariant is `Q · Y + R ≡ X_low + 2 ^ (64 m) · E` with `E` existential, and each step
+  adds to `E` whatever its truncated subtraction dropped. `omega` then does the bookkeeping, and
+  `%` comes in only at the end, through one lemma (`exact-quotient-mod`).
+- **Uniqueness modulo `2 ^ k` needs only `2 ^ k ∣ d · a → 2 ^ k ∣ a` for odd `d`**, which is a
+  short induction on `k` (`odd-cancel`); no gcd theory.
+- **The Newton step for the inverse went through as pure equations**: write `u x = 1 + K A` and
+  `y + K A = M P + 1`, multiply out, and reduce once with `mul-add-mod_self_left`.
+- **A trait's `requires` over a ghost member works** (`ghost allows`), and a caller with a
+  literal mode gets `allows_round Down … = Unit` for free. `==` on `Ordering` has no contract;
+  `if let Ordering::Equal = order` gives the fact.
+- **A flat `A × (F : ℕ) × B F` is a triple**; `A × ((F : ℕ) × B F)` is a pair, and the tuple
+  must nest to match.
+
 ## GCD
 
 - **`native.Gcd` gives `gcd` by three properties** (divides both; every common divisor divides
@@ -347,9 +363,13 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
 
 ## Testing
 
-- **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and
-  prints like Rust, calls the proved crates, and is itself proved memory safe, so it needs no
-  `proved = False`. `tests/differential/src/main.rs` builds in about 15 seconds.
+- **A test harness can be written in Rattle's Rust dialect** (`#![dialect(Rust)]`). It reads
+  stdin, parses and prints like Rust, calls the proved crates, and is itself proved, so it needs
+  no `proved = False`. Its goals are the preconditions of what it calls: since `Exact` became a
+  precondition, the harness passes `Exact` only behind a check that the Down result's order is
+  `Equal`, and each mode as a literal, through small helpers that carry the precondition. Such
+  code must be a `.rt` file (`tests/differential/src/main.rt`); a `.rs` file can't have a
+  contract.
 - **Check the checker:** break the oracle on purpose (`check.py` with saturation off by one gave
   4,037 disagreements) to see that the test can fail. Proved code can't be broken that way,
   since a planted bug doesn't build.
