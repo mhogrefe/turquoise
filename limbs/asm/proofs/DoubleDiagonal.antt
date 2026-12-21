@@ -1,0 +1,424 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `double_add_diagonal`'s code meets its contract.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleAssembly.Body use Argument, Implements, passed, shared_slice, unique_slice, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved, word
+from RattleAssembly.Proofs.Filling use IsFilled, get_or-tabulated, length-tabulated, tabulated, unfilled
+from RattleAssembly.Proofs.Lanes use lane-first
+from RattleAssembly.Operands use wrap
+from RattleAssembly.Proofs.Running use Block, Contents, From, Job, begin, job, run, stored, within
+from RattleAssembly.State use Registers, lane, r10, r11, r8, r9, rax, rcx, rdi, rdx, rsi, size64
+from Rattle.limbs_asm.crate.proofs.Machine use
+    Fit, cond-le, div-unique, eqb-zero, fills-to, limbs-of-get_or, not-eqb, sum-step, with_flag
+from Rattle.limbs_asm.specs.DoubleDiagonal use after_pair, body, code, finish, pair, pairs
+from Rattle.limbs_value.specs.Lemmas.Value use value-injective, value-lt
+from Rattle.limbs_asm.specs.Diagonal use diagonal, diagonal-take-suc
+from Rattle.limbs_value.specs.Lemmas.Value use value-take-suc, weight-suc
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from native.Bits use bit_and_self
+from native.Bool use eqb, leb
+from native.List use get_or, length, take, take_of_length-le
+from native.Nat use mul-add, mul-le-mul, mul_assoc, mul_comm, pow-add
+from std.Bool use Bool, cond, false, true
+from std.Option use none, some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## One pair of limbs
+
+-- Limbs `o0`, `o1` doubled, with the bit `h` from below and the carry `c`, plus the square `x²`:
+-- the two new limbs, and the top bit and carry that go on.
+pub pair-step : (o0 o1 x h c S0 S1 : ℕ) → o0 < 2 ^ 64 → o1 < 2 ^ 64
+    → S0 ≡ (2 * o0) % 2 ^ 64 + h + (x * x) % 2 ^ 64 + c
+    → S1 ≡ (2 * o1) % 2 ^ 64 + o0 / 2 ^ 63 + (x * x) / 2 ^ 64 + S0 / 2 ^ 64
+    → S0 % 2 ^ 64 + 2 ^ 64 * (S1 % 2 ^ 64) + 2 ^ 128 * (o1 / 2 ^ 63 + S1 / 2 ^ 64)
+      ≡ 2 * o0 + 2 ^ 64 * (2 * o1) + x * x + (h + c)
+pair-step o0 o1 x h c S0 S1 f0 f1 e0 e1 = omega
+
+-- The same at weight `Q`, after a prefix whose doubled value and diagonal are known.
+pub pair-prefix : (VT VO D Q T0 T1 o0 o1 P r r' : ℕ)
+    → VT + Q * r ≡ 2 * VO + D
+    → T0 + 2 ^ 64 * T1 + 2 ^ 128 * r' ≡ 2 * o0 + 2 ^ 64 * (2 * o1) + P + r
+    → VT + Q * T0 + Q * 2 ^ 64 * T1 + Q * 2 ^ 128 * r' ≡ 2 * (VO + Q * o0 + Q * 2 ^ 64 * o1) + (D + Q * P)
+pair-prefix VT VO D Q T0 T1 o0 o1 P r r' before step =
+    let B = 2 ^ 64 in
+    let e : Q * (T0 + B * T1 + 2 ^ 128 * r') ≡ Q * (2 * o0 + B * (2 * o1) + P + r) = ap (λ t. Q * t) step in
+    let l : Q * (T0 + B * T1 + 2 ^ 128 * r') ≡ Q * T0 + Q * B * T1 + Q * 2 ^ 128 * r' =
+        mul-add Q (T0 + B * T1) (2 ^ 128 * r') ∙ ap (λ t. t + Q * (2 ^ 128 * r')) (mul-add Q T0 (B * T1))
+        ∙ ap (λ t. Q * T0 + t + Q * (2 ^ 128 * r')) (sym (mul_assoc Q B T1))
+        ∙ ap (λ t. Q * T0 + Q * B * T1 + t) (sym (mul_assoc Q (2 ^ 128) r')) in
+    let a0 : Q * (2 * o0) ≡ 2 * (Q * o0) = sym (mul_assoc Q 2 o0) ∙ ap (λ t. t * o0) (mul_comm Q 2) ∙ mul_assoc 2 Q o0 in
+    let a1 : Q * (B * (2 * o1)) ≡ 2 * (Q * B * o1) =
+        sym (mul_assoc Q B (2 * o1)) ∙ sym (mul_assoc (Q * B) 2 o1) ∙ ap (λ t. t * o1) (mul_comm (Q * B) 2)
+        ∙ mul_assoc 2 (Q * B) o1 in
+    let r : Q * (2 * o0 + B * (2 * o1) + P + r) ≡ Q * (2 * o0) + Q * (B * (2 * o1)) + Q * P + Q * r =
+        mul-add Q (2 * o0 + B * (2 * o1) + P) r ∙ ap (λ t. t + Q * r) (mul-add Q (2 * o0 + B * (2 * o1)) P
+          ∙ ap (λ t. t + Q * P) (mul-add Q (2 * o0) (B * (2 * o1)))) in
+    omega (before, e, l, a0, a1, r)
+
+-- Two more limbs of a prefix.
+pub take-two : (L : List ℕ) (j : ℕ)
+    → value (take (j + 2) L) ≡ value (take j L) + 2 ^ (64 * j) * get_or L j 0 + 2 ^ (64 * j) * 2 ^ 64 * get_or L (j + 1) 0
+take-two L j =
+    let e : j + 2 ≡ suc (suc j) = omega in
+    let e1 : suc j ≡ j + 1 = omega in
+    let w : 2 ^ (64 * suc j) ≡ 2 ^ (64 * j) * 2 ^ 64 = weight-suc j ∙ mul_comm (2 ^ 64) (2 ^ (64 * j)) in
+    ap (λ i. value (take i L)) e ∙ value-take-suc (suc j) L ∙ ap (λ v. v + 2 ^ (64 * suc j) * get_or L (suc j) 0) (value-take-suc j L)
+    ∙ ap (λ W. value (take j L) + 2 ^ (64 * j) * get_or L j 0 + W * get_or L (suc j) 0) w
+    ∙ ap (λ i. value (take j L) + 2 ^ (64 * j) * get_or L j 0 + 2 ^ (64 * j) * 2 ^ 64 * get_or L i 0) e1
+
+-- ## The result, limb by limb
+
+-- The doubling's bit into limb `2k`: the top bit of limb `2k - 1`.
+pub top : List ℕ → ℕ → ℕ
+top O zero = 0
+top O (suc k) = get_or O (2 * k + 1) 0 / 2 ^ 63
+
+pub top-zero : (O : List ℕ) → top O 0 ≡ 0
+unfolding top
+top-zero O = refl
+
+pub top-next : (O : List ℕ) (k : ℕ) → top O (k + 1) ≡ get_or O (2 * k + 1) 0 / 2 ^ 63
+unfolding top
+top-next O k = let e : k + 1 ≡ suc k = omega in ap (top O) e
+
+pub top-le : (O : List ℕ) → Fit O → (k : ℕ) → top O k ≤ 1
+top-le O fit zero = omega (top-zero O)
+top-le O fit (suc k) = let e : suc k ≡ k + 1 = omega in rw (ap (top O) e) (omega (top-next O k, fit (2 * k + 1)))
+
+abbrev pub sq : List ℕ → ℕ → ℕ
+sq xs k = get_or xs k 0 * get_or xs k 0
+
+-- The two sums of pair `k`, with the carry `c` into it.
+abbrev pub first : List ℕ → List ℕ → ℕ → ℕ → ℕ
+first O xs k c = (2 * get_or O (2 * k) 0) % 2 ^ 64 + top O k + sq xs k % 2 ^ 64 + c
+
+abbrev pub second : List ℕ → List ℕ → ℕ → ℕ → ℕ
+second O xs k c =
+    (2 * get_or O (2 * k + 1) 0) % 2 ^ 64 + get_or O (2 * k) 0 / 2 ^ 63 + sq xs k / 2 ^ 64 + first O xs k c / 2 ^ 64
+
+-- The carry into limb `2k`.
+pub carry_at : List ℕ → List ℕ → ℕ → ℕ
+carry_at O xs zero = 0
+carry_at O xs (suc k) = second O xs k (carry_at O xs k) / 2 ^ 64
+
+pub carry_at-zero : (O xs : List ℕ) → carry_at O xs 0 ≡ 0
+unfolding carry_at
+carry_at-zero O xs = refl
+
+pub carry_at-next : (O xs : List ℕ) (k : ℕ) → carry_at O xs (k + 1) ≡ second O xs k (carry_at O xs k) / 2 ^ 64
+unfolding carry_at
+carry_at-next O xs k = let e : k + 1 ≡ suc k = omega in ap (carry_at O xs) e
+
+-- Limb `j` of the result.
+abbrev pub res : List ℕ → List ℕ → ℕ → ℕ
+res O xs j =
+    cond (eqb (j % 2) 0)
+      (first O xs (j / 2) (carry_at O xs (j / 2)) % 2 ^ 64)
+      (second O xs (j / 2) (carry_at O xs (j / 2)) % 2 ^ 64)
+
+pub res-even : (O xs : List ℕ) (k : ℕ) → res O xs (2 * k) ≡ first O xs k (carry_at O xs k) % 2 ^ 64
+res-even O xs k =
+    let m : (2 * k) % 2 ≡ 0 = omega in
+    let d : (2 * k) / 2 ≡ k = omega in
+    rw (m, d) refl
+
+pub res-odd : (O xs : List ℕ) (k : ℕ) → res O xs (2 * k + 1) ≡ second O xs k (carry_at O xs k) % 2 ^ 64
+res-odd O xs k =
+    let m : (2 * k + 1) % 2 ≡ 1 = omega in
+    let d : (2 * k + 1) / 2 ≡ k = omega in
+    rw (m, d) refl
+
+pub res-lt : (O xs : List ℕ) (j : ℕ) → res O xs j < 2 ^ 64
+res-lt O xs j = grind
+
+pub carry-le : (O xs : List ℕ) → Fit O → Fit xs → (k : ℕ) → carry_at O xs k ≤ 1
+carry-le O xs fo fx zero = omega (carry_at-zero O xs)
+carry-le O xs fo fx (suc k) =
+    let B = 2 ^ 64 in
+    let e : suc k ≡ k + 1 = omega in
+    let x = get_or xs k 0 in
+    let pl : x * x ≤ (B - 1) * (B - 1) = mul-le-mul {n₂ = B - 1} {m₂ = B - 1} (omega (fx k)) (omega (fx k)) in
+    rw (ap (carry_at O xs) e)
+      (omega (carry_at-next O xs k, carry-le O xs fo fx k, top-le O fo k, pl, fo (2 * k), fo (2 * k + 1)))
+
+mod _ (O xs : List ℕ) (n : ℕ) (len : length O ≡ 2 * n) (nx : length xs ≡ n) (fit : Fit O) where
+  abbrev T : List ℕ
+  T = tabulated (length O) (res O xs)
+
+  prefix : (k : ℕ) → k ≤ n
+      → value (take (2 * k) T) + 2 ^ (128 * k) * (top O k + carry_at O xs k)
+        ≡ 2 * value (take (2 * k) O) + diagonal (take k xs)
+  prefix zero _ = omega (top-zero O, carry_at-zero O xs)
+  prefix (suc k) is_in =
+      let j = 2 * k in
+      let Q = 2 ^ (128 * k) in
+      let o0 = get_or O j 0 in
+      let o1 = get_or O (j + 1) 0 in
+      let x = get_or xs k 0 in
+      let h = top O k in
+      let c = carry_at O xs k in
+      let S0 = first O xs k c in
+      let S1 = second O xs k c in
+      let step0 = pair-step o0 o1 x h c S0 S1 (fit j) (fit (j + 1)) refl refl in
+      let T0 : get_or T j 0 ≡ S0 % 2 ^ 64 =
+          get_or-tabulated (length O) (res O xs) j (omega len) ∙ res-even O xs k in
+      let T1 : get_or T (j + 1) 0 ≡ S1 % 2 ^ 64 =
+          get_or-tabulated (length O) (res O xs) (j + 1) (omega len) ∙ res-odd O xs k in
+      let r' : top O (k + 1) + carry_at O xs (k + 1) ≡ o1 / 2 ^ 63 + S1 / 2 ^ 64 =
+          omega (top-next O k, carry_at-next O xs k) in
+      let step : get_or T j 0 + 2 ^ 64 * get_or T (j + 1) 0 + 2 ^ 128 * (top O (k + 1) + carry_at O xs (k + 1))
+          ≡ 2 * o0 + 2 ^ 64 * (2 * o1) + x * x + (h + c) = rw (T0, T1, r') step0 in
+      let whole = pair-prefix (value (take j T)) (value (take j O)) (diagonal (take k xs)) Q
+          (get_or T j 0) (get_or T (j + 1) 0) o0 o1 (x * x) (h + c) (top O (k + 1) + carry_at O xs (k + 1))
+          (prefix k omega) step in
+      let q0 : 2 ^ (64 * j) ≡ Q = ap (λ e. 2 ^ e) omega in
+      let q1 : 2 ^ (128 * suc k) ≡ Q * 2 ^ 128 = ap (λ e. 2 ^ e) omega ∙ pow-add 2 (128 * k) 128 in
+      let jn : 2 * suc k ≡ j + 2 = omega in
+      let kn : suc k ≡ k + 1 = omega in
+      let new-T : value (take (2 * suc k) T) ≡ value (take j T) + Q * get_or T j 0 + Q * 2 ^ 64 * get_or T (j + 1) 0 =
+          ap (λ i. value (take i T)) jn ∙ rw (← q0) (take-two T j) in
+      let new-O : value (take (2 * suc k) O) ≡ value (take j O) + Q * o0 + Q * 2 ^ 64 * o1 =
+          ap (λ i. value (take i O)) jn ∙ rw (← q0) (take-two O j) in
+      let new-D : diagonal (take (suc k) xs) ≡ diagonal (take k xs) + Q * (x * x) = diagonal-take-suc k xs in
+      rw (new-T, new-O, new-D, q1, ap (top O) kn, ap (carry_at O xs) kn) whole
+
+  pub whole : value T + 2 ^ (64 * length O) * (top O n + carry_at O xs n) ≡ 2 * value O + diagonal xs
+  whole =
+      let all = prefix n omega in
+      let w : 2 ^ (64 * length O) ≡ 2 ^ (128 * n) = ap (λ e. 2 ^ e) (omega len) in
+      let lT : length T ≤ 2 * n = omega (len, length-tabulated (length O) (res O xs)) in
+      let lO : length O ≤ 2 * n = omega len in
+      let lx : length xs ≤ n = omega nx in
+      rw w (rw (take_of_length-le T lT, take_of_length-le O lO, take_of_length-le xs lx) at all)
+
+-- The carry out of a sum below `2 ^ 65`.
+pub flag-is : (n : ℕ) → n < 2 * 2 ^ 64 → cond (leb (2 ^ 64) n) 1 0 ≡ n / 2 ^ 64
+flag-is n small = omega (sum-step n small)
+
+-- ## The code
+
+mod _ (out xs : List ℕ) where
+  abbrev pub arguments : List Argument
+  arguments = [ unique_slice (unsigned size64) out, shared_slice (unsigned size64) xs ]
+
+  abbrev pub results : List ℕ
+  results = tabulated (length out) (res out xs)
+
+  abbrev call : List Passed
+  call = passed arguments (results, tt)
+
+  -- Pairs below `k` are done: rdi and r10 point at pair `k`, rsi counts the pairs left, rcx holds
+  -- the doubling's bit into limb `2k` and the flag the carry.
+  record Mid (entry : Entry) (k : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    rdi_is : s.general rdi ≡ entry.general rdi + 16 * k
+    r10_is : s.general r10 ≡ entry.general rdx + 8 * k
+    rax_is : s.general rax ≡ 63
+    rsi_is : s.general rsi + k ≡ length xs
+    flag : Bool
+    has_flag : s.flags.carry ≡ some flag
+    carried : cond flag 1 0 ≡ carry_at out xs k
+    top_is : s.general rcx ≡ top out k
+    has_source : (j : ℕ) → c 1 j ≡ get_or xs j 0
+    filled : IsFilled (2 * k) (λ j. get_or out j 0) (res out xs) (c 0)
+
+  mod _ (entry : Entry)
+      (bounds : (length out ≡ 2 * length xs)
+        × entry.general rdi + 8 * length out < 2 ^ 64
+        × entry.general rdx + 8 * length xs < 2 ^ 64
+        × 8 * length out < 2 ^ 63)
+      (of : Fit out) (xf : Fit xs) where
+    abbrev this : Job
+    this = job code call (some (word size64 (top out (length xs) + carry_at out xs (length xs)))) entry
+
+    by_finish : (k : ℕ) (s : Registers) (c : Contents) → k ≡ length xs → Mid entry k s c
+        → From this finish s c
+    by_finish k s c at_end now =
+        let tl = top-le out of k in
+        let ends-t = ap (top out) at_end in
+        let ends-c = ap (carry_at out xs) at_end in
+        let cl = cond-le now.flag in
+        with_flag s now.flag now.has_flag (λ t. From this finish t c)
+          (run (now.kept,
+            omega (now.carried, now.top_is, tl, cl, ends-t, ends-c),
+            (λ j is_in.
+                now.filled.below j (omega (at_end, is_in, bounds.0))
+                ∙ sym (get_or-tabulated (length out) (res out xs) j is_in),
+              tt)))
+
+    by_pairs : (left k : ℕ) (s : Registers) (c : Contents)
+        → s.general rsi ≤ left
+        → 1 ≤ s.general rsi
+        → Mid entry k s c
+        → From this pairs s c
+    by_pairs zero k s c fuel pos now = absurd (omega)
+    by_pairs (suc left) k s c fuel pos now =
+        let rdi_is = now.rdi_is in
+        let r10_is = now.r10_is in
+        let rsi_is = now.rsi_is in
+        let b0 = bounds.0 in
+        let b1 = bounds.1 in
+        let b2 = bounds.2 in
+        with_flag s now.flag now.has_flag (λ t. From this pairs t c)
+          (run (within 1 k omega (within 0 (2 * k) omega (within 0 (2 * k) omega
+            (within 0 (2 * k + 1) omega (within 0 (2 * k + 1) omega (
+            let B = 2 ^ 64 in
+            let k-lt : k < length xs = omega (rsi_is, pos) in
+            let x = c 1 k in
+            let xe : x ≡ get_or xs k 0 = now.has_source k in
+            let P = x * x in
+            let Pe : P ≡ sq xs k = ap (λ t. t * t) xe in
+            let xb : x < B = rw xe (xf k) in
+            let Pl : P ≤ (B - 1) * (B - 1) = mul-le-mul {n₂ = B - 1} {m₂ = B - 1} (omega xb) (omega xb) in
+            let o0e : c 0 (2 * k) ≡ get_or out (2 * k) 0 = now.filled.above (2 * k) omega in
+            let fo0 = of (2 * k) in
+            let fo1 = of (2 * k + 1) in
+            let tl = top-le out of k in
+            let cl = cond-le now.flag in
+            let top_is = now.top_is in
+            let carried = now.carried in
+            let d0 = wrap size64 (s.general rcx + c 0 (2 * k) * 2 + 0) in
+            let S0 = wrap size64 P + (d0 + cond now.flag 1 0) in
+            let v0 = wrap size64 S0 in
+            let S0e : S0 ≡ first out xs k (carry_at out xs k) = omega (Pe, o0e, fo0, tl, top_is, carried) in
+            let f0 = leb B S0 in
+            let f0e : cond f0 1 0 ≡ S0 / B = flag-is S0 (omega (fo0, tl, cl)) in
+            let filled1 : IsFilled (2 * k + 1) (λ j. get_or out j 0) (res out xs) (stored size64 (2 * k) 1 v0 (c 0)) =
+                fills-to now.filled
+                  (λ i is_in.
+                    let first-i : 2 * k + i ≡ 2 * k = omega in
+                    rw (lane-first size64 i _ is_in, first-i, res-even out xs k) (omega S0e))
+                  omega in
+            let o1 = stored size64 (2 * k) 1 v0 (c 0) (2 * k + 1) in
+            let o1e : o1 ≡ get_or out (2 * k + 1) 0 = filled1.above (2 * k + 1) omega in
+            let sh : 2 ^ (s.general rax % 64) ≡ 2 ^ 63 = ap (λ r. 2 ^ (r % 64)) now.rax_is in
+            let a0s : c 0 (2 * k) / 2 ^ (s.general rax % 64) ≡ c 0 (2 * k) / 2 ^ 63 = ap (λ t. c 0 (2 * k) / t) sh in
+            let a1s : o1 / 2 ^ (s.general rax % 64) ≡ o1 / 2 ^ 63 = ap (λ t. o1 / t) sh in
+            let d1 = wrap size64 (c 0 (2 * k) / 2 ^ (s.general rax % 64) + o1 * 2 + 0) in
+            let S1 = P / B + (d1 + cond f0 1 0) in
+            let v1 = wrap size64 S1 in
+            let S1e : S1 ≡ second out xs k (carry_at out xs k) = omega (Pe, o0e, o1e, fo0, fo1, a0s, f0e, S0e) in
+            let f1 = leb B S1 in
+            let f1e : cond f1 1 0 ≡ carry_at out xs (k + 1) = flag-is S1 (omega (Pl, cond-le f0)) ∙ ap (λ t. t / B) S1e ∙ sym (carry_at-next out xs k) in
+            let filled2 : IsFilled (2 * (k + 1)) (λ j. get_or out j 0) (res out xs)
+                (stored size64 (2 * k + 1) 1 v1 (stored size64 (2 * k) 1 v0 (c 0))) =
+                fills-to filled1
+                  (λ i is_in.
+                    let first-i : 2 * k + 1 + i ≡ 2 * k + 1 = omega in
+                    rw (lane-first size64 i _ is_in, first-i, res-odd out xs k) (omega S1e))
+                  omega in
+            let t1 : o1 / 2 ^ (s.general rax % 64) ≡ top out (k + 1) = omega (a1s, o1e, top-next out k) in
+            ( λ again.
+                let more = not-eqb _ true again in
+                by_pairs left (k + 1) _ _ (omega (more, fuel, pos)) (omega (more, pos)) record {
+                  kept = now.kept;
+                  rdi_is = omega (rdi_is, b0, b1, k-lt);
+                  r10_is = omega (r10_is, b2, k-lt);
+                  rax_is = now.rax_is;
+                  rsi_is = omega (rsi_is, pos);
+                  flag = f1;
+                  has_flag = refl;
+                  carried = f1e;
+                  top_is = t1;
+                  has_source = now.has_source;
+                  filled = filled2;
+                }
+            , λ ended.
+                let last = not-eqb _ false ended in
+                by_finish (k + 1) _ _ (omega (last, rsi_is, pos)) record {
+                  kept = now.kept;
+                  rdi_is = omega (rdi_is, b0, b1, k-lt);
+                  r10_is = omega (r10_is, b2, k-lt);
+                  rax_is = now.rax_is;
+                  rsi_is = omega (rsi_is, pos);
+                  flag = f1;
+                  has_flag = refl;
+                  carried = f1e;
+                  top_is = t1;
+                  has_source = now.has_source;
+                  filled = filled2;
+                }
+            ))))))))
+
+  abbrev pub Allowed : ℕ → List ℕ × Unit {0} → Type 0
+  Allowed r left = value left.0 + 2 ^ (64 * length out) * r ≡ 2 * value out + diagonal xs
+
+  results-fit : (i : ℕ) → i < length results → get_or results i 0 < 2 ^ 64
+  results-fit i is_in =
+      let L = length out in
+      let at_i = get_or-tabulated L (res out xs) i (omega (length-tabulated L (res out xs))) in
+      omega (at_i, res-lt out xs i)
+
+  pub implements : (Allows : ℕ → List ℕ × Unit {0} → Type 0)
+      → ((r : ℕ) (left : List ℕ × Unit {0}) → Allowed r left → Allows r left)
+      → ((r : ℕ) (left : List ℕ × Unit {0}) → Allows r left → Allowed r left)
+      → length out ≡ 2 * length xs → Fit out → Fit xs
+      → Implements body arguments (some (unsigned size64)) Allows
+  implements Allows into from same of xf = record {
+    result = top out (length xs) + carry_at out xs (length xs);
+    left = (results, tt);
+    is_valid =
+        (omega (top-le out of (length xs), carry-le out xs of xf (length xs)),
+          ((length-tabulated _ _, λ i is_in. results-fit i (omega (is_in, length-tabulated (length out) (res out xs)))),
+            tt));
+    is_allowed = into _ _ (whole out xs (length xs) same refl of);
+    is_only = λ other others valid given.
+        let allows = from other others given in
+        let n = length out in
+        let lm = length-tabulated n (res out xs) in
+        let fo = limbs-of-get_or others.0 (λ i is_in. valid.1.0.1 i (omega valid.1.0.0)) in
+        let fm = limbs-of-get_or results results-fit in
+        let lto = value-lt others.0 fo in
+        let ltm = value-lt results fm in
+        let lo : length others.0 ≡ n = valid.1.0.0 in
+        let both = div-unique (2 ^ (64 * n)) (value others.0) (value results) other
+            (top out (length xs) + carry_at out xs (length xs)) omega (rw lo at lto) (rw lm at ltm)
+            (allows ∙ sym (whole out xs (length xs) same refl of)) in
+        let lists = value-injective others.0 results fo fm (lo ∙ sym lm) both.1 in
+        (both.0, λ i. (lists i, tt));
+    computes = begin omega λ entry known.
+        let passes = known.passes in
+        let rcx_is : entry.general rcx ≡ length xs = omega in
+        let bounds : (length out ≡ 2 * length xs)
+            × entry.general rdi + 8 * length out < 2 ^ 64
+            × entry.general rdx + 8 * length xs < 2 ^ 64
+            × 8 * length out < 2 ^ 63 = (same, omega, omega, omega) in
+        let q = entry.general rcx in
+        ( λ none_left.
+            let raw : bit_and q q ≡ 0 = eqb-zero _ true none_left in
+            let none : q ≡ 0 = sym (bit_and_self q) ∙ raw in
+            by_finish entry bounds of xf 0 _ _ (omega (none, rcx_is)) (record {
+              kept = refl;
+              rdi_is = omega;
+              r10_is = omega;
+              rax_is = refl;
+              rsi_is = omega rcx_is;
+              flag = false;
+              has_flag = refl;
+              carried = omega (carry_at-zero out xs);
+              top_is = omega (top-zero out);
+              has_source = λ _. refl;
+              filled = unfilled;
+            })
+        , λ some_left.
+            let raw : 1 ≤ bit_and q q = eqb-zero _ false some_left in
+            let some_pairs : 1 ≤ q = rw (bit_and_self q) at raw in
+            by_pairs entry bounds of xf q 0 _ _ (omega) some_pairs (record {
+              kept = refl;
+              rdi_is = omega;
+              r10_is = omega;
+              rax_is = refl;
+              rsi_is = omega rcx_is;
+              flag = false;
+              has_flag = refl;
+              carried = omega (carry_at-zero out xs);
+              top_is = omega (top-zero out);
+              has_source = λ _. refl;
+              filled = unfilled;
+            })
+        );
+  }

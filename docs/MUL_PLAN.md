@@ -626,14 +626,28 @@ The exact division by 3 was measured in C first: the multiply-free carry is no f
 2.98 ns a limb), since the chain is the subtraction and the multiplication by the inverse. It is
 about 2% of a 1024-limb product, so it waits.
 
+### The doubling and the diagonal in one pass (2026-12-21)
+
+`limbs_asm::double_add_diagonal` replaces `limbs_mul::square`'s doubling (`shl_bits_in_place`)
+and its diagonal loop. Without `adcx`/`adox`, two carry chains can't share the flags, so the
+doubling has none: doubled limb `j` is `2 o_j + (o_{j−1} >> 63)`, which `lea` forms (with scale 2)
+and `shrx` feeds, and neither touches the flags. One `adc` chain then adds the halves of each
+square from `mulx`. In a C prototype the loop ran at 1.0 ns a limb of `xs` against 2.3 for the
+two passes; unrolled by two, 0.88, not taken. The proof follows `mul_1`'s: the result as a
+tabulated list (`res`, even and odd limbs), a prefix lemma by pairs, and a `Mid` record at each
+pair, with the pointers stepped by `lea` in place of an index (nine registers are all the
+caller-saved ones).
+
+Squares (ns a limb product): 32 0.413 → 0.353, 64 0.341 → 0.308; Karatsuba and Toom-3 squares
+128 0.278 → 0.244, 256 0.212 → 0.187, 512 0.156 → 0.142, 1024 0.116 → 0.108 (Malachite 0.074,
+GMP 0.070). `SQUARE_KARATSUBA_THRESHOLD` moved from 80 to 64.
+
 Next:
 
-1. A fused doubling-and-diagonal kernel for `limbs_mul::square` (one carry chain: each doubled
-   limb is `out[j] << 1 | out[j−1] >> 63`, with no chain of its own).
-2. Toom-4 with its squaring form; the evaluations' fused passes (`a + 2b`, one pass for `x₀ + x₂`).
-3. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
-4. `limbs_mul::square` into a slice, so that Karatsuba's leaves don't allocate.
-5. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
+1. Toom-4 with its squaring form; the evaluations' fused passes (`a + 2b`, one pass for `x₀ + x₂`).
+2. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
+3. `limbs_mul::square` into a slice, so that Karatsuba's leaves don't allocate.
+4. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
    product.
 
 ## Milestones

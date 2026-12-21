@@ -573,6 +573,23 @@ about 500 lines, with the arithmetic in `proofs/Toom3.antt`. What helped:
   one, `ensures.writes_back` (the whole after, as the parts' `new` joined), with `end-PART` facts in
   each branch tying the parts' `new` to the last call that wrote them.
 
+## The doubling-and-diagonal kernel
+
+- A kernel whose loop steps pointers (`lea rdi, [rdi + 16]`) instead of an index proves as easily:
+  the `Mid` record says `rdi ≡ entry.rdi + 16 k`, and `within` and the next record's fields are
+  `omega` from that, the bounds and `k < n`. Keep those facts as `let`s in scope, since `omega`
+  reads the hypotheses it can see.
+- A shift by a register (`shrx` by rax = 63) leaves `o / 2 ^ (s.general rax % 64)` in the state,
+  which `omega` takes as an atom of its own: hand it `ap (λ t. o / t) sh`, with
+  `sh : 2 ^ (s.general rax % 64) ≡ 2 ^ 63`.
+- Name the values the state computes (`let d0 = wrap size64 (…)`, `let v0 = …`), copied from the
+  printed goal. Then `fills-to` can be given its type, and a later load's
+  `stored … (2k + 1)` becomes a `filled.above` fact.
+- A result list that is two functions, one for even limbs and one for odd, is one `cond` on
+  `j % 2` with `res-even` and `res-odd` lemmas (`rw` of `(2k) % 2 ≡ 0` and `(2k) / 2 ≡ k`, then
+  `refl`). The prefix lemma then steps by pairs.
+- `rw e t` rewrites the goal and proves it with `t`; to rewrite a fact, `rw e at t`.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
