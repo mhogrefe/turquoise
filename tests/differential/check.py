@@ -99,6 +99,45 @@ def shift_answer(k, limbs):
     return " ".join([left] * 3 + [right] * 3 + [left, right])
 
 
+def round_answer(k, limbs):
+    """`round_line`'s answer, from the definitions of the modes (ties to even)."""
+    a = value_of(limbs)
+    q, r = a >> k, a & ((1 << k) - 1)
+    half = 1 << k  # compare 2 * r with 2 ^ k
+    up = q + (1 if r else 0)
+    if 2 * r < half:
+        nearest = q
+    elif 2 * r > half:
+        nearest = q + 1
+    else:
+        nearest = q + (q & 1)
+
+    def text(v):
+        exact = v << k
+        return f"{limbs_text(v)}:{(exact > a) - (exact < a)}"
+
+    parts = [text(q), text(up), text(q), text(up), text(nearest), text(nearest), text(nearest)]
+    if r == 0:
+        parts.append(text(q))
+    return " ".join(parts)
+
+
+def random_round(rng):
+    """A shift amount and a number whose low bits are often exactly half, all zero, or one off."""
+    k = random_shift(rng) if rng.random() < 0.8 else rng.randrange(4)
+    high = value_of(random_limbs(rng))
+    pick = rng.random()
+    if pick < 0.2:
+        low = 0
+    elif pick < 0.45 and k > 0:
+        low = 1 << (k - 1)
+    elif pick < 0.55 and k > 0:
+        low = (1 << (k - 1)) + rng.choice([-1, 1])
+    else:
+        low = rng.randrange(1 << k)
+    return k, limbs_of((high << k) + low)
+
+
 def logic_answer(a_limbs, b_limbs):
     a, b = value_of(a_limbs), value_of(b_limbs)
     parts = [limbs_text(a & b)] * 3 + [limbs_text(a | b)] * 3 + [limbs_text(a ^ b)] * 3
@@ -215,6 +254,10 @@ def requests(rng, count):
     for _ in range(count):
         limbs, k = random_limbs(rng), random_shift(rng)
         out.append((f"s {k} {' '.join(map(str, limbs))}", shift_answer(k, limbs)))
+    for _ in range(count):
+        k, limbs = random_round(rng)
+        exact = 1 if value_of(limbs) % (1 << k) == 0 else 0
+        out.append((f"r {k} {exact} {' '.join(map(str, limbs))}", round_answer(k, limbs)))
     for _ in range(count // 4):
         a, b = random_pair(rng)
         a, b = a[:4], b[:4]  # bit access is checked at every index, so keep numbers short

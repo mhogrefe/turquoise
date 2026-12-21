@@ -1,0 +1,102 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Shifting right with rounding. The algorithm is Azurite's `AzNat.shiftRightRound`: the
+//! quotient is the plain shift, and the low bits decide whether to add one.
+
+use base::bits::BitAccess;
+use base::rounding::{RoundingMode, ShrRound};
+use core::cmp::Ordering;
+
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from Rattle.base.specs.Rounding use inexact, round_div };
+
+use crate::Natural;
+
+impl Natural {
+    /// Whether `2 ^ bits` divides the number: whether its low `bits` bits are all zero.
+    #[total]
+    fn divisible_by_power_of_two(&self, bits: u64) -> bool
+        ensures { result ≡ eqb (self.now % 2 ^ bits) 0 }
+    {
+        match self {
+            Natural::Small(x) => {
+                if bits >= 64 {
+                    *x == 0
+                } else {
+                    *x & ((1u64 << bits) - 1) == 0
+                }
+            }
+            Natural::Large { limbs, .. } => limbs_shift::divisible_by_power_of_two(limbs, bits),
+        }
+    }
+
+    /// `self / 2 ^ bits`, rounded by `rm`, and how that compares with the exact quotient: the
+    /// body of every `ShrRound` impl.
+    fn shr_round_u64(&self, bits: u64, rm: RoundingMode) -> (Natural, Ordering)
+        panics_only_if { inexact rm self.now (2 ^ bits) }
+        ensures { (result.0 ≡ round_div rm self.now (2 ^ bits)) × (result.1 ≡ nat_cmp (result.0 * 2 ^ bits) self.now) }
+    {
+        let q = self >> bits;
+        if self.divisible_by_power_of_two(bits) {
+            return (q, Ordering::Equal);
+        }
+        match rm {
+            RoundingMode::Down => (q, Ordering::Less),
+            RoundingMode::Floor => (q, Ordering::Less),
+            RoundingMode::Up => (q + Natural::Small(1), Ordering::Greater),
+            RoundingMode::Ceiling => (q + Natural::Small(1), Ordering::Greater),
+            RoundingMode::Nearest => {
+                // The shift isn't exact, so `bits` is positive. Bit `bits - 1` says
+                // whether the remainder is at least half, and the bits below it whether
+                // it is more.
+                if !self.get_bit(bits - 1) {
+                    (q, Ordering::Less)
+                } else if !self.divisible_by_power_of_two(bits - 1) || q.get_bit(0) {
+                    (q + Natural::Small(1), Ordering::Greater)
+                } else {
+                    (q, Ordering::Less)
+                }
+            }
+            RoundingMode::Exact => panic!("shifting right by Exact, with bits shifted out that aren't zero"),
+        }
+    }
+}
+
+macro_rules! shr_rounds {
+    ($($T:ident)*) => {$(
+        /// `self / 2 ^ bits`, rounded by `rm`, and how that compares with the exact quotient.
+        /// Panics if `rm` is `Exact` and `2 ^ bits` doesn't divide `self`.
+        impl<'a> ShrRound<$T> for &'a Natural {
+            type Output = Natural;
+
+            ghost gives = {
+                λ n bits rm result order.
+                    (result ≡ round_div rm n.now (2 ^ bits)) × (order ≡ nat_cmp (result * 2 ^ bits) n.now)
+            };
+
+            fn shr_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
+                panics_only_if { inexact rm self.now (2 ^ bits) }
+            {
+                self.shr_round_u64(bits as u64, rm)
+            }
+        }
+
+        impl ShrRound<$T> for Natural {
+            type Output = Natural;
+
+            ghost gives = {
+                λ n bits rm result order.
+                    (result ≡ round_div rm n (2 ^ bits)) × (order ≡ nat_cmp (result * 2 ^ bits) n)
+            };
+
+            fn shr_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
+                panics_only_if { inexact rm self (2 ^ bits) }
+            {
+                (&self).shr_round(bits, rm)
+            }
+        }
+    )*};
+}
+
+shr_rounds!(u8 u16 u32 u64 usize);

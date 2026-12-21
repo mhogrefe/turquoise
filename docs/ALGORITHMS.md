@@ -17,6 +17,7 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 | `limbs_sub::sub` | Schoolbook with borrow (Knuth §4.3.1 S); requires `ys ≤ xs` | O(n) | 1 | As `add`: a branch per limb on `i < ys.len()`, no in-place form. Doesn't stop early once `ys` is used up and no borrow remains, so subtracting a small number from a large one still costs O(n) work plus the copy. |
 | `limbs_shift::shl` | Zero limbs for the whole-limb part (`vec!`), then each limb through a 128-bit word: low half out, high half carried | O(n + k/64) | 1 | When `k % 64 == 0` it still does the 128-bit shift per limb, where a plain copy would do. |
 | `limbs_shift::shr` | From the top down through a 128-bit word, remainder below `2 ^ (k % 64)` carried down; zero-filled output written by index | O(n − k/64) | 1 | Zero-fills the output before writing every limb. Same `k % 64 == 0` case as `shl`. |
+| `limbs_shift::divisible_by_power_of_two` | Test the whole limbs below bit `k` for zero, then mask the low `k % 64` bits of the next | O(min(n, k/64)) | 0 | — |
 | `limbs_logic::and` | Limb by limb over the shorter operand | O(m) | 1 | — |
 | `limbs_logic::or`, `limbs_logic::xor` | Limb by limb over the longer operand, missing limbs read as 0 | O(n) | 1 | A branch per limb on `i < len` for both inputs; two loops (common part, then copy the rest) would not. |
 | `limbs_mul::mul_limb` | Schoolbook with one-limb multiplier (`carrying_mul` per limb) | O(n) | 1 | — |
@@ -60,6 +61,8 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 |---|---|---|---|---|
 | `&a << k`, `a << k`, `a <<= k` (k: `u8`…`u64`, `usize`) | `limbs_shift::shl`, then trim; zero stays zero | O(n + k/64) | 1 | A `Small` value with a small `k` goes through a vector where a `u128` would do. By-value and assign forms don't reuse the buffer, where in place is possible. Shifts by `u128` and by signed amounts (Malachite has both) are not yet written. |
 | `&a >> k`, `a >> k`, `a >>= k` | `Small`: the primitive shift, or 0 for `k ≥ 64`; `Large`: `limbs_shift::shr`, then trim | O(n) | 0 or 1 | As `<<`: no reuse of the buffer. |
+| `ShrRound`: `(&a).shr_round(k, rm)`, `a.shr_round(k, rm)` (k: `u8`…`u64`, `usize`) | Azurite's `shiftRightRound`: `a >> k`; then exact if the low `k` bits are zero (`divisible_by_power_of_two`); else Down/Floor keep it, Up/Ceiling add one, Nearest reads bit `k − 1`, then whether the bits below it are zero, then the quotient's parity on a tie; Exact panics | O(n) | 1 or 2 | Adding one allocates a second number, where an in-place increment would do. Scans the low limbs twice for Nearest (`k` and `k − 1`); one scan could find the lowest set bit and answer both. `ShrRoundAssign` and shifts by signed amounts (Malachite has both) are not yet written. |
+| `Natural::divisible_by_power_of_two` (internal) | `Small`: mask; `Large`: `limbs_shift::divisible_by_power_of_two` | O(min(n, k/64)) | 0 | — |
 
 ## `natural`: logic and bits
 

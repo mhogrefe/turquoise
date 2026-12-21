@@ -103,6 +103,14 @@ found here.
 - **`core::intrinsics` is private to `core`.** Outside it, the only lossy casts are the
   same-width `cast_unsigned`/`cast_signed`; `as` must be proved lossless. Truncate with a mask
   (`(x & (T::MAX as u128)) as T`): `bit_and-two-pow-sub-one`, `bit_laws` and `digit_laws` prove it.
+- **A spec names an enum's variants bare**: `from Rattle.base.types use Down, Up, …` (a type in
+  module `rounding` is `rounding-RoundingMode`, but its variants are not `rounding-Down`).
+  Clauses match on them like constructors.
+- **`#[total]` and `panics_only_if` don't go together**: a method that may panic leaves out
+  `#[total]`.
+- **Prove a macro's body once.** Five impls of `ShrRound` each left the same goal; moving the
+  body into one private method with the contract, which each impl calls, leaves one goal, and
+  the impls are proved by the default tactic.
 - **Generated impls can be cheap to prove.** `base` has 720 conversion impls (12 × 12 types × 5
   traits), each a composition of per-type helpers with exact contracts; the default tactic
   proves every one, and the crate builds in about 10 seconds.
@@ -207,6 +215,9 @@ found here.
   expression with `-` inside a product, which `omega` can't open; split a difference that may be
   negative into its two signs. When `omega` reads a product of a sum as one unknown, `add-mul`
   opens it.
+- **`omega` doesn't substitute into a product.** Knowing `b ≡ 1`, it still reads `2 ^ j * b` as
+  an unknown of its own: hand it `ap (λ t. 2 ^ j * t) b-is`. It also can't use a hypothesis of
+  function type such as `n % m ≡ 0 → ⊥`; split on the case and apply it yourself.
 
 ## Testing
 

@@ -16,11 +16,15 @@
 //! - `l A… ; B…`: `&`, `|`, `^` (by reference, by value, assigned), and for each bit index in
 //!   0..(bits of A) + 2: `get_bit`, then A after `set_bit`, `clear_bit`, `flip_bit`.
 //! - `m D A…`: `limbs_mul::mul_limb` and `limbs_div::div_mod_limb` of A by the limb D (D > 0).
+//! - `r K E A…`: `shr_round` of A by K in the modes Down, Up, Floor, Ceiling and Nearest, each
+//!   as the result's limbs and the order (-1, 0, 1); then Nearest by value and with K as a
+//!   `u32`; then, if `E` is 1, Exact.
 //! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
 //! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
 
 use base::arithmetic::{CheckedSub, SaturatingSub};
 use base::bits::BitAccess;
+use base::rounding::{RoundingMode, ShrRound};
 use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
 use natural::Natural;
 use std::cmp::Ordering;
@@ -113,6 +117,34 @@ fn arithmetic_line(words: &[&str]) -> String {
         limbs_text(&(&a).saturating_sub(&b)),
         difference
     )
+}
+
+fn order_text(o: Ordering) -> i8 {
+    match o {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+    }
+}
+
+fn rounded_text(r: (Natural, Ordering)) -> String {
+    format!("{}:{}", limbs_text(&r.0), order_text(r.1))
+}
+
+fn round_line(words: &[&str]) -> String {
+    let k: u64 = words[0].parse().unwrap();
+    let exact = words[1] == "1";
+    let a = parse_natural(&words[2..]);
+    let mut parts = Vec::new();
+    for rm in [RoundingMode::Down, RoundingMode::Up, RoundingMode::Floor, RoundingMode::Ceiling, RoundingMode::Nearest] {
+        parts.push(rounded_text((&a).shr_round(k, rm)));
+    }
+    parts.push(rounded_text(a.clone().shr_round(k, RoundingMode::Nearest)));
+    parts.push(rounded_text((&a).shr_round(k as u32, RoundingMode::Nearest)));
+    if exact {
+        parts.push(rounded_text((&a).shr_round(k, RoundingMode::Exact)));
+    }
+    parts.join(" ")
 }
 
 fn shift_line(words: &[&str]) -> String {
@@ -300,6 +332,7 @@ fn main() {
             "a" => arithmetic_line(&words[1..]),
             "s" => shift_line(&words[1..]),
             "l" => logic_line(&words[1..]),
+            "r" => round_line(&words[1..]),
             "m" => limb_line(&words[1..]),
             "p" => into_line(&words[1..]),
             "q" => primitive_line(&words[1..]),

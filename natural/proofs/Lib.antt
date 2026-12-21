@@ -11,7 +11,10 @@ from RattleStatements.ThisTarget use usize_bits_cases
 from Rattle.limbs_value.specs.Lemmas.Value use
     value-test_bit, limb-lt, limbs-of-items, value-injective, value-lt-longer, value-bits, value-mod-128, value-ge-top, value-lt, value-take-zero
 from Rattle.limbs_value.specs.Value use AreLimbs, value
-from Rattle.natural.crate.needs use
+from Rattle.base.specs.Lemmas.Rounding use ceiling-order, floor-order, nearest-by-shift
+from Rattle.base.specs.Rounding use ceiling_div, nearest_div, round_div
+from Rattle.natural.crate.needs use rounding-impl-Natural-divisible_by_power_of_two-overflow_sub-result-goal,
+    rounding-impl-Natural-divisible_by_power_of_two-returns-goal, rounding-impl-Natural-shr_round_u64-returns-goal,
     impl-Natural-limb_count-returns-clause-below-goal, impl-Natural-limb_count-returns-clause-needed-goal,
     impl-Natural-significant_bits-returns-clause-below-goal, impl-Natural-significant_bits-returns-clause-needed-goal,
     impl-Natural-low_u128-returns-clause-fits-goal, impl-Natural-low_u128-returns-clause-low-goal,
@@ -24,7 +27,7 @@ from native.Bool use eqb, ltb
 from std.Bool use Bool, false, true
 from native.Bits use bit_and-one, bit_and-two-pow-sub-one, test_bit, test_bit-div-two-pow, test_bit_of_lt-two-pow, two-pow-pos,
     zero-test_bit, bit_laws, digit_laws, log2_self-le, lt-log2_self, two-pow-le-two-pow
-from native.Nat use div-add-mod, div-eq_of_lt, mod-lt
+from native.Nat use div-add-mod, div-eq_of_lt, mod-eq_of_lt, mod-lt, mod-one
 from native.List use elements, get_elem?-eq-get_or, get_or-eq_default, get_or, length, lengths, take-length
 from std.List use List
 from Rattle.core.specs.Lemmas.Traits.CmpLists use list_eq_itself, same_if_list_eq
@@ -374,4 +377,90 @@ bits-impl-BitAccess-for-Natural-get_bit-returns known =
                     get_elem?-eq-get_or limbs 0 {n = index / 64} (omega (w.if-i-len.is, way.i.is, way.len.ensures.value))) in
             grind_qf (at-limb, read, bit-read w.element-value.value (index % 64))
         ]
+    ]
+
+-- ---- Shifting right with rounding
+
+pub rounding-impl-Natural-divisible_by_power_of_two-overflow_sub-result {𝓁}
+    : rounding-impl-Natural-divisible_by_power_of_two-overflow_sub-result-goal {𝓁}
+rounding-impl-Natural-divisible_by_power_of_two-overflow_sub-result known =
+    let bits = known.args.bits in
+    let small : 2 ^ bits ≤ 2 ^ 63 = two-pow-le-two-pow bits 63 (omega known.if-bits-ge64.is) in
+    omega (mod-eq_of_lt {n = 1 * 2 ^ bits} {m = 2 ^ 64} (omega small), two-pow-pos bits)
+
+pub rounding-impl-Natural-divisible_by_power_of_two-returns {𝓁} : rounding-impl-Natural-divisible_by_power_of_two-returns-goal {𝓁}
+rounding-impl-Natural-divisible_by_power_of_two-returns known =
+    let bits = known.args.bits in
+    elim known.match-self.branch [
+      inl way ↦
+        let x = way.in-Small.field-0 in
+        elim way.if-bits-ge64.branch [
+          inl w ↦
+            let big : 2 ^ 64 ≤ 2 ^ bits = two-pow-le-two-pow 64 bits w.if-bits-ge64.is in
+            let fits : x % 2 ^ bits ≡ x = mod-eq_of_lt (omega (way.ranges-x.x, big)) in
+            grind_qf (w.value-is, way.value-is, way.in-Small.is, fits)
+        | inr w ↦
+            let small : 2 ^ bits ≤ 2 ^ 63 = two-pow-le-two-pow bits 63 (omega w.if-bits-ge64.is) in
+            let mask : 1 * 2 ^ bits % 2 ^ 64 ≡ 2 ^ bits = mod-eq_of_lt {n = 1 * 2 ^ bits} {m = 2 ^ 64} (omega small) ∙ omega in
+            let masked : bit_and x (1 * 2 ^ bits % 2 ^ 64 - 1) ≡ x % 2 ^ bits =
+                ap (λ k. bit_and x (k - 1)) mask ∙ bit_and-two-pow-sub-one bits x in
+            grind_qf (w.value-is, way.value-is, way.in-Small.is, masked)
+        ]
+    | inr way ↦ grind_qf (way.value-is, way.divisible_by_power_of_two.ensures.value, way.deref.ensures.value, way.in-Large.is)
+    ]
+
+pub rounding-impl-Natural-shr_round_u64-returns {𝓁} : rounding-impl-Natural-shr_round_u64-returns-goal {𝓁}
+rounding-impl-Natural-shr_round_u64-returns known =
+    let n = known.args.self.now in
+    let bits = known.args.bits in
+    let pos : 0 < 2 ^ bits = two-pow-pos bits in
+    let q = known.shr-q.result in
+    let q-is : q ≡ n / 2 ^ bits = known.shr-q.ensures.value in
+    let inexact : n % 2 ^ bits ≡ 0 → ⊥ =
+        λ e. grind_qf (known.divisible_by_power_of_two.ensures.value, known.if-divisible_by_power_of_two.is, e) in
+    let below = floor-order n (2 ^ bits) pos inexact in
+    let above = ceiling-order n (2 ^ bits) pos inexact in
+    let ceiling : ceiling_div n (2 ^ bits) ≡ n / 2 ^ bits + 1 = grind inexact in
+    elim known.match-rm.branch [
+      inl way ↦ grind_qf (way.value-is, way.in-Down.is, q-is, below)
+    | inr r1 ↦ elim r1 [
+        inl way ↦ grind_qf (way.value-is, way.in-Floor.is, q-is, below)
+      | inr r2 ↦ elim r2 [
+          inl way ↦ grind_qf (way.value-is, way.in-Up.is, q-is, way.add.ensures.value, ceiling, above)
+        | inr r3 ↦ elim r3 [
+            inl way ↦ grind_qf (way.value-is, way.in-Ceiling.is, q-is, way.add-in-Ceiling.ensures.value, ceiling, above)
+          | inr way ↦
+              let some : 0 < bits =
+                  let cases : (bits ≡ 0) ⊎ (0 < bits) = omega in
+                  elim cases [
+                    inl none ↦
+                      let one : n % 2 ^ bits ≡ 0 = ap (λ k. n % 2 ^ k) none ∙ mod-one n in
+                      absurd (inexact one)
+                  | inr positive ↦ positive
+                  ] in
+              let nb = nearest-by-shift n bits some inexact in
+              let bit : way.get_bit.result ≡ test_bit n (bits - 1) = way.get_bit.ensures.value in
+              elim way.if-not-get_bit.branch [
+                inl w ↦ grind_qf (way.value-is, way.in-Nearest.is, w.value-is, w.if-not-get_bit.is, bit, nb, q-is, below)
+              | inr w ↦
+                  let low = w.divisible_by_power_of_two-else-not-get_bit.ensures.value in
+                  elim w.after-if-not-divisible_by_power_of_two.branch [
+                    inl v ↦
+                      let up : nearest_div n (2 ^ bits) ≡ n / 2 ^ bits + 1 =
+                          elim v.after-if-not-divisible_by_power_of_two-else-not-get_bit.branch [
+                            inl u ↦ grind_qf (nb, bit, w.if-not-get_bit.is, low, u.if-not-divisible_by_power_of_two.is)
+                          | inr u ↦ grind_qf (nb, bit, w.if-not-get_bit.is, low, u.if-not-divisible_by_power_of_two.is,
+                                u.get_bit-else-not-divisible_by_power_of_two.ensures.value, u.if-get_bit.is, q-is)
+                          ] in
+                      grind_qf (way.value-is, way.in-Nearest.is, w.value-is, v.value-is, v.add-then-get_bit.ensures.value, up, q-is, above)
+                  | inr v ↦
+                      let down : nearest_div n (2 ^ bits) ≡ n / 2 ^ bits =
+                          grind_qf (nb, bit, w.if-not-get_bit.is, low, v.if-not-divisible_by_power_of_two.is,
+                              v.get_bit-else-not-divisible_by_power_of_two.ensures.value, v.if-get_bit.is, q-is) in
+                      grind_qf (way.value-is, way.in-Nearest.is, w.value-is, v.value-is, down, q-is, below)
+                  ]
+              ]
+          ]
+        ]
+      ]
     ]

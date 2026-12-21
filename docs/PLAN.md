@@ -74,8 +74,18 @@ The reciprocal by Algorithm 2 is proved too (`reciprocal_by_table`, error bounds
 `limbs/div/proofs/Reciprocal.antt`), but slower than one hardware division on this machine, so
 unused.
 
-Next: the rounding theory from Azurite and `ShrRound` for Natural; then shifts by `u128` and
-signed amounts and in-place forms of the operators, then Milestone 3.
+- `base`: `RoundingMode` (Down, Up, Floor, Ceiling, Nearest, Exact) and the trait `ShrRound`.
+  The meaning of each mode for a ratio of naturals is `specs/Rounding.antt` (`round_div`), and
+  its theory, after Azurite's `Azurite/Rounding` (Basic, Nat, NatDivPow), is
+  `lemmas/Rounding.antt`: the floor is the greatest and the ceiling the least, every mode gives
+  one of them, Nearest is closest and even on a tie, an exact ratio stays, and the bit tests of a
+  shift. Azurite's general theory (targets in the extended reals, `Int`, `Rat`, `Sci`) waits for
+  integers and rationals.
+- `natural`: `ShrRound` by `u8`…`u64` and `usize`, by value and by reference, returning the
+  result and its order against the exact quotient; panics only for an inexact Exact.
+
+Next: shifts by `u128` and signed amounts, `ShrRoundAssign`, and in-place forms of the
+operators; then Milestone 3.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

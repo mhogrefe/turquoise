@@ -1,0 +1,211 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The theory of `round_div`, after Azurite's `Azurite/Rounding` (`Basic.lean`, `Nat.lean` and
+-- `NatDivPow.lean`). Azurite rounds a real number to a set of extended reals, and reads `ℕ` as
+-- the target `ℕ ∪ {-∞}`; here only ratios of natural numbers are rounded, so each mode is a
+-- formula, and these lemmas show that the formulas are the roundings that Azurite defines: the
+-- floor is the greatest natural at or below the ratio, the ceiling the least at or above it, every
+-- mode gives one of the two, Nearest gives a closest one and on a tie the even one, and a ratio
+-- that is a natural is left as it is. The last lemmas are the bit tests by which a shift rounds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Rounding use ceiling_div, nearest_div, round_div
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, nat_cmp
+from native.Bits use test_bit, test_bit-zero, test_bit_def, two-pow-pos
+from native.Bool use eqb, ltb
+from native.Nat use add-mul, add-mul-mod_self_left, mul-add, mul_assoc, mul_comm, div-add-mod, div-div-eq-div-mul, mod-eq_of_lt, mod-lt, mul-le-mul_left,
+    mul-le-mul_right, pow-suc
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The floor is the greatest natural `s` with `s * m ≤ n`.
+pub floor-le : (n m : ℕ) → 0 < m → n / m * m ≤ n
+floor-le n m pos = omega (div-add-mod n m)
+
+pub floor-greatest : (n m s : ℕ) → 0 < m → s * m ≤ n → s ≤ n / m
+floor-greatest n m s pos below =
+    let d = div-add-mod n m in
+    let r = mod-lt n {m = m} pos in
+    let over : (n / m < s) ⊎ (s ≤ n / m) = omega in
+    elim over [
+      inl lt ↦ absurd (omega (d, r, below, mul-le-mul_right m lt))
+    | inr ge ↦ ge
+    ]
+
+-- The ceiling is the least natural `s` with `n ≤ s * m`.
+pub ceiling-ge : (n m : ℕ) → 0 < m → n ≤ ceiling_div n m * m
+ceiling-ge n m pos = grind (div-add-mod n m, mod-lt n {m = m} pos)
+
+pub ceiling-least : (n m s : ℕ) → 0 < m → n ≤ s * m → ceiling_div n m ≤ s
+ceiling-least n m s pos above =
+    let d = div-add-mod n m in
+    let r = mod-lt n {m = m} pos in
+    let three : (n / m < s) ⊎ (n / m ≡ s) ⊎ (s < n / m) = omega in
+    elim three [
+      inl lt ↦ grind (d, r, mul-le-mul_right m lt)
+    | inr rest ↦ elim rest [
+        inl eq ↦ grind (d, r, eq)
+      | inr gt ↦ absurd (omega (d, r, above, mul-le-mul_right m gt))
+      ]
+    ]
+
+-- Every mode gives the floor or the ceiling, which are one apart unless the ratio is a natural.
+pub ceiling-floor : (n m : ℕ) → ceiling_div n m ≡ n / m + cond (eqb (n % m) 0) 0 1
+ceiling-floor n m = refl
+
+pub round-between : (rm : rounding-RoundingMode) (n m : ℕ)
+    → (round_div rm n m ≡ n / m) ⊎ (round_div rm n m ≡ ceiling_div n m)
+round-between Down n m = inl refl
+round-between Up n m = inr refl
+round-between Floor n m = inl refl
+round-between Ceiling n m = inr refl
+round-between Exact n m = inl refl
+round-between Nearest n m = grind
+
+-- A ratio that is a natural is left as it is, in every mode.
+pub round-exact : (rm : rounding-RoundingMode) (n m : ℕ) → n % m ≡ 0 → round_div rm n m ≡ n / m
+round-exact rm n m divides = elim (round-between rm n m) [ inl e ↦ e | inr e ↦ grind (e, divides) ]
+
+-- `n` is `m * q + r`; twice the distance from `n` to the floor is `2 * r` (times one), and to the
+-- ceiling `2 * (m - r)`. Nearest takes the floor when `2 * r < m`, the ceiling when `2 * r > m`.
+pub nearest-below : (n m : ℕ) → 2 * (n % m) < m → nearest_div n m ≡ n / m
+nearest-below n m lt = grind
+
+pub nearest-above : (n m : ℕ) → m < 2 * (n % m) → nearest_div n m ≡ n / m + 1
+nearest-above n m gt = grind
+
+-- On a tie, Nearest takes the even one of the two.
+pub nearest-tie : (n m : ℕ) → 2 * (n % m) ≡ m → nearest_div n m % 2 ≡ 0
+nearest-tie n m tie = grind
+
+-- Nearest is closest: no natural `s` is nearer to `n / m`. Distances are measured in units of
+-- `1 / m`, as `|n - s * m|`.
+pub nearest-closest : (n m s : ℕ) → 0 < m
+    → (n - nearest_div n m * m) + (nearest_div n m * m - n) ≤ (n - s * m) + (s * m - n)
+nearest-closest n m s pos =
+    let q = n / m in
+    let r = n % m in
+    let d : m * q + r ≡ n = div-add-mod n m in
+    let rm = mod-lt n {m = m} pos in
+    let sides : (s ≤ q) ⊎ (q + 1 ≤ s) = omega in
+    let mq : q * m ≡ m * q = mul_comm q m in
+    let up : (q + 1) * m ≡ m * q + m = add-mul q 1 m ∙ ap (λ t. t + 1 * m) mq ∙ omega in
+    -- Any natural is at least as far as the floor, or at least as far as the ceiling.
+    let D = (n - s * m) + (s * m - n) in
+    let far : (r ≤ D) ⊎ (m - r ≤ D) =
+        elim sides [
+          inl le ↦ inl (omega (d, mq, mul-le-mul_right m le))
+        | inr ge ↦ inr (omega (d, up, mul-le-mul_right m ge))
+        ] in
+    -- Nearest is no farther than either of them.
+    let N = (n - nearest_div n m * m) + (nearest_div n m * m - n) in
+    let near : (N ≤ r) × (N ≤ m - r) =
+        let cases : (2 * r < m) ⊎ (m < 2 * r) ⊎ (2 * r ≡ m) = omega in
+        elim cases [
+          inl below ↦
+            let at : nearest_div n m * m ≡ m * q = ap (λ t. t * m) (nearest-below n m below) ∙ mq in
+            (omega (at, d), omega (at, d, below))
+        | inr rest ↦ elim rest [
+            inl above ↦
+              let at : nearest_div n m * m ≡ m * q + m = ap (λ t. t * m) (nearest-above n m above) ∙ up in
+              (omega (at, d, rm, above), omega (at, d, rm))
+          | inr tie ↦
+              let at : (nearest_div n m ≡ q) ⊎ (nearest_div n m ≡ q + 1) = grind in
+              elim at [
+                inl e ↦ let at2 : nearest_div n m * m ≡ m * q = ap (λ t. t * m) e ∙ mq in (omega (at2, d), omega (at2, d, tie))
+              | inr e ↦ let at2 : nearest_div n m * m ≡ m * q + m = ap (λ t. t * m) e ∙ up in
+                  (omega (at2, d, rm, tie), omega (at2, d, rm))
+              ]
+          ]
+        ] in
+    elim far [ inl f ↦ omega (near.0, f) | inr f ↦ omega (near.1, f) ]
+
+-- ---- Shifting: rounding `n / 2 ^ k` by bits
+
+-- The low `j + 1` bits of `n` are its low `j` bits and bit `j`.
+pub low-bits : (n j : ℕ) → n % 2 ^ suc j ≡ n % 2 ^ j + 2 ^ j * (n / 2 ^ j % 2)
+low-bits n j =
+    let H = 2 ^ j in
+    let h-pos = two-pow-pos j in
+    let top : 2 ^ suc j ≡ H * 2 = pow-suc 2 j in
+    let outer = div-add-mod n H in
+    let inner = div-add-mod (n / H) 2 in
+    let shifted : n / H / 2 ≡ n / 2 ^ suc j = div-div-eq-div-mul n H 2 ∙ ap (λ p. n / p) (sym top) in
+    let low = n % H + H * (n / H % 2) in
+    let r-small = mod-lt n {m = H} h-pos in
+    let b-small = mod-lt (n / H) {m = 2} omega in
+    let X = n / H / 2 in
+    let spread : H * (n / H) ≡ H * (2 * X) + H * (n / H % 2) = ap (λ t. H * t) (sym inner) ∙ mul-add H (2 * X) (n / H % 2) in
+    let topX : 2 ^ suc j * (n / 2 ^ suc j) ≡ H * (2 * X) =
+        ap (λ q. 2 ^ suc j * q) (sym shifted) ∙ ap (λ p. p * X) top ∙ mul_assoc H 2 X in
+    let whole : n ≡ low + 2 ^ suc j * (n / 2 ^ suc j) = omega (outer, spread, topX) in
+    let b-room : suc (n / H % 2) ≤ 2 = b-small in
+    let fits : low < 2 ^ suc j = omega (top, r-small, b-small, mul-le-mul_left H b-room) in
+    ap (λ t. t % 2 ^ suc j) whole ∙ add-mul-mod_self_left low (2 ^ suc j) (n / 2 ^ suc j) ∙ mod-eq_of_lt fits
+
+-- Bit `j` of `n` is the bit that `low-bits` adds.
+pub bit-is : (n j : ℕ) → test_bit n j ≡ eqb (n / 2 ^ j % 2) 1
+bit-is n j = test_bit_def n j
+
+-- ---- How the result compares with the exact ratio
+
+pub exact-order : (n m : ℕ) → n % m ≡ 0 → nat_cmp (n / m * m) n ≡ Equal
+exact-order n m divides = grind (div-add-mod n m)
+
+pub floor-order : (n m : ℕ) → 0 < m → (n % m ≡ 0 → ⊥) → nat_cmp (n / m * m) n ≡ Less
+floor-order n m pos inexact = grind (div-add-mod n m)
+
+pub ceiling-order : (n m : ℕ) → 0 < m → (n % m ≡ 0 → ⊥) → nat_cmp ((n / m + 1) * m) n ≡ Greater
+ceiling-order n m pos inexact =
+    let up : (n / m + 1) * m ≡ m * (n / m) + m = add-mul (n / m) 1 m ∙ ap (λ t. t + 1 * m) (mul_comm (n / m) m) ∙ omega in
+    grind (div-add-mod n m, mod-lt n {m = m} pos, up)
+
+-- Rounding `n / 2 ^ (j + 1)` to the nearest by bits, as a shift does: below half if bit `j` is 0,
+-- above half if it is 1 and some bit below it is too, and otherwise a tie, settled by the
+-- quotient's lowest bit.
+pub nearest-by-bits : (n j : ℕ) → (n % 2 ^ suc j ≡ 0 → ⊥)
+    → nearest_div n (2 ^ suc j)
+      ≡ cond (test_bit n j)
+          (cond (eqb (n % 2 ^ j) 0) (cond (test_bit (n / 2 ^ suc j) 0) (n / 2 ^ suc j + 1) (n / 2 ^ suc j))
+              (n / 2 ^ suc j + 1))
+          (n / 2 ^ suc j)
+nearest-by-bits n j inexact =
+    let H = 2 ^ j in
+    let top : 2 ^ suc j ≡ H * 2 = pow-suc 2 j in
+    let low = low-bits n j in
+    let bit = test_bit_def n j in
+    let parity = test_bit-zero (n / 2 ^ suc j) in
+    let b-small = mod-lt (n / H) {m = 2} omega in
+    let r-small = mod-lt n {m = H} (two-pow-pos j) in
+    let cases : (n / H % 2 ≡ 0) ⊎ (n / H % 2 ≡ 1) = omega b-small in
+    elim cases [
+      inl clear ↦
+        let hb : H * (n / H % 2) ≡ H * 0 = ap (λ t. H * t) clear in
+        let below : 2 * (n % 2 ^ suc j) < 2 ^ suc j = omega (low, hb, top, r-small) in
+        grind (nearest-below n (2 ^ suc j) below, bit, clear)
+    | inr one ↦
+        let hb : H * (n / H % 2) ≡ H * 1 = ap (λ t. H * t) one in
+        let tie-or-above : (n % H ≡ 0) ⊎ (1 ≤ n % H) = omega in
+        elim tie-or-above [
+          inl none ↦
+            let tie : 2 * (n % 2 ^ suc j) ≡ 2 ^ suc j = omega (low, hb, top, none) in
+            grind (bit, one, none, parity, tie)
+        | inr some ↦
+            let above : 2 ^ suc j < 2 * (n % 2 ^ suc j) = omega (low, hb, top, some) in
+            grind (nearest-above n (2 ^ suc j) above, bit, one, some)
+        ]
+    ]
+
+-- The same for `n / 2 ^ k` with `k` positive, as the code reads it.
+pub nearest-by-shift : (n k : ℕ) → 0 < k → (n % 2 ^ k ≡ 0 → ⊥)
+    → nearest_div n (2 ^ k)
+      ≡ cond (test_bit n (k - 1))
+          (cond (eqb (n % 2 ^ (k - 1)) 0) (cond (test_bit (n / 2 ^ k) 0) (n / 2 ^ k + 1) (n / 2 ^ k)) (n / 2 ^ k + 1))
+          (n / 2 ^ k)
+nearest-by-shift n zero pos _ = absurd omega
+nearest-by-shift n (suc j) _ inexact =
+    let back : suc j - 1 ≡ j = omega in
+    rw back (nearest-by-bits n j inexact)
