@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo/turquoise_logo-and-name.svg" alt="Turquoise" width="480">
+</p>
+
 # Turquoise
 
 Arbitrary-precision arithmetic and computer algebra in [Rattle](https://github.com/anthropics/rattle),
