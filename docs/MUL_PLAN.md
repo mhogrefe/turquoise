@@ -340,14 +340,100 @@ Effects of the changes:
 What is left is about the balanced constant factor of the transform (1.10–1.17) and of the
 ladder. The transform is ahead at `16384 × 8192` and at the square of 8,192 limbs.
 
+### The switch-over, and the transform's constant (2026-12-21)
+
+Five changes took the transform from 10–17% behind Malachite to ahead of it at every timed shape in
+its range.
+
+1. **Rounding by one FMA.** `q = fma(x, 1/p, 1.5·2^52) − 1.5·2^52` replaces a multiply, an add and
+   a subtract.
+   - It rounds once, so `q` is the integer nearest the exact `x·(1/p)`.
+   - `mulmod(a, w)` with `|a| ≤ Kp`, `|w| ≤ p/2` is then within `(1/2 + K/8)p` (before, about
+     `(1/2 + 0.19K)p`), and exact while `K < 4`.
+   - A butterfly drops from 13 vector operations to 11.
+2. **Lazy sums.** These are bounded by item 1's tighter constant.
+   - In each pair of levels the first leaves its sums unreduced.
+   - Forward, a pair maps an input bound `B` (in units of `p`) to `1/2 + B/2`. From residues
+     (`B ≈ 1/2`) it never reaches 1, so every product's input stays below `4p`.
+   - Backward, outputs reach at most `1.07p`. Every consumer (the next level, twists, combining
+     pieces, the CRT) reduces or multiplies inputs of that size within the same bounds.
+   - Sums stay below `8p < 2^53`, so they are exact.
+   - Together with radix-4 from 64 points (it was 4,096), forward went from 6.5k to 5.3k ns at
+     2,048 points, and backward from 7.8k to 6.1k.
+   - That is about 0.47 ns a butterfly, close to the two floating-point ports' limit at 11
+     operations a butterfly.
+3. **Halves from bits.** `from_bits(0x4330… | lo) − 2^52` and `from_bits(0x4530… | hi) − 2^84`
+   give `lo` and `hi·2^32` exactly.
+   - The loop vectorizes (Rattle's lane casts to float go a lane at a time), and it went from
+     1,455 to 415 ns at 1,024 limbs.
+   - A residue is then `fma(−q, p, hi) + lo`: 4 operations instead of 10.
+4. **Scale in Garner.** The CRT multiplies by `1/n₀` (`n₀` the longest piece) inside the constants
+   it multiplies by anyway:
+   - `t₀ = r₀s₀`, `t₁ = r₁(s₁/p₀) − t₀/p₀`, `t₂ = r₂(s₂/p₀p₁) − t₀/p₀p₁ − t₁(p₀/p₀p₁)`;
+   - this saves the pointwise scale on the longest piece, and three reductions a point in the CRT.
+5. **Reused buffers** in the stage timings (`mul_proto parts N`). At 1,024 limbs:
+
+   | stage | ns |
+   |---|---|
+   | forward | 5,300 |
+   | backward | 6,100 |
+   | CRT, lanes | about 8,000 |
+   | CRT, scalar recomposition | about 5,000 |
+   | `halves` | 415 |
+   | residues | 400 |
+   | pointwise | 500 |
+
+   The CRT is now the largest piece after the transforms, about 16% of a product.
+
+**Switch-over** (`mul_proto crossover`): the length of the shorter operand from which the transform
+beats the ladder, by the ratio `la/lb`. The second row was measured before these changes, the third
+after.
+
+| ratio | square | 1 | 2 | 3–4 | 8 | 16 | 64 | 256 | 1024 |
+|---|---|---|---|---|---|---|---|---|---|
+| before | ~480 | ~460 | ~290 | ~200 | ~120 | ~95 | ~72 | ~62 | – |
+| now | ~320 | ~300 | ~200 | ~140 | ~85 | ~60 | ~40 | ~36 | ~30 |
+
+`use_transform` encodes the third row, and `multiply` dispatches by it. Because transform lengths
+jump, the timings have a sawtooth, so these values are the points past which the transform stays
+ahead.
+
+Times in ns. "Best / Malachite" divides the faster of the ladder and the transform by Malachite's
+time; below 1 we are faster.
+
+| shape | ladder | transform | best / Malachite | Malachite | GMP |
+|---|---|---|---|---|---|
+| square 256 | 15,884 | 15,133 | 0.91 | 16,691 | 9,701 |
+| square 512 | 47,203 | 29,510 | 0.74 | 40,114 | 29,593 |
+| square 1024 | 132,910 | 57,710 | 0.74 | 77,914 | 73,450 |
+| square 4096 | – | 256,576 | 0.80 | 321,278 | 553,974 |
+| square 8192 | – | 583,984 | 0.51 | 1,153,649 | 1,042,124 |
+| 1024 × 1024 | – | 77,273 | 0.81 | 95,885 | 104,399 |
+| 4096 × 4096 | – | 366,678 | 0.87 | 419,312 | 721,978 |
+| 256 × 128 | 14,081 | 15,941 | 1.10 | 12,746 | 8,910 |
+| 256 × 64 | 9,474 | 16,877 | 1.09 | 8,669 | 6,056 |
+| 1024 × 64 | 37,828 | 37,293 | 1.06 | 35,237 | 24,585 |
+| 1024 × 256 | 80,516 | 54,891 | 0.85 | 64,839 | 50,609 |
+| 4096 × 1024 | – | 251,650 | 0.93 | 270,184 | 397,632 |
+| 4096 × 256 | – | 158,722 | 0.77 | 205,502 | 203,324 |
+| 16384 × 4096 | – | 1,177,458 | 0.96 | 1,227,089 | 2,571,571 |
+| 16384 × 1024 | – | 735,051 | 0.78 | 938,741 | 1,593,108 |
+
+What is behind is now the ladder: shapes below the switch-over, at 1.06–1.10. There the basecase
+and the small Toom variants set the time, and GMP is faster than both of us.
+
 Left for the small-prime transform:
 1. Beyond `2^20` points, a fourth prime.
-2. The remaining 10–17% to Malachite in the transform range. The candidates are:
-   - fewer passes around the transforms: residues straight into the first level, and the
-     pointwise scale folded into Garner's constants;
-   - AVX-512 (eight lanes), where the build allows it.
-3. The dispatcher between the ladder and the transform, by size and ratio. It is still to be
-   measured: the sweep puts balanced products at about 500 limbs.
+2. The CRT, about 16% of a product.
+   - The scalar recomposition does three 64×64 multiplications a point. Lane bit casts, which
+     Rattle doesn't offer, would let it run in lanes.
+   - With symmetric digits and a signed recomposition, the three sign fixes would go.
+3. Residues, twists and the first level of the forward transform in one pass, and the last
+   backward level with the inverse twist (together about 7% now).
+4. AVX-512 (eight lanes), where the build allows it.
+
+Left for the ladder: the basecase and the small Toom variants, against GMP's 0.6–0.7 of our time
+below a few hundred limbs.
 
 ## Milestones
 
