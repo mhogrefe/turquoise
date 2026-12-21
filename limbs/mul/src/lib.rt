@@ -76,6 +76,96 @@ pub fn sub_mul_limb_at(acc: &mut [u64], at: usize, xs: &[u64], q: u64) -> u64
     carry
 }
 
+/// Negates the number in two's complement over its own limbs, in place: `xs` becomes
+/// `2 ^ (64 · len) − xs`, or stays 0, and the result says which (whether a borrow left the top).
+#[total]
+fn neg_in_place(xs: &mut [u64]) -> bool
+    ensures value { value xs.new + value xs.old ≡ cond result (2 ^ (64 * length xs.old)) 0 }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let n = xs.len();
+    let mut borrow = false;
+    let mut i = 0;
+    while i < n {
+        let (difference, next) = 0u64.borrowing_sub(xs[i], borrow);
+        xs[i] = difference;
+        borrow = next;
+        i += 1;
+    }
+    borrow
+}
+
+/// `|xs · u − ys · v|`, as `xs.len() + 1` limbs, `ys` no longer than `xs`: both products and their
+/// difference in one pass, a limb of each product and a borrow carried from limb to limb, then a
+/// two's complement negation if the difference was negative. One row of a GCD's cofactor matrix
+/// applied to a pair, without the products in memory.
+#[total]
+pub fn mul_sub_mul(xs: &[u64], u: u64, ys: &[u64], v: u64) -> Vec<u64>
+    requires { length ys.now ≤ length xs.now }
+    ensures {
+        (value result + value ys.now * v ≡ value xs.now * u) ⊎ (value result + value xs.now * u ≡ value ys.now * v)
+    }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut out = Vec::with_capacity(n + 1);
+    let mut cp: u64 = 0;
+    let mut cn: u64 = 0;
+    let mut borrow = false;
+    let mut i = 0;
+    while i < n {
+        let y = if i < m { ys[i] } else { 0 };
+        let (lp, hp) = xs[i].carrying_mul(u, cp);
+        let (ln, hn) = y.carrying_mul(v, cn);
+        let (difference, next) = lp.borrowing_sub(ln, borrow);
+        out.push(difference);
+        cp = hp;
+        cn = hn;
+        borrow = next;
+        i += 1;
+    }
+    let owed = cn as u128 + if borrow { 1 } else { 0 };
+    if cp as u128 >= owed {
+        out.push((cp as u128 - owed) as u64);
+    } else {
+        let wrapped = neg_in_place(&mut out);
+        let top = if wrapped { 1 } else { 0 };
+        out.push((owed - cp as u128 - top) as u64);
+    }
+    out
+}
+
+/// `xs · u + ys · v`, as `xs.len() + 2` limbs, `ys` no longer than `xs`: both products and their
+/// sum in one pass, a limb of each product and a carry of the sum carried from limb to limb.
+#[total]
+pub fn mul_add_mul(xs: &[u64], u: u64, ys: &[u64], v: u64) -> Vec<u64>
+    requires { length ys.now ≤ length xs.now }
+    ensures { value result ≡ value xs.now * u + value ys.now * v }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut out = Vec::with_capacity(n + 2);
+    let mut cp: u64 = 0;
+    let mut cn: u64 = 0;
+    let mut carry = false;
+    let mut i = 0;
+    while i < n {
+        let y = if i < m { ys[i] } else { 0 };
+        let (lp, hp) = xs[i].carrying_mul(u, cp);
+        let (ln, hn) = y.carrying_mul(v, cn);
+        let (sum, next) = lp.carrying_add(ln, carry);
+        out.push(sum);
+        cp = hp;
+        cn = hn;
+        carry = next;
+        i += 1;
+    }
+    let top = cp as u128 + cn as u128 + if carry { 1 } else { 0 };
+    out.push((top % (1 << 64)) as u64);
+    out.push((top >> 64) as u64);
+    out
+}
+
 /// The product of two numbers, as `xs.len() + ys.len()` limbs (Knuth, TAOCP vol. 2, §4.3.1,
 /// Algorithm M): one row `xs * ys[j]` added in at limb `j` for each limb of `ys`. Fastest with
 /// the longer number as `xs`, since the rows are the outer loop.

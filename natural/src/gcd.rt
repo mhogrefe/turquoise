@@ -9,7 +9,271 @@ use crate::Natural;
 
 ghost { from native.Gcd use gcd };
 
+/// The parts `(m⁺, m⁻)` of a `u64` read as a two's complement `i64`: `m = m⁺ − m⁻`, one of
+/// them zero.
+#[total]
+#[inline]
+fn parts(m: u64) -> (u64, u64) {
+    if m >> 63 == 0 { (m, 0) } else { (0, m.wrapping_neg()) }
+}
+
+/// The magnitude of a `u64` read as a two's complement `i64`.
+#[total]
+#[inline]
+fn magnitude(m: u64) -> u64 {
+    if m >> 63 == 0 { m } else { m.wrapping_neg() }
+}
+
+/// The inverse of an odd `b` modulo `2 ^ bits`, as a word whose low `bits` bits are right:
+/// Newton's steps `x ↦ x (2 − b x)` from `x = b`, right to 3 bits since `b² ≡ 1 (mod 8)`, each
+/// step doubling that, only until `bits` are right. A quotient of the remainder sequence needs
+/// `j₀ + 1` bits, and `j₀` is 2 on average, so most calls take no step or one.
+#[total]
+#[inline]
+fn inverse_odd(b: u64, bits: u64) -> u64
+    requires { bits ≤ 64 }
+{
+    let mut x = b;
+    let mut precision: u64 = 3;
+    while precision < bits {
+        x = x.wrapping_mul(2u64.wrapping_sub(b.wrapping_mul(x)));
+        precision *= 2;
+    }
+    x
+}
+
+/// The binary GCD of two odd words (Stein; Knuth, TAOCP vol. 2, §4.5.2, Algorithm B): replace
+/// the pair by the odd part of their difference and the smaller, a select rather than a branch.
+#[total]
+fn gcd_odd_u64(x: u64, y: u64) -> u64
+    requires odd_x { x % 2 ≡ 1 }
+    requires odd_y { y % 2 ≡ 1 }
+    ensures { result ≡ gcd x y }
+{
+    let mut a = x;
+    let mut b = y;
+    while a != b {
+        let (d, m) = if a > b { (a - b, b) } else { (b - a, a) };
+        a = d >> d.trailing_zeros();
+        b = m;
+    }
+    a
+}
+
+/// The binary GCD of two odd numbers below `2 ^ 128`, as `gcd_odd_u64`, on two-word numbers
+/// until both fit a word.
+#[total]
+fn gcd_odd_u128(x: u128, y: u128) -> u128
+    requires odd_x { x % 2 ≡ 1 }
+    requires odd_y { y % 2 ≡ 1 }
+    ensures { result ≡ gcd x y }
+{
+    let mut a = x;
+    let mut b = y;
+    while a != b && (a >> 64 != 0 || b >> 64 != 0) {
+        let (d, m) = if a > b { (a - b, b) } else { (b - a, a) };
+        a = d >> d.trailing_zeros();
+        b = m;
+    }
+    if a == b {
+        return a;
+    }
+    gcd_odd_u64(a as u64, b as u64) as u128
+}
+
+/// The binary remainder sequence (Brent–Zimmermann §1.6.3, Algorithm 1.21; Azurite's
+/// `halfBinaryGcdWord`) on the low 128 bits of an odd `x` and an even `y`: each step takes
+/// `j₀ = ν(y)`, `y' = y / 2 ^ j₀`, the quotient `q ≡ −x / y' (mod 2 ^ (j₀ + 1))` with
+/// `|q| ≤ 2 ^ j₀`, and moves to `(y', (x + q y') / 2 ^ j₀)`, while the total `j` stays at most
+/// 63, so the 127 bits read stay meaningful. The cofactor matrix starts at `m` and is kept in
+/// two's complement `u64`s, multiplied on the left by `[0, 2 ^ j₀; 2 ^ j₀, q]` each step; a step
+/// is taken only while every entry is at most `2 ^ (61 − j₀)`, so the wrapping arithmetic is
+/// exact. Nothing here is proved: `word_round` checks the matrix it returns.
+#[total]
+fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64)) -> (u64, (u64, u64, u64, u64)) {
+    let (mut m11, mut m12, mut m21, mut m22) = m;
+    let mut x = x;
+    let mut y = y;
+    let mut j: u64 = 0;
+    let mut steps: u32 = 0;
+    while steps < 64 {
+        steps += 1;
+        if y == 0 {
+            break;
+        }
+        let j0 = y.trailing_zeros() as u64;
+        if j0 == 0 || j0 > 61 || j + j0 > 63 {
+            break;
+        }
+        let bound: u64 = 1 << (61 - j0);
+        if magnitude(m11) > bound || magnitude(m12) > bound || magnitude(m21) > bound || magnitude(m22) > bound {
+            break;
+        }
+        let odd = y >> j0;
+        let half: u64 = 1 << j0;
+        let t = 0u64.wrapping_sub((x % WORD) as u64).wrapping_mul(inverse_odd((odd % WORD) as u64, j0 + 1)) & (2 * half - 1);
+        let (q, r) = if t < half {
+            (t, x.wrapping_add(odd.wrapping_mul(t as u128)))
+        } else {
+            (t.wrapping_sub(2 * half), x.wrapping_sub(odd.wrapping_mul((2 * half - t) as u128)))
+        };
+        let n21 = half.wrapping_mul(m11).wrapping_add(q.wrapping_mul(m21));
+        let n22 = half.wrapping_mul(m12).wrapping_add(q.wrapping_mul(m22));
+        m11 = half.wrapping_mul(m21);
+        m12 = half.wrapping_mul(m22);
+        m21 = n21;
+        m22 = n22;
+        x = odd;
+        y = r >> j0;
+        j += j0;
+    }
+    (j, (m11, m12, m21, m22))
+}
+
+/// `2 ^ 64`, for the low word of a `u128`.
+const WORD: u128 = 1 << 64;
+
+/// Below `2 ^ 62`, a matrix entry's part times a limb fits a `u128` with room for four sums.
+const PART_LIMIT: u64 = 1 << 62;
+
 impl Natural {
+    /// The odd part: `self` without its trailing zeros (0 for 0).
+    #[total]
+    pub(crate) fn odd_part(&self) -> Natural
+        ensures { (self.now ≡ 0) × (result ≡ 0) ⊎ ((t : ℕ) × (self.now ≡ result * 2 ^ t) × (result % 2 ≡ 1)) }
+    {
+        match self.trailing_zeros() {
+            None => Natural::Small(0),
+            Some(t) => self.shr_ref(t),
+        }
+    }
+
+    /// `|x · u − y · v|`: in one pass over the limbs (`limbs_mul::mul_sub_mul`) when both are
+    /// large, the longer first.
+    #[total]
+    fn mul_sub_mul(x: &Natural, u: u64, y: &Natural, v: u64) -> Natural
+        ensures { (result + y.now * v ≡ x.now * u) ⊎ (result + x.now * u ≡ y.now * v) }
+    {
+        match x {
+            Natural::Large { limbs: xs, .. } => match y {
+                Natural::Large { limbs: ys, .. } => {
+                    if ys.len() <= xs.len() {
+                        Natural::from_owned_limbs_asc(limbs_mul::mul_sub_mul(xs, u, ys, v))
+                    } else {
+                        Natural::from_owned_limbs_asc(limbs_mul::mul_sub_mul(ys, v, xs, u))
+                    }
+                }
+                Natural::Small(_) => Natural::difference(x.mul_limb(u), y.mul_limb(v)),
+            },
+            Natural::Small(_) => Natural::difference(x.mul_limb(u), y.mul_limb(v)),
+        }
+    }
+
+    /// `x · u + y · v`: in one pass over the limbs (`limbs_mul::mul_add_mul`) when both are large,
+    /// the longer first.
+    #[total]
+    fn mul_add_mul(x: &Natural, u: u64, y: &Natural, v: u64) -> Natural
+        ensures { result ≡ x.now * u + y.now * v }
+    {
+        match x {
+            Natural::Large { limbs: xs, .. } => match y {
+                Natural::Large { limbs: ys, .. } => {
+                    if ys.len() <= xs.len() {
+                        Natural::from_owned_limbs_asc(limbs_mul::mul_add_mul(xs, u, ys, v))
+                    } else {
+                        Natural::from_owned_limbs_asc(limbs_mul::mul_add_mul(ys, v, xs, u))
+                    }
+                }
+                Natural::Small(_) => x.mul_limb(u) + y.mul_limb(v),
+            },
+            Natural::Small(_) => x.mul_limb(u) + y.mul_limb(v),
+        }
+    }
+
+    /// `|x − y|`.
+    #[total]
+    fn difference(x: Natural, y: Natural) -> Natural
+        ensures { (result + y ≡ x) ⊎ (result + x ≡ y) }
+    {
+        if x >= y { x.sub_owned(&y) } else { y.sub_owned(&x) }
+    }
+
+    /// A row of a matrix with entries `p1 − n1` and `p2 − n2` applied to `(a, b)`, in magnitude:
+    /// `|(a p1 + b p2) − (a n1 + b n2)|`. Each entry is one part or the other: entries of
+    /// opposite signs go through `mul_sub_mul`, entries of one sign through `mul_add_mul`.
+    #[total]
+    fn row(a: &Natural, b: &Natural, p1: u64, p2: u64, n1: u64, n2: u64) -> Natural
+        ensures {
+            (a.now * n1 + b.now * n2 + result ≡ a.now * p1 + b.now * p2)
+              ⊎ (a.now * p1 + b.now * p2 + result ≡ a.now * n1 + b.now * n2)
+        }
+    {
+        if p2 == 0 && n1 == 0 {
+            Natural::mul_sub_mul(a, p1, b, n2)
+        } else if p1 == 0 && n2 == 0 {
+            Natural::mul_sub_mul(b, p2, a, n1)
+        } else if n1 == 0 && n2 == 0 {
+            Natural::mul_add_mul(a, p1, b, p2)
+        } else if p1 == 0 && p2 == 0 {
+            Natural::mul_add_mul(a, n1, b, n2)
+        } else {
+            Natural::difference(a.mul_limb(p1) + b.mul_limb(p2), a.mul_limb(n1) + b.mul_limb(n2))
+        }
+    }
+
+    /// One word round of the GCD of two odd numbers: the binary remainder sequence of `a` and
+    /// whichever of `a − b`, `a + b` is 2 mod 4 (so the first step always moves), run on their low
+    /// 128 bits (`word_sequence`), gives a matrix `[m11, m12; m21, m22]`; the two rows applied to
+    /// `(a, b)`, without their trailing zeros, are the next pair. About 60 bits go each round.
+    /// The matrix is used only if its determinant is `±2 ^ (2j)`: then an odd number divides both
+    /// new numbers exactly when it divides `a` and `b`, so the gcd is kept, whatever the sequence
+    /// did. `None` when the round makes no progress or a check fails.
+    #[total]
+    fn word_round(a: &Natural, b: &Natural) -> Option<(Natural, Natural)>
+        requires odd_a { a.now % 2 ≡ 1 }
+        requires odd_b { b.now % 2 ≡ 1 }
+        ensures {
+            (x y : ℕ) → result ≡ Some (x, y)
+              → (x % 2 ≡ 1) × (y % 2 ≡ 1) × (gcd x y ≡ gcd a.now b.now)
+        }
+    {
+        let (al, _) = a.low_u128();
+        let (bl, _) = b.low_u128();
+        let difference = al.wrapping_sub(bl);
+        let (y, sign) = if difference & 3 == 2 { (difference, u64::MAX) } else { (al.wrapping_add(bl), 1) };
+        let (j, (m11, m12, m21, m22)) = word_sequence(al, y, (1, 0, 1, sign));
+        if j == 0 || j > 63 {
+            return None;
+        }
+        let (p11, n11) = parts(m11);
+        let (p12, n12) = parts(m12);
+        let (p21, n21) = parts(m21);
+        let (p22, n22) = parts(m22);
+        if p11 >= PART_LIMIT || n11 >= PART_LIMIT || p12 >= PART_LIMIT || n12 >= PART_LIMIT
+            || p21 >= PART_LIMIT || n21 >= PART_LIMIT || p22 >= PART_LIMIT || n22 >= PART_LIMIT
+        {
+            return None;
+        }
+        let dp = p11 as u128 * p22 as u128 + n11 as u128 * n22 as u128 + p12 as u128 * n21 as u128 + n12 as u128 * p21 as u128;
+        let dn = p11 as u128 * n22 as u128 + n11 as u128 * p22 as u128 + p12 as u128 * p21 as u128 + n12 as u128 * n21 as u128;
+        let power: u128 = 1 << (2 * j);
+        if dp != dn + power && dn != dp + power {
+            return None;
+        }
+        let first = Natural::row(a, b, p11, p12, n11, n12).odd_part();
+        let second = Natural::row(a, b, p21, p22, n21, n22).odd_part();
+        if first == Natural::Small(0) {
+            if second == Natural::Small(0) {
+                return None;
+            }
+            return Some((second.clone(), second));
+        }
+        if second == Natural::Small(0) {
+            return Some((first.clone(), first));
+        }
+        Some((first, second))
+    }
+
     /// Stein's binary GCD (Brent–Zimmermann Algorithm 1.18), as Azurite's `gcdBinary`: take out
     /// each number's trailing zeros, then while the two odd numbers differ, subtract the smaller
     /// from the larger in place and shift out the difference's trailing zeros; the common power
@@ -31,6 +295,24 @@ impl Natural {
         let count = self.limb_count();
         let mut a = self >> zx;
         let mut b = other >> zy;
+        // Word rounds while either number is above two limbs; the binary GCD finishes.
+        let mut fuel: u128 = 4 * (a.limb_count() as u128 + b.limb_count() as u128);
+        while fuel > 0 && a != b && (a.limb_count() > 2 || b.limb_count() > 2) {
+            fuel -= 1;
+            match Natural::word_round(&a, &b) {
+                Some((x, y)) => {
+                    a = x;
+                    b = y;
+                }
+                None => break,
+            }
+        }
+        // Both below `2 ^ 128`: the binary GCD on words.
+        let (low_a, fits_a) = a.low_u128();
+        let (low_b, fits_b) = b.low_u128();
+        if fits_a && fits_b {
+            return Natural::from_u128(gcd_odd_u128(low_a, low_b)).shl_parts((k / 64) as usize, (k % 64) as u64);
+        }
         while a != b {
             if a > b {
                 a = a.sub_owned(&b);

@@ -338,7 +338,25 @@ def random_gcd_pair(rng):
     """Two numbers, often with a large common factor: a random number, a power of 2 (to test the
     shared trailing zeros, sometimes past a limb), or a product of both."""
     a, b = random_pair(rng)
-    if rng.random() < 0.6:
+    r = rng.random()
+    if r < 0.25:
+        # Many limbs, so that word rounds run: a common factor, near-equal values, or Fibonacci
+        # neighbours, whose remainder sequence is the longest.
+        x = rng.getrandbits(rng.randrange(1, 3000))
+        y = rng.getrandbits(rng.randrange(1, 3000))
+        kind = rng.randrange(4)
+        if kind == 1:
+            g = rng.getrandbits(rng.randrange(1, 1500)) << rng.randrange(100)
+            x, y = x * g, y * g
+        elif kind == 2:
+            y = x + rng.getrandbits(rng.randrange(1, 200))
+        elif kind == 3:
+            n = rng.randrange(100, 3000)
+            x, y = 0, 1
+            for _ in range(n):
+                x, y = y, x + y
+        return limbs_of(x), limbs_of(y)
+    if r < 0.7:
         g = rng.choice([value_of(random_limbs(rng)[:3]), 1 << rng.randrange(200), value_of(random_limbs(rng)[:2]) << rng.randrange(150)])
         a, b = limbs_of(value_of(a[:3]) * g), limbs_of(value_of(b[:3]) * g)
     return a, b

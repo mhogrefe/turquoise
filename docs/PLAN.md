@@ -180,7 +180,12 @@ are (Milestone 5); until then it costs about as much as the quadratic method.
 Decided 2026-12-21: `from_string_base` reads `A` to `Z` as `a` to `z` up to base 36, allows
 leading zeros, and takes no sign or spaces; `FromStr`'s error is `()`.
 
-Next: the word-round GCD.
+- `natural`: the GCD with word rounds (MCA §1.6.3, as Azurite's half-binary GCD in the
+  quadratic range) and a word-sized binary finish; `limbs_mul::mul_sub_mul` and `mul_add_mul`
+  apply a cofactor matrix's row in one pass (`proofs/Gcd.antt`). `benches/gcd` times it;
+  Malachite and GMP were timed as black boxes on the same pairs (results in ALGORITHMS.md).
+
+Next: to be chosen.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

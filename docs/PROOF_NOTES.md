@@ -377,6 +377,21 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   by whole limbs as a `usize` and bits below 64 (`shl_parts`), with `limb_count` to bound the
   limb count.
 - **There is still no `(e : T)`.** It cost two runs here; use a typed `let`.
+- **Check the output, not the search.** The word round's remainder sequence runs on wrapping
+  words and is not proved at all; the round checks the matrix it gets (parts below `2 ^ 62`,
+  determinant `±2 ^ (2j)`) and proves, for any matrix that passes, that odd common divisors are
+  kept. That avoided the whole theory of the binary remainder sequence.
+- **Signed algebra in ℕ: split each entry into parts and work modulo the divisor.** A row is
+  `P − N` with `P = a p₁ + b p₂` and `N = a n₁ + b n₂`, and `D ∣ |P − N|` is `P ≡ N (mod D)`.
+  Eliminating `b` from two rows is then a polynomial identity in the parts that `omega`
+  multiplies out by itself (`elim-b`, `elim-a`). No ℤ lemmas were needed.
+- **`omega` does not distribute a variable over a sum it was given as one equation.** State
+  `W · owed ≡ W · cn + W · c` by `ap` and `mul-add` first, and keep the arithmetic of a loop's
+  ending in a lemma over plain variables (`pos-top`, `neg-top` in `limbs/mul/proofs/Lib.antt`).
+- **Write `if b { 1 } else { 0 }` rather than `b as u128`.** The cast reaches the facts as a
+  conversion term that can't be written in AnTT; the `if` gives two plain branches.
+- **A tuple-valued `if` is one branch in the facts** (`value-field-0-is`, `value-field-1-is`), so
+  one lemma over a disjunction serves every loop that uses the same select (`select-step`).
 
 ## Digits
 

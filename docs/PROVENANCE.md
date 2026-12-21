@@ -33,6 +33,9 @@ What is always fine:
 - Running Malachite as a black-box test oracle (allowed by the author, 2026-12-20): its
   binaries may be executed and their outputs compared; its source is still not read. Azurite is
   the preferred oracle.
+- Timing GMP as a black box (asked for by the author, 2026-12-21): the system's `libgmp.so` is
+  called through its documented public functions (`mpz_init`, `mpz_import`, `mpz_gcd`, declared
+  by hand since the header is not installed); its source is not read.
 
 ### Cleared Malachite material
 
