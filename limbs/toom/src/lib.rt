@@ -68,19 +68,12 @@ fn sub_to(xs: &mut [u64], ys: &[u64]) -> bool
 /// the top.
 #[total]
 fn rsub_to(xs: &mut [u64], ys: &[u64]) -> bool
-    requires { length ys.now ≡ length xs.old }
+    requires { length ys.now ≤ length xs.old }
     ensures { value xs.new + value xs.old ≡ value ys.now + 2 ^ (64 * length xs.old) * cond result 1 0 }
 {
-    let n = xs.len();
-    let mut borrow = false;
-    let mut i = 0;
-    while i < n {
-        let (difference, next) = ys[i].borrowing_sub(xs[i], borrow);
-        xs[i] = difference;
-        borrow = next;
-        i += 1;
-    }
-    borrow
+    let (lo, hi) = xs.split_at_mut(ys.len());
+    let b = limbs_asm::rsub_n(lo, ys);
+    negate(hi, b != 0)
 }
 
 /// Subtracts `b` from `xs` at limb `at`, the borrow running up until it is spent, and returns
@@ -102,13 +95,14 @@ fn sub_carry(xs: &mut [u64], at: usize, b: u64) -> u64
     borrow
 }
 
-/// `xs = 2 ^ (64 * xs.len()) - xs`, the two's complement, and whether `xs` was nonzero.
+/// `xs = 2 ^ (64 * xs.len()) - xs - b`, the two's complement less a borrow `b`, and whether the
+/// subtraction went below zero (`xs` or `b` nonzero).
 #[total]
-fn negate(xs: &mut [u64]) -> bool
-    ensures { value xs.new + value xs.old ≡ cond result (2 ^ (64 * length xs.old)) 0 }
+fn negate(xs: &mut [u64], b: bool) -> bool
+    ensures { value xs.new + value xs.old + cond b 1 0 ≡ cond result (2 ^ (64 * length xs.old)) 0 }
 {
     let n = xs.len();
-    let mut borrow = false;
+    let mut borrow = b;
     let mut i = 0;
     while i < n {
         let (difference, next) = 0u64.borrowing_sub(xs[i], borrow);
@@ -204,9 +198,9 @@ fn basecase_into(out: &mut [u64], xs: &[u64], ys: &[u64])
 /// minus when the two differences have the same sign. The differences need no carry limb.
 ///
 /// The differences are formed in `out`, whose products overwrite them once their product `t`
-/// is made. The middle coefficient is then made in `t`'s own `2k + 1` limbs: negated when it is
-/// to be subtracted, then `a₀b₀` and `a₁b₁` added, all modulo `2 ^ (64 (2k + 1))`, which the
-/// coefficient is below. `scratch` takes `3n` limbs, enough for this level and all below it.
+/// is made. The middle coefficient is then made in `t`'s own `2k + 1` limbs: `t = a₀b₀ − t` when
+/// it is to be subtracted (`rsub_to`, machine code), else `t += a₀b₀`, then `a₁b₁` added, all
+/// modulo `2 ^ (64 (2k + 1))`, which the coefficient is below. `scratch` takes `3n` limbs, enough for this level and all below it.
 #[total]
 fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
     requires { length ys.now ≡ length xs.now }
@@ -239,9 +233,10 @@ fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
     karatsuba(hi, a1, b1, rest);
     // t = a₀b₀ + a₁b₁ ∓ |a₀ − a₁| |b₀ − b₁| = a₀b₁ + a₁b₀
     if a_below == b_below {
-        negate(t);
+        rsub_to(t, lo);
+    } else {
+        add_to(t, lo);
     }
-    add_to(t, lo);
     add_to(t, hi);
     let (_, middle) = out.split_at_mut(k);
     add_to(middle, t);
@@ -473,8 +468,7 @@ fn karatsuba_square(out: &mut [u64], xs: &[u64], scratch: &mut [u64])
     karatsuba_square(lo, a0, rest);
     karatsuba_square(hi, a1, rest);
     // t = a₀² + a₁² − (a₀ − a₁)² = 2 a₀a₁
-    negate(t);
-    add_to(t, lo);
+    rsub_to(t, lo);
     add_to(t, hi);
     let (_, middle) = out.split_at_mut(k);
     add_to(middle, t);

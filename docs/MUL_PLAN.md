@@ -590,22 +590,30 @@ Two proved kernels in `limbs_asm`: `sub_from` (`xs[at..] -= ys`, `add_into`'s co
 the top (`all_zero` on the high limbs, then `limbs_cmp::cmp_same_length`) and subtracts the smaller
 from the larger with `sub_n`, so it no longer negates.
 
-| balanced `n` | before | `sub_to` on `sub_from` | and `abs_diff` on `sub_n` |
-|---|---|---|---|
-| 160 | 0.341 | 0.341 | 0.319 |
-| 256 | 0.290 | 0.282 | 0.271 |
-| 512 | 0.213 | 0.208 | 0.204 |
-| 1024 | 0.156 | 0.148 | 0.143 |
+A third, `rsub_n` (`xs = ys − xs`), makes `rsub_to` (then `negate`, which now takes a borrow in),
+and Karatsuba's middle sum is `t = a₀b₀ − t` when the signs agree, else `t += a₀b₀`, then
+`t += a₁b₁`: the negation pass is gone. The proof reuses the `middle` lemma by reading the
+subtracted case as `T = L − P`.
 
-At 1024 limbs `karatsuba` and its inlined helpers fell from 36% of the time to 22%; `add_mul_1` is
-63%. What is left in the 22%: the middle product's negation (a fifth), `div_exact_limb_in_place` (a
-seventh) and the leaves' row-call overhead (a sixth).
+| balanced `n` | before | `sub_to` on `sub_from` | `abs_diff` on `sub_n` | `rsub_n` in the middle |
+|---|---|---|---|---|
+| 160 | 0.341 | 0.341 | 0.319 | 0.306 |
+| 256 | 0.290 | 0.282 | 0.271 | 0.259 |
+| 512 | 0.213 | 0.208 | 0.204 | 0.189 |
+| 1024 | 0.156 | 0.148 | 0.143 | 0.138 |
+
+Squares: 512 0.171 → 0.160, 1024 0.131 → 0.122. At 512 limbs we are now 13% ahead of Malachite
+(0.217); at 1024 still behind (0.095). The thresholds, measured again: Karatsuba at 32 and 48 no
+better than 40; Toom-3 at 200, 300 and 400 the same within noise, so 300 stays.
+
+Before `rsub_n`, at 1024 limbs, `karatsuba` and its inlined helpers had fallen from 36% of the time
+to 22%; `add_mul_1` is 63%. The rest of the 22%: `div_exact_limb_in_place` and the leaves'
+row-call overhead.
 
 Next:
 
-1. A reversed in-place subtraction kernel (`xs = ys − xs`): the middle product as `t = lo − t`
-   with no negation, and `rsub_to`. Then a faster exact division by 3, the evaluations' fused
-   passes (`a + 2b`, one pass for `x₀ + x₂`), and the Toom-3 threshold again.
+1. A faster exact division by 3, the evaluations' fused passes (`a + 2b`, one pass for
+   `x₀ + x₂`), and the Toom-3 threshold again.
 2. Toom-3 squaring, then Toom-4 with its squaring form.
 3. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
 4. A squaring kernel that fuses the doubling and the diagonal, writing into a slice.

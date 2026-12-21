@@ -564,6 +564,11 @@ about 500 lines, with the arithmetic in `proofs/Toom3.antt`. What helped:
 - **`a && f(b)` makes a join.** The short circuit becomes an `if` whose value is a fact of its own
   (`after-if-…`), with the call's facts only in one branch. A separate function (`less_than`) with a
   plain contract kept `abs_diff`'s proof to two arithmetic lemmas, one for each branch.
+- **Reusing a lemma across a changed algorithm.** When Karatsuba's middle sum changed from
+  "negate `t`, then add `a₀b₀`" to "`t = a₀b₀ − t`", the `middle` lemma still applied: it takes some
+  `T` with `T + P ∈ {0, L}` and a carry count `C`, and the new branch supplies `T = L − P`
+  (`P < L`) and `C = cond r c (c + 1)`. Two four-line lemmas (`mid-sub`, `mid-add`) turn each
+  branch's facts into that shape, packed as a tuple from the `elim` on the branch.
 - **`split_at` and `split_at_mut` facts** are `ensures.front`, `ensures.rest` and, for the mutable
   one, `ensures.writes_back` (the whole after, as the parts' `new` joined), with `end-PART` facts in
   each branch tying the parts' `new` to the last call that wrote them.
