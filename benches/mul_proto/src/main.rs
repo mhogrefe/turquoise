@@ -314,6 +314,9 @@ fn mul_basecase(r: &mut [u64], a: &[u64], b: &[u64]) {
 // ---- Thresholds and dispatch
 
 const BASE2: bool = true;
+const RADIX3: bool = true;
+/// Transforms of at least this many points fuse two levels per pass (measured: from 4096).
+const RADIX4_FROM: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct Th {
@@ -992,8 +995,10 @@ fn toom6(th: &Th, r: &mut [u64], a: &[u64], b: &[u64], scratch: &mut [u64]) {
 // A product of residues is exact with a fused multiply-add: h = a b rounded, l = a b − h exactly,
 // q = round(h / p), and r = (h − q p) + l, both steps exact for p < 2^50, |r| < p.
 
-const PRIMES: [u64; 3] = [1108307720798209, 659706976665601, 1086317488242689];
-const GENERATORS: [u64; 3] = [11, 11, 3];
+// 63·2^44 + 1, 75·2^43 + 1 and 207·2^42 + 1: each p − 1 is divisible by 3·2^42, for lengths
+// 2^k and 3·2^k. Their product is above 2^148.9.
+const PRIMES: [u64; 3] = [1108307720798209, 659706976665601, 910395627798529];
+const GENERATORS: [u64; 3] = [11, 11, 7];
 
 fn pow_mod(b: u64, e: u64, p: u64) -> u64 {
     let mut r: u128 = 1;
@@ -1060,10 +1065,18 @@ fn canonical(f: Field, x: f64) -> u64 {
 
 /// Twiddles for transforms of length up to `2^lg`: level `h` (a power of two) holds `ω_{2h}^j` for
 /// `j < h` at offset `h − 1`, where `ω_{2h} = g^((p − 1)/2h)` does not depend on the length.
+/// For lengths `L = 3·2^k`: `r3[k]` holds `ω_L^j` and `r3sq[k]` holds `ω_L^2j` for `j < 2^k`, and
+/// `i3`, `i3sq` the inverses; `w3` is `ω_3 = ω_L^(L/3)` and `w3i` its inverse.
 struct Plan {
     f: Field,
     fwd: Vec<f64>,
     inv: Vec<f64>,
+    r3: Vec<Vec<f64>>,
+    r3sq: Vec<Vec<f64>>,
+    i3: Vec<Vec<f64>>,
+    i3sq: Vec<Vec<f64>>,
+    w3: f64,
+    w3i: f64,
     p: u64,
 }
 
@@ -1071,31 +1084,68 @@ fn plans(lg: u32) -> [Plan; 3] {
     [plan(0, lg), plan(1, lg), plan(2, lg)]
 }
 
+fn symmetric(x: u64, p: u64) -> f64 {
+    if x > p / 2 { x as f64 - p as f64 } else { x as f64 }
+}
+
+/// `[w^0, w^1, ..]`, `count` of them, near zero.
+fn powers(w: u64, count: u64, p: u64) -> Vec<f64> {
+    let mut v: Vec<f64> = Vec::with_capacity(count as usize);
+    let mut x: u64 = 1;
+    let mut j = 0;
+    while j < count {
+        v.push(symmetric(x, p));
+        x = ((x as u128 * w as u128) % p as u128) as u64;
+        j += 1;
+    }
+    v
+}
+
 fn plan(which: usize, lg: u32) -> Plan {
     let p = PRIMES[which];
+    let g = GENERATORS[which];
     let len = 1u64 << lg;
-    let w = pow_mod(GENERATORS[which], (p - 1) >> lg, p);
-    let wi = pow_mod(w, p - 2, p);
     let mut fwd: Vec<f64> = vec![0.0; len as usize];
     let mut inv: Vec<f64> = vec![0.0; len as usize];
     let mut h: u64 = 1;
     while h < len {
-        let step = len / (2 * h);
-        let wh = pow_mod(w, step, p);
-        let wih = pow_mod(wi, step, p);
-        let mut x: u64 = 1;
-        let mut y: u64 = 1;
-        let mut j = 0;
-        while j < h {
-            fwd[(h - 1 + j) as usize] = if x > p / 2 { x as f64 - p as f64 } else { x as f64 };
-            inv[(h - 1 + j) as usize] = if y > p / 2 { y as f64 - p as f64 } else { y as f64 };
-            x = ((x as u128 * wh as u128) % p as u128) as u64;
-            y = ((y as u128 * wih as u128) % p as u128) as u64;
-            j += 1;
-        }
+        let wh = pow_mod(g, (p - 1) / (2 * h), p);
+        let wih = pow_mod(wh, p - 2, p);
+        let a = powers(wh, h, p);
+        let b = powers(wih, h, p);
+        fwd[(h - 1) as usize..(2 * h - 1) as usize].copy_from_slice(&a);
+        inv[(h - 1) as usize..(2 * h - 1) as usize].copy_from_slice(&b);
         h *= 2;
     }
-    Plan { f: Field { p: p as f64, pinv: 1.0 / p as f64 }, fwd, inv, p }
+    let mut r3: Vec<Vec<f64>> = Vec::new();
+    let mut r3sq: Vec<Vec<f64>> = Vec::new();
+    let mut i3: Vec<Vec<f64>> = Vec::new();
+    let mut i3sq: Vec<Vec<f64>> = Vec::new();
+    let mut k = 0;
+    while k <= lg {
+        let m = 1u64 << k;
+        let w = pow_mod(g, (p - 1) / (3 * m), p);
+        let wi = pow_mod(w, p - 2, p);
+        r3.push(powers(w, m, p));
+        r3sq.push(powers((w as u128 * w as u128 % p as u128) as u64, m, p));
+        i3.push(powers(wi, m, p));
+        i3sq.push(powers((wi as u128 * wi as u128 % p as u128) as u64, m, p));
+        k += 1;
+    }
+    let w3 = pow_mod(g, (p - 1) / 3, p);
+    let w3i = pow_mod(w3, p - 2, p);
+    Plan {
+        f: Field { p: p as f64, pinv: 1.0 / p as f64 },
+        fwd,
+        inv,
+        r3,
+        r3sq,
+        i3,
+        i3sq,
+        w3: symmetric(w3, p),
+        w3i: symmetric(w3i, p),
+        p,
+    }
 }
 
 #[inline(always)]
@@ -1114,13 +1164,16 @@ fn vreduce(p: V4, pinv: V4, x: V4) -> V4 {
     (-q).mul_add(p, x)
 }
 
-/// Decimation in frequency: natural order in, bit-reversed out.
+/// Decimation in frequency: natural order in, bit-reversed out; the length is a power of two, at
+/// least 8. Two levels `h` and `h/2` go in one pass (radix 4) while `h/2 ≥ 4`; the arithmetic is
+/// exactly that of the two radix-2 levels.
 fn forward(pl: &Plan, a: &mut [f64]) {
     let f = pl.f;
     let p = V4::splat(f.p);
     let pinv = V4::splat(f.pinv);
     let mut h = a.len() / 2;
-    while h >= 4 {
+    let radix4 = a.len() >= RADIX4_FROM;
+    while !radix4 && h >= 4 {
         let tw = &pl.fwd[h - 1..2 * h - 1];
         let mut s = 0;
         while s < a.len() {
@@ -1129,16 +1182,55 @@ fn forward(pl: &Plan, a: &mut [f64]) {
             while j < h {
                 let x = V4::from_slice(&lo[j..j + 4]);
                 let y = V4::from_slice(&hi[j..j + 4]);
-                let w = V4::from_slice(&tw[j..j + 4]);
                 vreduce(p, pinv, x + y).copy_to_slice(&mut lo[j..j + 4]);
-                vmulmod(p, pinv, x - y, w).copy_to_slice(&mut hi[j..j + 4]);
+                vmulmod(p, pinv, x - y, V4::from_slice(&tw[j..j + 4])).copy_to_slice(&mut hi[j..j + 4]);
                 j += 4;
             }
             s += 2 * h;
         }
         h /= 2;
     }
-    // h = 2: two blocks [x0 x1 y0 y1] at a time.
+    while h >= 8 {
+        let q = h / 2;
+        let t1 = &pl.fwd[h - 1..2 * h - 1];
+        let t2 = &pl.fwd[q - 1..2 * q - 1];
+        let mut s = 0;
+        while s < a.len() {
+            let blk = &mut a[s..s + 2 * h];
+            let mut j = 0;
+            while j < q {
+                let x0 = V4::from_slice(&blk[j..j + 4]);
+                let x1 = V4::from_slice(&blk[j + q..j + q + 4]);
+                let x2 = V4::from_slice(&blk[j + h..j + h + 4]);
+                let x3 = V4::from_slice(&blk[j + h + q..j + h + q + 4]);
+                let u0 = vreduce(p, pinv, x0 + x2);
+                let u2 = vmulmod(p, pinv, x0 - x2, V4::from_slice(&t1[j..j + 4]));
+                let u1 = vreduce(p, pinv, x1 + x3);
+                let u3 = vmulmod(p, pinv, x1 - x3, V4::from_slice(&t1[j + q..j + q + 4]));
+                let w = V4::from_slice(&t2[j..j + 4]);
+                vreduce(p, pinv, u0 + u1).copy_to_slice(&mut blk[j..j + 4]);
+                vmulmod(p, pinv, u0 - u1, w).copy_to_slice(&mut blk[j + q..j + q + 4]);
+                vreduce(p, pinv, u2 + u3).copy_to_slice(&mut blk[j + h..j + h + 4]);
+                vmulmod(p, pinv, u2 - u3, w).copy_to_slice(&mut blk[j + h + q..j + h + q + 4]);
+                j += 4;
+            }
+            s += 2 * h;
+        }
+        h /= 4;
+    }
+    if h == 4 {
+        let tw = &pl.fwd[3..7];
+        let w = V4::from_slice(tw);
+        let mut s = 0;
+        while s < a.len() {
+            let x = V4::from_slice(&a[s..s + 4]);
+            let y = V4::from_slice(&a[s + 4..s + 8]);
+            vreduce(p, pinv, x + y).copy_to_slice(&mut a[s..s + 4]);
+            vmulmod(p, pinv, x - y, w).copy_to_slice(&mut a[s + 4..s + 8]);
+            s += 8;
+        }
+    }
+    // h = 2 and h = 1 in one pass over two blocks of four.
     let w2 = V4::from_array([pl.fwd[1], pl.fwd[2], pl.fwd[1], pl.fwd[2]]);
     let mut s = 0;
     while s < a.len() {
@@ -1148,52 +1240,75 @@ fn forward(pl: &Plan, a: &mut [f64]) {
         let y = u.shuffle(v, [2, 3, 6, 7]);
         let sum = vreduce(p, pinv, x + y);
         let dif = vmulmod(p, pinv, x - y, w2);
-        sum.shuffle(dif, [0, 1, 4, 5]).copy_to_slice(&mut a[s..s + 4]);
-        sum.shuffle(dif, [2, 3, 6, 7]).copy_to_slice(&mut a[s + 4..s + 8]);
-        s += 8;
-    }
-    // h = 1, twiddle 1: four blocks [x y] at a time.
-    s = 0;
-    while s < a.len() {
-        let (x, y) = V4::from_slice(&a[s..s + 4]).deinterleave(V4::from_slice(&a[s + 4..s + 8]));
-        let (u, v) = vreduce(p, pinv, x + y).interleave(vreduce(p, pinv, x - y));
-        u.copy_to_slice(&mut a[s..s + 4]);
-        v.copy_to_slice(&mut a[s + 4..s + 8]);
+        // Blocks [sum0 sum1 dif0 dif1] and [sum2 sum3 dif2 dif3]; now pairs within each.
+        let e = sum.shuffle(dif, [0, 2, 4, 6]);
+        let o = sum.shuffle(dif, [1, 3, 5, 7]);
+        let lo = vreduce(p, pinv, e + o);
+        let hi = vreduce(p, pinv, e - o);
+        // lo = [s0+s1, s2+s3, d0+d1, d2+d3], hi likewise: back to [x y] pairs per block.
+        lo.shuffle(hi, [0, 4, 2, 6]).copy_to_slice(&mut a[s..s + 4]);
+        lo.shuffle(hi, [1, 5, 3, 7]).copy_to_slice(&mut a[s + 4..s + 8]);
         s += 8;
     }
     let _ = f;
 }
 
 /// Decimation in time with inverse twiddles: bit-reversed in, natural order out, times the length.
+/// The mirror of `forward`.
 fn backward(pl: &Plan, a: &mut [f64]) {
-    let f = pl.f;
-    let p = V4::splat(f.p);
-    let pinv = V4::splat(f.pinv);
-    let _ = f;
-    // h = 1, twiddle 1.
-    let mut s = 0;
-    while s < a.len() {
-        let (x, y) = V4::from_slice(&a[s..s + 4]).deinterleave(V4::from_slice(&a[s + 4..s + 8]));
-        let (u, v) = vreduce(p, pinv, x + y).interleave(vreduce(p, pinv, x - y));
-        u.copy_to_slice(&mut a[s..s + 4]);
-        v.copy_to_slice(&mut a[s + 4..s + 8]);
-        s += 8;
-    }
-    // h = 2.
+    let p = V4::splat(pl.f.p);
+    let pinv = V4::splat(pl.f.pinv);
+    // h = 1 then h = 2, in one pass.
     let w2 = V4::from_array([pl.inv[1], pl.inv[2], pl.inv[1], pl.inv[2]]);
-    s = 0;
+    let mut s = 0;
     while s < a.len() {
         let u = V4::from_slice(&a[s..s + 4]);
         let v = V4::from_slice(&a[s + 4..s + 8]);
-        let x = u.shuffle(v, [0, 1, 4, 5]);
-        let y = vmulmod(p, pinv, u.shuffle(v, [2, 3, 6, 7]), w2);
-        let sum = vreduce(p, pinv, x + y);
-        let dif = vreduce(p, pinv, x - y);
-        sum.shuffle(dif, [0, 1, 4, 5]).copy_to_slice(&mut a[s..s + 4]);
-        sum.shuffle(dif, [2, 3, 6, 7]).copy_to_slice(&mut a[s + 4..s + 8]);
+        // Blocks [a0 a1 a2 a3], [b0 b1 b2 b3]; h = 1 pairs (a0 a1), (a2 a3), (b0 b1), (b2 b3).
+        let e = u.shuffle(v, [0, 2, 4, 6]);
+        let o = u.shuffle(v, [1, 3, 5, 7]);
+        let sum = vreduce(p, pinv, e + o); // [a0' a2' b0' b2']
+        let dif = vreduce(p, pinv, e - o); // [a1' a3' b1' b3']
+        // h = 2: pairs (a0', a2') with twiddle 1 and (a1', a3') with w; x = [a0' a1' b0' b1'].
+        let x = sum.shuffle(dif, [0, 4, 2, 6]);
+        let y = vmulmod(p, pinv, sum.shuffle(dif, [1, 5, 3, 7]), w2);
+        let lo = vreduce(p, pinv, x + y);
+        let hi = vreduce(p, pinv, x - y);
+        lo.shuffle(hi, [0, 1, 4, 5]).copy_to_slice(&mut a[s..s + 4]);
+        lo.shuffle(hi, [2, 3, 6, 7]).copy_to_slice(&mut a[s + 4..s + 8]);
         s += 8;
     }
     let mut h = 4;
+    let radix4 = a.len() >= RADIX4_FROM;
+    while radix4 && 4 * h <= a.len() {
+        let q = h;
+        let hh = 2 * h;
+        let iq = &pl.inv[q - 1..2 * q - 1];
+        let ih = &pl.inv[hh - 1..2 * hh - 1];
+        let mut s = 0;
+        while s < a.len() {
+            let blk = &mut a[s..s + 2 * hh];
+            let mut j = 0;
+            while j < q {
+                let w = V4::from_slice(&iq[j..j + 4]);
+                let x0 = V4::from_slice(&blk[j..j + 4]);
+                let y1 = vmulmod(p, pinv, V4::from_slice(&blk[j + q..j + q + 4]), w);
+                let x2 = V4::from_slice(&blk[j + hh..j + hh + 4]);
+                let y3 = vmulmod(p, pinv, V4::from_slice(&blk[j + hh + q..j + hh + q + 4]), w);
+                let v0 = vreduce(p, pinv, x0 + y1);
+                let v1 = vreduce(p, pinv, x0 - y1);
+                let z2 = vmulmod(p, pinv, vreduce(p, pinv, x2 + y3), V4::from_slice(&ih[j..j + 4]));
+                let z3 = vmulmod(p, pinv, vreduce(p, pinv, x2 - y3), V4::from_slice(&ih[j + q..j + q + 4]));
+                vreduce(p, pinv, v0 + z2).copy_to_slice(&mut blk[j..j + 4]);
+                vreduce(p, pinv, v0 - z2).copy_to_slice(&mut blk[j + hh..j + hh + 4]);
+                vreduce(p, pinv, v1 + z3).copy_to_slice(&mut blk[j + q..j + q + 4]);
+                vreduce(p, pinv, v1 - z3).copy_to_slice(&mut blk[j + hh + q..j + hh + q + 4]);
+                j += 4;
+            }
+            s += 2 * hh;
+        }
+        h *= 4;
+    }
     while h < a.len() {
         let tw = &pl.inv[h - 1..2 * h - 1];
         let mut s = 0;
@@ -1202,8 +1317,7 @@ fn backward(pl: &Plan, a: &mut [f64]) {
             let mut j = 0;
             while j < h {
                 let x = V4::from_slice(&lo[j..j + 4]);
-                let w = V4::from_slice(&tw[j..j + 4]);
-                let y = vmulmod(p, pinv, V4::from_slice(&hi[j..j + 4]), w);
+                let y = vmulmod(p, pinv, V4::from_slice(&hi[j..j + 4]), V4::from_slice(&tw[j..j + 4]));
                 vreduce(p, pinv, x + y).copy_to_slice(&mut lo[j..j + 4]);
                 vreduce(p, pinv, x - y).copy_to_slice(&mut hi[j..j + 4]);
                 j += 4;
@@ -1211,6 +1325,55 @@ fn backward(pl: &Plan, a: &mut [f64]) {
             s += 2 * h;
         }
         h *= 2;
+    }
+}
+
+/// The radix-3 step of a transform of length 3m (m = 2^k): y_r[j] = Σ_s x_s[j] ω_3^(rs) ω_L^(rj),
+/// into three blocks; each block then has a power-of-two transform.
+fn forward3(pl: &Plan, a: &mut [f64], k: usize) {
+    let m = a.len() / 3;
+    let p = V4::splat(pl.f.p);
+    let pinv = V4::splat(pl.f.pinv);
+    let c = V4::splat(pl.w3);
+    let (r1, r2) = (&pl.r3[k], &pl.r3sq[k]);
+    let mut j = 0;
+    while j < m {
+        let x0 = V4::from_slice(&a[j..j + 4]);
+        let x1 = V4::from_slice(&a[j + m..j + m + 4]);
+        let x2 = V4::from_slice(&a[j + 2 * m..j + 2 * m + 4]);
+        let t = vmulmod(p, pinv, x1 - x2, c);
+        vreduce(p, pinv, x0 + x1 + x2).copy_to_slice(&mut a[j..j + 4]);
+        let y1 = vreduce(p, pinv, x0 - x2 + t);
+        let y2 = vreduce(p, pinv, x0 - x1 - t);
+        vmulmod(p, pinv, y1, V4::from_slice(&r1[j..j + 4])).copy_to_slice(&mut a[j + m..j + m + 4]);
+        vmulmod(p, pinv, y2, V4::from_slice(&r2[j..j + 4])).copy_to_slice(&mut a[j + 2 * m..j + 2 * m + 4]);
+        j += 4;
+    }
+    forward(pl, &mut a[..m]);
+    forward(pl, &mut a[m..2 * m]);
+    forward(pl, &mut a[2 * m..]);
+}
+
+/// The inverse of `forward3`, times the length.
+fn backward3(pl: &Plan, a: &mut [f64], k: usize) {
+    let m = a.len() / 3;
+    backward(pl, &mut a[..m]);
+    backward(pl, &mut a[m..2 * m]);
+    backward(pl, &mut a[2 * m..]);
+    let p = V4::splat(pl.f.p);
+    let pinv = V4::splat(pl.f.pinv);
+    let c = V4::splat(pl.w3i);
+    let (r1, r2) = (&pl.i3[k], &pl.i3sq[k]);
+    let mut j = 0;
+    while j < m {
+        let y0 = V4::from_slice(&a[j..j + 4]);
+        let z1 = vmulmod(p, pinv, V4::from_slice(&a[j + m..j + m + 4]), V4::from_slice(&r1[j..j + 4]));
+        let z2 = vmulmod(p, pinv, V4::from_slice(&a[j + 2 * m..j + 2 * m + 4]), V4::from_slice(&r2[j..j + 4]));
+        let t = vmulmod(p, pinv, z1 - z2, c);
+        vreduce(p, pinv, y0 + z1 + z2).copy_to_slice(&mut a[j..j + 4]);
+        vreduce(p, pinv, y0 - z2 + t).copy_to_slice(&mut a[j + m..j + m + 4]);
+        vreduce(p, pinv, y0 - z1 - t).copy_to_slice(&mut a[j + 2 * m..j + 2 * m + 4]);
+        j += 4;
     }
 }
 
@@ -1232,11 +1395,14 @@ fn residues(f: Field, out: &mut [f64], x: &[u64]) {
 
 fn ntt_mul(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
     let total = a.len() + b.len();
+    // The least length 2^k or 3·2^k (blocks of at least 8) that holds the product.
     let mut lg: u32 = 3;
     while (1usize << lg) < total {
         lg += 1;
     }
-    let len = 1usize << lg;
+    let three = RADIX3 && lg >= 5 && 3 * (1usize << (lg - 2)) >= total;
+    let len = if three { 3 << (lg - 2) } else { 1usize << lg };
+    let k3 = (lg - 2) as usize;
     let mut res: [Vec<f64>; 3] = [vec![0.0; len], vec![0.0; len], vec![0.0; len]];
     let mut tb: Vec<f64> = vec![0.0; len];
     let mut which = 0;
@@ -1247,8 +1413,13 @@ fn ntt_mul(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
         let ta = &mut res[which];
         residues(f, ta, a);
         residues(f, &mut tb, b);
-        forward(pl, ta);
-        forward(pl, &mut tb);
+        if three {
+            forward3(pl, ta, k3);
+            forward3(pl, &mut tb, k3);
+        } else {
+            forward(pl, ta);
+            forward(pl, &mut tb);
+        }
         let vp = V4::splat(f.p);
         let vpinv = V4::splat(f.pinv);
         let vs = V4::splat(if scale > (pl.p / 2) as f64 { scale - f.p } else { scale });
@@ -1258,7 +1429,11 @@ fn ntt_mul(pls: &[Plan; 3], a: &[u64], b: &[u64]) -> Vec<u64> {
             vmulmod(vp, vpinv, x, vs).copy_to_slice(&mut ta[i..i + 4]);
             i += 4;
         }
-        backward(pl, ta);
+        if three {
+            backward3(pl, ta, k3);
+        } else {
+            backward(pl, ta);
+        }
         which += 1;
     }
     let [r0, r1, r2] = &mut res;
@@ -1555,6 +1730,17 @@ fn test_fft() {
     let pls = plans(13);
     let mut checked = 0;
     let mut failed = 0;
+    // Totals that take lengths 3·2^k (24, 48, .., 3072) and 2^k, at both radix-4 settings.
+    let fixed: [(usize, usize); 10] = [(13, 7), (17, 23), (40, 50), (700, 700), (1100, 1100), (2000, 900), (1, 1), (4, 4), (2048, 2048), (1500, 1400)];
+    for &(la, lb) in fixed.iter() {
+        let a = random_limbs(&mut state, la);
+        let b = random_limbs(&mut state, lb);
+        checked += 1;
+        if ntt_mul(&pls, &a, &b) != limbs_mul::mul(&a, &b) {
+            failed += 1;
+            println!("NTT MISMATCH lengths {} {}", la, lb);
+        }
+    }
     let mut rep = 0;
     while rep < 120 {
         let lb = 1 + (next(&mut state) % 1500) as usize;
@@ -1647,6 +1833,43 @@ fn time_fft() {
             alg += 1;
         }
         println!("{:>8} {:>12.0} {:>12.0} {:>12.0} {:>4}", n, best[0], best[1], best[2], best_k);
+    }
+    println!("checksum {}", checksum);
+}
+
+/// Toom ladder against the small-prime transform over many lengths, to place the crossover.
+fn sweep() {
+    let th = Th { kara: 32, toom3: 130, toom4: 400, toom6: 300 };
+    let pls = plans(15);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut checksum: u64 = 0;
+    let mut n = 160;
+    while n <= 1600 {
+        let a = random_limbs(&mut state, n);
+        let b = random_limbs(&mut state, n);
+        let rounds = core::cmp::max(4, (1usize << 27) / (n * n));
+        let mut best = [f64::MAX; 2];
+        let mut rep = 0;
+        while rep < 3 {
+            let mut alg = 0;
+            while alg < 2 {
+                let start = Instant::now();
+                let mut r = 0;
+                while r < rounds {
+                    let p = if alg == 0 { mul(&th, &a, &b) } else { ntt_mul(&pls, &a, &b) };
+                    checksum = checksum.wrapping_add(p[n]);
+                    r += 1;
+                }
+                let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+                if ns < best[alg] {
+                    best[alg] = ns;
+                }
+                alg += 1;
+            }
+            rep += 1;
+        }
+        println!("{:>6} {:>10.0} {:>10.0} {:>6.2}", n, best[0], best[1], best[1] / best[0]);
+        n += n / 8;
     }
     println!("checksum {}", checksum);
 }
@@ -1777,6 +2000,8 @@ fn main() {
     if what == "test" {
         test();
         test_fft();
+    } else if what == "sweep" {
+        sweep();
     } else if what == "fft" {
         time_fft();
     } else {

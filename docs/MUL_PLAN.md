@@ -188,15 +188,54 @@ It is about 2× slower than the small primes from 2,048 limbs up, and only beats
 from 4,096. Neither the `√2` trick nor a negacyclic transform would close that gap, so it is
 dropped.
 
+### Lengths `3·2^k`, and radix 4 (2026-12-21)
+
+The primes are now `63·2^44 + 1`, `75·2^43 + 1` and `207·2^42 + 1`:
+- each `p − 1` is divisible by `3·2^42`;
+- the generators are 11, 11 and 7;
+- the product is above `2^148.9`, so lengths up to `2^20` are exact.
+
+A transform of length `3m` does one radix-3 pass, `yᵣ[j] = Σₛ xₛ[j] ω₃^(rs) ω_L^(rj)`, then three
+transforms of length `m`. Block `r`, position `t` then holds the value at `ω_L^(r + 3t)`. The
+pass costs three products per three points:
+- `y₁ = (x₀ − x₂) + ω₃(x₁ − x₂)`;
+- `y₂ = (x₀ − x₁) − ω₃(x₁ − x₂)`;
+- then the two twiddles.
+
+The inverse mirrors it, and the scale `1/L` stays in the pointwise products. The worst padding
+falls from 2× to 1.5×.
+
+Fusing two levels per pass (radix 4, with the same arithmetic as two radix-2 levels) gains about
+4% from 4,096 points and loses 3–4% below. The butterflies are compute-bound, about 13
+floating-point operations per four lanes, so it is used from 4,096 points only. The two smallest
+levels (`h = 2, 1`) are always fused, with shuffles.
+
+| limbs | Toom ladder | power-of-two lengths | with `3·2^k` and radix 4 | Malachite |
+|---|---|---|---|---|
+| 1024 | 175,266 | 106,934 | 109,049 | 95,885 |
+| 1100 | 192,253 | 220,064 | 162,262 | – |
+| 2048 | 475,008 | 240,809 | 232,476 | 201,343 |
+| 3000 | 781,142 | 484,060 | 372,690 | – |
+| 4096 | 1,225,740 | 509,498 | 495,907 | 419,312 |
+| 8192 | 3,126,895 | 1,053,218 | 1,051,757 | – |
+
+The sweep below (`mul_proto sweep`) shows the crossover from the Toom ladder at about 600–650
+limbs for balanced operands. The ratio is a sawtooth: it rises by up to 1.3 just past each `2^k`
+and `3·2^k`.
+
+| limbs | 255 | 361 | 456 | 513 | 649 | 730 | 923 | 1038 | 1312 | 1476 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| transform / Toom | 1.21 | 1.04 | 0.99 | 1.22 | 0.88 | 0.76 | 0.70 | 0.90 | 0.70 | 0.60 |
+
 Left for the small-prime transform:
-1. Lengths that are not powers of two. At 1,100 limbs the padding to 4,096 points makes it slower
-   than Toom. The candidates are mixed radix `3·2^k` (it needs primes with `3 | p − 1`), or a
-   truncated transform (van der Hoeven, *The truncated Fourier transform and applications*,
-   ISSAC 2004).
-2. Radix-4 levels, to halve the passes over memory: 2,048 limbs costs 2.25× what 1,024 does,
-   because the arrays leave L1.
+1. Smoothing the sawtooth, with one of:
+   - a fifth length, `5·2^k`, which needs three primes with `15 | p − 1`;
+   - a truncated transform (van der Hoeven, *The truncated Fourier transform and applications*,
+     ISSAC 2004).
+2. Fewer operations per butterfly. Lazily reducing the sums at alternate levels would grow the
+   bounds, which then need checking against exactness.
 3. Squaring with two transforms instead of three, and unbalanced operands.
-4. Beyond `2^21` points, a fourth prime.
+4. Beyond `2^20` points, a fourth prime.
 
 ## Milestones
 
