@@ -170,8 +170,17 @@ are (Milestone 5); until then it costs about as much as the quadratic method.
 - `natural`: all four, by divide-and-conquer over a table of `b ^ (e · 2 ^ i)` (MCA §1.7), with
   limb-sized groups of `e` digits at the bottom (`proofs/Digits.antt`).
 
-Next: strings (`to_string_base`, `from_string_base`, `Display`, `FromStr`) on top of the digits;
-then the word-round GCD.
+- `base`: the traits `ToStringBase` and `FromStringBase` (bases 2 through 62; the alphabet from
+  Malachite's `to_string_base` docs, cleared in PROVENANCE.md), and `specs/Strings.antt`:
+  `digit_char`, `char_digit`, `in_base`, `reads_in_base`.
+- `natural`: both, with `Display` proved to write exactly what Rattle's `decimal.of_natural`
+  writes (as `u64` does), and `FromStr` proved to accept exactly `decimal.ReadsAs` (an optional
+  `+`, then decimal digits), like Rust's integers (`proofs/Strings.antt`).
+
+Decided 2026-12-21: `from_string_base` reads `A` to `Z` as `a` to `z` up to base 36, allows
+leading zeros, and takes no sign or spaces; `FromStr`'s error is `()`.
+
+Next: the word-round GCD.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

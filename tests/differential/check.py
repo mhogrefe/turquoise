@@ -249,6 +249,64 @@ def random_digit_list(rng, b):
     return ds
 
 
+ALPHABET_36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+ALPHABET_62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def text_in_base(n, b):
+    if n == 0:
+        return "0"
+    if b == 10:
+        return str(n)
+    alphabet = ALPHABET_36 if b <= 36 else ALPHABET_62
+    return "".join(alphabet[d] for d in reversed(digits_of(n, b)))
+
+
+def to_text_answer(b, limbs):
+    n = value_of(limbs)
+    return f"{text_in_base(n, b)} {n} [{n:>8}] {n:08}"
+
+
+def char_value(c, b):
+    """The digit `c` stands for in base `b`, or None."""
+    if b <= 36:
+        i = ALPHABET_36.find(c.lower()) if c.isascii() else -1
+    else:
+        i = ALPHABET_62.find(c) if c.isascii() else -1
+    return i if 0 <= i < b else None
+
+
+def from_text_answer(b, text):
+    values = [char_value(c, b) for c in text]
+    if not text or None in values:
+        first = "none"
+    else:
+        first = limbs_text(value_in_base(values[::-1], b))
+    body = text[1:] if text.startswith("+") else text
+    second = limbs_text(int(body)) if body and all(c in "0123456789" for c in body) else "err"
+    return f"{first} {second}"
+
+
+def random_text(rng, b):
+    """Text for `u`: a number shown in base `b` (or another base), with leading zeros, letters in the
+    other case, a `+` in front, or one byte from just outside a range of digits."""
+    n = value_of(random_digit_number(rng)) if rng.random() < 0.5 else value_of(random_limbs(rng))
+    text = text_in_base(n, rng.choice([b, b, b, 10, 36, 62]))
+    pick = rng.random()
+    if pick < 0.15:
+        text = "0" * rng.randint(1, 5) + text
+    elif pick < 0.3:
+        text = text.upper() if rng.random() < 0.5 else text.lower()
+    elif pick < 0.4:
+        text = "+" + text
+    elif pick < 0.55 and text:
+        i = rng.randrange(len(text) + 1)
+        text = text[:i] + rng.choice("+-_/:@[`{.ZzAa9") + text[i:]
+    elif pick < 0.6:
+        text = rng.choice(["", "+", "++1", "-0", "0", "00"])
+    return text
+
+
 def random_root(rng):
     """A number for `o`: of up to 60 limbs, often a square, one off a square, or just below the
     next one (the largest remainder), or near a power of 2."""
@@ -593,6 +651,14 @@ def requests(rng, count):
         ds = random_digit_list(rng, b)
         out.append((f"f {b} {' '.join(map(str, ds))}", from_digits_answer(b, ds)))
     for _ in range(count // 4):
+        b = rng.choice([2, 8, 10, 10, 16, 36, 37, 62, rng.randint(2, 62)])
+        limbs = random_digit_number(rng)
+        out.append((f"b {b} {' '.join(map(str, limbs))}", to_text_answer(b, limbs)))
+    for _ in range(count // 4):
+        b = rng.choice([2, 8, 10, 10, 16, 36, 37, 62, rng.randint(2, 62)])
+        text = random_text(rng, b)
+        out.append((f"u {b} {text}", from_text_answer(b, text)))
+    for _ in range(count // 4):
         limbs = random_limbs(rng)[:3]
         e = rng.choice([0, 1, 2, 3, rng.randrange(64), rng.randrange(300)])
         out.append((f"w {e} {' '.join(map(str, limbs))}", power_answer(e, limbs)))
@@ -630,6 +696,7 @@ def requests(rng, count):
 
 
 def main():
+    sys.set_int_max_str_digits(0)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary")
     parser.add_argument("--seed", type=int, default=0)

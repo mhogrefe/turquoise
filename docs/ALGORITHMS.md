@@ -141,6 +141,15 @@ except that base 10 uses the constant `e = 19`. `k` is the count of digits.
 | `to_digits_asc`, `to_digits_desc` | `to_digits_asc_ref`; the descending form reverses it in place | as `to_digits_asc_ref` | as above | — |
 | `from_digits_asc`, `from_digits_desc` | `from_digits_asc_ref`; the descending form copies the digits and reverses them first | as `from_digits_asc_ref` | as above, plus 1 for the copy | The descending form could read the digits backward instead of copying. |
 
+## `natural`: text
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `in_base_bytes` (internal), `ToStringBase` | `to_digits_asc_ref`, then one byte per digit from the top (`"0"` for zero); the `String` is made by `String::from_utf8`, whose check can't fail on ASCII | as `to_digits_asc_ref`, plus O(k) | the digits (8 bytes each), the bytes, and the check's pass | The digits are a `Vec<u64>` 8 times the size of the text: the base case could write bytes directly (base 10: two digits at a time from a 100-entry table). `from_utf8` checks bytes that are ASCII by construction; an unchecked constructor isn't open to other crates. A power-of-2 base could read bits directly. |
+| `from_base_bytes` (internal), `FromStringBase` | One digit per byte from the bottom into a `Vec<u64>`, stopping at the first byte that isn't a digit below the base; then `from_digits_asc_ref` | as `from_digits_asc_ref`, plus O(k) | the digits, plus `from_digits_asc_ref`'s | `from_digits_asc_ref` checks the digits again. Bytes could be combined into limb-sized groups directly, without the digit vector. |
+| `Display` | `in_base_bytes(10)`, then `Formatter::pad_integral` (width, fill and `0` padding as for primitive integers) | as `in_base_bytes` | as `in_base_bytes`, plus the `String` | As `in_base_bytes`. |
+| `FromStr` | An optional `+`, then `from_base_bytes(10, …)`; the error is `()` | as `from_base_bytes` | as `from_base_bytes` | — |
+
 ## `natural`: shifts
 
 | Function | Algorithm | Time | Alloc | Known costs |

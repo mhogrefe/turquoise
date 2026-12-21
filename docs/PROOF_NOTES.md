@@ -399,6 +399,22 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   list in order, and the order matters when one rewrite's result is the next one's input;
   `rw (dg, iv)` worked where `rw (iv, dg)` didn't.
 
+## Text
+
+- **`Display` and `FromStr` have ghost contracts on the trait** (`shows`, `from_str_gives`).
+  Giving `shows = λ n. Some (exactly (of_natural n))`, as `u64` does, makes the proof one call:
+  `writes_some {text = exactly (of_natural n)} bytes pad_integral.ensures.value fits`.
+- **A generic method's answer** (`fmt_to<W>`) takes the generics first (`NAME _ known = …`), and
+  may also have to take a hidden instance that the error names
+  (`⦃the-string-String-read : string-String-read-Hidden {𝓁}⦄`).
+- **`rw L t` rewrites the goal, `rw L at t` rewrites `t`.** Several "no occurrence" errors here
+  came from writing the first for the second.
+- **`String::from_utf8`'s `Err` arm is dead for ASCII bytes:** `utf8_of_ascii` (core's
+  `Lemmas.Text.Characters`) turns `all_below 128` into `IsUtf8`, and the arm ends in `absurd`.
+- **Rattle's decimal spec has `last_digit`** (`of_natural n` is `of_natural (n / 10)` plus the
+  last digit), which made the proof that our base-10 text equals `of_natural` a short induction on
+  the digits.
+
 ## Testing
 
 - **A test harness can be written in Rattle's Rust dialect** (`#![dialect(Rust)]`). It reads

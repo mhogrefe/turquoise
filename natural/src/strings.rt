@@ -1,0 +1,184 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Text in any base from 2 through 62, by way of the digits in `digits.rt`; `Display` and
+//! `FromStr` are base 10.
+
+use base::strings::{FromStringBase, ToStringBase};
+use std::fmt::{self, Display, Formatter, Write};
+use std::str::FromStr;
+use std::string::String;
+
+ghost { from Rattle.base.specs.Digits use all_below, are_digits, digits_value };
+ghost { from Rattle.base.specs.Strings use char_digit, digit_char, in_base, reads_in_base };
+ghost { from Rattle.core.specs.Numbers.Decimal use ReadsAs, of_natural };
+ghost { from Rattle.std.specs.Fmt use exactly };
+ghost { from std.List use map, reverse };
+
+use crate::Natural;
+
+/// The byte that shows digit `d` in base `b`.
+#[total]
+#[inline]
+fn digit_byte(b: u64, d: u64) -> u8
+    requires below { d < b }
+    requires most { b ≤ 62 }
+    ensures { result ≡ digit_char b d }
+{
+    if d < 10 {
+        (48 + d) as u8
+    } else if b <= 36 {
+        (87 + d) as u8
+    } else if d < 36 {
+        (55 + d) as u8
+    } else {
+        (61 + d) as u8
+    }
+}
+
+/// The digit that byte `c` stands for in base `b`, or 62 (no digit) if none.
+#[total]
+#[inline]
+fn byte_digit(b: u64, c: u8) -> u64
+    ensures { result ≡ char_digit b c }
+{
+    let c = c as u64;
+    if c < 48 {
+        62
+    } else if c < 58 {
+        c - 48
+    } else if c < 65 {
+        62
+    } else if c < 91 {
+        c - 55
+    } else if c < 97 {
+        62
+    } else if c < 123 {
+        if b <= 36 { c - 87 } else { c - 61 }
+    } else {
+        62
+    }
+}
+
+/// A `String` of ASCII bytes, which are always UTF-8.
+#[total]
+fn ascii_string(bytes: Vec<u8>) -> String
+    requires { all_below 128 bytes }
+    ensures { result ≡ bytes }
+{
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    }
+}
+
+impl Natural {
+    /// The bytes that show `self` in base `b`: the digits from the top, one byte each.
+    #[total]
+    pub(crate) fn in_base_bytes(&self, b: u64) -> Vec<u8>
+        requires base { 2 ≤ b }
+        requires most { b ≤ 62 }
+        ensures shows { in_base b self.now result }
+        ensures ascii { all_below 128 result }
+    {
+        let ds = self.to_digits_asc_ref(b);
+        let mut out = Vec::new();
+        if ds.len() == 0 {
+            out.push(48);
+            return out;
+        }
+        let mut i = ds.len();
+        while i > 0 {
+            i -= 1;
+            out.push(digit_byte(b, ds[i]));
+        }
+        out
+    }
+
+    /// The number that `bytes` show in base `b`, or `None` if there are none or one isn't a
+    /// digit below `b`.
+    #[total]
+    pub(crate) fn from_base_bytes(b: u64, bytes: &[u8]) -> Option<Natural>
+        requires base { 2 ≤ b }
+        requires most { b ≤ 62 }
+        ensures some { (n : ℕ) → result ≡ Some n → reads_in_base b bytes.now n }
+        ensures none { result ≡ None → (n : ℕ) → reads_in_base b bytes.now n → ⊥ }
+    {
+        if bytes.len() == 0 {
+            return None;
+        }
+        let mut ds = Vec::new();
+        let mut i = bytes.len();
+        while i > 0 {
+            i -= 1;
+            let d = byte_digit(b, bytes[i]);
+            if d >= b {
+                return None;
+            }
+            ds.push(d);
+        }
+        Natural::from_digits_asc_ref(b, &ds)
+    }
+}
+
+impl ToStringBase for Natural {
+    ghost to_string_base_gives = { λ n b text. in_base b n text };
+
+    /// Panics if `base` is below 2 or above 62.
+    fn to_string_base(&self, base: u8) -> String
+        panics_only_if { (base < 2) ⊎ (62 < base) }
+    {
+        if base < 2 || base > 62 {
+            panic!("a base outside 2 through 62");
+        }
+        ascii_string(self.in_base_bytes(base as u64))
+    }
+}
+
+impl FromStringBase for Natural {
+    ghost from_string_base_gives = {
+        λ b text result. ((n : ℕ) → result ≡ Some n → reads_in_base b text n)
+          × (result ≡ None → (n : ℕ) → reads_in_base b text n → ⊥)
+    };
+
+    /// Panics if `base` is below 2 or above 62.
+    fn from_string_base(base: u8, text: &str) -> Option<Natural>
+        panics_only_if { (base < 2) ⊎ (62 < base) }
+    {
+        if base < 2 || base > 62 {
+            panic!("a base outside 2 through 62");
+        }
+        Natural::from_base_bytes(base as u64, text.as_bytes())
+    }
+}
+
+impl Display for Natural {
+    ghost shows = { λ n. Some (exactly (of_natural n)) };
+
+    fn fmt_to<W: Write>(&self, f: &mut Formatter<'_, W>) -> fmt::Result {
+        let text = ascii_string(self.in_base_bytes(10));
+        f.pad_integral(true, "", text.as_str())
+    }
+
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let text = ascii_string(self.in_base_bytes(10));
+        f.pad_integral(true, "", text.as_str())
+    }
+}
+
+/// Reads decimal digits, after an optional `+`, as Rust's integer types do. The error says nothing
+/// more.
+impl FromStr for Natural {
+    type Err = ();
+
+    ghost from_str_gives = { λ text result. (n : ℕ) → (result ≡ Ok n) ↔ ReadsAs text n };
+
+    fn from_str(text: &str) -> Result<Natural, ()> {
+        let bytes = text.as_bytes();
+        let digits = if bytes.len() > 0 && bytes[0] == 43 { bytes.split_at(1).1 } else { bytes };
+        match Natural::from_base_bytes(10, digits) {
+            Some(n) => Ok(n),
+            None => Err(()),
+        }
+    }
+}

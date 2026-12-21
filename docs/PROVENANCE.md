@@ -38,7 +38,7 @@ What is always fine:
 
 | Date | Item (crate / module / function) | Author's statement | Used in |
 |---|---|---|---|
-| — | *(nothing cleared yet)* | | |
+| 2026-12-21 | `malachite-nz`: the doc comment of `Natural::to_string_base` (the digit alphabet for bases 2 through 62, the panic outside that range, its examples) | Pasted by the author, who wrote it; not derived from any LGPL source | `base/src/strings.rt` (`ToStringBase`'s doc comment), `base/specs/Strings.antt` (`digit_char`) |
 
 ## Working practice
 

@@ -1,0 +1,233 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Text in a base: one digit's byte, reversed digits, and base 10 as Rattle's `decimal` spec
+-- writes and reads it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Digits use all_below, digits_value, trimmed
+from Rattle.base.specs.Lemmas.Digits use all_below-append, all_below-left, all_below-right, digits_value-append
+from Rattle.base.specs.Strings use char_digit, digit_char, in_base, reads_in_base
+from Rattle.core.specs.Numbers.Decimal use AreDigits, IsNumeral, IsSigned, ReadsAs, digit, of_natural, plus, value_after
+from Rattle.core.specs.Lemmas.Numbers.Decimal use last_digit
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.natural.crate.proofs.Digits use below-get, below-snoc, digits-snoc, element-get
+from native.Bool use leb, ltb
+from native.List use drop, drop-eq-get_or-cons, elements, get_elem?, get_or, get_or-map_of_lt, length, length-map, length-reverse, lengths
+from native.Nat use add-mul, mul-le-mul, mul_assoc, mul_comm, pow-suc, pow-zero
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌, map, map-append, reverse, reverse-cons
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One digit's byte
+
+pub digit_char-ascii : (b d : ℕ) → d < b → b ≤ 62 → digit_char b d < 128
+digit_char-ascii b d lt most = grind (lt, most)
+
+pub digit_char-ten : (d : ℕ) → d < 10 → digit_char 10 d ≡ 48 + d
+digit_char-ten d lt = grind (lt)
+
+-- A byte reads as a decimal digit exactly when it is one.
+pub char_digit-ten : (c : ℕ) → ((48 ≤ c × c ≤ 57) → char_digit 10 c ≡ c - 48) × (char_digit 10 c < 10 → 48 ≤ c × c ≤ 57)
+char_digit-ten c = (λ h. grind (h.0, h.1), λ h. let cases : (c < 48) ⊎ (48 ≤ c) = omega in
+    elim cases [
+      inl a ↦ absurd (grind (a, h))
+    | inr a ↦ let cases2 : (57 < c) ⊎ (c ≤ 57) = omega in
+        elim cases2 [ inl a2 ↦ absurd (grind (a, a2, h)) | inr a2 ↦ (a, a2) ]
+    ])
+
+-- ---- Lists
+
+pub reverse-one : (d : ℕ) → reverse [ d ] ≡ [ d ]
+reverse-one d = reverse-cons d []
+
+pub below-reverse : (b : ℕ) (xs : List ℕ) → all_below b xs → all_below b (reverse xs)
+below-reverse b [] h = h
+below-reverse b (x ∷ xs) h = rw (reverse-cons x xs) (below-snoc b (reverse xs) x (below-reverse b xs h.1) h.0)
+
+pub below-unreverse : (b : ℕ) (xs : List ℕ) → all_below b (reverse xs) → all_below b xs
+below-unreverse b [] h = h
+below-unreverse b (x ∷ xs) h =
+    let h2 : all_below b (reverse xs ++ [ x ]) = rw (← reverse-cons x xs) h in
+    ((all_below-right b (reverse xs) [ x ] h2).0, below-unreverse b xs (all_below-left b (reverse xs) [ x ] h2))
+
+-- One more element from the back of `drop i xs`, as a loop from the top takes them.
+pub reverse-drop-step : (f : ℕ → ℕ) (xs : List ℕ) (i : ℕ) → 1 ≤ i → i ≤ length xs
+    → reverse (map f (drop (i - 1) xs)) ≡ reverse (map f (drop i xs)) ++ [ f (get_or xs (i - 1) 0) ]
+reverse-drop-step f xs i one le =
+    let d = drop-eq-get_or-cons xs (i - 1) 0 omega in
+    let si : suc (i - 1) ≡ i = omega in
+    let e : drop (i - 1) xs ≡ get_or xs (i - 1) 0 ∷ drop i xs = d ∙ ap (λ k. get_or xs (i - 1) 0 ∷ drop k xs) si in
+    ap (λ l. reverse (map f l)) e ∙ reverse-cons (f (get_or xs (i - 1) 0)) (map f (drop i xs))
+
+pub drop-zero : (xs : List ℕ) → drop 0 xs ≡ xs
+drop-zero xs = grind (lengths, elements)
+
+-- ---- Base 10 as Rattle's `decimal` spec has it
+
+pub trimmed-tail : (d r : ℕ) (rs : List ℕ) → trimmed (d ∷ r ∷ rs) → trimmed (r ∷ rs)
+trimmed-tail d r rs tr =
+    elim tr [
+      inl e ↦ absurd (cc e)
+    | inr nz ↦
+        let g : get_or (d ∷ r ∷ rs) (length (d ∷ r ∷ rs) - 1) 0 ≡ get_or (r ∷ rs) (length (r ∷ rs) - 1) 0 =
+            grind (elements, lengths) in
+        inr (λ z. nz (g ∙ z))
+    ]
+
+-- A trimmed list of digits that isn't empty has a positive value.
+pub value-pos : (b : ℕ) (ds : List ℕ) → 1 ≤ b → ds ≢ [] → trimmed ds → 0 < digits_value b ds
+value-pos b [] one ne tr = absurd (ne refl)
+value-pos b (d ∷ []) one ne tr =
+    elim tr [
+      inl e ↦ absurd (cc e)
+    | inr nz ↦ let g : get_or (d ∷ []) (length (d ∷ []) - 1) 0 ≡ d = grind (elements, lengths) in
+        let dz : d ≢ 0 = λ z. nz (g ∙ z) in
+        omega (dz)
+    ]
+value-pos b (d ∷ (r ∷ rs)) one ne tr =
+    let ih = value-pos b (r ∷ rs) one (λ e. cc e) (trimmed-tail d r rs tr) in
+    let m : 1 * 1 ≤ b * digits_value b (r ∷ rs) = mul-le-mul {n₁ = 1} {m₁ = 1} {n₂ = b} {m₂ = digits_value b (r ∷ rs)} one ih in
+    omega (m)
+
+pub of_natural-zero : of_natural 0 ≡ [ 48 ]
+of_natural-zero = refl
+
+pub decimal-text : (ds : List ℕ) → all_below 10 ds → trimmed ds → ds ≢ []
+    → map (digit_char 10) (reverse ds) ≡ of_natural (digits_value 10 ds)
+decimal-text [] ab tr ne = absurd (ne refl)
+decimal-text (d ∷ []) ab tr ne =
+    let v : digits_value 10 [ d ] ≡ d = omega in
+    let t : ltb d 10 ≡ true = grind (ab.0) in
+    let a : [] ++ [ digit (d % 10) ] ≡ [ digit (d % 10) ] = refl in
+    let m : d % 10 ≡ d = omega (ab.0) in
+    let o : of_natural d ≡ [ 48 + d ] = rw (t, a, m) at (last_digit d) in
+    let left : map (digit_char 10) (reverse [ d ]) ≡ [ 48 + d ] =
+        ap (map (digit_char 10)) (reverse-one d) ∙ ap (λ x. [ x ]) (digit_char-ten d ab.0) in
+    left ∙ sym o ∙ ap of_natural (sym v)
+decimal-text (d ∷ (r ∷ rs)) ab tr ne =
+    let tr2 = trimmed-tail d r rs tr in
+    let ih = decimal-text (r ∷ rs) ab.1 tr2 (λ e. cc e) in
+    let vr = digits_value 10 (r ∷ rs) in
+    let pos = value-pos 10 (r ∷ rs) omega (λ e. cc e) tr2 in
+    let n = d + 10 * vr in
+    let v : digits_value 10 (d ∷ r ∷ rs) ≡ n = refl in
+    let q : n / 10 ≡ vr = omega (ab.0) in
+    let m : n % 10 ≡ d = omega (ab.0) in
+    let t : ltb n 10 ≡ false = grind (pos) in
+    let o : of_natural n ≡ of_natural vr ++ [ 48 + d ] = rw (t, q, m) at (last_digit n) in
+    let left : map (digit_char 10) (reverse (d ∷ r ∷ rs)) ≡ of_natural vr ++ [ 48 + d ] =
+        ap (map (digit_char 10)) (reverse-cons d (r ∷ rs))
+          ∙ map-append (digit_char 10) (reverse (r ∷ rs)) [ d ]
+          ∙ ap (λ l. l ++ [ digit_char 10 d ]) ih
+          ∙ ap (λ x. of_natural vr ++ [ x ]) (digit_char-ten d ab.0) in
+    left ∙ sym o ∙ ap of_natural (sym v)
+
+-- Decimal text from `in_base` is `of_natural`'s.
+pub decimal-in_base : (n : ℕ) (text : List ℕ) → in_base 10 n text → text ≡ of_natural n
+decimal-in_base n text (inl z) = z.1 ∙ sym of_natural-zero ∙ ap of_natural (sym z.0)
+decimal-in_base n text (inr w) = w.3 ∙ decimal-text w.0 w.1.1 w.1.2 w.2 ∙ ap of_natural w.1.0
+
+pub digits-iff : (t : List ℕ) → (AreDigits t → all_below 10 (map (char_digit 10) t)) × (all_below 10 (map (char_digit 10) t) → AreDigits t)
+digits-iff [] = (λ _. tt, λ _. tt)
+digits-iff (c ∷ t) =
+    let ih = digits-iff t in
+    let cd = char_digit-ten c in
+    ( λ h. let e = cd.0 (omega (h.0.0), omega (h.0.1)) in (omega (e, h.0.1), ih.0 h.1)
+    , λ h. let r = cd.1 h.0 in ((omega (r.0), omega (r.1)), ih.1 h.1)
+    )
+
+-- Reading digits from the front, after `e`.
+pub value-after-digits : (t : List ℕ) (e : ℕ) → AreDigits t
+    → value_after e t ≡ e * 10 ^ length t + digits_value 10 (reverse (map (char_digit 10) t))
+value-after-digits [] e h =
+    let l : length {A = ℕ} [] ≡ 0 = refl in
+    rw (l, pow-zero 10) omega
+value-after-digits (c ∷ t) e h =
+    let x = char_digit 10 c in
+    let xc : x ≡ c - 48 = (char_digit-ten c).0 (omega (h.0.0), omega (h.0.1)) in
+    let ih = value-after-digits t (e * 10 + (c - 48)) h.1 in
+    let R = reverse (map (char_digit 10) t) in
+    let lr : length R ≡ length t = length-reverse (map (char_digit 10) t) ∙ length-map t (char_digit 10) in
+    let P = 10 ^ length t in
+    let snoc : digits_value 10 (reverse (map (char_digit 10) (c ∷ t))) ≡ digits_value 10 R + P * x =
+        ap (digits_value 10) (reverse-cons x (map (char_digit 10) t)) ∙ digits-snoc 10 R x ∙ ap (λ k. digits_value 10 R + 10 ^ k * x) lr in
+    let lc : length (c ∷ t) ≡ suc (length t) = refl in
+    let pw : 10 ^ suc (length t) ≡ P * 10 = pow-suc 10 (length t) in
+    let am : (e * 10 + (c - 48)) * P ≡ e * (P * 10) + P * (c - 48) = grind (add-mul, mul_assoc, mul_comm) in
+    let px : P * x ≡ P * (c - 48) = ap (λ y. P * y) xc in
+    let step : value_after e (c ∷ t) ≡ value_after (e * 10 + (c - 48)) t = refl in
+    rw (lc, pw) (omega (step, ih, am, snoc, px))
+
+pub reads-numeral : (t : List ℕ) (n : ℕ) → (reads_in_base 10 t n → IsNumeral t n) × (IsNumeral t n → reads_in_base 10 t n)
+reads-numeral t n =
+    ( λ r. let ad = (digits-iff t).1 r.1 in (r.0, ad, omega (value-after-digits t 0 ad, r.2))
+    , λ h. (h.0, (digits-iff t).0 h.1, omega (value-after-digits t 0 h.1, h.2))
+    )
+
+-- With a `+` in front, the rest is read.
+pub reads-plus : (T D : List ℕ) → T ≡ 43 ∷ D → (n : ℕ)
+    → (reads_in_base 10 D n → ReadsAs T n) × (ReadsAs T n → reads_in_base 10 D n)
+reads-plus T D e n =
+    ( λ r. inr (D, e, (reads-numeral D n).0 r)
+    , λ h. elim h [
+          inl num ↦ let ad : AreDigits (43 ∷ D) = subst AreDigits e num.1 in absurd (omega (ad.0.0))
+        | inr s ↦ let rd : s.0 ≡ D = cc (s.1, e) in (reads-numeral D n).1 (subst (λ x. IsNumeral x n) rd s.2)
+        ]
+    )
+
+-- With no `+` in front, the whole text is read.
+pub reads-unsigned : (T : List ℕ) → ((rest : List ℕ) → T ≡ 43 ∷ rest → ⊥) → (n : ℕ)
+    → (reads_in_base 10 T n → ReadsAs T n) × (ReadsAs T n → reads_in_base 10 T n)
+reads-unsigned T np n =
+    ( λ r. inl ((reads-numeral T n).0 r)
+    , λ h. elim h [
+          inl num ↦ (reads-numeral T n).1 num
+        | inr s ↦ absurd (np s.0 s.1)
+        ]
+    )
+
+-- `reads_in_base` gives one value.
+pub reads-unique : (b : ℕ) (t : List ℕ) (n m : ℕ) → reads_in_base b t n → reads_in_base b t m → n ≡ m
+reads-unique b t n m r s = sym r.2 ∙ s.2
+
+-- The same, mapped after reversing.
+pub map-reverse-drop-step : (f : ℕ → ℕ) (xs : List ℕ) (i : ℕ) → 1 ≤ i → i ≤ length xs
+    → map f (reverse (drop (i - 1) xs)) ≡ map f (reverse (drop i xs)) ++ [ f (get_or xs (i - 1) 0) ]
+map-reverse-drop-step f xs i one le =
+    let d = drop-eq-get_or-cons xs (i - 1) 0 omega in
+    let si : suc (i - 1) ≡ i = omega in
+    let e : drop (i - 1) xs ≡ get_or xs (i - 1) 0 ∷ drop i xs = d ∙ ap (λ k. get_or xs (i - 1) 0 ∷ drop k xs) si in
+    ap (λ l. map f (reverse l)) e
+      ∙ ap (map f) (reverse-cons (get_or xs (i - 1) 0) (drop i xs))
+      ∙ map-append f (reverse (drop i xs)) [ get_or xs (i - 1) 0 ]
+
+-- A byte that is no digit below `b` stops the text from reading in base `b`.
+pub not-reads : (b : ℕ) (text : List ℕ) (j n : ℕ) → j < length text → b ≤ char_digit b (get_or text j 0)
+    → reads_in_base b text n → ⊥
+not-reads b text j n lt big r =
+    let lm : j < length (map (char_digit b) text) = omega (lt, length-map text (char_digit b)) in
+    let g = below-get b (map (char_digit b) text) j r.1 lm in
+    let m = get_or-map_of_lt text 0 0 j (char_digit b) lt in
+    absurd (omega (g, m, big))
+
+-- Bytes below 128 are ASCII, so UTF-8.
+pub utf8-of-below : (xs : List ℕ) → all_below 128 xs → IsUtf8 xs
+utf8-of-below xs h = utf8_of_ascii xs (λ i byte lt g. rw (element-get xs i byte lt g) (below-get 128 xs i h lt))
+
+-- A list whose first element is `v`.
+pub head-split : (xs : List ℕ) (v : ℕ) → 0 < length xs → get_elem? xs 0 ≡ some v → xs ≡ v ∷ drop 1 xs
+head-split xs v pos g =
+    let d = drop-eq-get_or-cons xs 0 0 pos in
+    let h : v ≡ get_or xs 0 0 = element-get xs 0 v pos g in
+    sym (drop-zero xs) ∙ d ∙ ap (λ x. x ∷ drop 1 xs) (sym h)
+
+-- A list whose first element isn't `43` doesn't start with `+`.
+pub not-plus : (xs : List ℕ) (v : ℕ) → 0 < length xs → get_elem? xs 0 ≡ some v → v ≢ 43
+    → (rest : List ℕ) → xs ≡ 43 ∷ rest → ⊥
+not-plus xs v pos g ne rest e =
+    let s = head-split xs v pos g in
+    ne (cc (s, e))
