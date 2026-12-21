@@ -53,6 +53,7 @@ checked here by `scripts/toom.py`, with exact rational arithmetic.
 | Toom-(4,3) | 4 × 3 | `0, ±1, ±2, ∞` | 3 | – |
 | Toom-4, Toom-(5,3) | 4 × 4, 5 × 3 | `0, ±1, ±2, 1/2, ∞` | 3, 9, 45 | 31 passes; divides by powers of 2, 3 and 5 only |
 | Toom-(5,4), Toom-(6,3) | 5 × 4, 6 × 3 | `0, ±1, ±2, ±1/2, ∞` | 9, 45 | – |
+| Toom-6 | 6 × 6 | `0, ±1, ±2, ±4, ±1/2, ±1/4` (no `∞`) | up to 722925 | 83 passes; odd divisors 9, 15, 189, 225, 255 |
 | Toom-6.5 | 7 × 6 | `0, ±1, ±2, ±1/2, ±4, ±1/4, ∞` | up to 722925 | – |
 | Toom-8.5 | 9 × 8 | `… ±8, ±1/8, ∞` | up to about 3·10¹² | – |
 
@@ -65,6 +66,13 @@ derived systematically:
    3, 15 and 63.
 
 The tool checks every sequence, so a sequence needs to be correct, not optimal.
+
+Toom-6 (`toom66`, `sym5` in the tool) is derived this way:
+- The even and odd parts of the five pairs give two 5 × 5 systems of the same shape: `F(t) = Σ uᵢ tⁱ` at `t = 1, 4, 16`, and its reversal `G(t) = Σ uᵢ t⁴⁻ⁱ` at `t = 4, 16`.
+- `F + G` and `F − G` split each system into a symmetric 3 × 3 and an antisymmetric 2 × 2.
+- The antisymmetric half is signed, so the interpolation registers are two's complement of a
+  fixed width. Exact division by an odd constant (Jebelean's method works modulo `2^64w`) and
+  arithmetic shifts both stay exact there.
 
 ## Design
 
@@ -95,6 +103,33 @@ The tool checks every sequence, so a sequence needs to be correct, not optimal.
    - lemmas for the evaluation and assembly kernels;
    - the recursion, with the multiplier passed in, so each variant is proved once against
      whatever multiplies its pieces.
+
+## Prototype results (2026-12-21)
+
+`benches/mul_proto` has a two-row schoolbook (`addmul_2`), Karatsuba, Toom-3, Toom-4 and Toom-6.
+`mul_proto test` checks them against `limbs_mul::mul` on 2,457 products over nine sets of
+thresholds, some low enough that every variant recurses at small sizes. The machine is a Xeon
+Platinum 8481C. Times are ns per balanced product of random limbs, best of three; Malachite 0.14
+and GMP are timed as black boxes on the same operands.
+
+| limbs | schoolbook | best ladder here | Malachite | GMP |
+|---|---|---|---|---|
+| 16 | 220 | 220 | 246 | 159 |
+| 64 | 3,305 | 2,278 (Karatsuba from 32) | 2,201 | 1,558 |
+| 256 | 54,244 | 21,607 | 19,911 | 14,211 |
+| 1024 | – | 175,574 (Toom-3 from 130, Toom-4 from 400, Toom-6 from 300) | 95,885 | 104,399 |
+| 2048 | – | 470,638 | 201,343 | 275,173 |
+| 4096 | – | 1,218,522 | 419,312 | 721,978 |
+
+What they say:
+- The two-row schoolbook is 18–23% faster than one row at a time at 64–128 limbs. Ordering the
+  additions in `addmul_1` by hand was slower.
+- Toom-4 gains 5–10% over Toom-3, and Toom-6 another 10–12% from 2,048 limbs. The Toom-6
+  threshold is flat between 200 and 450 limbs.
+- GMP's lead is a steady factor of 1.5 to 1.8, the mark of faster kernels.
+- Malachite's lead grows from 1.8 at 1,024 limbs to 2.9 at 4,096. Its time rises by only 1.69
+  from 512 to 1,024 limbs and by 2.1 for each doubling after, so it uses an FFT-class algorithm
+  from about 1,000 limbs. Matching it there needs such an algorithm, not more Toom variants.
 
 ## Milestones
 
