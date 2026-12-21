@@ -520,11 +520,49 @@ runs on it too.
 - Moving the choice inside `add_mul_limb_at` made every row a call deeper and small products
   slower, by about 6 ns at 2×2.
 
+### Karatsuba, proved (2026-12-21)
+
+`limbs/toom` holds the proved ladder, and `Natural` multiplies and squares through it:
+- `karatsuba`: MCA's Algorithm 1.2, subtractive, on slices with one scratch slice of `3n` limbs.
+  The middle coefficient is formed in the `2k + 1` limbs of `t = |a₀ − a₁| |b₀ − b₁|` itself,
+  modulo `2^(64(2k+1))`: negated when the differences have the same sign, then `a₀b₀` and `a₁b₁`
+  added with `limbs_asm::add_into`. The coefficient is below that modulus, so the result is exact
+  and no comparison is needed.
+- `karatsuba_square`: the same with one difference.
+- `mul`: pieces of the longer operand as long as the shorter, each a Karatsuba product.
+
+Thresholds (`benches/karatsuba`, ns a limb product):
+
+| balanced `n` | schoolbook | Karatsuba below 32 | below 40 | below 48 | below 64 |
+|---|---|---|---|---|---|
+| 64 | 0.496 | 0.487 | 0.454 | 0.460 | 0.456 |
+| 96 | 0.500 | 0.413 | 0.411 | 0.419 | 0.453 |
+| 128 | 0.502 | 0.387 | 0.365 | 0.364 | 0.363 |
+
+Squaring's threshold is 80: at 128 limbs 0.278 against 0.294 with 48 or 64, and schoolbook
+squaring's 0.291.
+
+Against Malachite 0.14 and GMP (black boxes, ns a limb product):
+
+| shape | ours | Malachite | GMP | ours, square | Malachite | GMP |
+|---|---|---|---|---|---|---|
+| 64 | 0.477 | 0.542 | 0.379 | 0.341 | 0.460 | 0.278 |
+| 128 | 0.367 | 0.406 | 0.307 | 0.278 | 0.358 | 0.198 |
+| 256 | 0.291 | 0.307 | 0.216 | 0.223 | 0.255 | 0.148 |
+| 512 | 0.221 | 0.217 | 0.148 | 0.171 | 0.152 | 0.113 |
+| 1024 | 0.169 | 0.095 | 0.099 | 0.131 | 0.074 | 0.070 |
+| 256 × 64 | 0.464 | 0.537 | 0.370 | | | |
+| 1024 × 256 | 0.290 | 0.255 | 0.194 | | | |
+
+We are ahead of Malachite up to 256 limbs and behind from 512, where Toom-3 and Toom-4 take over
+in the prototype.
+
 Next:
 
-1. Karatsuba and the Toom variants on these rows, with thresholds measured again.
-2. Toom's additions on `add_into`, and a matching subtraction kernel.
-3. A squaring kernel that fuses the doubling and the diagonal.
+1. Toom-3 and Toom-4, proved, with their squaring forms.
+2. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
+3. Toom's additions on `add_into`, and a matching subtraction kernel.
+4. A squaring kernel that fuses the doubling and the diagonal, writing into a slice.
 
 ## Milestones
 
@@ -536,7 +574,7 @@ Next:
    - measured against schoolbook, Malachite and GMP.
 2. **The rest, prototyped and measured:** Toom-6.5 and Toom-8.5, with the systematic sequence
    in `scripts/toom.py`, and Toom-(4,3), (5,3) and (6,3) if the ratio sweep leaves gaps.
-3. **Proofs, in ladder order:** Karatsuba, Toom-3, the unbalanced variants and the dispatcher,
+3. **Proofs, in ladder order:** Karatsuba (done, `limbs/toom`), Toom-3, the unbalanced variants and the dispatcher,
    Toom-4, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the
    differential test and planted bugs.
 4. **The small-prime transform**, after the prototype above. Azurite's DFT and

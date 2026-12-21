@@ -1,0 +1,286 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The multiplication ladder: schoolbook products on the machine-code rows of `limbs_asm`, and
+//! Karatsuba's method above them. Products are written into slices, with one scratch slice for
+//! every level, allocated at the top.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
+
+/// Balanced products of fewer limbs than this are schoolbook.
+pub const KARATSUBA_THRESHOLD: usize = 40;
+
+/// Squares of fewer limbs than this are schoolbook (`limbs_mul::square`).
+pub const SQUARE_KARATSUBA_THRESHOLD: usize = 80;
+
+/// Adds `c` into `xs` at limb `at`, the carry running up until it is spent, and returns the
+/// carry out of the top.
+#[total]
+fn add_carry(xs: &mut [u64], at: usize, c: u64) -> u64
+    requires { at ≤ length xs.old }
+    ensures { value xs.new + 2 ^ (64 * length xs.old) * result ≡ value xs.old + 2 ^ (64 * at) * c }
+{
+    let n = xs.len();
+    let mut carry = c;
+    let mut i = at;
+    while i < n && carry != 0 {
+        let (sum, over) = xs[i].carrying_add(carry, false);
+        xs[i] = sum;
+        carry = if over { 1 } else { 0 };
+        i += 1;
+    }
+    carry
+}
+
+/// `xs += ys` through all of `xs`, `ys` no longer, in machine code where it is built for, and
+/// the carry out of the top.
+#[total]
+fn add_to(xs: &mut [u64], ys: &[u64]) -> u64
+    requires { length ys.now ≤ length xs.old }
+    ensures { value xs.new + 2 ^ (64 * length xs.old) * result ≡ value xs.old + value ys.now }
+{
+    let c = limbs_asm::add_into(xs, 0, ys);
+    add_carry(xs, ys.len(), c)
+}
+
+/// `d = x - y` modulo `2 ^ (64 * d.len())`, for `x` as long as `d` and `y` no longer, and the
+/// borrow out of the top.
+#[total]
+fn sub_into(d: &mut [u64], x: &[u64], y: &[u64]) -> bool
+    requires { length x.now ≡ length d.old }
+    requires { length y.now ≤ length x.now }
+    ensures value {
+        value d.new + value y.now ≡ value x.now + 2 ^ (64 * length x.now) * cond result 1 0
+    }
+{
+    let n = x.len();
+    let m = y.len();
+    let mut borrow = false;
+    let mut i = 0;
+    while i < n {
+        let b = if i < m { y[i] } else { 0 };
+        let (difference, next) = x[i].borrowing_sub(b, borrow);
+        d[i] = difference;
+        borrow = next;
+        i += 1;
+    }
+    borrow
+}
+
+/// `xs = 2 ^ (64 * xs.len()) - xs`, the two's complement, and whether `xs` was nonzero.
+#[total]
+fn negate(xs: &mut [u64]) -> bool
+    ensures { value xs.new + value xs.old ≡ cond result (2 ^ (64 * length xs.old)) 0 }
+{
+    let n = xs.len();
+    let mut borrow = false;
+    let mut i = 0;
+    while i < n {
+        let (difference, next) = 0u64.borrowing_sub(xs[i], borrow);
+        xs[i] = difference;
+        borrow = next;
+        i += 1;
+    }
+    borrow
+}
+
+/// `d = |x - y|`, for `x` as long as `d` and `y` no longer, and whether `x < y`. The difference
+/// is formed with a borrow and negated if it went below zero, which saves comparing first.
+#[total]
+fn abs_diff(d: &mut [u64], x: &[u64], y: &[u64]) -> bool
+    requires { length x.now ≡ length d.old }
+    requires { length y.now ≤ length x.now }
+    ensures value { value d.new ≡ cond result (value y.now - value x.now) (value x.now - value y.now) }
+    ensures order { result ≡ ltb (value x.now) (value y.now) }
+{
+    let below = sub_into(d, x, y);
+    if below {
+        negate(d);
+    }
+    below
+}
+
+/// `out = xs * ys`, schoolbook: `out` zeroed, then one machine-code row per limb of `ys`.
+#[total]
+fn basecase_into(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires { length out.old ≡ length xs.now + length ys.now }
+    ensures { value out.new ≡ value xs.now * value ys.now }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut i = 0;
+    while i < n + m {
+        out[i] = 0;
+        i += 1;
+    }
+    let mut j = 0;
+    while j < m {
+        let carry = limbs_asm::add_mul_1(out, j, xs, ys[j]);
+        out[j + n] = carry;
+        j += 1;
+    }
+}
+
+/// `out = xs * ys` for `xs` and `ys` of one length `n`, by Karatsuba's method (MCA §1.3.2,
+/// Algorithm 1.2, subtractive form). With `xs = a₀ + W a₁` and `ys = b₀ + W b₁`, `W = 2 ^ (64 k)`
+/// and `k = ⌈n/2⌉`, the middle coefficient `a₀b₁ + a₁b₀` is `a₀b₀ + a₁b₁ ∓ |a₀ − a₁| |b₀ − b₁|`,
+/// minus when the two differences have the same sign. The differences need no carry limb.
+///
+/// The differences are formed in `out`, whose products overwrite them once their product `t`
+/// is made. The middle coefficient is then made in `t`'s own `2k + 1` limbs: negated when it is
+/// to be subtracted, then `a₀b₀` and `a₁b₁` added, all modulo `2 ^ (64 (2k + 1))`, which the
+/// coefficient is below. `scratch` takes `3n` limbs, enough for this level and all below it.
+#[total]
+fn karatsuba(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64])
+    requires { length ys.now ≡ length xs.now }
+    requires { length out.old ≡ 2 * length xs.now }
+    requires { 3 * length xs.now ≤ length scratch.old }
+    ensures { value out.new ≡ value xs.now * value ys.now }
+{
+    let n = xs.len();
+    if n < KARATSUBA_THRESHOLD {
+        basecase_into(out, xs, ys);
+        return;
+    }
+    let k = n - n / 2;
+    let (a0, a1) = xs.split_at(k);
+    let (b0, b1) = ys.split_at(k);
+    let (t, rest) = scratch.split_at_mut(2 * k + 1);
+    let (da, rest_out) = out.split_at_mut(k);
+    let (db, _) = rest_out.split_at_mut(k);
+    let a_below = abs_diff(da, a0, a1);
+    let b_below = abs_diff(db, b0, b1);
+    let (product, top) = t.split_at_mut(2 * k);
+    karatsuba(product, da, db, rest);
+    top[0] = 0;
+    let (lo, hi) = out.split_at_mut(2 * k);
+    karatsuba(lo, a0, b0, rest);
+    karatsuba(hi, a1, b1, rest);
+    // t = a₀b₀ + a₁b₁ ∓ |a₀ − a₁| |b₀ − b₁| = a₀b₁ + a₁b₀
+    if a_below == b_below {
+        negate(t);
+    }
+    add_to(t, lo);
+    add_to(t, hi);
+    let (_, middle) = out.split_at_mut(k);
+    add_to(middle, t);
+}
+
+/// `xs = ys`, the two of one length.
+#[total]
+fn copy_into(xs: &mut [u64], ys: &[u64])
+    requires { length ys.now ≡ length xs.old }
+    ensures { value xs.new ≡ value ys.now }
+{
+    let n = xs.len();
+    let mut i = 0;
+    while i < n {
+        xs[i] = ys[i];
+        i += 1;
+    }
+}
+
+/// `out = xs²` by Karatsuba's method, as `karatsuba` with `ys = xs`: the two differences are one,
+/// so the middle coefficient is always `a₀² + a₁² − (a₀ − a₁)²`, and the three products are
+/// squares. Below `SQUARE_KARATSUBA_THRESHOLD` limbs, `limbs_mul::square`, copied in.
+#[total]
+fn karatsuba_square(out: &mut [u64], xs: &[u64], scratch: &mut [u64])
+    requires { length out.old ≡ 2 * length xs.now }
+    requires { 3 * length xs.now ≤ length scratch.old }
+    ensures { value out.new ≡ value xs.now * value xs.now }
+{
+    let n = xs.len();
+    if n < SQUARE_KARATSUBA_THRESHOLD {
+        let squared = limbs_mul::square(xs);
+        copy_into(out, &squared);
+        return;
+    }
+    let k = n - n / 2;
+    let (a0, a1) = xs.split_at(k);
+    let (t, rest) = scratch.split_at_mut(2 * k + 1);
+    let (da, _) = out.split_at_mut(k);
+    abs_diff(da, a0, a1);
+    let (product, top) = t.split_at_mut(2 * k);
+    karatsuba_square(product, da, rest);
+    top[0] = 0;
+    let (lo, hi) = out.split_at_mut(2 * k);
+    karatsuba_square(lo, a0, rest);
+    karatsuba_square(hi, a1, rest);
+    // t = a₀² + a₁² − (a₀ − a₁)² = 2 a₀a₁
+    negate(t);
+    add_to(t, lo);
+    add_to(t, hi);
+    let (_, middle) = out.split_at_mut(k);
+    add_to(middle, t);
+}
+
+/// The product of two numbers of any lengths, as `xs.len() + ys.len()` limbs. With fewer than
+/// `KARATSUBA_THRESHOLD` limbs in the shorter, schoolbook (`limbs_mul::mul`). Otherwise the
+/// longer is cut into pieces as long as the shorter, each multiplied by Karatsuba's method: the
+/// first into the output's low limbs, each later one into a buffer and then added in at its
+/// place. A last, shorter piece is multiplied by a call of this function.
+#[total]
+pub fn mul(xs: &[u64], ys: &[u64]) -> Vec<u64>
+    ensures { value result ≡ value xs.now * value ys.now }
+    ensures length { length result ≡ length xs.now + length ys.now }
+{
+    let n = xs.len();
+    let m = ys.len();
+    if n < m {
+        return mul(ys, xs);
+    }
+    if m < KARATSUBA_THRESHOLD {
+        return limbs_mul::mul(xs, ys);
+    }
+    let mut out: Vec<u64> = Vec::new();
+    out.resize_with_copies(n + m, 0);
+    let mut piece: Vec<u64> = Vec::new();
+    if 2 * m <= n {
+        piece.resize_with_copies(2 * m, 0);
+    }
+    let mut scratch: Vec<u64> = Vec::new();
+    scratch.resize_with_copies(3 * m, 0);
+    {
+        // The first piece goes straight into the low limbs, which are still zero.
+        let (first, _) = xs.split_at(m);
+        let (low, _) = out.split_at_mut(2 * m);
+        karatsuba(low, first, ys, &mut scratch);
+    }
+    let mut at = m;
+    while at + m <= n {
+        let (_, rest) = xs.split_at(at);
+        let (chunk, _) = rest.split_at(m);
+        karatsuba(&mut piece, chunk, ys, &mut scratch);
+        let (_, tail) = out.split_at_mut(at);
+        add_to(tail, &piece);
+        at += m;
+    }
+    if at < n {
+        let (_, rest) = xs.split_at(at);
+        let last = mul(ys, rest);
+        let (_, tail) = out.split_at_mut(at);
+        add_to(tail, &last);
+    }
+    out
+}
+
+/// The square of a number, as `2 * xs.len()` limbs: `limbs_mul::square` below
+/// `SQUARE_KARATSUBA_THRESHOLD` limbs, Karatsuba's method above.
+#[total]
+pub fn square(xs: &[u64]) -> Vec<u64>
+    ensures { value result ≡ value xs.now * value xs.now }
+{
+    let n = xs.len();
+    if n < SQUARE_KARATSUBA_THRESHOLD {
+        return limbs_mul::square(xs);
+    }
+    let mut out: Vec<u64> = Vec::new();
+    out.resize_with_copies(2 * n, 0);
+    let mut scratch: Vec<u64> = Vec::new();
+    scratch.resize_with_copies(3 * n, 0);
+    karatsuba_square(&mut out, xs, &mut scratch);
+    out
+}

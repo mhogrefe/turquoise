@@ -1,0 +1,931 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use with_elements
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use
+    limbs-of-items, limbs-take, value-append, value-lt, value-replicate-zero, value-set, value-take-drop, value-take-suc, weight-suc
+from native.Bits use two-pow-le-two-pow
+from native.Bool use ltb
+from native.Nat use add-mul, mul-add, mul_assoc, mul_comm, mul_left_comm, pow-add, add-mul-mod_self_left, mod-eq_of_lt,
+    mul-le-mul, mul-lt-mul_of_pos_right, le-mul_of_pos_right, mul-pos
+from native.Bits use two-pow-pos
+
+from native.List use length-append, length-drop, length-take, take-add, drop, elements, get_elem?-eq-get_or, get_or, get_or-eq_default, get_or-set-ne, get_or-set_same, length,
+    length-set, lengths, set, take, take-length, take-set_of_le, take_of_length-le
+from std.Bool use Bool, beq, cond, false, true, true≢false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+from Rattle.limbs_toom.crate.needs use
+    add_carry-loop-i-preserved-goal, sub_into-loop-i-preserved-goal, sub_into-returns-goal,
+    negate-loop-i-preserved-goal, negate-returns-goal, abs_diff-returns-goal, abs_diff-returns-clause-order-goal,
+    basecase_into-loop-j-init-goal, basecase_into-loop-j-preserved-goal, basecase_into-returns-goal,
+    karatsuba-returns-goal, copy_into-loop-i-preserved-goal, copy_into-returns-goal,
+    mul-loop-at-init-goal, mul-loop-at-preserved-goal, mul-returns-goal, karatsuba_square-returns-goal
+
+pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-append, value-take-suc, weight-suc, value-replicate-zero)
+
+-- A carry of `b` at weight `w`.
+cond-mul : (b : Bool) (w a : ℕ) → cond b (w * a) 0 ≡ w * cond b a 0
+cond-mul true w a = refl
+cond-mul false w a = omega
+
+take-set-suc : (i : ℕ) (xs : List ℕ) (v : ℕ) → i < length xs
+    → value (take (suc i) (set xs i v)) ≡ value (take i xs) + 2 ^ (64 * i) * v
+take-set-suc i xs v inside =
+    value-take-suc i (set xs i v)
+    ∙ ap (λ l. value l + 2 ^ (64 * i) * get_or (set xs i v) i 0) (take-set_of_le i xs i v (omega))
+    ∙ ap (λ t. value (take i xs) + 2 ^ (64 * i) * t) (get_or-set_same xs i v 0 inside)
+
+pub add_carry-loop-i-preserved {𝓁} : add_carry-loop-i-preserved-goal {𝓁}
+add_carry-loop-i-preserved known =
+    let cur = known.loop-i.xs in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let inside : i < length cur = omega (known.if-i-n.is, inv.3) in
+    let x = known.element-xs.value in
+    let x-at : get_or cur i 0 ≡ x = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let sum = known.carrying_add-sum.result.0 in
+    let carry = known.if-over.value in
+    let written : value (set cur i sum) + 2 ^ (64 * i) * get_or cur i 0 ≡ value cur + 2 ^ (64 * i) * sum =
+        value-set cur i sum inside in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let W = 2 ^ (64 * i) in
+    let weight : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * W = ap (λ k. 2 ^ (64 * k)) next ∙ weight-suc i in
+    let step : sum + 2 ^ 64 * carry ≡ x + known.loop-i.carry = elim known.if-over.branch [
+        inl way ↦ grind (known.carrying_add-sum.ensures.value, way.if-over.is, way.value-is)
+      | inr way ↦ grind (known.carrying_add-sum.ensures.value, way.if-over.is, way.value-is)
+      ] in
+    let scaled : W * (sum + 2 ^ 64 * carry) ≡ W * (x + known.loop-i.carry) = ap (λ t. W * t) step in
+    let new-carry : 2 ^ (64 * known.i.result) * carry ≡ 2 ^ 64 * (W * carry) =
+        ap (λ w. w * carry) weight ∙ mul_assoc (2 ^ 64) W carry in
+    let wx : W * get_or cur i 0 ≡ W * x = ap (λ t. W * t) x-at in
+    ( omega (inv.0, next), omega (next, known.if-i-n.is), inv.2, length-set cur i sum ∙ inv.3
+    , omega (written, wx, scaled, new-carry, inv.4)
+    )
+
+pub sub_into-loop-i-preserved {𝓁} : sub_into-loop-i-preserved-goal {𝓁}
+sub_into-loop-i-preserved known =
+    let xs = known.args.x.now in
+    let ys = known.args.y.now in
+    let cur = known.loop-i.d in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let inside : i < length cur = omega (known.loop-i-test.is, inv.4) in
+    let x = known.element-x.value in
+    let x-at : get_or xs i 0 ≡ x =
+        cc (get_elem?-eq-get_or xs 0 {n = i} (omega (known.loop-i-test.is, inv.1)), known.element-x.is) in
+    let y-at : known.if-i-m.b ≡ get_or ys i 0 = elim known.if-i-m.branch [
+        inl way ↦ cc (get_elem?-eq-get_or ys 0 {n = i} (omega (way.if-i-m.is, inv.2)), way.element-y.is, way.b-is)
+      | inr way ↦ way.b-is ∙ sym (get_or-eq_default ys 0 {n = i} (omega (way.if-i-m.is, inv.2)))
+      ] in
+    let difference = known.borrowing_sub-difference.result.0 in
+    let b = known.borrowing_sub-difference.result.1 in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let W = 2 ^ (64 * i) in
+    let weight : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * W = ap (λ k. 2 ^ (64 * k)) next ∙ weight-suc i in
+    let cur-next : value (take known.i.result (set cur i difference)) ≡ value (take i cur) + W * difference =
+        ap (λ k. value (take k (set cur i difference))) next ∙ take-set-suc i cur difference inside in
+    let ys-next : value (take known.i.result ys) ≡ value (take i ys) + W * get_or ys i 0 =
+        ap (λ k. value (take k ys)) next ∙ value-take-suc i ys in
+    let xs-next : value (take known.i.result xs) ≡ value (take i xs) + W * x =
+        ap (λ k. value (take k xs)) next ∙ value-take-suc i xs ∙ ap (λ t. value (take i xs) + W * t) x-at in
+    let step = known.borrowing_sub-difference.ensures.value in
+    let scaled : W * (difference + get_or ys i 0 + cond known.loop-i.borrow 1 0) ≡ W * (x + cond b (2 ^ 64) 0) =
+        ap (λ t. W * t) (grind (step, y-at)) in
+    let new-borrow : cond b (2 ^ (64 * known.i.result)) 0 ≡ W * cond b (2 ^ 64) 0 =
+        let comm : 2 ^ 64 * W ≡ W * 2 ^ 64 = omega in
+        ap (λ w. cond b w 0) (weight ∙ comm) ∙ cond-mul b W (2 ^ 64) in
+    let old-borrow : cond known.loop-i.borrow W 0 ≡ W * cond known.loop-i.borrow 1 0 =
+        ap (λ w. cond known.loop-i.borrow w 0) (omega) ∙ cond-mul known.loop-i.borrow W 1 in
+    ( omega (next, known.loop-i-test.is)
+    , inv.1, inv.2, inv.3
+    , length-set cur i difference ∙ inv.4
+    , omega (cur-next, ys-next, xs-next, scaled, new-borrow, old-borrow, inv.5)
+    )
+
+pub sub_into-returns {𝓁} : sub_into-returns-goal {𝓁}
+sub_into-returns known =
+    let xs = known.args.x.now in
+    let ys = known.args.y.now in
+    let cur = known.loop-i.d in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ended : i ≡ length xs = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let d-all : take i cur ≡ cur = take_of_length-le cur {i = i} (omega (ended, inv.1, inv.4)) in
+    let y-all : take i ys ≡ ys = take_of_length-le ys {i = i} (omega (ended, inv.1, inv.2, inv.3)) in
+    let x-all : take i xs ≡ xs = take_of_length-le xs {i = i} (omega ended) in
+    let weight : 2 ^ (64 * i) ≡ 2 ^ (64 * length xs) = ap (λ k. 2 ^ (64 * k)) ended in
+    let borrow : cond known.loop-i.borrow (2 ^ (64 * length xs)) 0 ≡ 2 ^ (64 * length xs) * cond known.loop-i.borrow 1 0 =
+        ap (λ w. cond known.loop-i.borrow w 0) (omega) ∙ cond-mul known.loop-i.borrow (2 ^ (64 * length xs)) 1 in
+    ap (λ l. value l + value ys) known.end-d
+    ∙ omega (ap value d-all, ap value y-all, ap value x-all, inv.5, ap (λ w. cond known.loop-i.borrow w 0) weight, borrow)
+
+pub negate-loop-i-preserved {𝓁} : negate-loop-i-preserved-goal {𝓁}
+negate-loop-i-preserved known =
+    let orig = known.args.xs.old in
+    let cur = known.loop-i.xs in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let inside : i < length cur = omega (known.loop-i-test.is, inv.2) in
+    let x = known.element-xs.value in
+    let x-cur : get_or cur i 0 ≡ x = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let x-orig : get_or orig i 0 ≡ x = sym (inv.3 i (omega)) ∙ x-cur in
+    let difference = known.borrowing_sub-difference.result.0 in
+    let b = known.borrowing_sub-difference.result.1 in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let W = 2 ^ (64 * i) in
+    let weight : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * W = ap (λ k. 2 ^ (64 * k)) next ∙ weight-suc i in
+    let cur-next : value (take known.i.result (set cur i difference)) ≡ value (take i cur) + W * difference =
+        ap (λ k. value (take k (set cur i difference))) next ∙ take-set-suc i cur difference inside in
+    let orig-next : value (take known.i.result orig) ≡ value (take i orig) + W * x =
+        ap (λ k. value (take k orig)) next ∙ value-take-suc i orig ∙ ap (λ t. value (take i orig) + W * t) x-orig in
+    let step = known.borrowing_sub-difference.ensures.value in
+    let scaled : W * (difference + x + cond known.loop-i.borrow 1 0) ≡ W * cond b (2 ^ 64) 0 =
+        ap (λ t. W * t) (grind step) in
+    let new-borrow : cond b (2 ^ (64 * known.i.result)) 0 ≡ W * cond b (2 ^ 64) 0 =
+        let comm : 2 ^ 64 * W ≡ W * 2 ^ 64 = omega in
+        ap (λ w. cond b w 0) (weight ∙ comm) ∙ cond-mul b W (2 ^ 64) in
+    let old-borrow : cond known.loop-i.borrow W 0 ≡ W * cond known.loop-i.borrow 1 0 =
+        ap (λ w. cond known.loop-i.borrow w 0) (omega) ∙ cond-mul known.loop-i.borrow W 1 in
+    ( omega (next, known.loop-i-test.is)
+    , inv.1
+    , length-set cur i difference ∙ inv.2
+    , λ k later. get_or-set-ne cur i k difference 0 (λ e. omega (e, later, next)) ∙ inv.3 k (omega (later, next))
+    , omega (cur-next, orig-next, scaled, new-borrow, old-borrow, inv.4)
+    )
+
+pub negate-returns {𝓁} : negate-returns-goal {𝓁}
+negate-returns known =
+    let orig = known.args.xs.old in
+    let cur = known.loop-i.xs in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ended : i ≡ length orig = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let cur-all : take i cur ≡ cur = take_of_length-le cur {i = i} (omega (ended, inv.1, inv.2)) in
+    let orig-all : take i orig ≡ orig = take_of_length-le orig {i = i} (omega ended) in
+    ap (λ l. value l + value orig) known.end-xs
+    ∙ ap (λ l. value l + value orig) (sym cur-all) ∙ ap (λ l. value (take i cur) + value l) (sym orig-all)
+    ∙ inv.4 ∙ ap (λ k. cond known.loop-i.borrow (2 ^ (64 * k)) 0) ended
+
+-- `|x − y|` from a subtraction that borrowed, then a negation.
+abs-true : (D N X Y L : ℕ) (r : Bool) → D < L → Y < L → D + Y ≡ X + L → N + D ≡ cond r L 0
+    → (N ≡ Y - X) × (true ≡ ltb X Y)
+abs-true D N X Y L true dl yl sub neg = grind (sub, neg)
+abs-true D N X Y L false dl yl sub neg = absurd (grind (sub, neg))
+
+abs-false : (D X Y : ℕ) → D + Y ≡ X → (D ≡ X - Y) × (false ≡ ltb X Y)
+abs-false D X Y sub = grind sub
+
+pub abs_diff-returns {𝓁} : abs_diff-returns-goal {𝓁}
+abs_diff-returns known =
+    let X = value known.args.x.now in
+    let Y = value known.args.y.now in
+    let D = value known.borrow-sub_into.new in
+    let L = 2 ^ (64 * length known.args.x.now) in
+    let sub = known.sub_into-below.ensures.value in
+    let len : length known.borrow-sub_into.new ≡ length known.args.x.now =
+        known.borrow-sub_into.length ∙ sym known.requires.unnamed-1 in
+    let dl : D < L = subst (λ k. D < 2 ^ (64 * k)) len
+        (value-lt known.borrow-sub_into.new (limbs-of-items known.borrow-sub_into.new known.ranges-returned-d.d-items)) in
+    let yl : Y < L = omega (value-lt known.args.y.now (limbs-of-items known.args.y.now known.ranges.y-items),
+        two-pow-le-two-pow (64 * length known.args.y.now) (64 * length known.args.x.now) (omega known.requires.unnamed-2)) in
+    elim known.if-below.branch [
+        inl way ↦
+          let N = value way.borrow-negate.new in
+          let neg : N + D ≡ cond way.negate.result L 0 =
+              way.negate.ensures.value ∙ ap (λ k. cond way.negate.result (2 ^ (64 * k)) 0) len in
+          let r = abs-true D N X Y L way.negate.result dl yl (grind (sub, way.if-below.is)) neg in
+          let here : value known.args.d.new ≡ N = ap value (known.end-d ∙ way.d-is) in
+          grind (here, r.0, way.if-below.is)
+      | inr way ↦
+          let r = abs-false D X Y (grind (sub, way.if-below.is)) in
+          let here : value known.args.d.new ≡ D = ap value (known.end-d ∙ way.d-is) in
+          grind (here, r.0, way.if-below.is)
+      ]
+
+pub abs_diff-returns-clause-order {𝓁} : abs_diff-returns-clause-order-goal {𝓁}
+abs_diff-returns-clause-order known =
+    let X = value known.args.x.now in
+    let Y = value known.args.y.now in
+    let D = value known.borrow-sub_into.new in
+    let L = 2 ^ (64 * length known.args.x.now) in
+    let sub = known.sub_into-below.ensures.value in
+    let len : length known.borrow-sub_into.new ≡ length known.args.x.now =
+        known.borrow-sub_into.length ∙ sym known.requires.unnamed-1 in
+    let dl : D < L = subst (λ k. D < 2 ^ (64 * k)) len
+        (value-lt known.borrow-sub_into.new (limbs-of-items known.borrow-sub_into.new known.ranges-returned-d.d-items)) in
+    let yl : Y < L = omega (value-lt known.args.y.now (limbs-of-items known.args.y.now known.ranges.y-items),
+        two-pow-le-two-pow (64 * length known.args.y.now) (64 * length known.args.x.now) (omega known.requires.unnamed-2)) in
+    elim known.if-below.branch [
+        inl way ↦
+          let N = value way.borrow-negate.new in
+          let neg : N + D ≡ cond way.negate.result L 0 =
+              way.negate.ensures.value ∙ ap (λ k. cond way.negate.result (2 ^ (64 * k)) 0) len in
+          let r = abs-true D N X Y L way.negate.result dl yl (grind (sub, way.if-below.is)) neg in
+          way.if-below.is ∙ r.1
+      | inr way ↦ way.if-below.is ∙ (abs-false D X Y (grind (sub, way.if-below.is))).1
+      ]
+
+
+-- A number whose limbs are all zero.
+zeros-value : (xs : List ℕ) → ((k : ℕ) → k < length xs → get_or xs k 0 ≡ 0) → value xs ≡ 0
+zeros-value [] _ = refl
+zeros-value (x ∷ xs) z =
+    let h : x ≡ 0 = z 0 (omega) in
+    let t : value xs ≡ 0 = zeros-value xs (λ k lt. z (suc k) (omega)) in
+    omega (h, t)
+
+pub basecase_into-loop-j-init {𝓁} : basecase_into-loop-j-init-goal {𝓁}
+basecase_into-loop-j-init known =
+    let inv = known.loop-i.invariant in
+    let o = known.loop-i.out in
+    let ended : known.loop-i.i ≡ known.len-n.result + known.len-m.result = omega (inv.0, known.loop-i-test.is) in
+    let zero-out : value o ≡ 0 = zeros-value o (λ k lt. inv.4 k (omega (lt, inv.1, ended))) in
+    ( omega, inv.3, inv.2, inv.1
+    , λ k later.
+        let cases : (k < length o) ⊎ (length o ≤ k) = omega in
+        elim cases [ inl lt ↦ inv.4 k (omega (lt, inv.1, ended)) | inr ge ↦ get_or-eq_default o 0 {n = k} ge ]
+    , omega zero-out
+    )
+
+pub basecase_into-loop-j-preserved {𝓁} : basecase_into-loop-j-preserved-goal {𝓁}
+basecase_into-loop-j-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let o0 = known.loop-j.out in
+    let j = known.loop-j.j in
+    let n = known.len-n.result in
+    let inv = known.loop-j.invariant in
+    let A = known.borrow-add_mul_1.new in
+    let c = known.add_mul_1-carry.result in
+    let row = known.add_mul_1-carry.ensures in
+    let n-is : n ≡ length xs = inv.2 in
+    let len-new : length A ≡ length o0 = known.borrow-add_mul_1.length in
+    let inside : j + n < length A = omega (len-new, inv.3, known.loop-j-test.is) in
+    let empty : get_or A (j + n) 0 ≡ 0 = row.above (j + n) (omega n-is) ∙ inv.4 (j + n) (omega) in
+    let W = 2 ^ (64 * (j + n)) in
+    let y = known.element-ys.value in
+    let placed : value (set A (j + n) c) ≡ value A + W * c =
+        omega (value-set A (j + n) c inside, ap (λ t. W * t) empty) in
+    let added : value A + W * c ≡ value o0 + 2 ^ (64 * j) * (value xs * y) =
+        ap (λ k. value A + 2 ^ (64 * (j + k)) * c) n-is ∙ row.value in
+    let y-at : get_or ys j 0 ≡ y =
+        cc (get_elem?-eq-get_or ys 0 {n = j} (omega (known.loop-j-test.is, inv.1)), known.element-ys.is) in
+    let next : known.j.result ≡ suc j = omega known.j.is in
+    let take-next : value (take known.j.result ys) ≡ value (take j ys) + 2 ^ (64 * j) * y =
+        ap (λ i. value (take i ys)) next ∙ value-take-suc j ys ∙ ap (λ t. value (take j ys) + 2 ^ (64 * j) * t) y-at in
+    let product : value xs * value (take known.j.result ys) ≡ value xs * value (take j ys) + 2 ^ (64 * j) * (value xs * y) =
+        ap (λ t. value xs * t) take-next ∙ mul-add (value xs) (value (take j ys)) (2 ^ (64 * j) * y)
+        ∙ ap (λ t. value xs * value (take j ys) + t) (mul_left_comm (value xs) (2 ^ (64 * j)) y) in
+    ( omega (next, known.loop-j-test.is, inv.1)
+    , inv.1
+    , inv.2
+    , length-set A (j + n) c ∙ len-new ∙ inv.3
+    , λ k later.
+        get_or-set-ne A (j + n) k c 0 (λ e. omega (e, later, next))
+        ∙ row.above k (omega (later, next, n-is)) ∙ inv.4 k (omega (later, next))
+    , placed ∙ added ∙ ap (λ t. t + 2 ^ (64 * j) * (value xs * y)) inv.5 ∙ sym product
+    )
+
+pub basecase_into-returns {𝓁} : basecase_into-returns-goal {𝓁}
+basecase_into-returns known =
+    let ys = known.args.ys.now in
+    let inv = known.loop-j.invariant in
+    let ended : known.loop-j.j ≡ length ys = omega (inv.0, inv.1, known.loop-j-test.is) in
+    ap value known.end-out ∙ inv.5 ∙ ap (λ l. value known.args.xs.now * value l) (take_of_length-le ys (omega ended))
+
+-- Two numbers below `L` that agree modulo `L`.
+low-eq : (a b L C D : ℕ) → a < L → b < L → a + L * C ≡ b + L * D → a ≡ b
+low-eq a b L C D la lb e =
+    sym (add-mul-mod_self_left a L C ∙ mod-eq_of_lt la) ∙ ap (λ t. t % L) e ∙ add-mul-mod_self_left b L D ∙ mod-eq_of_lt lb
+
+lt-weight : (l : List ℕ) (k : ℕ) → AreLimbs l → length l ≤ k → value l < 2 ^ (64 * k)
+lt-weight l k fits shorter = omega (value-lt l fits, two-pow-le-two-pow (64 * length l) (64 * k) (omega shorter))
+
+-- Karatsuba's identity when `a₁ = a₀ + p` and `b₁ = b₀ + q`; the other orders are the same
+-- identity with the names exchanged.
+middle-up : (a b p q : ℕ) → a * b + (a + p) * (b + q) ≡ (a * (b + q) + (a + p) * b) + p * q
+middle-up a b p q = grind (mul-add, add-mul, mul_comm, mul_left_comm, mul_assoc)
+
+middle-cross : (a b p q : ℕ) → a * (b + q) + (a + p) * b + p * q ≡ a * b + (a + p) * (b + q)
+middle-cross a b p q = grind (mul-add, add-mul, mul_comm, mul_left_comm, mul_assoc)
+
+-- The middle coefficient `M = A₀B₁ + A₁B₀`, from `T₂ = T + A₀B₀ + A₁B₁` modulo `L`, where `T` is
+-- `−|A₀ − A₁| |B₀ − B₁|` modulo `L` when the differences have the same sign, and `+` when not.
+middle : (A0 A1 B0 B1 DA DB T T2 L C : ℕ) (sa sb : Bool)
+    → sa ≡ ltb A0 A1 → DA ≡ cond sa (A1 - A0) (A0 - A1)
+    → sb ≡ ltb B0 B1 → DB ≡ cond sb (B1 - B0) (B0 - B1)
+    → T2 < L → A0 * B1 + A1 * B0 < L
+    → T2 + L * C ≡ T + A0 * B0 + A1 * B1
+    → (beq sa sb ≡ true → (T + DA * DB ≡ 0) ⊎ (T + DA * DB ≡ L))
+    → (beq sa sb ≡ false → T ≡ DA * DB)
+    → T2 ≡ A0 * B1 + A1 * B0
+middle A0 A1 B0 B1 DA DB T T2 L C true true oa da ob db tl ml sum same differ =
+    let up : A0 * B0 + (A0 + (A1 - A0)) * (B0 + (B1 - B0)) ≡ (A0 * (B0 + (B1 - B0)) + (A0 + (A1 - A0)) * B0) + (A1 - A0) * (B1 - B0) =
+        middle-up A0 B0 (A1 - A0) (B1 - B0) in
+    let ea : A0 + (A1 - A0) ≡ A1 = grind oa in
+    let eb : B0 + (B1 - B0) ≡ B1 = grind ob in
+    let pd : DA * DB ≡ (A1 - A0) * (B1 - B0) = ap (λ x. x * DB) da ∙ ap (λ y. (A1 - A0) * y) db in
+    let id0 : A0 * B0 + A1 * B1 ≡ (A0 * B1 + A1 * B0) + (A1 - A0) * (B1 - B0) = rw (ea, eb) at up in
+    let id : A0 * B0 + A1 * B1 ≡ (A0 * B1 + A1 * B0) + DA * DB = omega (id0, pd) in
+    elim (same refl) [
+      inl z ↦ low-eq T2 (A0 * B1 + A1 * B0) L C 0 tl ml (omega (sum, id, z))
+    | inr z ↦ low-eq T2 (A0 * B1 + A1 * B0) L C 1 tl ml (omega (sum, id, z))
+    ]
+middle A0 A1 B0 B1 DA DB T T2 L C false false oa da ob db tl ml sum same differ =
+    let up : A1 * B1 + (A1 + (A0 - A1)) * (B1 + (B0 - B1)) ≡ (A1 * (B1 + (B0 - B1)) + (A1 + (A0 - A1)) * B1) + (A0 - A1) * (B0 - B1) =
+        middle-up A1 B1 (A0 - A1) (B0 - B1) in
+    let ea : A1 + (A0 - A1) ≡ A0 = grind oa in
+    let eb : B1 + (B0 - B1) ≡ B0 = grind ob in
+    let pd : DA * DB ≡ (A0 - A1) * (B0 - B1) = ap (λ x. x * DB) da ∙ ap (λ y. (A0 - A1) * y) db in
+    let id0 : A1 * B1 + A0 * B0 ≡ (A1 * B0 + A0 * B1) + (A0 - A1) * (B0 - B1) = rw (ea, eb) at up in
+    let id : A1 * B1 + A0 * B0 ≡ (A1 * B0 + A0 * B1) + DA * DB = omega (id0, pd) in
+    elim (same refl) [
+      inl z ↦ low-eq T2 (A0 * B1 + A1 * B0) L C 0 tl ml (omega (sum, id, z))
+    | inr z ↦ low-eq T2 (A0 * B1 + A1 * B0) L C 1 tl ml (omega (sum, id, z))
+    ]
+middle A0 A1 B0 B1 DA DB T T2 L C true false oa da ob db tl ml sum same differ =
+    let cross : A0 * (B1 + (B0 - B1)) + (A0 + (A1 - A0)) * B1 + (A1 - A0) * (B0 - B1) ≡ A0 * B1 + (A0 + (A1 - A0)) * (B1 + (B0 - B1)) =
+        middle-cross A0 B1 (A1 - A0) (B0 - B1) in
+    let ea : A0 + (A1 - A0) ≡ A1 = grind oa in
+    let eb : B1 + (B0 - B1) ≡ B0 = grind ob in
+    let pd : DA * DB ≡ (A1 - A0) * (B0 - B1) = ap (λ x. x * DB) da ∙ ap (λ y. (A1 - A0) * y) db in
+    let id0 : A0 * B0 + A1 * B1 + (A1 - A0) * (B0 - B1) ≡ A0 * B1 + A1 * B0 = rw (ea, eb) at cross in
+    let id : A0 * B0 + A1 * B1 + DA * DB ≡ A0 * B1 + A1 * B0 = omega (id0, pd) in
+    low-eq T2 (A0 * B1 + A1 * B0) L C 0 tl ml (omega (sum, id, differ refl))
+middle A0 A1 B0 B1 DA DB T T2 L C false true oa da ob db tl ml sum same differ =
+    let cross : A1 * (B0 + (B1 - B0)) + (A1 + (A0 - A1)) * B0 + (A0 - A1) * (B1 - B0) ≡ A1 * B0 + (A1 + (A0 - A1)) * (B0 + (B1 - B0)) =
+        middle-cross A1 B0 (A0 - A1) (B1 - B0) in
+    let ea : A1 + (A0 - A1) ≡ A0 = grind oa in
+    let eb : B0 + (B1 - B0) ≡ B1 = grind ob in
+    let pd : DA * DB ≡ (A0 - A1) * (B1 - B0) = ap (λ x. x * DB) da ∙ ap (λ y. (A0 - A1) * y) db in
+    let id0 : A1 * B1 + A0 * B0 + (A0 - A1) * (B1 - B0) ≡ A1 * B0 + A0 * B1 = rw (ea, eb) at cross in
+    let id : A1 * B1 + A0 * B0 + DA * DB ≡ A1 * B0 + A0 * B1 = omega (id0, pd) in
+    low-eq T2 (A0 * B1 + A1 * B0) L C 0 tl ml (omega (sum, id, differ refl))
+
+-- The two halves' product.
+halves : (A0 A1 B0 B1 W : ℕ) → (A0 + W * A1) * (B0 + W * B1) ≡ A0 * B0 + W * (A0 * B1 + A1 * B0) + W * W * (A1 * B1)
+halves A0 A1 B0 B1 W = grind (mul-add, add-mul, mul_comm, mul_left_comm, mul_assoc)
+
+cond-cases : (r : Bool) (x L : ℕ) → x ≡ cond r L 0 → (x ≡ 0) ⊎ (x ≡ L)
+cond-cases true x L e = inr e
+cond-cases false x L e = inl e
+
+-- A one-limb list set to zero.
+set-zero : (l : List ℕ) → 0 < length l → length l ≤ 1 → value (set l 0 0) ≡ 0
+set-zero l pos one = zeros-value (set l 0 0) (λ i lt.
+    let at0 : i ≡ 0 = omega (lt, length-set l 0 0, one) in
+    ap (λ j. get_or (set l 0 0) j 0) at0 ∙ get_or-set_same l 0 0 0 pos)
+
+pub karatsuba-returns {𝓁} : karatsuba-returns-goal {𝓁}
+karatsuba-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let n = known.len-n.result in
+    let k = known.k.result in
+    let n-is : n ≡ length xs = known.len-n.ensures.value in
+    let ys-n : length ys ≡ n = known.requires.unnamed-1 ∙ sym n-is in
+    let out-n : length known.args.out.old ≡ 2 * n = known.requires.unnamed-2 ∙ ap (λ l. 2 * l) (sym n-is) in
+    let k-is = known.k.is in
+    let big : 40 ≤ n = known.if-n-lt40.is in
+    -- The halves.
+    let a0 = known.split_at-a0.result.0.now in
+    let a1 = known.split_at-a0.result.1.now in
+    let b0 = known.split_at-b0.result.0.now in
+    let b1 = known.split_at-b0.result.1.now in
+    let fa0 = known.split_at-a0.ensures.front in
+    let fa1 = known.split_at-a0.ensures.rest in
+    let fb0 = known.split_at-b0.ensures.front in
+    let fb1 = known.split_at-b0.ensures.rest in
+    let A0 = value a0 in
+    let A1 = value a1 in
+    let B0 = value b0 in
+    let B1 = value b1 in
+    let W = 2 ^ (64 * k) in
+    let X-is : value xs ≡ A0 + W * A1 =
+        value-take-drop k xs ∙ ap (λ l. value l + W * value (drop k xs)) (sym fa0) ∙ ap (λ l. A0 + W * value l) (sym fa1) in
+    let Y-is : value ys ≡ B0 + W * B1 =
+        value-take-drop k ys ∙ ap (λ l. value l + W * value (drop k ys)) (sym fb0) ∙ ap (λ l. B0 + W * value l) (sym fb1) in
+    let la0 : length a0 ≤ k = grind (lengths, ap length fa0, n-is) in
+    let la1 : length a1 ≤ k = grind (lengths, ap length fa1, n-is, k-is) in
+    let lb0 : length b0 ≤ k = grind (lengths, ap length fb0, ys-n) in
+    let lb1 : length b1 ≤ k = grind (lengths, ap length fb1, ys-n, k-is) in
+    let A0-lt : A0 < W = lt-weight a0 k (limbs-of-items a0 known.split_at-a0.range-field-0-items) la0 in
+    let A1-lt : A1 < W = lt-weight a1 k (limbs-of-items a1 known.split_at-a0.range-field-1-items) la1 in
+    let B0-lt : B0 < W = lt-weight b0 k (limbs-of-items b0 known.split_at-b0.range-field-0-items) lb0 in
+    let B1-lt : B1 < W = lt-weight b1 k (limbs-of-items b1 known.split_at-b0.range-field-1-items) lb1 in
+    -- t: the product of the differences, with a zero limb above it.
+    let sa = known.abs_diff-a_below.result in
+    let sb = known.abs_diff-b_below.result in
+    let DA = value known.borrow-abs_diff.new in
+    let DB = value known.borrow-abs_diff-2.new in
+    let K2 = known.borrow-karatsuba-2.new in
+    let tsplit = known.split_at_mut-t.ensures in
+    let psplit = known.split_at_mut-product.ensures in
+    let S4 = known.borrow-split_at_mut-4.new in
+    let top-old = known.split_at_mut-product.result.1.old in
+    let scratch-len : 3 * n ≤ length known.args.scratch.old = omega (known.requires.unnamed-3, n-is) in
+    let t-len : length known.split_at_mut-t.result.0.old ≡ 2 * k + 1 =
+        grind (lengths, ap length tsplit.front, scratch-len, k-is, big) in
+    let top-len : length top-old ≡ 1 = grind (lengths, ap length psplit.rest, t-len) in
+    let K2-len : length K2 ≡ 2 * k = grind (lengths, known.borrow-karatsuba-2.length, ap length psplit.front, t-len) in
+    let S4-is : S4 ≡ K2 ++ set top-old 0 0 =
+        psplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-product.result.1.new) known.end-product
+        ∙ ap (λ l. K2 ++ l) known.end-top in
+    let z : value (set top-old 0 0) ≡ 0 = set-zero top-old (omega top-len) (omega top-len) in
+    let S4-sum : value S4 ≡ value K2 + 2 ^ (64 * length K2) * 0 =
+        ap value S4-is ∙ value-append K2 (set top-old 0 0) ∙ ap (λ v. value K2 + 2 ^ (64 * length K2) * v) z in
+    let S4-val : value S4 ≡ DA * DB = omega (S4-sum, known.karatsuba.ensures.value) in
+    let S4-len : length S4 ≡ 2 * k + 1 = known.borrow-split_at_mut-4.length ∙ t-len in
+    let L = 2 ^ (64 * (2 * k + 1)) in
+    let T = known.if-a_below-b_below.t in
+    let T-len : length T ≡ 2 * k + 1 = known.if-a_below-b_below.t-keeps_length ∙ S4-len in
+    let signs : (beq sa sb ≡ true → (value T + DA * DB ≡ 0) ⊎ (value T + DA * DB ≡ L))
+              × (beq sa sb ≡ false → value T ≡ DA * DB) = elim known.if-a_below-b_below.branch [
+        inl way ↦
+          let r = way.negate.result in
+          let tv : value T + DA * DB ≡ value way.borrow-negate.new + value S4 = omega (ap value way.t-is, S4-val) in
+          let neg : value T + DA * DB ≡ cond r L 0 =
+              tv ∙ way.negate.ensures.value ∙ ap (λ j. cond r (2 ^ (64 * j)) 0) S4-len in
+          ( λ _. cond-cases r (value T + DA * DB) L neg
+          , λ f. absurd (grind (way.if-a_below-b_below.is, f))
+          )
+      | inr way ↦
+          ( λ t. absurd (grind (way.if-a_below-b_below.is, t))
+          , λ _. ap value way.t-is ∙ S4-val
+          )
+      ] in
+    -- The two sums into t.
+    let AT1 = known.borrow-add_to.new in
+    let T2 = known.borrow-add_to-2.new in
+    let c1 = known.add_to.result in
+    let c2 = known.add_to-2.result in
+    let s1 : value AT1 + L * c1 ≡ value T + A0 * B0 =
+        ap (λ j. value AT1 + 2 ^ (64 * j) * c1) (sym T-len) ∙ known.add_to.ensures.value
+        ∙ ap (λ v. value T + v) known.karatsuba-2.ensures.value in
+    let AT1-len : length AT1 ≡ 2 * k + 1 = known.borrow-add_to.length ∙ T-len in
+    let s2 : value T2 + L * c2 ≡ value AT1 + A1 * B1 =
+        ap (λ j. value T2 + 2 ^ (64 * j) * c2) (sym AT1-len) ∙ known.add_to-2.ensures.value
+        ∙ ap (λ v. value AT1 + v) known.karatsuba-3.ensures.value in
+    let T2-len : length T2 ≡ 2 * k + 1 = known.borrow-add_to-2.length ∙ AT1-len in
+    let T2-lt : value T2 < L = lt-weight T2 (2 * k + 1) (limbs-of-items T2 known.ranges-returned-t-3.t-items) (omega T2-len) in
+    let WW-pos : 0 < W * W = mul-pos (two-pow-pos (64 * k)) (two-pow-pos (64 * k)) in
+    let WW : 2 ^ (64 * (2 * k)) ≡ W * W = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * k) (64 * k) in
+    let L-is : L ≡ 2 ^ 64 * (W * W) = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 64 (64 * (2 * k)) ∙ ap (λ t. 2 ^ 64 * t) WW in
+    let A0-le : A0 ≤ W = omega A0-lt in
+    let A1-le : A1 ≤ W = omega A1-lt in
+    let B0-le : B0 ≤ W = omega B0-lt in
+    let B1-le : B1 ≤ W = omega B1-lt in
+    let M-lt : A0 * B1 + A1 * B0 < L = omega (mul-le-mul A0-le B1-le, mul-le-mul A1-le B0-le, L-is, WW-pos) in
+    let sum : value T2 + L * (c1 + c2) ≡ value T + A0 * B0 + A1 * B1 = omega (s1, s2, mul-add L c1 c2) in
+    let mid : value T2 ≡ A0 * B1 + A1 * B0 =
+        middle A0 A1 B0 B1 DA DB (value T) (value T2) L (c1 + c2) sa sb
+          known.abs_diff-a_below.ensures.order known.abs_diff-a_below.ensures.value
+          known.abs_diff-b_below.ensures.order known.abs_diff-b_below.ensures.value
+          T2-lt M-lt sum signs.0 signs.1 in
+    -- The output: a₀b₀ and a₁b₁ side by side, then the middle added at limb k.
+    let K4 = known.borrow-karatsuba-4.new in
+    let K6 = known.borrow-karatsuba-6.new in
+    let O2-len : length known.borrow-split_at_mut-2.new ≡ 2 * n = known.borrow-split_at_mut-2.length ∙ out-n in
+    let lsplit = known.split_at_mut-lo.ensures in
+    let S5 = known.borrow-split_at_mut-5.new in
+    let S5-is : S5 ≡ K4 ++ K6 =
+        lsplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-lo.result.1.new) known.end-lo ∙ ap (λ l. K4 ++ l) known.end-hi in
+    let K4-len : length K4 ≡ 2 * k = grind (lengths, known.borrow-karatsuba-4.length, ap length lsplit.front, O2-len, k-is) in
+    let S5-val : value S5 ≡ A0 * B0 + W * W * (A1 * B1) =
+        ap value S5-is ∙ value-append K4 K6 ∙ ap (λ j. value K4 + 2 ^ (64 * j) * value K6) K4-len
+        ∙ ap (λ w. value K4 + w * value K6) WW
+        ∙ ap (λ v. v + W * W * value K6) known.karatsuba-2.ensures.value
+        ∙ ap (λ v. A0 * B0 + W * W * v) known.karatsuba-3.ensures.value in
+    let S5-len : length S5 ≡ 2 * n = known.borrow-split_at_mut-5.length ∙ O2-len in
+    let msplit = known.split_at_mut-middle.ensures in
+    let AT3 = known.borrow-add_to-3.new in
+    let S6-is : known.borrow-split_at_mut-6.new ≡ take k S5 ++ AT3 =
+        msplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-middle.result.1.new) (known.end-value-field-0 ∙ msplit.front)
+        ∙ ap (λ l. take k S5 ++ l) known.end-middle in
+    let c3 = known.add_to-3.result in
+    let s3 : value AT3 + 2 ^ (64 * length (drop k S5)) * c3 ≡ value (drop k S5) + value T2 =
+        ap (λ l. value AT3 + 2 ^ (64 * length l) * c3) (sym msplit.rest) ∙ known.add_to-3.ensures.value
+        ∙ ap (λ l. value l + value T2) msplit.rest in
+    let tk-len : length (take k S5) ≡ k = grind (lengths, S5-len, k-is) in
+    let dk-len : length (drop k S5) ≡ 2 * n - k = grind (lengths, S5-len) in
+    let S6-val : value (take k S5 ++ AT3) ≡ value (take k S5) + W * value AT3 =
+        value-append (take k S5) AT3 ∙ ap (λ j. value (take k S5) + 2 ^ (64 * j) * value AT3) tk-len in
+    let S5-tk : value S5 ≡ value (take k S5) + W * value (drop k S5) = value-take-drop k S5 in
+    let Z = 2 ^ (64 * n) in
+    let exps : 64 * k + 64 * (2 * n - k) ≡ 64 * n + 64 * n = omega k-is in
+    let big-is : W * 2 ^ (64 * length (drop k S5)) ≡ Z * Z =
+        ap (λ j. W * 2 ^ (64 * j)) dk-len ∙ sym (pow-add 2 (64 * k) (64 * (2 * n - k)))
+        ∙ ap (λ e. 2 ^ e) exps ∙ pow-add 2 (64 * n) (64 * n) in
+    let e1 : W * (value AT3 + 2 ^ (64 * length (drop k S5)) * c3) ≡ W * value AT3 + W * (2 ^ (64 * length (drop k S5)) * c3) =
+        mul-add W (value AT3) (2 ^ (64 * length (drop k S5)) * c3) in
+    let e2 : W * (value (drop k S5) + value T2) ≡ W * value (drop k S5) + W * value T2 = mul-add W (value (drop k S5)) (value T2) in
+    let e3 : W * (2 ^ (64 * length (drop k S5)) * c3) ≡ Z * Z * c3 =
+        sym (mul_assoc W (2 ^ (64 * length (drop k S5))) c3) ∙ ap (λ t. t * c3) big-is in
+    let e4 : W * value T2 ≡ W * (A0 * B1 + A1 * B0) = ap (λ v. W * v) mid in
+    let prod : value xs * value ys ≡ A0 * B0 + W * (A0 * B1 + A1 * B0) + W * W * (A1 * B1) =
+        ap (λ x. x * value ys) X-is ∙ ap (λ y. (A0 + W * A1) * y) Y-is ∙ halves A0 A1 B0 B1 W in
+    let total : value (take k S5 ++ AT3) + Z * Z * c3 ≡ value xs * value ys =
+        omega (S6-val, ap (λ t. W * t) s3, e1, e2, e3, e4, S5-tk, S5-val, prod) in
+    let X-lt : value xs < Z = lt-weight xs n (limbs-of-items xs known.ranges.xs-items) (omega n-is) in
+    let Y-lt : value ys < Z = lt-weight ys n (limbs-of-items ys known.ranges.ys-items) (omega ys-n) in
+    let Y-le : value ys ≤ Z = omega Y-lt in
+    let X-le : value xs ≤ value xs = omega in
+    let XY-lt : value xs * value ys < Z * Z =
+        omega (mul-le-mul X-le Y-le, mul-lt-mul_of_pos_right {k = Z} X-lt (two-pow-pos (64 * n))) in
+    let no-carry : Z * Z * c3 ≡ 0 =
+        let cases : (c3 ≡ 0) ⊎ (0 < c3) = omega in
+        elim cases [
+          inl zero-c ↦ let e : Z * Z * c3 ≡ Z * Z * 0 = ap (λ c. Z * Z * c) zero-c in omega e
+        | inr pos ↦ absurd (omega (le-mul_of_pos_right (Z * Z) pos, total, XY-lt))
+        ] in
+    ap value (known.end-out ∙ S6-is) ∙ omega (total, no-carry)
+
+beq-same : (b : Bool) → beq b b ≡ false → ⊥
+beq-same true e = true≢false e
+beq-same false e = true≢false e
+
+pub karatsuba_square-returns {𝓁} : karatsuba_square-returns-goal {𝓁}
+karatsuba_square-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.xs.now in
+    let n = known.len-n.result in
+    let k = known.k.result in
+    let n-is : n ≡ length xs = known.len-n.ensures.value in
+    let ys-n : length ys ≡ n = sym n-is in
+    let out-n : length known.args.out.old ≡ 2 * n = known.requires.unnamed-1 ∙ ap (λ l. 2 * l) (sym n-is) in
+    let k-is = known.k.is in
+    let big : 80 ≤ n = known.if-n-lt80.is in
+    -- The halves.
+    let a0 = known.split_at-a0.result.0.now in
+    let a1 = known.split_at-a0.result.1.now in
+    let b0 = known.split_at-a0.result.0.now in
+    let b1 = known.split_at-a0.result.1.now in
+    let fa0 = known.split_at-a0.ensures.front in
+    let fa1 = known.split_at-a0.ensures.rest in
+    let fb0 = known.split_at-a0.ensures.front in
+    let fb1 = known.split_at-a0.ensures.rest in
+    let A0 = value a0 in
+    let A1 = value a1 in
+    let B0 = value b0 in
+    let B1 = value b1 in
+    let W = 2 ^ (64 * k) in
+    let X-is : value xs ≡ A0 + W * A1 =
+        value-take-drop k xs ∙ ap (λ l. value l + W * value (drop k xs)) (sym fa0) ∙ ap (λ l. A0 + W * value l) (sym fa1) in
+    let Y-is : value ys ≡ B0 + W * B1 =
+        value-take-drop k ys ∙ ap (λ l. value l + W * value (drop k ys)) (sym fb0) ∙ ap (λ l. B0 + W * value l) (sym fb1) in
+    let la0 : length a0 ≤ k = grind (lengths, ap length fa0, n-is) in
+    let la1 : length a1 ≤ k = grind (lengths, ap length fa1, n-is, k-is) in
+    let lb0 : length b0 ≤ k = grind (lengths, ap length fb0, ys-n) in
+    let lb1 : length b1 ≤ k = grind (lengths, ap length fb1, ys-n, k-is) in
+    let A0-lt : A0 < W = lt-weight a0 k (limbs-of-items a0 known.split_at-a0.range-field-0-items) la0 in
+    let A1-lt : A1 < W = lt-weight a1 k (limbs-of-items a1 known.split_at-a0.range-field-1-items) la1 in
+    let B0-lt : B0 < W = lt-weight b0 k (limbs-of-items b0 known.split_at-a0.range-field-0-items) lb0 in
+    let B1-lt : B1 < W = lt-weight b1 k (limbs-of-items b1 known.split_at-a0.range-field-1-items) lb1 in
+    -- t: the product of the differences, with a zero limb above it.
+    let sa = known.abs_diff.result in
+    let sb = known.abs_diff.result in
+    let DA = value known.borrow-abs_diff.new in
+    let DB = value known.borrow-abs_diff.new in
+    let K2 = known.borrow-karatsuba_square-2.new in
+    let tsplit = known.split_at_mut-t.ensures in
+    let psplit = known.split_at_mut-product.ensures in
+    let S4 = known.borrow-split_at_mut-3.new in
+    let top-old = known.split_at_mut-product.result.1.old in
+    let scratch-len : 3 * n ≤ length known.args.scratch.old = omega (known.requires.unnamed-2, n-is) in
+    let t-len : length known.split_at_mut-t.result.0.old ≡ 2 * k + 1 =
+        grind (lengths, ap length tsplit.front, scratch-len, k-is, big) in
+    let top-len : length top-old ≡ 1 = grind (lengths, ap length psplit.rest, t-len) in
+    let K2-len : length K2 ≡ 2 * k = grind (lengths, known.borrow-karatsuba_square-2.length, ap length psplit.front, t-len) in
+    let S4-is : S4 ≡ K2 ++ set top-old 0 0 =
+        psplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-product.result.1.new) known.end-product
+        ∙ ap (λ l. K2 ++ l) known.end-top in
+    let z : value (set top-old 0 0) ≡ 0 = set-zero top-old (omega top-len) (omega top-len) in
+    let S4-sum : value S4 ≡ value K2 + 2 ^ (64 * length K2) * 0 =
+        ap value S4-is ∙ value-append K2 (set top-old 0 0) ∙ ap (λ v. value K2 + 2 ^ (64 * length K2) * v) z in
+    let S4-val : value S4 ≡ DA * DB = omega (S4-sum, known.karatsuba_square.ensures.value) in
+    let S4-len : length S4 ≡ 2 * k + 1 = known.borrow-split_at_mut-3.length ∙ t-len in
+    let L = 2 ^ (64 * (2 * k + 1)) in
+    let T = known.borrow-negate.new in
+    let T-len : length T ≡ 2 * k + 1 = known.borrow-negate.length ∙ S4-len in
+    let signs : (beq sa sb ≡ true → (value T + DA * DB ≡ 0) ⊎ (value T + DA * DB ≡ L))
+              × (beq sa sb ≡ false → value T ≡ DA * DB) =
+        let r = known.negate.result in
+        let tv : value T + DA * DB ≡ value T + value S4 = omega S4-val in
+        let neg : value T + DA * DB ≡ cond r L 0 =
+            tv ∙ known.negate.ensures.value ∙ ap (λ j. cond r (2 ^ (64 * j)) 0) S4-len in
+        ( λ _. cond-cases r (value T + DA * DB) L neg
+        , λ f. absurd (beq-same sa f)
+        ) in
+    -- The two sums into t.
+    let AT1 = known.borrow-add_to.new in
+    let T2 = known.borrow-add_to-2.new in
+    let c1 = known.add_to.result in
+    let c2 = known.add_to-2.result in
+    let s1 : value AT1 + L * c1 ≡ value T + A0 * B0 =
+        ap (λ j. value AT1 + 2 ^ (64 * j) * c1) (sym T-len) ∙ known.add_to.ensures.value
+        ∙ ap (λ v. value T + v) known.karatsuba_square-2.ensures.value in
+    let AT1-len : length AT1 ≡ 2 * k + 1 = known.borrow-add_to.length ∙ T-len in
+    let s2 : value T2 + L * c2 ≡ value AT1 + A1 * B1 =
+        ap (λ j. value T2 + 2 ^ (64 * j) * c2) (sym AT1-len) ∙ known.add_to-2.ensures.value
+        ∙ ap (λ v. value AT1 + v) known.karatsuba_square-3.ensures.value in
+    let T2-len : length T2 ≡ 2 * k + 1 = known.borrow-add_to-2.length ∙ AT1-len in
+    let T2-lt : value T2 < L = lt-weight T2 (2 * k + 1) (limbs-of-items T2 known.ranges-returned-t-4.t-items) (omega T2-len) in
+    let WW-pos : 0 < W * W = mul-pos (two-pow-pos (64 * k)) (two-pow-pos (64 * k)) in
+    let WW : 2 ^ (64 * (2 * k)) ≡ W * W = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * k) (64 * k) in
+    let L-is : L ≡ 2 ^ 64 * (W * W) = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 64 (64 * (2 * k)) ∙ ap (λ t. 2 ^ 64 * t) WW in
+    let A0-le : A0 ≤ W = omega A0-lt in
+    let A1-le : A1 ≤ W = omega A1-lt in
+    let B0-le : B0 ≤ W = omega B0-lt in
+    let B1-le : B1 ≤ W = omega B1-lt in
+    let M-lt : A0 * B1 + A1 * B0 < L = omega (mul-le-mul A0-le B1-le, mul-le-mul A1-le B0-le, L-is, WW-pos) in
+    let sum : value T2 + L * (c1 + c2) ≡ value T + A0 * B0 + A1 * B1 = omega (s1, s2, mul-add L c1 c2) in
+    let mid : value T2 ≡ A0 * B1 + A1 * B0 =
+        middle A0 A1 B0 B1 DA DB (value T) (value T2) L (c1 + c2) sa sb
+          known.abs_diff.ensures.order known.abs_diff.ensures.value
+          known.abs_diff.ensures.order known.abs_diff.ensures.value
+          T2-lt M-lt sum signs.0 signs.1 in
+    -- The output: a₀b₀ and a₁b₁ side by side, then the middle added at limb k.
+    let K4 = known.borrow-karatsuba_square-4.new in
+    let K6 = known.borrow-karatsuba_square-6.new in
+    let O2-len : length known.borrow-split_at_mut-2.new ≡ 2 * n = known.borrow-split_at_mut-2.length ∙ out-n in
+    let lsplit = known.split_at_mut-lo.ensures in
+    let S5 = known.borrow-split_at_mut-4.new in
+    let S5-is : S5 ≡ K4 ++ K6 =
+        lsplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-lo.result.1.new) known.end-lo ∙ ap (λ l. K4 ++ l) known.end-hi in
+    let K4-len : length K4 ≡ 2 * k = grind (lengths, known.borrow-karatsuba_square-4.length, ap length lsplit.front, O2-len, k-is) in
+    let S5-val : value S5 ≡ A0 * B0 + W * W * (A1 * B1) =
+        ap value S5-is ∙ value-append K4 K6 ∙ ap (λ j. value K4 + 2 ^ (64 * j) * value K6) K4-len
+        ∙ ap (λ w. value K4 + w * value K6) WW
+        ∙ ap (λ v. v + W * W * value K6) known.karatsuba_square-2.ensures.value
+        ∙ ap (λ v. A0 * B0 + W * W * v) known.karatsuba_square-3.ensures.value in
+    let S5-len : length S5 ≡ 2 * n = known.borrow-split_at_mut-4.length ∙ O2-len in
+    let msplit = known.split_at_mut-middle.ensures in
+    let AT3 = known.borrow-add_to-3.new in
+    let S6-is : known.borrow-split_at_mut-5.new ≡ take k S5 ++ AT3 =
+        msplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-middle.result.1.new) (known.end-value-field-0 ∙ msplit.front)
+        ∙ ap (λ l. take k S5 ++ l) known.end-middle in
+    let c3 = known.add_to-3.result in
+    let s3 : value AT3 + 2 ^ (64 * length (drop k S5)) * c3 ≡ value (drop k S5) + value T2 =
+        ap (λ l. value AT3 + 2 ^ (64 * length l) * c3) (sym msplit.rest) ∙ known.add_to-3.ensures.value
+        ∙ ap (λ l. value l + value T2) msplit.rest in
+    let tk-len : length (take k S5) ≡ k = grind (lengths, S5-len, k-is) in
+    let dk-len : length (drop k S5) ≡ 2 * n - k = grind (lengths, S5-len) in
+    let S6-val : value (take k S5 ++ AT3) ≡ value (take k S5) + W * value AT3 =
+        value-append (take k S5) AT3 ∙ ap (λ j. value (take k S5) + 2 ^ (64 * j) * value AT3) tk-len in
+    let S5-tk : value S5 ≡ value (take k S5) + W * value (drop k S5) = value-take-drop k S5 in
+    let Z = 2 ^ (64 * n) in
+    let exps : 64 * k + 64 * (2 * n - k) ≡ 64 * n + 64 * n = omega k-is in
+    let big-is : W * 2 ^ (64 * length (drop k S5)) ≡ Z * Z =
+        ap (λ j. W * 2 ^ (64 * j)) dk-len ∙ sym (pow-add 2 (64 * k) (64 * (2 * n - k)))
+        ∙ ap (λ e. 2 ^ e) exps ∙ pow-add 2 (64 * n) (64 * n) in
+    let e1 : W * (value AT3 + 2 ^ (64 * length (drop k S5)) * c3) ≡ W * value AT3 + W * (2 ^ (64 * length (drop k S5)) * c3) =
+        mul-add W (value AT3) (2 ^ (64 * length (drop k S5)) * c3) in
+    let e2 : W * (value (drop k S5) + value T2) ≡ W * value (drop k S5) + W * value T2 = mul-add W (value (drop k S5)) (value T2) in
+    let e3 : W * (2 ^ (64 * length (drop k S5)) * c3) ≡ Z * Z * c3 =
+        sym (mul_assoc W (2 ^ (64 * length (drop k S5))) c3) ∙ ap (λ t. t * c3) big-is in
+    let e4 : W * value T2 ≡ W * (A0 * B1 + A1 * B0) = ap (λ v. W * v) mid in
+    let prod : value xs * value ys ≡ A0 * B0 + W * (A0 * B1 + A1 * B0) + W * W * (A1 * B1) =
+        ap (λ x. x * value ys) X-is ∙ ap (λ y. (A0 + W * A1) * y) Y-is ∙ halves A0 A1 B0 B1 W in
+    let total : value (take k S5 ++ AT3) + Z * Z * c3 ≡ value xs * value ys =
+        omega (S6-val, ap (λ t. W * t) s3, e1, e2, e3, e4, S5-tk, S5-val, prod) in
+    let X-lt : value xs < Z = lt-weight xs n (limbs-of-items xs known.ranges.xs-items) (omega n-is) in
+    let Y-lt : value ys < Z = lt-weight ys n (limbs-of-items ys known.ranges.xs-items) (omega ys-n) in
+    let Y-le : value ys ≤ Z = omega Y-lt in
+    let X-le : value xs ≤ value xs = omega in
+    let XY-lt : value xs * value ys < Z * Z =
+        omega (mul-le-mul X-le Y-le, mul-lt-mul_of_pos_right {k = Z} X-lt (two-pow-pos (64 * n))) in
+    let no-carry : Z * Z * c3 ≡ 0 =
+        let cases : (c3 ≡ 0) ⊎ (0 < c3) = omega in
+        elim cases [
+          inl zero-c ↦ let e : Z * Z * c3 ≡ Z * Z * 0 = ap (λ c. Z * Z * c) zero-c in omega e
+        | inr pos ↦ absurd (omega (le-mul_of_pos_right (Z * Z) pos, total, XY-lt))
+        ] in
+    ap value (known.end-out ∙ S6-is) ∙ omega (total, no-carry)
+
+pub copy_into-loop-i-preserved {𝓁} : copy_into-loop-i-preserved-goal {𝓁}
+copy_into-loop-i-preserved known =
+    let ys = known.args.ys.now in
+    let cur = known.loop-i.xs in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let inside : i < length cur = omega (known.loop-i-test.is, inv.1) in
+    let y = known.element-ys.value in
+    let y-at : get_or ys i 0 ≡ y = cc (get_elem?-eq-get_or ys 0 {n = i} (omega (inside, inv.1, inv.2)), known.element-ys.is) in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let cur-next : value (take known.i.result (set cur i y)) ≡ value (take i cur) + 2 ^ (64 * i) * y =
+        ap (λ k. value (take k (set cur i y))) next ∙ take-set-suc i cur y inside in
+    let ys-next : value (take known.i.result ys) ≡ value (take i ys) + 2 ^ (64 * i) * y =
+        ap (λ k. value (take k ys)) next ∙ value-take-suc i ys ∙ ap (λ t. value (take i ys) + 2 ^ (64 * i) * t) y-at in
+    ( omega (next, known.loop-i-test.is), inv.1 ∙ sym (length-set cur i y), inv.2
+    , cur-next ∙ ap (λ v. v + 2 ^ (64 * i) * y) inv.3 ∙ sym ys-next
+    )
+
+pub copy_into-returns {𝓁} : copy_into-returns-goal {𝓁}
+copy_into-returns known =
+    let ys = known.args.ys.now in
+    let cur = known.loop-i.xs in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ended : i ≡ length cur = omega (inv.0, inv.1, known.loop-i-test.is) in
+    ap value known.end-xs ∙ ap value (sym (take_of_length-le cur {i = i} (omega ended))) ∙ inv.3
+    ∙ ap value (take_of_length-le ys {i = i} (omega (ended, inv.1, inv.2)))
+
+-- Adding `P` into `out` from limb `at`: the low limbs are kept, and the carry leaves the top.
+add-at : (out tail : List ℕ) (at c P : ℕ) → at ≤ length out
+    → value tail + 2 ^ (64 * length (drop at out)) * c ≡ value (drop at out) + P
+    → value (take at out ++ tail) + 2 ^ (64 * length out) * c ≡ value out + 2 ^ (64 * at) * P
+add-at out tail at c P inside sum =
+    let W = 2 ^ (64 * at) in
+    let D = 2 ^ (64 * length (drop at out)) in
+    let low-len : length (take at out) ≡ at = grind (lengths, inside) in
+    let joined : value (take at out ++ tail) ≡ value (take at out) + W * value tail =
+        value-append (take at out) tail ∙ ap (λ j. value (take at out) + 2 ^ (64 * j) * value tail) low-len in
+    let whole : value out ≡ value (take at out) + W * value (drop at out) = value-take-drop at out in
+    let exps : 64 * at + 64 * length (drop at out) ≡ 64 * length out = grind (lengths, inside) in
+    let weight : W * D ≡ 2 ^ (64 * length out) = sym (pow-add 2 (64 * at) (64 * length (drop at out))) ∙ ap (λ e. 2 ^ e) exps in
+    let e1 : W * (value tail + D * c) ≡ W * value tail + W * (D * c) = mul-add W (value tail) (D * c) in
+    let e2 : W * (value (drop at out) + P) ≡ W * value (drop at out) + W * P = mul-add W (value (drop at out)) P in
+    let e3 : W * (D * c) ≡ 2 ^ (64 * length out) * c = sym (mul_assoc W D c) ∙ ap (λ t. t * c) weight in
+    omega (joined, whole, ap (λ t. W * t) sum, e1, e2, e3)
+
+-- A carry out of a number that is below the weight it would have.
+drop-carry : (v B c R : ℕ) → v + B * c ≡ R → R < B → v ≡ R
+drop-carry v B c R e below =
+    let cases : (c ≡ 0) ⊎ (0 < c) = omega in
+    elim cases [
+      inl zero-c ↦ let z : B * c ≡ B * 0 = ap (λ t. B * t) zero-c in omega (e, z)
+    | inr pos ↦ absurd (omega (le-mul_of_pos_right B pos, e, below))
+    ]
+
+-- A product of numbers below `2 ^ (64 i)` and `2 ^ (64 j)`.
+product-lt : (X Y i j : ℕ) → X < 2 ^ (64 * i) → Y < 2 ^ (64 * j) → X * Y < 2 ^ (64 * (i + j))
+product-lt X Y i j xl yl =
+    let Y-le : Y ≤ 2 ^ (64 * j) = omega yl in
+    let X-le : X ≤ X = omega in
+    let split : 2 ^ (64 * (i + j)) ≡ 2 ^ (64 * i) * 2 ^ (64 * j) = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * i) (64 * j) in
+    omega (mul-le-mul X-le Y-le, mul-lt-mul_of_pos_right {k = 2 ^ (64 * j)} xl (two-pow-pos (64 * j)), split)
+
+pub mul-loop-at-init {𝓁} : mul-loop-at-init-goal {𝓁}
+mul-loop-at-init known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let n = known.len-n.result in
+    let m = known.len-m.result in
+    let n-is : n ≡ length xs = known.len-n.ensures.value in
+    let m-is : m ≡ length ys = known.len-m.ensures.value in
+    let m-le : m ≤ n = known.if-n-m.is in
+    let zeros = known.borrow-resize_with_copies.new in
+    let z-val : value zeros ≡ 0 = grind (known.resize_with_copies.ensures.value, known.new-out.ensures.value, value-append, value-replicate-zero) in
+    let z-len : length zeros ≡ n + m = grind (lengths, known.resize_with_copies.ensures.value, known.new-out.ensures.value) in
+    let R = known.deref_mut.result in
+    let R-start : R.old ≡ zeros = grind_qf (known.deref_mut.ensures.before) in
+    let R-end : known.borrow-deref_mut.new ≡ R.new = grind_qf (known.deref_mut.ensures.after) in
+    let lsplit = known.split_at_mut-low.ensures in
+    let K = known.borrow-karatsuba.new in
+    let new-out : known.borrow-deref_mut.new ≡ K ++ drop (2 * m) R.old =
+        R-end ∙ lsplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-low.result.1.new) known.end-low
+        ∙ ap (λ l. K ++ l) (known.end-value-field-1 ∙ lsplit.rest) in
+    let R-len : length R.old ≡ n + m = ap length R-start ∙ z-len in
+    let K-len : length K ≡ 2 * m = grind (lengths, known.borrow-karatsuba.length, ap length lsplit.front, R-len, m-le) in
+    let K-val : value K ≡ value (take m xs) * value ys =
+        known.karatsuba.ensures.value ∙ ap (λ l. value l * value ys) known.split_at-first.ensures.front in
+    let R-zero : value (take (2 * m) R.old) + 2 ^ (64 * (2 * m)) * value (drop (2 * m) R.old) ≡ 0 =
+        sym (value-take-drop (2 * m) R.old) ∙ ap value R-start ∙ z-val in
+    let out-val : value (K ++ drop (2 * m) R.old) ≡ value K + 2 ^ (64 * (2 * m)) * value (drop (2 * m) R.old) =
+        value-append K (drop (2 * m) R.old) ∙ ap (λ j. value K + 2 ^ (64 * j) * value (drop (2 * m) R.old)) K-len in
+    let S = known.deref_mut-2.result in
+    let S-start : S.old ≡ known.borrow-resize_with_copies-2.new = grind_qf (known.deref_mut-2.ensures.before) in
+    let S-end : known.borrow-deref_mut-2.new ≡ S.new = grind_qf (known.deref_mut-2.ensures.after) in
+    let S-len : length known.borrow-resize_with_copies-2.new ≡ 3 * m =
+        grind (lengths, known.resize_with_copies-2.ensures.value, known.new-scratch.ensures.value) in
+    ( m-le, n-is, m-is, m-le, omega (known.if-m-lt40.is)
+    , ap length new-out ∙ grind (lengths, K-len, R-len, m-le)
+    , grind (lengths, known.resize_with_copies-2.ensures.value, known.new-piece.ensures.value)
+    , ap length S-end ∙ known.deref_mut-2.range-last_length ∙ ap length S-start ∙ S-len
+    , ap value new-out ∙ omega (out-val, R-zero, K-val)
+    )
+
+pub mul-loop-at-preserved {𝓁} : mul-loop-at-preserved-goal {𝓁}
+mul-loop-at-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let n = known.len-n.result in
+    let m = known.len-m.result in
+    let at = known.loop-at.at in
+    let inv = known.loop-at.invariant in
+    let fits : at + m ≤ n = known.loop-at-test.is in
+    -- The piece: this chunk of `xs` times `ys`.
+    let P = known.deref_mut-3.result in
+    let P-start : P.old ≡ known.loop-at.piece = grind_qf (known.deref_mut-3.ensures.before) in
+    let P-end : known.borrow-deref_mut-3.new ≡ P.new = grind_qf (known.deref_mut-3.ensures.after) in
+    let chunk-is : known.split_at-chunk.result.0.now ≡ take m (drop at xs) =
+        known.split_at-chunk.ensures.front ∙ ap (λ l. take m l) known.split_at-rest.ensures.rest in
+    let piece-val : value P.new ≡ value (take m (drop at xs)) * value ys =
+        known.karatsuba-2.ensures.value ∙ ap (λ l. value l * value ys) chunk-is in
+    let added-is : known.deref.result.now ≡ P.new = grind_qf (known.deref.ensures.value) ∙ P-end in
+    let S = known.deref_mut-4.result in
+    let S-start : S.old ≡ known.loop-at.scratch = grind_qf (known.deref_mut-4.ensures.before) in
+    let S-end : known.borrow-deref_mut-4.new ≡ S.new = grind_qf (known.deref_mut-4.ensures.after) in
+    -- The output.
+    let R = known.deref_mut-5.result in
+    let R-start : R.old ≡ known.loop-at.out = grind_qf (known.deref_mut-5.ensures.before) in
+    let R-end : known.borrow-deref_mut-5.new ≡ R.new = grind_qf (known.deref_mut-5.ensures.after) in
+    let tsplit = known.split_at_mut-tail.ensures in
+    let new-out : known.borrow-deref_mut-5.new ≡ take at R.old ++ known.borrow-add_to.new =
+        R-end ∙ tsplit.writes_back ∙ ap (λ l. l ++ known.split_at_mut-tail.result.1.new) (known.end-value-field-0 ∙ tsplit.front)
+        ∙ ap (λ l. take at R.old ++ l) known.end-tail in
+    let R-len : length R.old ≡ n + m = ap length R-start ∙ inv.5 in
+    let c = known.add_to.result in
+    let sum : value known.borrow-add_to.new + 2 ^ (64 * length (drop at R.old)) * c ≡ value (drop at R.old) + value P.new =
+        ap (λ l. value known.borrow-add_to.new + 2 ^ (64 * length l) * c) (sym tsplit.rest) ∙ known.add_to.ensures.value
+        ∙ ap (λ l. value l + value known.deref.result.now) tsplit.rest ∙ ap (λ l. value (drop at R.old) + value l) added-is in
+    let stepped = add-at R.old known.borrow-add_to.new at c (value P.new) (omega (R-len, fits)) sum in
+    let X-at = value (take at xs) in
+    let C = value (take m (drop at xs)) in
+    let take-next : value (take (at + m) xs) ≡ X-at + 2 ^ (64 * at) * C =
+        ap value (take-add at m xs) ∙ value-append (take at xs) (take m (drop at xs))
+        ∙ ap (λ j. X-at + 2 ^ (64 * j) * C) (grind (lengths, inv.1, fits)) in
+    let next-is : known.at.result ≡ at + m = known.at.is in
+    let target : value R.old + 2 ^ (64 * at) * value P.new ≡ value (take (at + m) xs) * value ys =
+        let e1 : value R.old ≡ X-at * value ys = ap value R-start ∙ inv.8 in
+        let e2 : 2 ^ (64 * at) * value P.new ≡ 2 ^ (64 * at) * (C * value ys) = ap (λ v. 2 ^ (64 * at) * v) piece-val in
+        let e3 : (X-at + 2 ^ (64 * at) * C) * value ys ≡ X-at * value ys + 2 ^ (64 * at) * C * value ys = add-mul X-at (2 ^ (64 * at) * C) (value ys) in
+        let e4 : 2 ^ (64 * at) * (C * value ys) ≡ 2 ^ (64 * at) * C * value ys = sym (mul_assoc (2 ^ (64 * at)) C (value ys)) in
+        omega (e1, e2, e3, e4, ap (λ v. v * value ys) take-next) in
+    let X-lt : value (take (at + m) xs) < 2 ^ (64 * (at + m)) =
+        lt-weight (take (at + m) xs) (at + m) (limbs-take (at + m) xs (limbs-of-items xs known.ranges.xs-items)) (grind (lengths)) in
+    let Y-lt : value ys < 2 ^ (64 * m) = lt-weight ys m (limbs-of-items ys known.ranges.ys-items) (omega inv.2) in
+    let bound : value (take (at + m) xs) * value ys < 2 ^ (64 * length R.old) =
+        let p = product-lt (value (take (at + m) xs)) (value ys) (at + m) m X-lt Y-lt in
+        omega (p, two-pow-le-two-pow (64 * (at + m + m)) (64 * length R.old) (omega (R-len, fits))) in
+    let out-val : value (take at R.old ++ known.borrow-add_to.new) ≡ value (take (at + m) xs) * value ys =
+        drop-carry (value (take at R.old ++ known.borrow-add_to.new)) (2 ^ (64 * length R.old)) c _ (stepped ∙ target) bound in
+    ( omega (next-is, fits), inv.1, inv.2, inv.3, inv.4
+    , ap length new-out ∙ grind (lengths, R-len, inv.0, known.borrow-add_to.length, ap length tsplit.rest)
+    , λ _. ap length P-end ∙ known.deref_mut-3.range-last_length ∙ ap length P-start ∙ inv.6 fits
+    , ap length S-end ∙ known.deref_mut-4.range-last_length ∙ ap length S-start ∙ inv.7
+    , ap value new-out ∙ out-val ∙ ap (λ k. value (take k xs) * value ys) (sym next-is)
+    )
+
+pub mul-returns {𝓁} : mul-returns-goal {𝓁}
+mul-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let n = known.len-n.result in
+    let m = known.len-m.result in
+    let at = known.loop-at.at in
+    let inv = known.loop-at.invariant in
+    let O = known.loop-at.out in
+    let XY-lt : value xs * value ys < 2 ^ (64 * length O) =
+        let X-lt : value xs < 2 ^ (64 * n) = lt-weight xs n (limbs-of-items xs known.ranges.xs-items) (omega inv.1) in
+        let Y-lt : value ys < 2 ^ (64 * m) = lt-weight ys m (limbs-of-items ys known.ranges.ys-items) (omega inv.2) in
+        let p = product-lt (value xs) (value ys) n m X-lt Y-lt in
+        omega (p, ap (λ j. 2 ^ (64 * j)) inv.5) in
+    elim known.if-at-n.branch [
+      inl way ↦
+        let R = way.deref_mut-then-at-n.result in
+        let R-start : R.old ≡ O = grind_qf (way.deref_mut-then-at-n.ensures.before) in
+        let R-end : way.borrow-deref_mut-then-at-n.new ≡ R.new = grind_qf (way.deref_mut-then-at-n.ensures.after) in
+        let tsplit = way.split_at_mut-tail-then-at-n.ensures in
+        let T = way.borrow-add_to-then-at-n.new in
+        let new-out : way.borrow-deref_mut-then-at-n.new ≡ take at R.old ++ T =
+            R-end ∙ tsplit.writes_back
+            ∙ ap (λ l. l ++ way.split_at_mut-tail-then-at-n.result.1.new) (way.end-value-field-0 ∙ tsplit.front)
+            ∙ ap (λ l. take at R.old ++ l) way.end-tail in
+        let last = way.mul-last.result in
+        let last-is : way.deref-then-at-n.result.now ≡ last = grind_qf (way.deref-then-at-n.ensures.value) in
+        let rest-is : way.split_at-rest-then-at-n.result.1.now ≡ drop at xs = way.split_at-rest-then-at-n.ensures.rest in
+        let last-val : value last ≡ value ys * value (drop at xs) =
+            way.mul-last.ensures.value ∙ ap (λ l. value ys * value l) rest-is in
+        let c = way.add_to-then-at-n.result in
+        let sum : value T + 2 ^ (64 * length (drop at R.old)) * c ≡ value (drop at R.old) + value last =
+            ap (λ l. value T + 2 ^ (64 * length l) * c) (sym tsplit.rest) ∙ way.add_to-then-at-n.ensures.value
+            ∙ ap (λ l. value l + value way.deref-then-at-n.result.now) tsplit.rest
+            ∙ ap (λ l. value (drop at R.old) + value l) last-is in
+        let R-len : length R.old ≡ n + m = ap length R-start ∙ inv.5 in
+        let stepped = add-at R.old T at c (value last) (omega (R-len, way.if-at-n.is)) sum in
+        let target : value R.old + 2 ^ (64 * at) * value last ≡ value xs * value ys =
+            let W = 2 ^ (64 * at) in
+            let e1 : value R.old ≡ value (take at xs) * value ys = ap value R-start ∙ inv.8 in
+            let e2 : W * value last ≡ W * (value ys * value (drop at xs)) = ap (λ v. W * v) last-val in
+            let e3 : W * (value ys * value (drop at xs)) ≡ W * value (drop at xs) * value ys =
+                mul_left_comm W (value ys) (value (drop at xs)) ∙ mul_comm (value ys) (W * value (drop at xs)) in
+            let e4 : (value (take at xs) + W * value (drop at xs)) * value ys ≡ value (take at xs) * value ys + W * value (drop at xs) * value ys =
+                add-mul (value (take at xs)) (W * value (drop at xs)) (value ys) in
+            omega (e1, e2, e3, e4, ap (λ v. v * value ys) (value-take-drop at xs)) in
+        let out-val : value (take at R.old ++ T) ≡ value xs * value ys =
+            drop-carry (value (take at R.old ++ T)) (2 ^ (64 * length R.old)) c _ (stepped ∙ target)
+              (subst (λ l. value xs * value ys < 2 ^ (64 * length l)) (sym R-start) XY-lt) in
+        ap value (way.out-is ∙ new-out) ∙ out-val
+    | inr way ↦
+        let ended : at ≡ length xs = omega (inv.0, inv.1, way.if-at-n.is) in
+        ap value way.out-is ∙ inv.8 ∙ ap (λ l. value l * value ys) (take_of_length-le xs {i = at} (omega ended))
+    ]

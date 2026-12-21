@@ -496,6 +496,31 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   bounds from `Passes`. When a bound computes to a literal, give `mul-le-mul`'s implicit
   arguments. `grind` proves one limb's carry step (`limb-step`, `mul-step`) by cases on the flag.
 
+## Karatsuba
+
+`limbs/toom` went in with Karatsuba, its squaring form and the piece loop proved in about 900
+lines, most of it list plumbing. What helped:
+
+- **Form a signed middle term modulo a power of two.** `a₀b₀ + a₁b₁ ∓ t` was made in `t`'s own
+  `2k + 1` limbs: negate `t` if it is to be subtracted, then add the two products, throwing the
+  carries away. The proof needs no signs and no comparison: `low-eq` says two numbers below `L`
+  that agree modulo `L` are equal (`add-mul-mod_self_left`, `mod-eq_of_lt`), and the four sign
+  cases are one lemma by clauses on the two `Bool`s.
+- **Name the differences `p` and `q`.** With `A₁ ≡ A₀ + p`, the identity `A₀B₀ + A₁B₁ = M + pq`
+  is a ring identity that `grind (mul-add, add-mul, mul_comm, mul_left_comm, mul_assoc)` proves.
+  With `A₁ - A₀` left inside the products, it fails.
+- **`rw (e) at h` rewrites a lemma's instance; `rw (e) t` rewrites the goal.** For "this lemma,
+  with `A₀ + (A₁ - A₀)` read as `A₁`", use the first.
+- **A carry that must be zero:** `drop-carry` (`v + B·c ≡ R`, `R < B` gives `v ≡ R`) closed every
+  "the add-in doesn't overflow" step, with `R` the true product and `B` the output's weight.
+- **A `Vec` fact bounds its length:** `2 * length < address_space`. So `3n` limbs of scratch fit
+  when the output has `2n`; `10n` could not be shown not to overflow.
+- **Fact names carry constants and counters.** `n < KARATSUBA_THRESHOLD` gives `if-n-lt40`, so a
+  new threshold renames a fact. A call moved into an `if` renumbers the later ones
+  (`resize_with_copies-3` became `-2`).
+- **A swap of the operands is recursion on the same input.** Make the size
+  `2 (n + m) + cond (ltb n m) 1 0`; then the swap and the call on the last piece both decrease it.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
