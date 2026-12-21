@@ -181,6 +181,21 @@ found here.
   `Large` case without its invariant, so "the number isn't zero" didn't follow. An explicit
   `Natural::Large { limbs: _limbs, .. }` arm brings `invariant_of-self` into scope.
 
+## Ring identities
+
+- **State a multiplication step as a pure lemma over variables**, with each fact from the code
+  as a hypothesis (`square-row`, `square-diagonal` in `limbs/mul`), and keep the answer to
+  plumbing that turns facts into exactly those shapes.
+- **`grind (…, mul-add, add-mul, mul_assoc, mul_comm, mul_left_comm)` proves many ring
+  identities over ℕ**, products of unknowns included (`square-row`, with six factors). When it
+  gives up, distribute by hand: write each product of a sum as one equation by `mul-add` and
+  `mul_assoc`, with every product spelled the same way in all of them (`Q * B * g`, never
+  `Q * (B * g)` in one and `Q * B * g` in another), and let `omega` combine them as atoms.
+  The AnTT `solver` library (`ring`) isn't mounted for Rattle crates.
+- **`rw (e) t` rewrites the goal, then checks `t` against it.** To turn a lemma's
+  `2 ^ (64 * (2 * k))` into the goal's `Q`, write `rw (← q0) …`, with `q0 : 2 ^ (64 * (2 * k)) ≡ Q`.
+- **`omega` as an argument of `ap` or `∙` can't see its goal**: give it a typed `let`.
+
 ## Comparisons and clone
 
 - **A written `PartialEq`/`Ord` states its functions in `specs/Impls.antt` and proves its laws in

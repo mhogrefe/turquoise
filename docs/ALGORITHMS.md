@@ -32,6 +32,9 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 | `limbs_logic::set_bit_in_place`, `flip_bit_in_place` | Grow with zeros if bit `k` is past the end, then `\|` or `^` one limb | O(1), or O(k/64) to grow | 0, or 1 to grow | — |
 | `limbs_logic::clear_bit_in_place` | If bit `k` is within the slice, clear it in its limb | O(1) | 0 | — |
 | `limbs_mul::mul_limb` | Schoolbook with one-limb multiplier (`carrying_mul` per limb) | O(n) | 1 | — |
+| `limbs_mul::add_mul_limb_at` | One row of schoolbook multiplication: `acc[at..] += xs * y`, `carrying_mul_add` per limb; returns the carry out of the top | O(n) | 0 | — |
+| `limbs_mul::mul` | Schoolbook (Knuth §4.3.1 Algorithm M): zero `n + m` limbs, then one `add_mul_limb_at` row per limb of the shorter factor | O(n·m) | 1 | Zero-fills the output, where the first row could be written by `mul_limb` instead of added. No subquadratic method yet: Malachite switches to Karatsuba from about 20–30 limbs and to Toom and FFT beyond (Milestone 5), so large products are far slower than Malachite's. One `carrying_mul_add` per limb pair, where Malachite's assembly kernels do two rows at a time (`mul_2`/`addmul_2`, Milestone 9). |
+| `limbs_mul::square` | Azurite's schoolbook squaring: each product of two different limbs once (rows `xs[i] * xs[i+1..]` at limb `2i + 1`), the sum doubled by `shl_bits_in_place`, then the limbs' squares added on the diagonal with a carry | O(n²/2) multiplications, plus O(n) for the doubling and diagonal | 1 | Two extra passes (doubling, diagonal) that Malachite fuses into one. Not yet timed against `mul(xs, xs)`; for very short numbers the extra passes may cost more than they save. As for `mul`, no subquadratic method yet. |
 | `limbs_div::div_mod_limb` | `div_mod_limb_hardware` below `DIV_MOD_LIMB_THRESHOLD` (5) limbs, else `div_mod_limb_reciprocal` | O(n) | 1 | On Sapphire Rapids (`benches/div_limb`, ns/limb): 1 limb 14.0, 4 limbs 7.8, 16 limbs 5.2, 1024 limbs 5.7; the hardware division alone was 13.4, 7.6, 5.8, 7.5. Short dividends lose 2–6% to the extra call. The threshold was measured on one machine only. |
 | `limbs_div::div_mod_limb_hardware` | One 128-by-64-bit hardware division per limb, from the top limb down | O(n) | 1 | Latency-bound on `div` (about 20 cycles a limb here; much more on older x86). Zero-fills the output before writing it. |
 | `limbs_div::div_mod_limb_reciprocal` | Möller–Granlund Algorithm 7: normalize `d` by its leading zeros, shift each dividend limb as it is read (`split_shift`), then `div_2_by_1` from the top limb down; shift the remainder back | O(n) | 1 | Computing the reciprocal costs about two hardware divisions per call (Algorithm 2 would be cheaper). Zero-fills the output before writing it. |
@@ -67,6 +70,14 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 | `&a - b` | Compare, panic if `a < b`, then `sub_from_owned`: `limbs_sub::sub_in_place_right` into `b`'s limbs, then trim; a `Small` `b` goes through `sub_ref` | O(n), plus the O(n) comparison | 0, or 1 to grow | As `&a - &b`, the comparison is a second pass. |
 | `a - b`, `a - &b`, `a -= b`, `a -= &b` | Compare, panic if `a < b`, then `sub_owned`: `limbs_sub::sub_in_place` into `a`'s limbs, then trim | O(m + borrow run), plus the O(n) comparison | 0 | The comparison is a second pass, as above; it dominates when `b` is small. |
 | `CheckedSub`, `SaturatingSub` | Compare, then `sub_ref` | O(n) | 1 | As `-`. |
+
+## `natural`: multiplication
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `&a * &b` | Two `Small`s: one `u128` product; a `Small` factor: `mul_limb`; else `limbs_mul::mul` with the longer factor inside the rows, then trim | O(n·m) | 1 | See `limbs_mul::mul`. |
+| `a * b`, `a * &b`, `&a * b`, `a *= b`, `a *= &b` | Through `&a * &b` | as `&a * &b` | 1 | A product needs its own buffer, so nothing is lost by not reusing an operand's, except when one factor is a `Small`: `mul_limb` in place would save the allocation. |
+| `Square`: `(&a).square()`, `a.square()`; `SquareAssign` | `Small`: one `u128` product; else `limbs_mul::square`, then trim | O(n²/2) | 1 | See `limbs_mul::square`. |
 
 ## `natural`: shifts
 

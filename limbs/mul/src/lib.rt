@@ -6,6 +6,7 @@
 #![targets("x86_64-linux")]
 
 ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
 
 /// The number times one limb, as limbs: one more than `xs` has (Knuth, TAOCP vol. 2, §4.3.1,
 /// Algorithm M with a one-limb multiplier).
@@ -23,5 +24,82 @@ pub fn mul_limb(xs: &[u64], y: u64) -> Vec<u64>
         i += 1;
     }
     out.push(carry);
+    out
+}
+
+/// Adds `xs * y` into `acc` from limb `at` on, and returns the limb that carries out of the top:
+/// one row of schoolbook multiplication. The limbs of `acc` from `at + xs.len()` up are left
+/// alone, so the carry is the caller's to place.
+#[total]
+pub fn add_mul_limb_at(acc: &mut [u64], at: usize, xs: &[u64], y: u64) -> u64
+    requires { at + length xs.now ≤ length acc.old }
+    ensures value {
+        value acc.new + 2 ^ (64 * (at + length xs.now)) * result ≡ value acc.old + 2 ^ (64 * at) * (value xs.now * y)
+    }
+    ensures length { length acc.new ≡ length acc.old }
+    ensures above { (k : ℕ) → at + length xs.now ≤ k → get_or acc.new k 0 ≡ get_or acc.old k 0 }
+{
+    let n = xs.len();
+    let mut carry: u64 = 0;
+    let mut i = 0;
+    while i < n {
+        let (low, high) = xs[i].carrying_mul_add(y, carry, acc[at + i]);
+        acc[at + i] = low;
+        carry = high;
+        i += 1;
+    }
+    carry
+}
+
+/// The product of two numbers, as `xs.len() + ys.len()` limbs (Knuth, TAOCP vol. 2, §4.3.1,
+/// Algorithm M): one row `xs * ys[j]` added in at limb `j` for each limb of `ys`. Fastest with
+/// the longer number as `xs`, since the rows are the outer loop.
+#[total]
+pub fn mul(xs: &[u64], ys: &[u64]) -> Vec<u64>
+    ensures { value result ≡ value xs.now * value ys.now }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut out: Vec<u64> = Vec::new();
+    out.resize_with_copies(n + m, 0);
+    let mut j = 0;
+    while j < m {
+        let carry = add_mul_limb_at(&mut out, j, xs, ys[j]);
+        out[j + n] = carry;
+        j += 1;
+    }
+    out
+}
+
+/// The square of a number, as `2 * xs.len()` limbs. Each product of two different limbs is
+/// formed once: row `i` adds `xs[i]` times the limbs above it in at limb `2i + 1`. The sum is
+/// doubled, and the squares of the limbs, on the diagonal, are added in last. This does about
+/// half the multiplications of `mul(xs, xs)`.
+#[total]
+pub fn square(xs: &[u64]) -> Vec<u64>
+    ensures { value result ≡ value xs.now * value xs.now }
+{
+    let n = xs.len();
+    let mut out: Vec<u64> = Vec::new();
+    out.resize_with_copies(2 * n, 0);
+    let mut i = 0;
+    while i < n {
+        let carry = add_mul_limb_at(&mut out, 2 * i + 1, &xs[i + 1..], xs[i]);
+        out[i + n] = carry;
+        i += 1;
+    }
+    // Twice the off-diagonal sum is below the square, so nothing passes the top.
+    limbs_shift::shl_bits_in_place(&mut out, 1);
+    let mut carry = false;
+    let mut k = 0;
+    while k < n {
+        let (low, high) = xs[k].carrying_mul(xs[k], 0);
+        let (s0, c0) = out[2 * k].carrying_add(low, carry);
+        out[2 * k] = s0;
+        let (s1, c1) = out[2 * k + 1].carrying_add(high, c0);
+        out[2 * k + 1] = s1;
+        carry = c1;
+        k += 1;
+    }
     out
 }

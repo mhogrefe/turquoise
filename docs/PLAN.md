@@ -116,7 +116,16 @@ unused.
   shift left by 2 ^ 64 bits or more panics unless the number is zero. `&a - b` subtracts into
   `b`'s limbs (`limbs_sub::sub_in_place_right`).
 
-Next: Milestone 3.
+Milestone 3 is under way:
+
+- `limbs/mul`: `add_mul_limb_at` (one row of Algorithm M), `mul` (schoolbook, Knuth §4.3.1
+  Algorithm M) and `square` (after Azurite's `schoolbookSquareLimbs`: off-diagonal rows,
+  doubled, then the diagonal), with the spec `diagonal`.
+- `base`: the traits `Square` and `SquareAssign`.
+- `natural`: `Mul` and `MulAssign` in all forms; `Square` and `SquareAssign`.
+
+Next: long division (Knuth's Algorithm D with Möller–Granlund's 3-by-2 step, after Azurite's
+`AzNat/Div`), then pow, GCD, sqrt and radix conversion.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

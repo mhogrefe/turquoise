@@ -126,6 +126,11 @@ def round_answer(k, limbs):
     return " ".join(parts)
 
 
+def product_answer(a_limbs, b_limbs):
+    a = value_of(a_limbs)
+    return " ".join([limbs_text(a * value_of(b_limbs))] * 6 + [limbs_text(a * a)] * 3)
+
+
 def shifted(a, k):
     """`a * 2 ^ k` for `k ≥ 0`, else `a / 2 ^ -k` rounded down."""
     if a == 0:
@@ -343,6 +348,11 @@ def requests(rng, count):
         k, limbs = random_round(rng)
         exact = 1 if value_of(limbs) % (1 << k) == 0 else 0
         out.append((f"r {k} {exact} {' '.join(map(str, limbs))}", round_answer(k, limbs)))
+    for _ in range(count):
+        a, b = random_pair(rng)
+        if rng.random() < 0.15:  # all ones times all ones: every row carries as far as it can
+            a, b = [LIMB - 1] * rng.randint(1, 6), [LIMB - 1] * rng.randint(1, 6)
+        out.append((f"x {' '.join(map(str, a))} ; {' '.join(map(str, b))}", product_answer(a, b)))
     for _ in range(count):
         k = random_signed_shift(rng)
         limbs = random_round(rng)[1] if 0 <= k < 400 and rng.random() < 0.5 else random_limbs(rng)
