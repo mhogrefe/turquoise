@@ -10,13 +10,52 @@
 
 ghost { from Rattle.limbs_value.specs.Value use value };
 
-/// The quotient and remainder of the number by one nonzero limb, from the top limb down
-/// (Möller–Granlund, Algorithm 7). The divisor is normalized by its leading zeros `k`, and each
+/// Below this many limbs, dividing by one limb uses the hardware division: the reciprocal costs
+/// more than it saves. Measured by `benches/div_limb` on Sapphire Rapids.
+pub const DIV_MOD_LIMB_THRESHOLD: usize = 5;
+
+/// The quotient and remainder of the number by one nonzero limb. The quotient has as many limbs as
+/// `xs`.
+#[total]
+pub fn div_mod_limb(xs: &[u64], d: u64) -> (Vec<u64>, u64)
+    requires { 0 < d }
+    ensures quotient { value result.0 ≡ value xs.now / d }
+    ensures remainder { result.1 ≡ value xs.now % d }
+{
+    if xs.len() < DIV_MOD_LIMB_THRESHOLD {
+        div_mod_limb_hardware(xs, d)
+    } else {
+        div_mod_limb_reciprocal(xs, d)
+    }
+}
+
+/// `div_mod_limb` by the hardware's 128-by-64-bit division, from the top limb down.
+#[total]
+pub fn div_mod_limb_hardware(xs: &[u64], d: u64) -> (Vec<u64>, u64)
+    requires { 0 < d }
+    ensures quotient { value result.0 ≡ value xs.now / d }
+    ensures remainder { result.1 ≡ value xs.now % d }
+{
+    let n = xs.len();
+    let mut out = vec![0; n];
+    // What is left of the limbs above `i`, below `d`.
+    let mut rest: u64 = 0;
+    let mut i = n;
+    while i > 0 {
+        i -= 1;
+        let w = ((rest as u128) << 64) + xs[i] as u128;
+        out[i] = (w / d as u128) as u64;
+        rest = (w % d as u128) as u64;
+    }
+    (out, rest)
+}
+
+/// `div_mod_limb` by a reciprocal, from the top limb down (Möller–Granlund, Algorithm 7). The divisor is normalized by its leading zeros `k`, and each
 /// limb of the dividend shifted left by `k` as it is read: its high bits finish the word above,
 /// its low word waits for the bits of the limb below. The remainder is shifted back. The quotient
 /// has as many limbs as `xs`.
 #[total]
-pub fn div_mod_limb(xs: &[u64], d: u64) -> (Vec<u64>, u64)
+pub fn div_mod_limb_reciprocal(xs: &[u64], d: u64) -> (Vec<u64>, u64)
     requires { 0 < d }
     ensures quotient { value result.0 ≡ value xs.now / d }
     ensures remainder { result.1 ≡ value xs.now % d }
@@ -73,10 +112,12 @@ pub fn reciprocal(d: u64) -> u64
 }
 
 /// The quotient and remainder of `hi * 2 ^ 64 + lo` by a normalized `d` above `hi`, given its
-/// reciprocal. The estimate `q` from the reciprocal is at most one too large or too small
-/// (Möller–Granlund, Theorem 2); one comparison each way corrects it, the first
-/// (taken about half the time) without a branch, the second (rare) with one. The words are kept exact
-/// in 128 bits, where the paper wraps at 64.
+/// reciprocal: Möller–Granlund, Algorithm 4. The estimate `qhi * 2 ^ 64 + qlo` comes from the
+/// reciprocal; `qhi + 1` is at most one too large or too small. Only the low word of the
+/// remainder is computed, wrapping at 64 bits: it is above `qlo` exactly when `qhi + 1` was too
+/// large (Theorem 2), which is corrected without a branch, being taken about half the time. The
+/// other correction is rare, and branches. The remainder alone is on the path from one limb to the
+/// next.
 #[total]
 pub fn div_2_by_1(hi: u64, lo: u64, d: u64, inv: u64) -> (u64, u64)
     requires { 2 ^ 63 ≤ d }
@@ -85,14 +126,12 @@ pub fn div_2_by_1(hi: u64, lo: u64, d: u64, inv: u64) -> (u64, u64)
     ensures quotient { result.0 ≡ (hi * 2 ^ 64 + lo) / d }
     ensures remainder { result.1 ≡ (hi * 2 ^ 64 + lo) % d }
 {
-    let n = ((hi as u128) << 64) + lo as u128;
-    let estimate = inv as u128 * hi as u128 + n;
-    let q = (estimate >> 64) + 1;
-    let product = q * d as u128;
-    // Taken about half the time, so computed without a branch.
-    let under = (n < product) as u128;
-    let q = q - under;
-    let r = n + under * d as u128 - product;
-    let (q, r) = if r >= d as u128 { (q + 1, r - d as u128) } else { (q, r) };
-    (q as u64, r as u64)
+    let estimate = inv as u128 * hi as u128 + (((hi as u128) << 64) + lo as u128);
+    let qhi = (estimate >> 64) as u64;
+    let qlo = (estimate % (1u128 << 64)) as u64;
+    let r = lo.wrapping_sub(qhi.wrapping_mul(d).wrapping_add(d));
+    let over = (r > qlo) as u64;
+    let q = qhi + (1 - over);
+    let r = r.wrapping_add(0u64.wrapping_sub(over) & d);
+    if r >= d { (q + 1, r - d) } else { (q, r) }
 }

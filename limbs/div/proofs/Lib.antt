@@ -13,7 +13,7 @@ from Rattle.limbs_value.specs.Lemmas.Value use
     limbs-of-items, limbs-take, value-append, value-drop-set, value-drop-suc, value-lt, value-replicate-zero, value-take-drop,
     value-take-suc, weight-suc
 from Rattle.core.specs.Numbers.Bits use LeadingZeros
-from native.Bits use log2_self-le, lt-log2_self, bit_and-two-pow-sub-one, bit_laws, digit_laws, two-pow-le-two-pow, two-pow-pos
+from native.Bits use bit_and_comm, zero-bit_and, log2_self-le, lt-log2_self, bit_and-two-pow-sub-one, bit_laws, digit_laws, two-pow-le-two-pow, two-pow-pos
 from native.Nat use div-add-mod, div-eq_of_lt, div-eq_of_lt-le, mod-eq_of_lt, mod-lt, mul-add-div, mul-div-mul_right, mul-div_left,
     mul-le-mul_left, mul-le-mul_right, pow-add
 from native.List use drop, drop-length, drop_of_length-le, elements, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append, length-set, length-take, lengths, set, take,
@@ -23,11 +23,10 @@ from std.Bool use Bool, cond, false, true
 from std.List use [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from Rattle.limbs_div.crate.needs use div_mod_limb-loop-i-preserved-goal, div_mod_limb-reciprocal-inv-requires-goal,
-    div_mod_limb-loop-i-init-goal, div_mod_limb-returns-clause-quotient-goal, div_mod_limb-returns-clause-remainder-goal, div_2_by_1-overflow_add-estimate-goal,
-    div_2_by_1-overflow_sub-r-goal, div_2_by_1-cast-result-2-goal, div_2_by_1-returns-clause-quotient-goal,
-    div_2_by_1-returns-clause-remainder-goal, split_shift-returns-clause-high-goal, split_shift-returns-clause-low_room-goal
-from Rattle.limbs_div.crate.proofs.Estimate use div-mod-unique, estimate-bounds
+from Rattle.limbs_div.crate.needs use div_mod_limb_hardware-loop-i-preserved-goal, div_mod_limb_reciprocal-loop-i-preserved-goal, div_mod_limb_reciprocal-reciprocal-inv-requires-goal,
+    div_mod_limb_reciprocal-loop-i-init-goal, div_mod_limb_reciprocal-returns-clause-quotient-goal, div_mod_limb_reciprocal-returns-clause-remainder-goal, div_2_by_1-overflow_add-estimate-2-goal, div_2_by_1-overflow_add-q-goal, div_2_by_1-overflow_add-result-goal,
+    div_2_by_1-returns-clause-quotient-goal, div_2_by_1-returns-clause-remainder-goal, split_shift-returns-clause-high-goal, split_shift-returns-clause-low_room-goal
+from Rattle.limbs_div.crate.proofs.Estimate use div-mod-unique, estimate-bounds, remainder-bounds
 
 pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-append, value-take-suc, weight-suc,
     value-replicate-zero, bit_laws, digit_laws, bit_and-two-pow-sub-one)
@@ -89,202 +88,51 @@ split_shift-returns-clause-low_room known =
 word : (hi lo : ℕ) → hi < 2 ^ 64 → hi * 2 ^ 64 % 2 ^ 128 + lo ≡ hi * 2 ^ 64 + lo
 word hi lo small = ap (λ t. t + lo) (mod-eq_of_lt {n = hi * 2 ^ 64} {m = 2 ^ 128} (omega small))
 
--- After the first correction: `q * d + r` is the dividend and `r < 2 * d`; after the second,
--- `r < d`.
-pub corrected : (N D qh q1 r1 q2 r2 : ℕ) → 0 < D → qh * D ≤ N → N < (qh + 3) * D
-    → ((N < (qh + 1) * D) × (q1 ≡ qh + 1 - 1) × (r1 ≡ N + D - (qh + 1) * D))
-      ⊎ (((qh + 1) * D ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * D))
-    → ((D ≤ r1) × (q2 ≡ q1 + 1) × (r2 ≡ r1 - D)) ⊎ ((r1 < D) × (q2 ≡ q1) × (r2 ≡ r1))
-    → (q2 * D + r2 ≡ N) × (r2 < D)
-corrected N D qh q1 r1 q2 r2 positive low high first second =
-    let stage : (q1 * D + r1 ≡ N) × (r1 < 2 * D) = elim first [
-        inl way ↦
-          let t : q1 * D ≡ qh * D = ap (λ q. q * D) (way.1 ∙ omega) in
-          (omega (t, way.0, way.2, low), omega (way.0, way.2, low))
-      | inr way ↦
-          let t : q1 * D ≡ (qh + 1) * D = ap (λ q. q * D) way.1 in
-          (omega (t, way.0, way.2), omega (way.0, way.2, high))
-      ] in
-    elim second [
-      inl way ↦
-        let t : q2 * D ≡ q1 * D + D = ap (λ q. q * D) way.1 ∙ omega in
-        (omega (t, way.0, way.2, stage.0), omega (way.0, way.2, stage.1))
-    | inr way ↦
-        let t : q2 * D ≡ q1 * D = ap (λ q. q * D) way.1 in
-        (omega (t, way.0, way.2, stage.0), omega (way.0, way.2))
-    ]
+-- ---- Dividing the limbs by the hardware division
 
-pub div_2_by_1-overflow_add-estimate {𝓁} : div_2_by_1-overflow_add-estimate-goal {𝓁}
-div_2_by_1-overflow_add-estimate known =
-    let hi = known.args.hi in
-    let lo = known.args.lo in
+pub div_mod_limb_hardware-loop-i-preserved {𝓁} : div_mod_limb_hardware-loop-i-preserved-goal {𝓁}
+div_mod_limb_hardware-loop-i-preserved known =
+    let xs = known.args.xs.now in
     let d = known.args.d in
-    let inv = known.args.inv in
-    let N = hi * 2 ^ 64 + lo in
-    let n-is : known.n.result ≡ N = known.n.is ∙ word hi lo known.ranges.hi in
-    let B = estimate-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
-        known.requires.unnamed-3 in
-    omega (n-is, B.0)
+    let i = known.loop-i.i in
+    let j = known.i.result in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let rest = known.loop-i.rest in
+    let x = known.element-xs.value in
+    let w = known.w.result in
+    let q = w / d in
+    let up : i ≡ suc j = omega (known.i.is, known.loop-i-test.is) in
+    let inside : j < length out = omega (up, inv.0, inv.1) in
+    let d-small : d < 2 ^ 64 = known.ranges.d in
+    let word : w ≡ rest * 2 ^ 64 + x =
+        known.w.is ∙ ap (λ t. t + x) (mod-eq_of_lt {n = rest * 2 ^ 64} {m = 2 ^ 128} (omega (inv.3, d-small))) in
+    let x-at : get_or xs j 0 ≡ x =
+        cc (get_elem?-eq-get_or xs 0 {n = j} (omega (up, inv.0, inv.2)), known.element-xs.is) in
+    let new-out : known.borrow-deref_mut.new ≡ set out j q =
+        grind_qf (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
+    let xs-suffix : value (drop j xs) ≡ x + 2 ^ 64 * value (drop i xs) =
+        value-drop-suc j xs ∙ ap (λ y. y + 2 ^ 64 * value (drop (suc j) xs)) x-at
+        ∙ ap (λ k. x + 2 ^ 64 * value (drop k xs)) (sym up) in
+    let out-suffix : value (drop j known.borrow-deref_mut.new) ≡ q + 2 ^ 64 * value (drop i out) =
+        ap (λ l. value (drop j l)) new-out ∙ value-drop-set j out q inside
+        ∙ ap (λ k. q + 2 ^ 64 * value (drop k out)) (sym up) in
+    let positive : 0 < d = known.requires in
+    let divided : d * q + w % d ≡ w = div-add-mod w d in
+    let V = value (drop i out) in
+    let scaled : d * (q + 2 ^ 64 * V) ≡ d * q + 2 ^ 64 * (d * V) = omega in
+    let out-scaled : d * value (drop j known.borrow-deref_mut.new) ≡ d * (q + 2 ^ 64 * V) = ap (λ t. d * t) out-suffix in
+    ( omega (up, inv.0)
+    , ap length new-out ∙ length-set out j q ∙ inv.1
+    , inv.2
+    , mod-lt w {m = d} positive
+    , omega (xs-suffix, inv.4, out-scaled, scaled, word, divided)
+    )
 
-pub div_2_by_1-overflow_sub-r {𝓁} : div_2_by_1-overflow_sub-r-goal {𝓁}
-div_2_by_1-overflow_sub-r known =
-    let hi = known.args.hi in
-    let lo = known.args.lo in
-    let d = known.args.d in
-    let inv = known.args.inv in
-    let N = hi * 2 ^ 64 + lo in
-    let n-is : known.n.result ≡ N = known.n.is ∙ word hi lo known.ranges.hi in
-    let B = estimate-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
-        known.requires.unnamed-3 in
-    let est : known.estimate.result ≡ inv * hi + N = known.estimate.is ∙ ap (λ m. inv * hi + m) n-is in
-    let qh = (inv * hi + N) / 2 ^ 64 in
-    let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
-    let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
-    elim cases [
-      inl lt ↦
-        let t : ltb known.n.result known.product.result ≡ true = grind lt in
-        let u : known.under.result ≡ 1 = rw t at known.under.is in
-        let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
-        omega (ud, product, n-is, B.1)
-    | inr ge ↦ omega ge
-    ]
+-- ---- Dividing the limbs by a reciprocal
 
-
-pub div_2_by_1-cast-result-2 {𝓁} : div_2_by_1-cast-result-2-goal {𝓁}
-div_2_by_1-cast-result-2 known =
-    let hi = known.args.hi in
-    let lo = known.args.lo in
-    let d = known.args.d in
-    let inv = known.args.inv in
-    let N = hi * 2 ^ 64 + lo in
-    let n-is : known.n.result ≡ N = known.n.is ∙ word hi lo known.ranges.hi in
-    let B = estimate-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
-        known.requires.unnamed-3 in
-    let est : known.estimate.result ≡ inv * hi + N = known.estimate.is ∙ ap (λ m. inv * hi + m) n-is in
-    let qh = (inv * hi + N) / 2 ^ 64 in
-    let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
-    let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    let q1 = known.q-2.result in
-    let r1 = known.r.result in
-    let q2 = known.if-r-d.value-field-0 in
-    let r2 = known.if-r-d.value-field-1 in
-    let first : ((N < (qh + 1) * d) × (q1 ≡ qh + 1 - 1) × (r1 ≡ N + d - (qh + 1) * d))
-          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) =
-        let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
-        elim cases [
-          inl lt ↦
-            let t : ltb known.n.result known.product.result ≡ true = grind lt in
-            let u : known.under.result ≡ 1 = rw t at known.under.is in
-            let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
-            inl (omega (lt, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ ap (λ q. q - 1) q-is,
-              known.r.is ∙ omega (ud, n-is, product))
-        | inr ge ↦
-            let t : ltb known.n.result known.product.result ≡ false = grind ge in
-            let u : known.under.result ≡ 0 = rw t at known.under.is in
-            let ud : known.under.result * known.args.d ≡ 0 * known.args.d = ap (λ v. v * known.args.d) u in
-            inr (omega (ge, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ omega q-is,
-              known.r.is ∙ omega (ud, n-is, product))
-        ] in
-    let second : ((d ≤ r1) × (q2 ≡ q1 + 1) × (r2 ≡ r1 - d)) ⊎ ((r1 < d) × (q2 ≡ q1) × (r2 ≡ r1)) =
-        elim known.if-r-d.branch [
-        inl way ↦ inl (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
-      | inr way ↦ inr (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
-      ] in
-    let done = corrected N d qh q1 r1 q2 r2 (omega known.requires.unnamed-1) B.1 B.2 first second in
-    omega (done.1, known.ranges.d)
-
-pub div_2_by_1-returns-clause-quotient {𝓁} : div_2_by_1-returns-clause-quotient-goal {𝓁}
-div_2_by_1-returns-clause-quotient known =
-    let hi = known.args.hi in
-    let lo = known.args.lo in
-    let d = known.args.d in
-    let inv = known.args.inv in
-    let N = hi * 2 ^ 64 + lo in
-    let n-is : known.n.result ≡ N = known.n.is ∙ word hi lo known.ranges.hi in
-    let B = estimate-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
-        known.requires.unnamed-3 in
-    let est : known.estimate.result ≡ inv * hi + N = known.estimate.is ∙ ap (λ m. inv * hi + m) n-is in
-    let qh = (inv * hi + N) / 2 ^ 64 in
-    let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
-    let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    let q1 = known.q-2.result in
-    let r1 = known.r.result in
-    let q2 = known.if-r-d.value-field-0 in
-    let r2 = known.if-r-d.value-field-1 in
-    let first : ((N < (qh + 1) * d) × (q1 ≡ qh + 1 - 1) × (r1 ≡ N + d - (qh + 1) * d))
-          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) =
-        let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
-        elim cases [
-          inl lt ↦
-            let t : ltb known.n.result known.product.result ≡ true = grind lt in
-            let u : known.under.result ≡ 1 = rw t at known.under.is in
-            let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
-            inl (omega (lt, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ ap (λ q. q - 1) q-is,
-              known.r.is ∙ omega (ud, n-is, product))
-        | inr ge ↦
-            let t : ltb known.n.result known.product.result ≡ false = grind ge in
-            let u : known.under.result ≡ 0 = rw t at known.under.is in
-            let ud : known.under.result * known.args.d ≡ 0 * known.args.d = ap (λ v. v * known.args.d) u in
-            inr (omega (ge, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ omega q-is,
-              known.r.is ∙ omega (ud, n-is, product))
-        ] in
-    let second : ((d ≤ r1) × (q2 ≡ q1 + 1) × (r2 ≡ r1 - d)) ⊎ ((r1 < d) × (q2 ≡ q1) × (r2 ≡ r1)) =
-        elim known.if-r-d.branch [
-        inl way ↦ inl (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
-      | inr way ↦ inr (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
-      ] in
-    let done = corrected N d qh q1 r1 q2 r2 (omega known.requires.unnamed-1) B.1 B.2 first second in
-    sym (div-mod-unique N d q2 r2 done.0 done.1).0
-
-pub div_2_by_1-returns-clause-remainder {𝓁} : div_2_by_1-returns-clause-remainder-goal {𝓁}
-div_2_by_1-returns-clause-remainder known =
-    let hi = known.args.hi in
-    let lo = known.args.lo in
-    let d = known.args.d in
-    let inv = known.args.inv in
-    let N = hi * 2 ^ 64 + lo in
-    let n-is : known.n.result ≡ N = known.n.is ∙ word hi lo known.ranges.hi in
-    let B = estimate-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
-        known.requires.unnamed-3 in
-    let est : known.estimate.result ≡ inv * hi + N = known.estimate.is ∙ ap (λ m. inv * hi + m) n-is in
-    let qh = (inv * hi + N) / 2 ^ 64 in
-    let q-is : known.q.result ≡ qh + 1 = known.q.is ∙ ap (λ e. e / 2 ^ 64 + 1) est in
-    let product : known.product.result ≡ (qh + 1) * d = known.product.is ∙ ap (λ q. q * d) q-is in
-    let q1 = known.q-2.result in
-    let r1 = known.r.result in
-    let q2 = known.if-r-d.value-field-0 in
-    let r2 = known.if-r-d.value-field-1 in
-    let first : ((N < (qh + 1) * d) × (q1 ≡ qh + 1 - 1) × (r1 ≡ N + d - (qh + 1) * d))
-          ⊎ (((qh + 1) * d ≤ N) × (q1 ≡ qh + 1) × (r1 ≡ N - (qh + 1) * d)) =
-        let cases : (known.n.result < known.product.result) ⊎ (known.product.result ≤ known.n.result) = omega in
-        elim cases [
-          inl lt ↦
-            let t : ltb known.n.result known.product.result ≡ true = grind lt in
-            let u : known.under.result ≡ 1 = rw t at known.under.is in
-            let ud : known.under.result * known.args.d ≡ 1 * known.args.d = ap (λ v. v * known.args.d) u in
-            inl (omega (lt, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ ap (λ q. q - 1) q-is,
-              known.r.is ∙ omega (ud, n-is, product))
-        | inr ge ↦
-            let t : ltb known.n.result known.product.result ≡ false = grind ge in
-            let u : known.under.result ≡ 0 = rw t at known.under.is in
-            let ud : known.under.result * known.args.d ≡ 0 * known.args.d = ap (λ v. v * known.args.d) u in
-            inr (omega (ge, n-is, product), known.q-2.is ∙ ap (λ v. known.q.result - v) u ∙ omega q-is,
-              known.r.is ∙ omega (ud, n-is, product))
-        ] in
-    let second : ((d ≤ r1) × (q2 ≡ q1 + 1) × (r2 ≡ r1 - d)) ⊎ ((r1 < d) × (q2 ≡ q1) × (r2 ≡ r1)) =
-        elim known.if-r-d.branch [
-        inl way ↦ inl (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
-      | inr way ↦ inr (way.if-r-d.is, way.value-field-0-is, way.value-field-1-is)
-      ] in
-    let done = corrected N d qh q1 r1 q2 r2 (omega known.requires.unnamed-1) B.1 B.2 first second in
-    sym (div-mod-unique N d q2 r2 done.0 done.1).1
-
-
--- ---- Dividing the limbs
-
-pub div_mod_limb-reciprocal-inv-requires {𝓁} : div_mod_limb-reciprocal-inv-requires-goal {𝓁}
-div_mod_limb-reciprocal-inv-requires known =
+pub div_mod_limb_reciprocal-reciprocal-inv-requires {𝓁} : div_mod_limb_reciprocal-reciprocal-inv-requires-goal {𝓁}
+div_mod_limb_reciprocal-reciprocal-inv-requires known =
     let d = known.args.d in
     let k = known.k.result in
     let zeros : LeadingZeros 64 d k = subst (λ c. LeadingZeros 64 d c) (sym known.k.is) known.leading_zeros.ensures.value in
@@ -292,8 +140,8 @@ div_mod_limb-reciprocal-inv-requires known =
     let dn-is : known.dn.result ≡ d * 2 ^ k = known.dn.is ∙ mod-eq_of_lt Nm.1 in
     omega (dn-is, Nm.0)
 
-pub div_mod_limb-loop-i-init {𝓁} : div_mod_limb-loop-i-init-goal {𝓁}
-div_mod_limb-loop-i-init known =
+pub div_mod_limb_reciprocal-loop-i-init {𝓁} : div_mod_limb_reciprocal-loop-i-init-goal {𝓁}
+div_mod_limb_reciprocal-loop-i-init known =
     let d = known.args.d in
     let k = known.k.result in
     let zeros : LeadingZeros 64 d k = subst (λ c. LeadingZeros 64 d c) (sym known.k.is) known.leading_zeros.ensures.value in
@@ -331,8 +179,8 @@ div_mod_limb-loop-i-init known =
     , omega (times, none, parts.high, parts.low, split)
     )
 
-pub div_mod_limb-loop-i-preserved {𝓁} : div_mod_limb-loop-i-preserved-goal {𝓁}
-div_mod_limb-loop-i-preserved known =
+pub div_mod_limb_reciprocal-loop-i-preserved {𝓁} : div_mod_limb_reciprocal-loop-i-preserved-goal {𝓁}
+div_mod_limb_reciprocal-loop-i-preserved known =
     let xs = known.args.xs.now in
     let dn = known.dn.result in
     let k = known.k.result in
@@ -382,8 +230,8 @@ div_mod_limb-loop-i-preserved known =
     , rw r-is (omega (times, inv.10, parts.high, parts.low, split, divided, scaled))
     )
 
-pub div_mod_limb-returns-clause-quotient {𝓁} : div_mod_limb-returns-clause-quotient-goal {𝓁}
-div_mod_limb-returns-clause-quotient known =
+pub div_mod_limb_reciprocal-returns-clause-quotient {𝓁} : div_mod_limb_reciprocal-returns-clause-quotient-goal {𝓁}
+div_mod_limb_reciprocal-returns-clause-quotient known =
     let d = known.args.d in
     let k = known.k.result in
     let xs = known.args.xs.now in
@@ -420,8 +268,8 @@ div_mod_limb-returns-clause-quotient known =
     let remainder : r ≡ X % d * 2 ^ k = sym unique.1 ∙ (div-mod-unique (X * 2 ^ k) D (X / d) (X % d * 2 ^ k) (sym parts) small).1 in
     sym quotient
 
-pub div_mod_limb-returns-clause-remainder {𝓁} : div_mod_limb-returns-clause-remainder-goal {𝓁}
-div_mod_limb-returns-clause-remainder known =
+pub div_mod_limb_reciprocal-returns-clause-remainder {𝓁} : div_mod_limb_reciprocal-returns-clause-remainder-goal {𝓁}
+div_mod_limb_reciprocal-returns-clause-remainder known =
     let d = known.args.d in
     let k = known.k.result in
     let xs = known.args.xs.now in
@@ -457,3 +305,263 @@ div_mod_limb-returns-clause-remainder known =
         omega (mul-le-mul_right (2 ^ k) (mod-lt X {m = d} known.requires), two-pow-pos k) in
     let remainder : r ≡ X % d * 2 ^ k = sym unique.1 ∙ (div-mod-unique (X * 2 ^ k) D (X / d) (X % d * 2 ^ k) (sym parts) small).1 in
     ap (λ t. t / 2 ^ k) (r-is ∙ remainder) ∙ mul-div_left (X % d) (two-pow-pos k)
+
+-- ---- The 2-by-1 step
+
+pub div_2_by_1-overflow_add-estimate-2 {𝓁} : div_2_by_1-overflow_add-estimate-2-goal {𝓁}
+div_2_by_1-overflow_add-estimate-2 known =
+    let hi = known.args.hi in
+    let lo = known.args.lo in
+    let d = known.args.d in
+    let inv = known.args.inv in
+    let B = estimate-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
+        known.requires.unnamed-3 in
+    omega (word hi lo known.ranges.hi, B.0)
+
+pub div_2_by_1-overflow_add-result {𝓁} : div_2_by_1-overflow_add-result-goal {𝓁}
+div_2_by_1-overflow_add-result known =
+    let hi = known.args.hi in
+    let lo = known.args.lo in
+    let d = known.args.d in
+    let inv = known.args.inv in
+    let N = hi * 2 ^ 64 + lo in
+    let E = inv * hi + (hi * 2 ^ 64 + lo) in
+    let w : hi * 2 ^ 64 % 2 ^ 128 + lo ≡ hi * 2 ^ 64 + lo = word hi lo known.ranges.hi in
+    let est : known.estimate.result ≡ E = known.estimate.is ∙ ap (λ m. inv * hi + m) w in
+    let qh = E / 2 ^ 64 in
+    let ql = E % 2 ^ 64 in
+    let qhi-is : known.qhi.result ≡ qh = known.qhi.is ∙ ap (λ e. e / 2 ^ 64) est in
+    let m64 : (1 * 2 ^ 64) % 2 ^ 128 ≡ 2 ^ 64 = omega in
+    let qlo-is : known.qlo.result ≡ ql = known.qlo.is ∙ ap (λ e. e % ((1 * 2 ^ 64) % 2 ^ 128)) est ∙ ap (λ m. E % m) m64 in
+    let RB = remainder-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
+        known.requires.unnamed-3 in
+    let A = (qh + 1) * d in
+    let P = qh * d in
+    let b = 2 ^ 64 - d in
+    let pow-pos : 0 < 2 ^ 64 = omega in
+    -- The words as the code wraps them.
+    let wm = known.wrapping_mul.result in
+    let wa = known.wrapping_add.result in
+    let r0 = known.wrapping_sub-r.result in
+    let wm-is : wm ≡ P % 2 ^ 64 = known.wrapping_mul.ensures.value ∙ ap (λ x. x * d % 2 ^ 64) qhi-is in
+    let wa-is : wa ≡ (wm + d) % 2 ^ 64 = known.wrapping_add.ensures.value in
+    let r0-is : r0 ≡ (lo + 2 ^ 64 - wa) % 2 ^ 64 = known.wrapping_sub-r.ensures.value in
+    let dP = div-add-mod P (2 ^ 64) in
+    let dA = div-add-mod (wm + d) (2 ^ 64) in
+    let dS = div-add-mod (lo + 2 ^ 64 - wa) (2 ^ 64) in
+    let lP = mod-lt P {m = 2 ^ 64} pow-pos in
+    let lA = mod-lt (wm + d) {m = 2 ^ 64} pow-pos in
+    let lS = mod-lt (lo + 2 ^ 64 - wa) {m = 2 ^ 64} pow-pos in
+    let bound : ((N < A + b) × (ql < b)) ⊎ ((N < A + ql) × (b ≤ ql)) =
+        let c : (ql < b) ⊎ (b ≤ ql) = omega in
+        elim c [ inl l ↦ inl (RB.3 l, l) | inr g ↦ inr (RB.2 g, g) ] in
+    let q = known.q.result in
+    let r1 = known.wrapping_add-r.result in
+    let r1-is = known.wrapping_add-r.ensures.value in
+    let pre : (q * d + r1 ≡ N) × (r1 < 2 * d) =
+        let c : (known.qlo.result < r0) ⊎ (r0 ≤ known.qlo.result) = omega in
+        elim c [
+          inl over ↦
+            let t : ltb known.qlo.result r0 ≡ true = grind over in
+            let ov : known.over.result ≡ 1 = rw t at known.over.is in
+            let q-eq : q * d ≡ qh * d = ap (λ t. t * d) (known.q.is ∙ omega (ov, qhi-is)) in
+            let mask : known.wrapping_sub.result ≡ 2 ^ 64 - 1 = known.wrapping_sub.ensures.value ∙ omega ov in
+            let and : bit_and known.wrapping_sub.result d ≡ d =
+                ap (λ m. bit_and m d) mask ∙ bit_and_comm (2 ^ 64 - 1) d ∙ bit_and-two-pow-sub-one 64 d
+                ∙ mod-eq_of_lt known.ranges.d in
+            let r1-d : r1 ≡ (r0 + d) % 2 ^ 64 = r1-is ∙ ap (λ x. (r0 + x) % 2 ^ 64) and in
+            let dR = div-add-mod (r0 + d) (2 ^ 64) in
+            let lR = mod-lt (r0 + d) {m = 2 ^ 64} pow-pos in
+            elim bound [
+              inl way ↦ (omega (q-eq, r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is),
+                         omega (r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is, known.requires.unnamed-1))
+            | inr way ↦ (omega (q-eq, r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is),
+                         omega (r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is, known.requires.unnamed-1))
+            ]
+        | inr under ↦
+            let t : ltb known.qlo.result r0 ≡ false = grind under in
+            let ov : known.over.result ≡ 0 = rw t at known.over.is in
+            let q-eq : q * d ≡ (qh + 1) * d = ap (λ t. t * d) (known.q.is ∙ omega (ov, qhi-is)) in
+            let mask : known.wrapping_sub.result ≡ 0 = known.wrapping_sub.ensures.value ∙ omega ov in
+            let and : bit_and known.wrapping_sub.result d ≡ 0 = ap (λ m. bit_and m d) mask ∙ zero-bit_and d in
+            let plus-zero : r0 + 0 ≡ r0 = omega in
+            let r1-r0 : r1 ≡ r0 = r1-is ∙ ap (λ x. (r0 + x) % 2 ^ 64) and ∙ ap (λ x. x % 2 ^ 64) plus-zero ∙ mod-eq_of_lt known.wrapping_sub-r.range in
+            (omega (q-eq, r1-r0, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, RB.4, under, qlo-is),
+             omega (r1-r0, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, RB.4, under, qlo-is))
+        ] in
+    let ge : d ≤ r1 = known.if-r-d.is in
+    let c : (q + 1 < 2 ^ 64) ⊎ (2 ^ 64 ≤ q + 1) = omega in
+    elim c [
+      inl l ↦ l
+    | inr g ↦ absurd (omega (mul-le-mul_right d g, pre.0, ge, known.requires.unnamed-2))
+    ]
+
+pub div_2_by_1-returns-clause-quotient {𝓁} : div_2_by_1-returns-clause-quotient-goal {𝓁}
+div_2_by_1-returns-clause-quotient known =
+    let hi = known.args.hi in
+    let lo = known.args.lo in
+    let d = known.args.d in
+    let inv = known.args.inv in
+    let N = hi * 2 ^ 64 + lo in
+    let E = inv * hi + (hi * 2 ^ 64 + lo) in
+    let w : hi * 2 ^ 64 % 2 ^ 128 + lo ≡ hi * 2 ^ 64 + lo = word hi lo known.ranges.hi in
+    let est : known.estimate.result ≡ E = known.estimate.is ∙ ap (λ m. inv * hi + m) w in
+    let qh = E / 2 ^ 64 in
+    let ql = E % 2 ^ 64 in
+    let qhi-is : known.qhi.result ≡ qh = known.qhi.is ∙ ap (λ e. e / 2 ^ 64) est in
+    let m64 : (1 * 2 ^ 64) % 2 ^ 128 ≡ 2 ^ 64 = omega in
+    let qlo-is : known.qlo.result ≡ ql = known.qlo.is ∙ ap (λ e. e % ((1 * 2 ^ 64) % 2 ^ 128)) est ∙ ap (λ m. E % m) m64 in
+    let RB = remainder-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
+        known.requires.unnamed-3 in
+    let A = (qh + 1) * d in
+    let P = qh * d in
+    let b = 2 ^ 64 - d in
+    let pow-pos : 0 < 2 ^ 64 = omega in
+    -- The words as the code wraps them.
+    let wm = known.wrapping_mul.result in
+    let wa = known.wrapping_add.result in
+    let r0 = known.wrapping_sub-r.result in
+    let wm-is : wm ≡ P % 2 ^ 64 = known.wrapping_mul.ensures.value ∙ ap (λ x. x * d % 2 ^ 64) qhi-is in
+    let wa-is : wa ≡ (wm + d) % 2 ^ 64 = known.wrapping_add.ensures.value in
+    let r0-is : r0 ≡ (lo + 2 ^ 64 - wa) % 2 ^ 64 = known.wrapping_sub-r.ensures.value in
+    let dP = div-add-mod P (2 ^ 64) in
+    let dA = div-add-mod (wm + d) (2 ^ 64) in
+    let dS = div-add-mod (lo + 2 ^ 64 - wa) (2 ^ 64) in
+    let lP = mod-lt P {m = 2 ^ 64} pow-pos in
+    let lA = mod-lt (wm + d) {m = 2 ^ 64} pow-pos in
+    let lS = mod-lt (lo + 2 ^ 64 - wa) {m = 2 ^ 64} pow-pos in
+    let bound : ((N < A + b) × (ql < b)) ⊎ ((N < A + ql) × (b ≤ ql)) =
+        let c : (ql < b) ⊎ (b ≤ ql) = omega in
+        elim c [ inl l ↦ inl (RB.3 l, l) | inr g ↦ inr (RB.2 g, g) ] in
+    let q = known.q.result in
+    let r1 = known.wrapping_add-r.result in
+    let r1-is = known.wrapping_add-r.ensures.value in
+    let pre : (q * d + r1 ≡ N) × (r1 < 2 * d) =
+        let c : (known.qlo.result < r0) ⊎ (r0 ≤ known.qlo.result) = omega in
+        elim c [
+          inl over ↦
+            let t : ltb known.qlo.result r0 ≡ true = grind over in
+            let ov : known.over.result ≡ 1 = rw t at known.over.is in
+            let q-eq : q * d ≡ qh * d = ap (λ t. t * d) (known.q.is ∙ omega (ov, qhi-is)) in
+            let mask : known.wrapping_sub.result ≡ 2 ^ 64 - 1 = known.wrapping_sub.ensures.value ∙ omega ov in
+            let and : bit_and known.wrapping_sub.result d ≡ d =
+                ap (λ m. bit_and m d) mask ∙ bit_and_comm (2 ^ 64 - 1) d ∙ bit_and-two-pow-sub-one 64 d
+                ∙ mod-eq_of_lt known.ranges.d in
+            let r1-d : r1 ≡ (r0 + d) % 2 ^ 64 = r1-is ∙ ap (λ x. (r0 + x) % 2 ^ 64) and in
+            let dR = div-add-mod (r0 + d) (2 ^ 64) in
+            let lR = mod-lt (r0 + d) {m = 2 ^ 64} pow-pos in
+            elim bound [
+              inl way ↦ (omega (q-eq, r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is),
+                         omega (r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is, known.requires.unnamed-1))
+            | inr way ↦ (omega (q-eq, r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is),
+                         omega (r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is, known.requires.unnamed-1))
+            ]
+        | inr under ↦
+            let t : ltb known.qlo.result r0 ≡ false = grind under in
+            let ov : known.over.result ≡ 0 = rw t at known.over.is in
+            let q-eq : q * d ≡ (qh + 1) * d = ap (λ t. t * d) (known.q.is ∙ omega (ov, qhi-is)) in
+            let mask : known.wrapping_sub.result ≡ 0 = known.wrapping_sub.ensures.value ∙ omega ov in
+            let and : bit_and known.wrapping_sub.result d ≡ 0 = ap (λ m. bit_and m d) mask ∙ zero-bit_and d in
+            let plus-zero : r0 + 0 ≡ r0 = omega in
+            let r1-r0 : r1 ≡ r0 = r1-is ∙ ap (λ x. (r0 + x) % 2 ^ 64) and ∙ ap (λ x. x % 2 ^ 64) plus-zero ∙ mod-eq_of_lt known.wrapping_sub-r.range in
+            (omega (q-eq, r1-r0, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, RB.4, under, qlo-is),
+             omega (r1-r0, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, RB.4, under, qlo-is))
+        ] in
+    let q2 = known.if-r-d.value.0 in
+    let r2 = known.if-r-d.value.1 in
+    let done : (q2 * d + r2 ≡ N) × (r2 < d) × (q2 * d ≤ N) = elim known.if-r-d.branch [
+        inl way ↦
+          let v : q2 * d ≡ (q + 1) * d = ap (λ t. t.0 * d) way.value-is in
+          let r : r2 ≡ r1 - d = ap (λ t. t.1) way.value-is in
+          (omega (v, r, pre.0, way.if-r-d.is), omega (r, pre.1, way.if-r-d.is), omega (v, pre.0, way.if-r-d.is))
+      | inr way ↦
+          let v : q2 * d ≡ q * d = ap (λ t. t.0 * d) way.value-is in
+          let r : r2 ≡ r1 = ap (λ t. t.1) way.value-is in
+          (omega (v, r, pre.0), omega (r, way.if-r-d.is), omega (v, pre.0))
+      ] in
+    sym (div-mod-unique N d q2 r2 done.0 done.1).0
+
+pub div_2_by_1-returns-clause-remainder {𝓁} : div_2_by_1-returns-clause-remainder-goal {𝓁}
+div_2_by_1-returns-clause-remainder known =
+    let hi = known.args.hi in
+    let lo = known.args.lo in
+    let d = known.args.d in
+    let inv = known.args.inv in
+    let N = hi * 2 ^ 64 + lo in
+    let E = inv * hi + (hi * 2 ^ 64 + lo) in
+    let w : hi * 2 ^ 64 % 2 ^ 128 + lo ≡ hi * 2 ^ 64 + lo = word hi lo known.ranges.hi in
+    let est : known.estimate.result ≡ E = known.estimate.is ∙ ap (λ m. inv * hi + m) w in
+    let qh = E / 2 ^ 64 in
+    let ql = E % 2 ^ 64 in
+    let qhi-is : known.qhi.result ≡ qh = known.qhi.is ∙ ap (λ e. e / 2 ^ 64) est in
+    let m64 : (1 * 2 ^ 64) % 2 ^ 128 ≡ 2 ^ 64 = omega in
+    let qlo-is : known.qlo.result ≡ ql = known.qlo.is ∙ ap (λ e. e % ((1 * 2 ^ 64) % 2 ^ 128)) est ∙ ap (λ m. E % m) m64 in
+    let RB = remainder-bounds d hi lo inv known.requires.unnamed-1 known.ranges.d known.requires.unnamed-2 known.ranges.lo
+        known.requires.unnamed-3 in
+    let A = (qh + 1) * d in
+    let P = qh * d in
+    let b = 2 ^ 64 - d in
+    let pow-pos : 0 < 2 ^ 64 = omega in
+    -- The words as the code wraps them.
+    let wm = known.wrapping_mul.result in
+    let wa = known.wrapping_add.result in
+    let r0 = known.wrapping_sub-r.result in
+    let wm-is : wm ≡ P % 2 ^ 64 = known.wrapping_mul.ensures.value ∙ ap (λ x. x * d % 2 ^ 64) qhi-is in
+    let wa-is : wa ≡ (wm + d) % 2 ^ 64 = known.wrapping_add.ensures.value in
+    let r0-is : r0 ≡ (lo + 2 ^ 64 - wa) % 2 ^ 64 = known.wrapping_sub-r.ensures.value in
+    let dP = div-add-mod P (2 ^ 64) in
+    let dA = div-add-mod (wm + d) (2 ^ 64) in
+    let dS = div-add-mod (lo + 2 ^ 64 - wa) (2 ^ 64) in
+    let lP = mod-lt P {m = 2 ^ 64} pow-pos in
+    let lA = mod-lt (wm + d) {m = 2 ^ 64} pow-pos in
+    let lS = mod-lt (lo + 2 ^ 64 - wa) {m = 2 ^ 64} pow-pos in
+    let bound : ((N < A + b) × (ql < b)) ⊎ ((N < A + ql) × (b ≤ ql)) =
+        let c : (ql < b) ⊎ (b ≤ ql) = omega in
+        elim c [ inl l ↦ inl (RB.3 l, l) | inr g ↦ inr (RB.2 g, g) ] in
+    let q = known.q.result in
+    let r1 = known.wrapping_add-r.result in
+    let r1-is = known.wrapping_add-r.ensures.value in
+    let pre : (q * d + r1 ≡ N) × (r1 < 2 * d) =
+        let c : (known.qlo.result < r0) ⊎ (r0 ≤ known.qlo.result) = omega in
+        elim c [
+          inl over ↦
+            let t : ltb known.qlo.result r0 ≡ true = grind over in
+            let ov : known.over.result ≡ 1 = rw t at known.over.is in
+            let q-eq : q * d ≡ qh * d = ap (λ t. t * d) (known.q.is ∙ omega (ov, qhi-is)) in
+            let mask : known.wrapping_sub.result ≡ 2 ^ 64 - 1 = known.wrapping_sub.ensures.value ∙ omega ov in
+            let and : bit_and known.wrapping_sub.result d ≡ d =
+                ap (λ m. bit_and m d) mask ∙ bit_and_comm (2 ^ 64 - 1) d ∙ bit_and-two-pow-sub-one 64 d
+                ∙ mod-eq_of_lt known.ranges.d in
+            let r1-d : r1 ≡ (r0 + d) % 2 ^ 64 = r1-is ∙ ap (λ x. (r0 + x) % 2 ^ 64) and in
+            let dR = div-add-mod (r0 + d) (2 ^ 64) in
+            let lR = mod-lt (r0 + d) {m = 2 ^ 64} pow-pos in
+            elim bound [
+              inl way ↦ (omega (q-eq, r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is),
+                         omega (r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is, known.requires.unnamed-1))
+            | inr way ↦ (omega (q-eq, r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is),
+                         omega (r1-d, dR, lR, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, way.0, way.1, over, qlo-is, known.requires.unnamed-1))
+            ]
+        | inr under ↦
+            let t : ltb known.qlo.result r0 ≡ false = grind under in
+            let ov : known.over.result ≡ 0 = rw t at known.over.is in
+            let q-eq : q * d ≡ (qh + 1) * d = ap (λ t. t * d) (known.q.is ∙ omega (ov, qhi-is)) in
+            let mask : known.wrapping_sub.result ≡ 0 = known.wrapping_sub.ensures.value ∙ omega ov in
+            let and : bit_and known.wrapping_sub.result d ≡ 0 = ap (λ m. bit_and m d) mask ∙ zero-bit_and d in
+            let plus-zero : r0 + 0 ≡ r0 = omega in
+            let r1-r0 : r1 ≡ r0 = r1-is ∙ ap (λ x. (r0 + x) % 2 ^ 64) and ∙ ap (λ x. x % 2 ^ 64) plus-zero ∙ mod-eq_of_lt known.wrapping_sub-r.range in
+            (omega (q-eq, r1-r0, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, RB.4, under, qlo-is),
+             omega (r1-r0, wm-is, wa-is, r0-is, dP, dA, dS, lP, lA, lS, RB.0, RB.1, RB.4, under, qlo-is))
+        ] in
+    let q2 = known.if-r-d.value.0 in
+    let r2 = known.if-r-d.value.1 in
+    let done : (q2 * d + r2 ≡ N) × (r2 < d) × (q2 * d ≤ N) = elim known.if-r-d.branch [
+        inl way ↦
+          let v : q2 * d ≡ (q + 1) * d = ap (λ t. t.0 * d) way.value-is in
+          let r : r2 ≡ r1 - d = ap (λ t. t.1) way.value-is in
+          (omega (v, r, pre.0, way.if-r-d.is), omega (r, pre.1, way.if-r-d.is), omega (v, pre.0, way.if-r-d.is))
+      | inr way ↦
+          let v : q2 * d ≡ q * d = ap (λ t. t.0 * d) way.value-is in
+          let r : r2 ≡ r1 = ap (λ t. t.1) way.value-is in
+          (omega (v, r, pre.0), omega (r, way.if-r-d.is), omega (v, pre.0))
+      ] in
+    sym (div-mod-unique N d q2 r2 done.0 done.1).1

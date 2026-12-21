@@ -4,7 +4,8 @@
 //! Times `limbs_div::div_mod_limb`. For each dividend length and divisor it divides about 2 ^ 26
 //! limbs in all, cycling through 2 ^ 18 limbs of distinct pseudo-random dividends, so that the
 //! branch predictor cannot learn the data; it prints nanoseconds per limb (best of three) with a
-//! checksum that keeps the work from being optimized away.
+//! checksum that keeps the work from being optimized away. A second table compares the hardware
+//! and reciprocal versions on short dividends, to set `DIV_MOD_LIMB_THRESHOLD`.
 
 use std::time::Instant;
 
@@ -55,6 +56,43 @@ fn main() {
             }
             println!("{:>8} {:>22} {:>10.2}", n, d, best);
         }
+    }
+    println!();
+    println!("{:>8} {:>10} {:>10}", "limbs", "hardware", "reciprocal");
+    let d: u64 = 0x1234_5678_9abc_def1;
+    for n in 1..17usize {
+        let count = (1usize << 18) / n;
+        let mut pool: Vec<Vec<u64>> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut xs = Vec::with_capacity(n);
+            for _ in 0..n {
+                xs.push(next(&mut state));
+            }
+            pool.push(xs);
+        }
+        let rounds = (1usize << 24) / n;
+        let mut times: [f64; 2] = [0.0, 0.0];
+        for which in 0..2usize {
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let start = Instant::now();
+                for round in 0..rounds {
+                    let xs = &pool[round % count];
+                    let (q, r) = if which == 0 {
+                        limbs_div::div_mod_limb_hardware(xs, d)
+                    } else {
+                        limbs_div::div_mod_limb_reciprocal(xs, d)
+                    };
+                    checksum = checksum.wrapping_add(r).wrapping_add(q[0]);
+                }
+                let ns = start.elapsed().as_nanos() as f64 / (rounds * n) as f64;
+                if ns < best {
+                    best = ns;
+                }
+            }
+            times[which] = best;
+        }
+        println!("{:>8} {:>10.2} {:>10.2}", n, times[0], times[1]);
     }
     println!("checksum {}", checksum);
 }

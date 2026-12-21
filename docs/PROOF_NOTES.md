@@ -188,6 +188,14 @@ found here.
   `1`. `omega` still reads `under * d` as one unknown after that: give it
   `ap (λ v. v * d) u`.
 
+- **`omega` does modular case analysis** once each `x % 2 ^ 64` is opened by `div-add-mod x
+  (2 ^ 64)` and `mod-lt`: it finds the quotient itself. The wrap-around of Möller–Granlund's
+  64-bit remainder took one `omega` per case, after splitting by hand only on what `omega` can't
+  see (a `bool` turned into a number, and which side of a `max` applies).
+- **Cutting answers out of `proofs/Lib.antt` by text ranges** once removed answers that lay in
+  between, and a build then failed for a function that hadn't changed. Delete by exact name, and
+  rerun the full build before planting bugs; include an unchanged build as a control.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and

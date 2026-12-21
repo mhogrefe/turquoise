@@ -65,14 +65,13 @@ Milestone 2 is under way:
 - `tests/differential` covers all of these; [ALGORITHMS.md](ALGORITHMS.md) lists each function's
   algorithm and known costs.
 
-- `limbs/div`: division by one limb is Möller–Granlund (Algorithms 4 and 7, after Azurite), with
-  on-the-fly normalization and the reciprocal by one 128-bit division; Theorem 2 is proved in
-  `limbs/div/proofs/Estimate.antt`. It is still slower than the hardware division on this machine
-  (see ALGORITHMS.md); `benches/div_limb` measures it.
+- `limbs/div`: division by one limb uses the hardware division below 5 limbs and Möller–Granlund
+  above (Algorithms 4 and 7, the 64-bit form, after Azurite), with on-the-fly normalization;
+  Theorem 2 and its sharper bounds are proved in `limbs/div/proofs/Estimate.antt`. About 25%
+  faster than the hardware division on long dividends on this machine (`benches/div_limb`).
 
-Next: the paper's 64-bit form of `div_2_by_1`; the hardware division below a threshold of a few
-limbs; then the reciprocal by Algorithm 2. After that, shifts by `u128` and signed amounts and
-in-place forms of the operators, then Milestone 3.
+Next: the reciprocal by Algorithm 2 (it matters at the threshold); then shifts by `u128` and
+signed amounts and in-place forms of the operators, then Milestone 3.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed
