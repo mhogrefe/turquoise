@@ -1,0 +1,363 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Digits in any base `b ≥ 2`, by divide and conquer (Brent–Zimmermann §1.7, the subquadratic
+//! radix conversions). With `P = b ^ E` the largest power of `b` in a limb (`10 ^ 19` for base
+//! 10), a table holds `T[i] = P ^ (2 ^ i)`. To get digits, a number is split by `T[k − 1]` into
+//! a quotient and a remainder, and each half converted at level `k − 1`, the low half padded to
+//! exactly `E · 2 ^ (k − 1)` digits; at small levels, repeated division by `P` gives `E` digits a
+//! time. From digits, the same split joins `hi · T[k − 1] + lo`, and short runs go by Horner's
+//! rule, one limb `P` at a time. The time is that of the products and divisions at the top level,
+//! times `log n`.
+
+use base::arithmetic::Square;
+use base::digits::Digits;
+
+ghost { from Rattle.base.specs.Digits use all_below, are_digits, digits_value };
+ghost { from std.List use reverse };
+ghost { from native.List use get_or };
+
+use crate::Natural;
+
+/// Below this many limbs, a number is converted to digits by repeated division by `P` alone.
+const TO_DIGITS_DC_THRESHOLD: u64 = 30;
+
+/// At this level and below, `2 ^ k` divisions by `P` convert a padded part.
+const TO_DIGITS_BASE_LEVEL: u64 = 4;
+
+/// Below this many limbs' worth of digits (times `E`), digits are joined by Horner's rule alone.
+const FROM_DIGITS_DC_THRESHOLD: u64 = 16;
+
+/// `(P, E)` with `P = b ^ E`, the largest power of `b` below `2 ^ 64`: `(10 ^ 19, 19)` for 10.
+#[total]
+fn base_power(b: u64) -> (u64, u64)
+    requires { 2 ≤ b }
+    ensures power { result.0 ≡ b ^ result.1 }
+    ensures positive { 1 ≤ result.1 }
+{
+    if b == 10 {
+        return (10_000_000_000_000_000_000, 19);
+    }
+    let mut p = b;
+    let mut e: u64 = 1;
+    while p <= u64::MAX / b {
+        p *= b;
+        e += 1;
+    }
+    (p, e)
+}
+
+/// Appends the `e` digits of `x < b ^ e` in base `b`, least significant first.
+#[total]
+#[inline]
+fn push_limb_digits(out: &mut Vec<u64>, x: u64, b: u64, e: u64)
+    requires base { 2 ≤ b }
+    requires fits { x < b ^ e }
+    requires digits { all_below b out.old }
+    ensures length { length out.new ≡ length out.old + e }
+    ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * x }
+    ensures digits { all_below b out.new }
+{
+    let mut y = x;
+    let mut j: u64 = 0;
+    while j < e {
+        out.push(y % b);
+        y /= b;
+        j += 1;
+    }
+}
+
+/// `push_limb_digits`, with the base a constant when it is 10, so that dividing by it is a
+/// multiplication.
+#[total]
+fn push_super_digit(out: &mut Vec<u64>, x: u64, b: u64, e: u64)
+    requires base { 2 ≤ b }
+    requires fits { x < b ^ e }
+    requires digits { all_below b out.old }
+    ensures length { length out.new ≡ length out.old + e }
+    ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * x }
+    ensures digits { all_below b out.new }
+{
+    if b == 10 {
+        push_limb_digits(out, x, 10, e);
+    } else {
+        push_limb_digits(out, x, b, e);
+    }
+}
+
+/// Appends exactly `e · count` digits of `n < b ^ (e · count)`, by `count` divisions by `p`.
+#[total]
+fn push_digits_basecase(out: &mut Vec<u64>, n: Natural, count: u64, b: u64, e: u64, p: u64)
+    requires base { 2 ≤ b }
+    requires power { p ≡ b ^ e }
+    requires fits { n < b ^ (e * count) }
+    requires digits { all_below b out.old }
+    ensures length { length out.new ≡ length out.old + e * count }
+    ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * n }
+    ensures digits { all_below b out.new }
+{
+    let mut x = n;
+    let mut i: u64 = 0;
+    while i < count {
+        let (q, r) = x.div_mod_limb(p);
+        push_super_digit(out, r, b, e);
+        x = q;
+        i += 1;
+    }
+}
+
+/// Appends digits of `n`, by division by `p` until nothing is left: as many as the number needs,
+/// rounded up to a multiple of `e`.
+#[total]
+fn push_digits_unpadded_basecase(out: &mut Vec<u64>, n: Natural, b: u64, e: u64, p: u64)
+    requires base { 2 ≤ b }
+    requires positive { 1 ≤ e }
+    requires power { p ≡ b ^ e }
+    requires digits { all_below b out.old }
+    ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * n }
+    ensures digits { all_below b out.new }
+{
+    let mut x = n;
+    while x.limb_count() != 0 {
+        let (q, r) = x.div_mod_limb(p);
+        push_super_digit(out, r, b, e);
+        x = q;
+    }
+}
+
+/// Appends exactly `e · 2 ^ k` digits of `n < b ^ (e · 2 ^ k)`: the remainder and the quotient by
+/// `T[k − 1]`, each at level `k − 1`.
+#[total]
+fn push_digits_padded(out: &mut Vec<u64>, n: Natural, k: u64, table: &[Natural], b: u64, e: u64, p: u64)
+    requires base { 2 ≤ b }
+    requires power { p ≡ b ^ e }
+    requires levels { k ≤ length table.now }
+    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (e * 2 ^ i) }
+    requires fits { n < b ^ (e * 2 ^ k) }
+    requires digits { all_below b out.old }
+    ensures length { length out.new ≡ length out.old + e * 2 ^ k }
+    ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * n }
+    ensures digits { all_below b out.new }
+{
+    if k <= TO_DIGITS_BASE_LEVEL {
+        push_digits_basecase(out, n, 1 << k, b, e, p);
+    } else {
+        let (q, r) = n.div_rem_ref(&table[(k - 1) as usize]);
+        push_digits_padded(out, r, k - 1, table, b, e, p);
+        push_digits_padded(out, q, k - 1, table, b, e, p);
+    }
+}
+
+/// Appends the digits of `n`: the remainder by `T[k − 1]` padded, then the quotient's.
+#[total]
+fn push_digits_unpadded(out: &mut Vec<u64>, n: Natural, k: u64, table: &[Natural], b: u64, e: u64, p: u64)
+    requires base { 2 ≤ b }
+    requires positive { 1 ≤ e }
+    requires power { p ≡ b ^ e }
+    requires levels { k ≤ length table.now }
+    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (e * 2 ^ i) }
+    requires digits { all_below b out.old }
+    ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * n }
+    ensures digits { all_below b out.new }
+{
+    if k <= TO_DIGITS_BASE_LEVEL {
+        push_digits_unpadded_basecase(out, n, b, e, p);
+    } else {
+        let (q, r) = n.div_rem_ref(&table[(k - 1) as usize]);
+        push_digits_padded(out, r, k - 1, table, b, e, p);
+        push_digits_unpadded(out, q, k - 1, table, b, e, p);
+    }
+}
+
+/// `T[i] = p ^ (2 ^ i)` while `T[i]` has at most about half the `size` limbs.
+#[total]
+fn power_table(size: u64, b: u64, e: u64, p: u64) -> Vec<Natural>
+    requires power { p ≡ b ^ e }
+    ensures some { 1 ≤ length result }
+    ensures table { (i : ℕ) → i < length result → get_or result i 0 ≡ b ^ (e * 2 ^ i) }
+{
+    let mut table = Vec::new();
+    let mut t = Natural::Small(p);
+    let mut span: u64 = 1;
+    while span <= size / 4 {
+        let next = (&t).square();
+        table.push(t);
+        t = next;
+        span *= 2;
+    }
+    table.push(t);
+    table
+}
+
+/// The number with digits `ds` in base `b`, by Horner's rule from the top, gathering digits
+/// into one limb `sd` until it holds `e` of them.
+#[total]
+fn from_digits_basecase(ds: &[u64], b: u64, e: u64, p: u64) -> Natural
+    requires base { 2 ≤ b }
+    requires positive { 1 ≤ e }
+    requires power { p ≡ b ^ e }
+    requires digits { all_below b ds.now }
+    ensures { result ≡ digits_value b ds.now }
+{
+    let mut acc = Natural::Small(0);
+    let mut sd: u64 = 0;
+    let mut pw: u64 = 1;
+    let mut c: u64 = 0;
+    let mut i = ds.len();
+    while i > 0 {
+        i -= 1;
+        sd = sd * b + ds[i];
+        pw *= b;
+        c += 1;
+        if c == e {
+            acc = acc.mul_limb(pw) + Natural::Small(sd);
+            sd = 0;
+            pw = 1;
+            c = 0;
+        }
+    }
+    acc.mul_limb(pw) + Natural::Small(sd)
+}
+
+/// The number with digits `ds`: below the threshold by Horner's rule, else the low
+/// `counts[k − 1] = e · 2 ^ (k − 1)` digits and the rest at level `k − 1`, joined by `T[k − 1]`.
+#[total]
+fn from_digits_rec(ds: &[u64], k: u64, table: &[Natural], counts: &[u64], b: u64, e: u64, p: u64) -> Natural
+    requires base { 2 ≤ b }
+    requires positive { 1 ≤ e }
+    requires power { p ≡ b ^ e }
+    requires levels { k ≤ length table.now }
+    requires counted { k ≤ length counts.now }
+    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (e * 2 ^ i) }
+    requires counts { (i : ℕ) → i < length counts.now → get_or counts.now i 0 ≡ e * 2 ^ i }
+    requires digits { all_below b ds.now }
+    ensures { result ≡ digits_value b ds.now }
+{
+    if k == 0 || ds.len() as u64 / e <= FROM_DIGITS_DC_THRESHOLD {
+        return from_digits_basecase(ds, b, e, p);
+    }
+    let m = counts[(k - 1) as usize];
+    if ds.len() as u64 <= m {
+        return from_digits_rec(ds, k - 1, table, counts, b, e, p);
+    }
+    let (low, high) = ds.split_at(m as usize);
+    let lo = from_digits_rec(low, k - 1, table, counts, b, e, p);
+    let hi = from_digits_rec(high, k - 1, table, counts, b, e, p);
+    &hi * &table[(k - 1) as usize] + lo
+}
+
+impl Natural {
+    /// The digits in base `b`, least significant first, with no zero at the top.
+    #[total]
+    pub(crate) fn to_digits_asc_ref(&self, b: u64) -> Vec<u64>
+        requires { 2 ≤ b }
+        ensures { are_digits b self.now result }
+    {
+        let (p, e) = base_power(b);
+        let mut out = Vec::new();
+        let size = self.limb_count();
+        if size < TO_DIGITS_DC_THRESHOLD {
+            push_digits_unpadded_basecase(&mut out, self.clone(), b, e, p);
+        } else {
+            let table = power_table(size, b, e, p);
+            push_digits_unpadded(&mut out, self.clone(), table.len() as u64, &table, b, e, p);
+        }
+        while out.len() > 0 && out[out.len() - 1] == 0 {
+            out.pop();
+        }
+        out
+    }
+
+    /// The number with digits `ds` in base `b`, least significant first, or `None` if a digit
+    /// isn't below `b`.
+    #[total]
+    pub(crate) fn from_digits_asc_ref(b: u64, ds: &[u64]) -> Option<Natural>
+        requires { 2 ≤ b }
+        ensures some { (n : ℕ) → result ≡ Some n → all_below b ds.now × (n ≡ digits_value b ds.now) }
+        ensures none { result ≡ None → all_below b ds.now → ⊥ }
+    {
+        let mut i: usize = 0;
+        while i < ds.len() {
+            if ds[i] >= b {
+                return None;
+            }
+            i += 1;
+        }
+        let (p, e) = base_power(b);
+        let len = ds.len() as u64;
+        if len / e <= FROM_DIGITS_DC_THRESHOLD {
+            return Some(from_digits_basecase(ds, b, e, p));
+        }
+        let mut table = Vec::new();
+        let mut counts = Vec::new();
+        let mut t = Natural::Small(p);
+        let mut span = e;
+        while span < len / 2 {
+            let next = (&t).square();
+            table.push(t);
+            counts.push(span);
+            t = next;
+            span *= 2;
+        }
+        table.push(t);
+        counts.push(span);
+        Some(from_digits_rec(ds, table.len() as u64, &table, &counts, b, e, p))
+    }
+}
+
+impl Digits for Natural {
+    ghost to_digits_gives = { λ n b ds. are_digits b n ds };
+    ghost to_digits_desc_gives = { λ n b ds. are_digits b n (reverse ds) };
+    ghost from_digits_gives = {
+        λ b ds result. ((n : ℕ) → result ≡ Some n → all_below b ds × (n ≡ digits_value b ds))
+            × (result ≡ None → all_below b ds → ⊥)
+    };
+    ghost from_digits_desc_gives = {
+        λ b ds result. ((n : ℕ) → result ≡ Some n → all_below b (reverse ds) × (n ≡ digits_value b (reverse ds)))
+            × (result ≡ None → all_below b (reverse ds) → ⊥)
+    };
+
+    /// Panics if the base is below 2.
+    fn to_digits_asc(&self, base: &u64) -> Vec<u64>
+        panics_only_if { base.now < 2 }
+    {
+        if *base < 2 {
+            panic!("a base below 2");
+        }
+        self.to_digits_asc_ref(*base)
+    }
+
+    /// Panics if the base is below 2.
+    fn to_digits_desc(&self, base: &u64) -> Vec<u64>
+        panics_only_if { base.now < 2 }
+    {
+        if *base < 2 {
+            panic!("a base below 2");
+        }
+        let mut out = self.to_digits_asc_ref(*base);
+        out.reverse();
+        out
+    }
+
+    /// Panics if the base is below 2.
+    fn from_digits_asc(base: &u64, digits: &[u64]) -> Option<Natural>
+        panics_only_if { base.now < 2 }
+    {
+        if *base < 2 {
+            panic!("a base below 2");
+        }
+        Natural::from_digits_asc_ref(*base, digits)
+    }
+
+    /// Panics if the base is below 2.
+    fn from_digits_desc(base: &u64, digits: &[u64]) -> Option<Natural>
+        panics_only_if { base.now < 2 }
+    {
+        if *base < 2 {
+            panic!("a base below 2");
+        }
+        let mut ascending = digits.to_vec();
+        ascending.reverse();
+        Natural::from_digits_asc_ref(*base, &ascending)
+    }
+}

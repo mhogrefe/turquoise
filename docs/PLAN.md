@@ -160,7 +160,18 @@ faster quadratic form is the half-binary GCD's word rounds (Azurite's `HalfBinar
   Algorithm 1.12, Azurite's `sqrtRem`) down to the core library's `u128::isqrt`
   (`proofs/Sqrt.antt`: the step's identity, and why one correction is enough).
 
-Next: radix conversion; then the word-round GCD.
+Decided 2026-12-21: radix conversion is divide-and-conquer from the start (the author), with
+base 10's limb power `10 ^ 19` as a constant. It is subquadratic once multiplication and division
+are (Milestone 5); until then it costs about as much as the quadratic method.
+
+- `base`: the trait `Digits` (`to_digits_asc`, `to_digits_desc`, `from_digits_asc`,
+  `from_digits_desc`, with `u64` digits), and `specs/Digits.antt`: `digits_value`, `all_below`,
+  `trimmed`, `are_digits`, with lemmas in `lemmas/Digits.antt`.
+- `natural`: all four, by divide-and-conquer over a table of `b ^ (e · 2 ^ i)` (MCA §1.7), with
+  limb-sized groups of `e` digits at the bottom (`proofs/Digits.antt`).
+
+Next: strings (`to_string_base`, `from_string_base`, `Display`, `FromStr`) on top of the digits;
+then the word-round GCD.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed
@@ -297,7 +308,7 @@ Exit criterion: `bazel build //natural` exits 0 with no `axioms`, no `unproved`.
 | 6 | `base`: numeric traits, exhaustive and random generators, `to_sci`/`from_sci_string` | Azurite; Malachite-base items only once cleared in PROVENANCE.md |
 | 7 | `Float`: arbitrary-precision, correctly rounded arithmetic, then elementary and special functions | Azurite's `AzBigExpFloat` (design and proofs); MPFR and `malachite-float` algorithms are off limits |
 | 8 | Azurite's wider scope: `ZMod`, polynomials (uni- and multivariate), matrices, Gaussian integers, primality (Miller–Rabin + ECPP checker, APR-CL), factoring | Azurite and its bibliography |
-| 9 | Kernel tuning: thresholds measured here, SIMD, `asm fn` for `add_n`/`mul_1`/`addmul_1` | own measurements |
+| 9 | Kernel tuning: thresholds measured here, SIMD, `asm fn` for the addition, multiply-by-limb and multiply-add kernels | own measurements |
 
 Milestones 2–4 give a usable, fully proved library. 5 and 9 are what make it competitive with
 Malachite. 7 and 8 are each as large as everything before them.

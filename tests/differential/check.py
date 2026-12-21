@@ -159,6 +159,96 @@ def root_answer(limbs):
     return " ".join([limbs_text(s)] * 3 + [limbs_text(c)] * 3 + [checked] * 2 + [limbs_text(s), limbs_text(r)] * 3)
 
 
+def digits_of(n, b):
+    """The digits of `n` in base `b`, least significant first, split in halves by `b ^ (2 ^ i)`."""
+    if n == 0:
+        return []
+    powers = [b]
+    while powers[-1] * powers[-1] <= n:
+        powers.append(powers[-1] * powers[-1])
+
+    def split(x, i):  # exactly 2 ^ (i + 1) digits of x < b ^ (2 ^ (i + 1))
+        if i < 0:
+            return [x]
+        q, r = divmod(x, powers[i])
+        return split(r, i - 1) + split(q, i - 1)
+
+    out = split(n, len(powers) - 1)
+    while out and out[-1] == 0:
+        out.pop()
+    return out
+
+
+def value_in_base(ds, b):
+    if len(ds) <= 32:
+        v = 0
+        for d in reversed(ds):
+            v = v * b + d
+        return v
+    m = len(ds) // 2
+    return value_in_base(ds[:m], b) + b**m * value_in_base(ds[m:], b)
+
+
+def digit_list_text(ds):
+    return ",".join(map(str, ds)) if ds else "-"
+
+
+def to_digits_answer(b, limbs):
+    ds = digits_of(value_of(limbs), b)
+    return f"{digit_list_text(ds)} {digit_list_text(ds[::-1])}"
+
+
+def from_digits_answer(b, ds):
+    if any(d >= b for d in ds):
+        return "none none"
+    return f"{limbs_text(value_in_base(ds, b))} {limbs_text(value_in_base(ds[::-1], b))}"
+
+
+def random_base(rng):
+    """Bases with a special form (10, with its 10^19 limb power; powers of 2; one below a power of
+    10 or of 2, whose limb power is far from 2^64), and random ones."""
+    return rng.choice([
+        2, 3, 7, 10, 10, 10, 16, 36, 100, 255, 256, 1000, 2**32 - 1, 2**32, 2**32 + 1, 10**9, 10**10,
+        10**19 - 1, 10**19, 10**19 + 1, 2**63, 2**64 - 1, rng.randrange(2, 64), rng.randrange(2, 2**20),
+        rng.randrange(2, LIMB),
+    ])
+
+
+def random_digit_number(rng):
+    """A number for `d`: small, or large enough for the divide-and-conquer path (30 limbs and up)
+    at a few levels, or a power of the base and its neighbours."""
+    kind = rng.random()
+    if kind < 0.5:
+        return random_limbs(rng)
+    if kind < 0.85:
+        return [rng.randrange(LIMB) for _ in range(rng.randrange(20, 140))]
+    if kind < 0.95:
+        return [rng.randrange(LIMB) for _ in range(rng.randrange(140, 700))]
+    return [LIMB - 1] * rng.randrange(28, 300)
+
+
+def random_digit_list(rng, b):
+    """Digits for `f`: short lists, or long ones for the divide-and-conquer path (more than 16
+    limb-sized groups), with zeros at the top, all digits at b - 1, or one digit too large."""
+    kind = rng.random()
+    if kind < 0.4:
+        count = rng.randrange(0, 40)
+    elif kind < 0.9:
+        count = rng.randrange(40, 1500)
+    else:
+        count = rng.randrange(1500, 6000)
+    top = rng.random()
+    if top < 0.15:
+        ds = [b - 1] * count
+    else:
+        ds = [rng.randrange(b) for _ in range(count)]
+    if rng.random() < 0.2:
+        ds += [0] * rng.randint(1, 40)
+    if ds and rng.random() < 0.1:
+        ds[rng.randrange(len(ds))] = rng.choice([b, b + 1, LIMB - 1]) if b < LIMB - 1 else LIMB - 1
+    return ds
+
+
 def random_root(rng):
     """A number for `o`: of up to 60 limbs, often a square, one off a square, or just below the
     next one (the largest remainder), or near a power of 2."""
@@ -493,6 +583,15 @@ def requests(rng, count):
     for _ in range(count // 2):
         limbs = random_root(rng)
         out.append((f"o {' '.join(map(str, limbs))}", root_answer(limbs)))
+    for _ in range(count // 4):
+        b, limbs = random_base(rng), random_digit_number(rng)
+        if rng.random() < 0.1:  # a power of the base, and its neighbours
+            limbs = limbs_of(b ** rng.randrange(0, 600) + rng.choice([-1, 0, 1]))
+        out.append((f"d {b} {' '.join(map(str, limbs))}", to_digits_answer(b, limbs)))
+    for _ in range(count // 4):
+        b = random_base(rng)
+        ds = random_digit_list(rng, b)
+        out.append((f"f {b} {' '.join(map(str, ds))}", from_digits_answer(b, ds)))
     for _ in range(count // 4):
         limbs = random_limbs(rng)[:3]
         e = rng.choice([0, 1, 2, 3, rng.randrange(64), rng.randrange(300)])

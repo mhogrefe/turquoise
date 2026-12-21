@@ -378,6 +378,27 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   limb count.
 - **There is still no `(e : T)`.** It cost two runs here; use a typed `let`.
 
+## Digits
+
+- **A recursive function of several arguments** needs its size in `Invariants.antt` as
+  `abbrev pub NAME-size {𝓁} : given.NAME-size-type {𝓁}` with
+  `use Rattle.natural.crate.given as given`, then a clause naming every argument
+  (`NAME-size out n k table b e p = k`).
+- **`b ^ 0` does not compute to 1** for a variable `b`: append `∙ pow-zero b`.
+- **Reading the newest entry of a growing `Vec`** (`&table[table.len() - 1]`) costs a `deref`, a
+  `has_elements` fact and a `get_elem?` lemma per use. Keeping the newest entry in its own
+  variable (`t`), pushed one step late, gives the invariant `t ≡ b ^ (e · 2 ^ length table)` and
+  no reads at all; it is also one fewer bounds check.
+- **Table entries by formula** are best kept as `(i : ℕ) → i < length xs → get_or xs i 0 ≡ f i`,
+  with one lemma for a push (`entries-push`) and one for a read through `get_elem?`
+  (`entry`): every table and count array here reuses them.
+- **`base` needs `deps = ["@rattle//library/std"]`** for a trait method that returns a `Vec`.
+- **A trait's ghost predicates** (`to_digits_gives` and so on) let the contracts sit on the trait
+  while each impl says what they mean; an impl can't add clauses.
+- **Rewriting the dividend's value at the end of a long `let` chain:** `rw (a, b) t` applies the
+  list in order, and the order matters when one rewrite's result is the next one's input;
+  `rw (dg, iv)` worked where `rw (iv, dg)` didn't.
+
 ## Testing
 
 - **A test harness can be written in Rattle's Rust dialect** (`#![dialect(Rust)]`). It reads
