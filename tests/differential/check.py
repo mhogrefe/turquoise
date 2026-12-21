@@ -14,6 +14,7 @@ library's code.
 """
 
 import argparse
+import math
 import random
 import subprocess
 import sys
@@ -135,6 +136,28 @@ def quotient_answer(a_limbs, b_limbs):
     a, b = value_of(a_limbs), value_of(b_limbs)
     q, r = limbs_text(a // b), limbs_text(a % b)
     return " ".join([q] * 4 + [r] * 4 + [q, r] * 4 + [q, q, r, r] + [q, r] * 2)
+
+
+def power_answer(e, limbs):
+    return " ".join([limbs_text(value_of(limbs) ** e)] * 3)
+
+
+def gcd_answer(a_limbs, b_limbs):
+    a, b = value_of(a_limbs), value_of(b_limbs)
+    g = math.gcd(a, b)
+    lcm = a * b // g if g else 0
+    tz = str((a & -a).bit_length() - 1) if a else "-"
+    return " ".join([limbs_text(g)] * 6 + [limbs_text(lcm)] * 6 + [tz])
+
+
+def random_gcd_pair(rng):
+    """Two numbers, often with a large common factor: a random number, a power of 2 (to test the
+    shared trailing zeros, sometimes past a limb), or a product of both."""
+    a, b = random_pair(rng)
+    if rng.random() < 0.6:
+        g = rng.choice([value_of(random_limbs(rng)[:3]), 1 << rng.randrange(200), value_of(random_limbs(rng)[:2]) << rng.randrange(150)])
+        a, b = limbs_of(value_of(a[:3]) * g), limbs_of(value_of(b[:3]) * g)
+    return a, b
 
 
 def random_division(rng):
@@ -379,6 +402,16 @@ def requests(rng, count):
     for _ in range(count):
         a, b = random_division(rng)
         out.append((f"v {' '.join(map(str, a))} ; {' '.join(map(str, b))}", quotient_answer(a, b)))
+    for _ in range(count // 2):
+        a, b = random_gcd_pair(rng)
+        out.append((f"g {' '.join(map(str, a))} ; {' '.join(map(str, b))}", gcd_answer(a, b)))
+    for _ in range(count // 4):
+        limbs = random_limbs(rng)[:3]
+        e = rng.choice([0, 1, 2, 3, rng.randrange(64), rng.randrange(300)])
+        out.append((f"w {e} {' '.join(map(str, limbs))}", power_answer(e, limbs)))
+    for e in (2**64 - 1, 2**63, 12345678901234):  # 0 and 1 to any power
+        for limbs in ([], [1]):
+            out.append((f"w {e} {' '.join(map(str, limbs))}", power_answer(e, limbs)))
     for _ in range(count):
         k = random_signed_shift(rng)
         limbs = random_round(rng)[1] if 0 <= k < 400 and rng.random() < 0.5 else random_limbs(rng)

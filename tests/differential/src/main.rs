@@ -35,10 +35,13 @@
 //! - `v A… ; B…` (B > 0): `A / B` by reference, with each one owned and both owned; the same
 //!   for `A % B`, then `div_rem` (quotient and remainder) the same four ways; then `/=`, `%=`
 //!   and `div_assign_rem` (quotient and remainder), each by value and by reference.
+//! - `w E A…`: `A` to the power `E` (a `u64`) by reference, by value and with `pow_assign`.
+//! - `g A… ; B…`: `gcd` by reference, with each one owned and both owned, then `gcd_assign` by
+//!   value and by reference; the same six for `lcm`; then `A.trailing_zeros()` (`-` for none).
 //! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
 //! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
 
-use base::arithmetic::{CheckedSub, DivAssignRem, DivRem, SaturatingSub, Square, SquareAssign};
+use base::arithmetic::{CheckedSub, DivAssignRem, DivRem, Gcd, GcdAssign, Lcm, LcmAssign, Pow, PowAssign, SaturatingSub, Square, SquareAssign};
 use base::bits::BitAccess;
 use base::rounding::{RoundingMode, ShlRound, ShlRoundAssign, ShrRound, ShrRoundAssign};
 use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
@@ -259,6 +262,40 @@ fn quotient_line(words: &[&str]) -> String {
     let r = h.div_assign_rem(&b);
     out.extend([h, r]);
     out.iter().map(limbs_text).collect::<Vec<_>>().join(" ")
+}
+
+fn power_line(words: &[&str]) -> String {
+    let e: u64 = words[0].parse().unwrap();
+    let a = parse_natural(&words[1..]);
+    let mut b = a.clone();
+    b.pow_assign(e);
+    [(&a).pow(e), a.clone().pow(e), b].iter().map(limbs_text).collect::<Vec<_>>().join(" ")
+}
+
+fn gcd_line(words: &[&str]) -> String {
+    let split = words.iter().position(|w| *w == ";").unwrap();
+    let a = parse_natural(&words[..split]);
+    let b = parse_natural(&words[split + 1..]);
+    let mut c = a.clone();
+    c.gcd_assign(b.clone());
+    let mut d = a.clone();
+    d.gcd_assign(&b);
+    let mut e = a.clone();
+    e.lcm_assign(b.clone());
+    let mut f = a.clone();
+    f.lcm_assign(&b);
+    let mut parts: Vec<String> = [
+        (&a).gcd(&b), a.clone().gcd(&b), (&a).gcd(b.clone()), a.clone().gcd(b.clone()), c, d,
+        (&a).lcm(&b), a.clone().lcm(&b), (&a).lcm(b.clone()), a.clone().lcm(b.clone()), e, f,
+    ]
+    .iter()
+    .map(limbs_text)
+    .collect();
+    parts.push(match a.trailing_zeros() {
+        Some(t) => t.to_string(),
+        None => "-".to_string(),
+    });
+    parts.join(" ")
 }
 
 fn dashes(parts: &mut Vec<String>, count: usize) {
@@ -540,6 +577,8 @@ fn main() {
             "t" => signed_line(&words[1..]),
             "x" => product_line(&words[1..]),
             "v" => quotient_line(&words[1..]),
+            "w" => power_line(&words[1..]),
+            "g" => gcd_line(&words[1..]),
             "m" => limb_line(&words[1..]),
             "p" => into_line(&words[1..]),
             "q" => primitive_line(&words[1..]),

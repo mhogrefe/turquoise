@@ -126,11 +126,18 @@ Milestone 3 is under way:
   (Algorithm 5, Theorem 3), proved after Azurite's `Reciprocal3By2` and `Div3By2`
   (`proofs/ThreeByTwo.antt`); `div_mod`, Knuth's Algorithm D with the 3-by-2 step, after
   Azurite's `schoolbookDivModLimbs` (`proofs/Schoolbook.antt`).
-- `base`: the traits `Square`, `SquareAssign`, `DivRem` and `DivAssignRem`.
+- `limbs/shift`: `trailing_zeros`.
+- `base`: the traits `Square`, `SquareAssign`, `DivRem`, `DivAssignRem`, `Pow`, `PowAssign`,
+  `Gcd`, `GcdAssign`, `Lcm` and `LcmAssign`.
 - `natural`: `Mul` and `MulAssign` in all forms; `Square` and `SquareAssign`; `Div`, `Rem`,
-  `DivRem`, `DivAssign`, `RemAssign` and `DivAssignRem` in all forms, panicking on a zero divisor.
+  `DivRem`, `DivAssign`, `RemAssign` and `DivAssignRem` in all forms, panicking on a zero divisor;
+  `Pow<u64>` and `PowAssign` (left-to-right binary); `Gcd`, `Lcm` and their assign forms (Stein's
+  binary GCD after Azurite's `gcdBinary`, lemmas in `proofs/Gcd.antt`); `trailing_zeros`.
 
-Next: pow, GCD, sqrt and radix conversion.
+Decided 2026-12-21: no Euclidean GCD (the author: it is slow). The quadratic GCD is binary; the
+faster quadratic form is the half-binary GCD's word rounds (Azurite's `HalfBinary`), next to do.
+
+Next: sqrt and radix conversion; then the word-round GCD.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

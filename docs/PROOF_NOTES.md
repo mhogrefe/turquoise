@@ -331,6 +331,20 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   whenever `u2 == d1` (ignoring `u1`) was refused, but only because the answers name the other
   branch's facts: it is still correct, just slower.
 
+## GCD
+
+- **`native.Gcd` gives `gcd` by three properties** (divides both; every common divisor divides
+  it). Every identity the binary GCD needs follows from them through one lemma, `gcd-unique`
+  (`natural/proofs/Gcd.antt`); the odd-number steps use Gauss's lemma, `dvd_of_Coprime`.
+- **A `#[total]` function can't call one that may panic**, even where its condition is proved
+  false: the goal is `Unit → ⊥`. Call the total internal function with a `requires` instead
+  (`sub_owned`, not `-=`).
+- **A shift by a `u128` count may be unprovable even when the result is small.** `Shl<u128>`
+  panics from `2 ^ 64` bits, and a `Vec`'s length bounds a count only by about `2 ^ 69`. Shift
+  by whole limbs as a `usize` and bits below 64 (`shl_parts`), with `limb_count` to bound the
+  limb count.
+- **There is still no `(e : T)`.** It cost two runs here; use a typed `let`.
+
 ## Testing
 
 - **A test harness can be a `.rs` file in Rattle's Rust dialect.** It reads stdin, parses and

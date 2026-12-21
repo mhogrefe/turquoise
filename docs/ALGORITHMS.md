@@ -24,6 +24,7 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 | `limbs_shift::shr_bits_in_place` | Shift right by `b < 64` bits in place, bottom up: each limb takes the low bits of the one above before that one changes | O(n) | 0 | Reads each limb twice (as the high half, then the low half); keeping it in a register across iterations would halve the loads. |
 | `limbs_shift::shl_in_place` | `shl_bits_in_place`, push the carry, then for the whole limbs grow by `k/64` zeros and `rotate_right` | O(n + k/64) | 0, or 1 if it outgrows its capacity | `rotate_right` reverses three times (about 2n moves) where a `copy_within` toward the top (n moves) would do. |
 | `limbs_shift::shr_in_place` (k: `u128`) | For the whole limbs `rotate_left` and `truncate`, then `shr_bits_in_place` | O(n) | 0 | `rotate_left` moves the dropped low limbs to the top only to truncate them: a `copy_within` would do half the moves. |
+| `limbs_shift::trailing_zeros` | Skip whole zero limbs from the bottom, then `trailing_zeros` of the first nonzero limb | O(zero limbs + 1) | 0 | — |
 | `limbs_shift::divisible_by_power_of_two` (k: `u128`) | Test the whole limbs below bit `k` for zero, then mask the low `k % 64` bits of the next | O(min(n, k/64)) | 0 | — |
 | `limbs_logic::and` | Limb by limb over the shorter operand | O(m) | 1 | — |
 | `limbs_logic::or`, `limbs_logic::xor` | Limb by limb over the longer operand, missing limbs read as 0 | O(n) | 1 | A branch per limb on `i < len` for both inputs; two loops (common part, then copy the rest) would not. |
@@ -90,6 +91,16 @@ word operations. "Alloc" counts heap allocations. A function that is fast enough
 |---|---|---|---|---|
 | `div_rem_ref` (internal) | A one-limb divisor: `div_mod_limb`; a `Small` dividend or one with fewer limbs than the divisor: quotient 0, the dividend is the remainder; else `limbs_div::div_mod`, then trim both | O((m − n + 1) · n) | 2, plus `div_mod`'s | A shorter `Large` dividend is cloned as the remainder. |
 | `Div`, `Rem`, `DivRem` (each by reference and by value); `DivAssign`, `RemAssign`, `DivAssignRem` (by value and by reference) | Panic on a zero divisor, then through `div_rem_ref` | as `div_rem_ref` | as `div_rem_ref` | `/` and `%` each compute both quotient and remainder and drop one. The forms that take the dividend by value don't reuse its buffer for the remainder, which Malachite does. |
+
+## `natural`: powers and gcd
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `Pow<u64>`: `(&a).pow(e)`, `a.pow(e)`; `PowAssign` | Left-to-right binary exponentiation: for each bit of `e` from the top, square, then multiply by the base if the bit is set | O(M(n·e)) dominated by the last squaring; each multiplication is by the base | 2 per bit of `e` | No special cases yet: Malachite shifts for a power-of-2 base, uses primitive arithmetic while the power fits a word, and estimates the result's size to allocate once. Squarings of `Small`s go through `u128` products, but each step still allocates a fresh `Natural`. |
+| `Gcd`, `GcdAssign` (all forms) | Stein's binary GCD (Brent–Zimmermann Algorithm 1.18), as Azurite's `gcdBinary`: remove each number's trailing zeros, then while the odd numbers differ, subtract the smaller from the larger in place (`sub_owned`) and shift out the difference's trailing zeros; restore the common power of 2 with `shl_parts` | O(n²): about 1.4 steps per bit, each O(n) | 3 (two clones, the result) | About 64·n·1.4 steps of three O(n) passes (compare, subtract, shift), where Malachite and Azurite's half-binary GCD take about 57 bits per round with word-sized cofactor matrices in the quadratic range (the LSB form of Lehmer's method, MCA Algorithm 1.17), and are subquadratic above. Operands of very different sizes are not first balanced by one remainder, as Azurite's `gcdUnbalanced` does, so the cost is quadratic in the longer one. Each step trims and may convert between `Small` and `Large`. |
+| `Lcm`, `LcmAssign` (all forms) | `a / gcd(a, b) * b`, and 0 when the gcd is 0 | gcd, plus a division and a product | as gcd, plus 2 | The division computes a remainder it doesn't need (no exact division yet). |
+| `trailing_zeros` | `Small`: hardware; `Large`: `limbs_shift::trailing_zeros`; `None` for zero | O(zero limbs + 1) | 0 | — |
+| `shl_parts` (internal) | Shift by `bits < 64`, then put `limbs` zero limbs underneath with `Vec::append` | O(n + limbs) | 2 | Two buffers where one would do. It exists so a shift by `2 ^ 64` bits or more can be expressed for a number already in memory. |
 
 ## `natural`: shifts
 
