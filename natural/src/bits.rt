@@ -1,13 +1,16 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shifts of a `Natural`, by an amount of any unsigned type that fits in 64 bits, and access to
-//! single bits.
+//! Shifts of a `Natural` by an amount of any primitive integer type, and access to single bits.
+//! A negative amount shifts the other way. Every shift right ends in `shr_ref` or `shr_owned`,
+//! which take a `u128`; a shift left by 2 ^ 64 bits or more can't be stored and panics, unless
+//! the number is zero.
 
 use base::bits::BitAccess;
 use core::ops::{Shl, ShlAssign, Shr, ShrAssign};
 
 ghost { from native.Bits use test_bit };
+ghost { from Rattle.core.specs.Numbers.Int use is_below, magnitude };
 
 use crate::Natural;
 
@@ -20,12 +23,7 @@ macro_rules! shifts {
 
             #[total]
             fn shl(self, bits: $T) -> Natural {
-                match self {
-                    // Zero stays zero, however far it moves, and allocates nothing.
-                    Natural::Small(0) => Natural::Small(0),
-                    Natural::Small(x) => Natural::from_owned_limbs_asc(limbs_shift::shl(&[*x], bits as u64)),
-                    Natural::Large { limbs, .. } => Natural::from_owned_limbs_asc(limbs_shift::shl(limbs, bits as u64)),
-                }
+                self.shl_ref(bits as u64)
             }
         }
 
@@ -57,16 +55,7 @@ macro_rules! shifts {
 
             #[total]
             fn shr(self, bits: $T) -> Natural {
-                match self {
-                    Natural::Small(x) => {
-                        if bits as u64 >= 64 {
-                            Natural::Small(0)
-                        } else {
-                            Natural::Small(*x >> bits)
-                        }
-                    }
-                    Natural::Large { limbs, .. } => Natural::from_owned_limbs_asc(limbs_shift::shr(limbs, bits as u64)),
-                }
+                self.shr_ref(bits as u128)
             }
         }
 
@@ -77,7 +66,7 @@ macro_rules! shifts {
 
             #[total]
             fn shr(self, bits: $T) -> Natural {
-                self.shr_owned(bits as u64)
+                self.shr_owned(bits as u128)
             }
         }
 
@@ -87,7 +76,7 @@ macro_rules! shifts {
             #[total]
             fn shr_assign(&mut self, bits: $T) {
                 let this = core::mem::replace(self, Natural::Small(0));
-                *self = this.shr_owned(bits as u64);
+                *self = this.shr_owned(bits as u128);
             }
         }
     )*};
@@ -95,17 +84,400 @@ macro_rules! shifts {
 
 shifts!(u8 u16 u32 u64 usize);
 
+impl<'a> Shl<u128> for &'a Natural {
+    type Output = Natural;
+
+    ghost gives = { λ a bits result. result ≡ a.now * 2 ^ bits };
+
+    fn shl(self, bits: u128) -> Natural
+        panics_only_if { (2 ^ 64 ≤ bits) × (self.now ≢ 0) }
+    {
+        self.shl_far_ref(bits)
+    }
+}
+
+impl Shl<u128> for Natural {
+    type Output = Natural;
+
+    ghost gives = { λ a bits result. result ≡ a * 2 ^ bits };
+
+    fn shl(self, bits: u128) -> Natural
+        panics_only_if { (2 ^ 64 ≤ bits) × (self ≢ 0) }
+    {
+        self.shl_far_owned(bits)
+    }
+}
+
+impl ShlAssign<u128> for Natural {
+    ghost gives = { λ before bits after. after ≡ before * 2 ^ bits };
+
+    fn shl_assign(&mut self, bits: u128)
+        panics_only_if { (2 ^ 64 ≤ bits) × (self.old ≢ 0) }
+    {
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.shl_far_owned(bits);
+    }
+}
+
+impl<'a> Shr<u128> for &'a Natural {
+    type Output = Natural;
+
+    ghost gives = { λ a bits result. result ≡ a.now / 2 ^ bits };
+
+    #[total]
+    fn shr(self, bits: u128) -> Natural {
+        self.shr_ref(bits)
+    }
+}
+
+impl Shr<u128> for Natural {
+    type Output = Natural;
+
+    ghost gives = { λ a bits result. result ≡ a / 2 ^ bits };
+
+    #[total]
+    fn shr(self, bits: u128) -> Natural {
+        self.shr_owned(bits)
+    }
+}
+
+impl ShrAssign<u128> for Natural {
+    ghost gives = { λ before bits after. after ≡ before / 2 ^ bits };
+
+    #[total]
+    fn shr_assign(&mut self, bits: u128) {
+        let this = core::mem::replace(self, Natural::Small(0));
+        *self = this.shr_owned(bits);
+    }
+}
+
+// Shifts by a signed amount that fits in 64 bits: a negative amount shifts the other way.
+macro_rules! signed_shifts {
+    ($($T:ident)*) => {$(
+        impl<'a> Shl<$T> for &'a Natural {
+            type Output = Natural;
+
+            ghost gives = {
+                λ a bits result. result ≡ cond (is_below bits (pos 0)) (a.now / 2 ^ magnitude bits) (a.now * 2 ^ magnitude bits)
+            };
+
+            #[total]
+            fn shl(self, bits: $T) -> Natural {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    self.shr_ref(m as u128)
+                } else {
+                    self.shl_ref(m as u64)
+                }
+            }
+        }
+
+        impl Shl<$T> for Natural {
+            type Output = Natural;
+
+            ghost gives = {
+                λ a bits result. result ≡ cond (is_below bits (pos 0)) (a / 2 ^ magnitude bits) (a * 2 ^ magnitude bits)
+            };
+
+            #[total]
+            fn shl(self, bits: $T) -> Natural {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    self.shr_owned(m as u128)
+                } else {
+                    self.shl_owned(m as u64)
+                }
+            }
+        }
+
+        impl ShlAssign<$T> for Natural {
+            ghost gives = {
+                λ before bits after.
+                    after ≡ cond (is_below bits (pos 0)) (before / 2 ^ magnitude bits) (before * 2 ^ magnitude bits)
+            };
+
+            #[total]
+            fn shl_assign(&mut self, bits: $T) {
+                let this = core::mem::replace(self, Natural::Small(0));
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    *self = this.shr_owned(m as u128);
+                } else {
+                    *self = this.shl_owned(m as u64);
+                }
+            }
+        }
+
+        impl<'a> Shr<$T> for &'a Natural {
+            type Output = Natural;
+
+            ghost gives = {
+                λ a bits result. result ≡ cond (is_below bits (pos 0)) (a.now * 2 ^ magnitude bits) (a.now / 2 ^ magnitude bits)
+            };
+
+            #[total]
+            fn shr(self, bits: $T) -> Natural {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    self.shl_ref(m as u64)
+                } else {
+                    self.shr_ref(m as u128)
+                }
+            }
+        }
+
+        impl Shr<$T> for Natural {
+            type Output = Natural;
+
+            ghost gives = {
+                λ a bits result. result ≡ cond (is_below bits (pos 0)) (a * 2 ^ magnitude bits) (a / 2 ^ magnitude bits)
+            };
+
+            #[total]
+            fn shr(self, bits: $T) -> Natural {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    self.shl_owned(m as u64)
+                } else {
+                    self.shr_owned(m as u128)
+                }
+            }
+        }
+
+        impl ShrAssign<$T> for Natural {
+            ghost gives = {
+                λ before bits after.
+                    after ≡ cond (is_below bits (pos 0)) (before * 2 ^ magnitude bits) (before / 2 ^ magnitude bits)
+            };
+
+            #[total]
+            fn shr_assign(&mut self, bits: $T) {
+                let this = core::mem::replace(self, Natural::Small(0));
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    *self = this.shl_owned(m as u64);
+                } else {
+                    *self = this.shr_owned(m as u128);
+                }
+            }
+        }
+    )*};
+}
+
+signed_shifts!(i8 i16 i32 i64 isize);
+
+impl<'a> Shl<i128> for &'a Natural {
+    type Output = Natural;
+
+    ghost gives = {
+        λ a bits result. result ≡ cond (is_below bits (pos 0)) (a.now / 2 ^ magnitude bits) (a.now * 2 ^ magnitude bits)
+    };
+
+    fn shl(self, bits: i128) -> Natural
+        panics_only_if { (is_below bits (pos 0) ≡ false) × (2 ^ 64 ≤ magnitude bits) × (self.now ≢ 0) }
+    {
+        let m = bits.unsigned_abs();
+        if bits.is_negative() {
+            self.shr_ref(m)
+        } else {
+            self.shl_far_ref(m)
+        }
+    }
+}
+
+impl Shl<i128> for Natural {
+    type Output = Natural;
+
+    ghost gives = {
+        λ a bits result. result ≡ cond (is_below bits (pos 0)) (a / 2 ^ magnitude bits) (a * 2 ^ magnitude bits)
+    };
+
+    fn shl(self, bits: i128) -> Natural
+        panics_only_if { (is_below bits (pos 0) ≡ false) × (2 ^ 64 ≤ magnitude bits) × (self ≢ 0) }
+    {
+        let m = bits.unsigned_abs();
+        if bits.is_negative() {
+            self.shr_owned(m)
+        } else {
+            self.shl_far_owned(m)
+        }
+    }
+}
+
+impl ShlAssign<i128> for Natural {
+    ghost gives = {
+        λ before bits after.
+            after ≡ cond (is_below bits (pos 0)) (before / 2 ^ magnitude bits) (before * 2 ^ magnitude bits)
+    };
+
+    fn shl_assign(&mut self, bits: i128)
+        panics_only_if { (is_below bits (pos 0) ≡ false) × (2 ^ 64 ≤ magnitude bits) × (self.old ≢ 0) }
+    {
+        let this = core::mem::replace(self, Natural::Small(0));
+        let m = bits.unsigned_abs();
+        if bits.is_negative() {
+            *self = this.shr_owned(m);
+        } else {
+            *self = this.shl_far_owned(m);
+        }
+    }
+}
+
+impl<'a> Shr<i128> for &'a Natural {
+    type Output = Natural;
+
+    ghost gives = {
+        λ a bits result. result ≡ cond (is_below bits (pos 0)) (a.now * 2 ^ magnitude bits) (a.now / 2 ^ magnitude bits)
+    };
+
+    fn shr(self, bits: i128) -> Natural
+        panics_only_if { (is_below bits (pos 0) ≡ true) × (2 ^ 64 ≤ magnitude bits) × (self.now ≢ 0) }
+    {
+        let m = bits.unsigned_abs();
+        if bits.is_negative() {
+            self.shl_far_ref(m)
+        } else {
+            self.shr_ref(m)
+        }
+    }
+}
+
+impl Shr<i128> for Natural {
+    type Output = Natural;
+
+    ghost gives = {
+        λ a bits result. result ≡ cond (is_below bits (pos 0)) (a * 2 ^ magnitude bits) (a / 2 ^ magnitude bits)
+    };
+
+    fn shr(self, bits: i128) -> Natural
+        panics_only_if { (is_below bits (pos 0) ≡ true) × (2 ^ 64 ≤ magnitude bits) × (self ≢ 0) }
+    {
+        let m = bits.unsigned_abs();
+        if bits.is_negative() {
+            self.shl_far_owned(m)
+        } else {
+            self.shr_owned(m)
+        }
+    }
+}
+
+impl ShrAssign<i128> for Natural {
+    ghost gives = {
+        λ before bits after.
+            after ≡ cond (is_below bits (pos 0)) (before * 2 ^ magnitude bits) (before / 2 ^ magnitude bits)
+    };
+
+    fn shr_assign(&mut self, bits: i128)
+        panics_only_if { (is_below bits (pos 0) ≡ true) × (2 ^ 64 ≤ magnitude bits) × (self.old ≢ 0) }
+    {
+        let this = core::mem::replace(self, Natural::Small(0));
+        let m = bits.unsigned_abs();
+        if bits.is_negative() {
+            *self = this.shl_far_owned(m);
+        } else {
+            *self = this.shr_owned(m);
+        }
+    }
+}
+
 impl Natural {
+    /// The number times `2 ^ bits`, as a new number.
+    #[total]
+    pub(crate) fn shl_ref(&self, bits: u64) -> Natural
+        ensures { result ≡ self.now * 2 ^ bits }
+    {
+        match self {
+            // Zero stays zero, however far it moves, and allocates nothing.
+            Natural::Small(0) => Natural::Small(0),
+            Natural::Small(x) => Natural::from_owned_limbs_asc(limbs_shift::shl(&[*x], bits)),
+            Natural::Large { limbs, .. } => Natural::from_owned_limbs_asc(limbs_shift::shl(limbs, bits)),
+        }
+    }
+
     /// The number times `2 ^ bits`, shifting this number's own limbs in place.
     #[total]
-    fn shl_owned(self, bits: u64) -> Natural
+    pub(crate) fn shl_owned(self, bits: u64) -> Natural
         ensures { result ≡ self * 2 ^ bits }
     {
         match self {
-            Natural::Small(x) => &Natural::Small(x) << bits,
+            Natural::Small(x) => Natural::Small(x).shl_ref(bits),
             Natural::Large { mut limbs, .. } => {
                 limbs_shift::shl_in_place(&mut limbs, bits);
                 Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+
+    /// The number times `2 ^ bits`, for a `u128` amount: 2 ^ 64 bits or more can't be stored,
+    /// so a nonzero number panics there.
+    pub(crate) fn shl_far_ref(&self, bits: u128) -> Natural
+        panics_only_if { (2 ^ 64 ≤ bits) × (self.now ≢ 0) }
+        ensures { result ≡ self.now * 2 ^ bits }
+    {
+        if bits > u64::MAX as u128 {
+            match self {
+                Natural::Small(0) => Natural::Small(0),
+                Natural::Small(_x) => panic!("shifting a nonzero Natural left by 2 ^ 64 bits or more"),
+                Natural::Large { limbs: _limbs, .. } => panic!("shifting a nonzero Natural left by 2 ^ 64 bits or more"),
+            }
+        } else {
+            self.shl_ref(bits as u64)
+        }
+    }
+
+    /// The same, in this number's own limbs.
+    pub(crate) fn shl_far_owned(self, bits: u128) -> Natural
+        panics_only_if { (2 ^ 64 ≤ bits) × (self ≢ 0) }
+        ensures { result ≡ self * 2 ^ bits }
+    {
+        if bits > u64::MAX as u128 {
+            match self {
+                Natural::Small(0) => Natural::Small(0),
+                Natural::Small(_x) => panic!("shifting a nonzero Natural left by 2 ^ 64 bits or more"),
+                Natural::Large { limbs: _limbs, .. } => panic!("shifting a nonzero Natural left by 2 ^ 64 bits or more"),
+            }
+        } else {
+            self.shl_owned(bits as u64)
+        }
+    }
+
+    /// The number divided by `2 ^ bits`, rounded down, as a new number.
+    #[total]
+    pub(crate) fn shr_ref(&self, bits: u128) -> Natural
+        ensures { result ≡ self.now / 2 ^ bits }
+    {
+        match self {
+            Natural::Small(x) => {
+                if bits >= 64 {
+                    Natural::Small(0)
+                } else {
+                    Natural::Small(*x >> (bits as u64))
+                }
+            }
+            Natural::Large { limbs, .. } => Natural::from_owned_limbs_asc(limbs_shift::shr(limbs, bits)),
+        }
+    }
+
+    /// Bit `index` of the number, for a `u128` index.
+    #[total]
+    pub(crate) fn bit_at(&self, index: u128) -> bool
+        ensures { result ≡ test_bit self.now index }
+    {
+        match self {
+            Natural::Small(x) => {
+                if index >= 64 {
+                    false
+                } else {
+                    (*x >> (index as u64)) & 1 == 1
+                }
+            }
+            Natural::Large { limbs, .. } => {
+                let i = index / 64;
+                if i >= limbs.len() as u128 {
+                    false
+                } else {
+                    (limbs[i as usize] >> ((index % 64) as u64)) & 1 == 1
+                }
             }
         }
     }
@@ -178,11 +550,11 @@ impl Natural {
 
     /// The number divided by `2 ^ bits`, rounded down, shifting its own limbs in place.
     #[total]
-    pub(crate) fn shr_owned(self, bits: u64) -> Natural
+    pub(crate) fn shr_owned(self, bits: u128) -> Natural
         ensures { result ≡ self / 2 ^ bits }
     {
         match self {
-            Natural::Small(x) => &Natural::Small(x) >> bits,
+            Natural::Small(x) => Natural::Small(x).shr_ref(bits),
             Natural::Large { mut limbs, .. } => {
                 limbs_shift::shr_in_place(&mut limbs, bits);
                 Natural::from_owned_limbs_asc(limbs)
@@ -203,23 +575,7 @@ impl BitAccess for Natural {
 
     #[total]
     fn get_bit(&self, index: u64) -> bool {
-        match self {
-            Natural::Small(x) => {
-                if index >= 64 {
-                    false
-                } else {
-                    (*x >> index) & 1 == 1
-                }
-            }
-            Natural::Large { limbs, .. } => {
-                let i = index / 64;
-                if i >= limbs.len() as u64 {
-                    false
-                } else {
-                    (limbs[i as usize] >> (index % 64)) & 1 == 1
-                }
-            }
-        }
+        self.bit_at(index as u128)
     }
 
     #[total]

@@ -23,12 +23,19 @@
 //!   as the result's limbs and the order (-1, 0, 1); then Nearest by value and with K as a
 //!   `u32`; then the five modes by value, and in place with `shr_round_assign`; then, if `E` is
 //!   1, Exact by reference, by value and in place.
+//! - `t K A…`: shift by a signed `K` (an `i128`): `<<` and `>>` by reference, by value and
+//!   assigned, as `i128`, then as `i64` (or `-` ×6 if it doesn't fit), then as `u128` (`>>`
+//!   first; `-` ×6 if `K` is negative); then `shr_round` and `shl_round` by `K` in the five
+//!   modes, each by reference, by value and assigned, followed by Exact ×3 when the Down result
+//!   is exact; then Nearest by reference with `K` as an `i64` for both (or `-` ×2). A shift left
+//!   of a nonzero number by more than 100,000 bits prints `-` for each form, as would panic or
+//!   run out of memory.
 //! - `p T V`: convert `V` of primitive type `T` into a `Natural`.
 //! - `q S T V`: the five conversions from `V` of type `S` to type `T`.
 
 use base::arithmetic::{CheckedSub, SaturatingSub};
 use base::bits::BitAccess;
-use base::rounding::{RoundingMode, ShrRound, ShrRoundAssign};
+use base::rounding::{RoundingMode, ShlRound, ShlRoundAssign, ShrRound, ShrRoundAssign};
 use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
 use natural::Natural;
 use std::cmp::Ordering;
@@ -202,6 +209,102 @@ fn shift_line(words: &[&str]) -> String {
         limbs_text(&(&a << k32)),
         limbs_text(&(&a >> k32))
     )
+}
+
+fn dashes(parts: &mut Vec<String>, count: usize) {
+    for _ in 0..count {
+        parts.push("-".to_string());
+    }
+}
+
+fn signed_line(words: &[&str]) -> String {
+    let k: i128 = words[0].parse().unwrap();
+    let a = parse_natural(&words[1..]);
+    let big = k.unsigned_abs() > 100_000 && a != Natural::from(0u64);
+    // Whether a shift that moves left by `k` (positive `k`), or right (negative), is printed.
+    let left_ok = !(big && k >= 0);
+    let right_ok = !(big && k < 0);
+    let modes = [RoundingMode::Down, RoundingMode::Up, RoundingMode::Floor, RoundingMode::Ceiling, RoundingMode::Nearest];
+    let mut parts: Vec<String> = Vec::new();
+    if left_ok {
+        let mut b = a.clone();
+        b <<= k;
+        parts.extend([limbs_text(&(&a << k)), limbs_text(&(a.clone() << k)), limbs_text(&b)]);
+    } else {
+        dashes(&mut parts, 3);
+    }
+    if right_ok {
+        let mut b = a.clone();
+        b >>= k;
+        parts.extend([limbs_text(&(&a >> k)), limbs_text(&(a.clone() >> k)), limbs_text(&b)]);
+    } else {
+        dashes(&mut parts, 3);
+    }
+    match i64::try_from(k) {
+        Ok(k64) if left_ok && right_ok => {
+            let mut b = a.clone();
+            b <<= k64;
+            let mut c = a.clone();
+            c >>= k64;
+            parts.extend([
+                limbs_text(&(&a << k64)), limbs_text(&(a.clone() << k64)), limbs_text(&b),
+                limbs_text(&(&a >> k64)), limbs_text(&(a.clone() >> k64)), limbs_text(&c),
+            ]);
+        }
+        _ => dashes(&mut parts, 6),
+    }
+    if k >= 0 {
+        let u = k as u128;
+        let mut b = a.clone();
+        b >>= u;
+        parts.extend([limbs_text(&(&a >> u)), limbs_text(&(a.clone() >> u)), limbs_text(&b)]);
+        if left_ok {
+            let mut c = a.clone();
+            c <<= u;
+            parts.extend([limbs_text(&(&a << u)), limbs_text(&(a.clone() << u)), limbs_text(&c)]);
+        } else {
+            dashes(&mut parts, 3);
+        }
+    } else {
+        dashes(&mut parts, 6);
+    }
+    for (ok, right) in [(right_ok, true), (left_ok, false)] {
+        if !ok {
+            dashes(&mut parts, 15);
+            continue;
+        }
+        let mut exact = false;
+        for rm in modes {
+            let mut b = a.clone();
+            let (by_ref, by_value, order) = if right {
+                ((&a).shr_round(k, rm), a.clone().shr_round(k, rm), b.shr_round_assign(k, rm))
+            } else {
+                ((&a).shl_round(k, rm), a.clone().shl_round(k, rm), b.shl_round_assign(k, rm))
+            };
+            if rm == RoundingMode::Down {
+                exact = by_ref.1 == Ordering::Equal;
+            }
+            parts.extend([rounded_text(by_ref), rounded_text(by_value), rounded_text((b, order))]);
+        }
+        if exact {
+            let rm = RoundingMode::Exact;
+            let mut b = a.clone();
+            let (by_ref, by_value, order) = if right {
+                ((&a).shr_round(k, rm), a.clone().shr_round(k, rm), b.shr_round_assign(k, rm))
+            } else {
+                ((&a).shl_round(k, rm), a.clone().shl_round(k, rm), b.shl_round_assign(k, rm))
+            };
+            parts.extend([rounded_text(by_ref), rounded_text(by_value), rounded_text((b, order))]);
+        }
+    }
+    match i64::try_from(k) {
+        Ok(k64) if left_ok && right_ok => {
+            parts.push(rounded_text((&a).shr_round(k64, RoundingMode::Nearest)));
+            parts.push(rounded_text((&a).shl_round(k64, RoundingMode::Nearest)));
+        }
+        _ => dashes(&mut parts, 2),
+    }
+    parts.join(" ")
 }
 
 fn logic_line(words: &[&str]) -> String {
@@ -384,6 +487,7 @@ fn main() {
             "s" => shift_line(&words[1..]),
             "l" => logic_line(&words[1..]),
             "r" => round_line(&words[1..]),
+            "t" => signed_line(&words[1..]),
             "m" => limb_line(&words[1..]),
             "p" => into_line(&words[1..]),
             "q" => primitive_line(&words[1..]),

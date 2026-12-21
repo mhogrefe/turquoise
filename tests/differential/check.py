@@ -126,6 +126,86 @@ def round_answer(k, limbs):
     return " ".join(parts)
 
 
+def shifted(a, k):
+    """`a * 2 ^ k` for `k ≥ 0`, else `a / 2 ^ -k` rounded down."""
+    if a == 0:
+        return 0
+    return a << k if k >= 0 else a >> -k
+
+
+def rounded_right(a, k):
+    """The five modes' answers for `a / 2 ^ k` with `k ≥ 0`, and whether it is exact."""
+    if k <= a.bit_length() + 1:
+        q, r = a >> k, a & ((1 << k) - 1)
+        half_cmp = (2 * r > (1 << k)) - (2 * r < (1 << k))
+    else:  # `a < 2 ^ (k - 1)`: the quotient is 0 and less than half is left
+        q, r, half_cmp = 0, a, -1
+    up = q + (1 if r else 0)
+    nearest = q if half_cmp < 0 else q + 1 if half_cmp > 0 else q + (q & 1)
+
+    def text(v):
+        if v == 0:
+            order = -1 if a > 0 else 0
+        elif k > a.bit_length() + 1:
+            order = 1
+        else:
+            exact = v << k
+            order = (exact > a) - (exact < a)
+        return f"{limbs_text(v)}:{order}"
+
+    return [text(q), text(up), text(q), text(up), text(nearest)], r == 0
+
+
+def signed_answer(k, limbs):
+    """`signed_line`'s answer."""
+    a = value_of(limbs)
+    big = abs(k) > 100_000 and a != 0
+    left_ok, right_ok = not (big and k >= 0), not (big and k < 0)
+    left = limbs_text(shifted(a, k)) if left_ok else None
+    right = limbs_text(shifted(a, -k)) if right_ok else None
+    parts = ([left] * 3 if left_ok else ["-"] * 3) + ([right] * 3 if right_ok else ["-"] * 3)
+    fits64 = -2**63 <= k < 2**63
+    parts += [left] * 3 + [right] * 3 if fits64 and left_ok and right_ok else ["-"] * 6
+    if k >= 0:
+        parts += [right] * 3 + ([left] * 3 if left_ok else ["-"] * 3)
+    else:
+        parts += ["-"] * 6
+
+    def round_by(j):
+        """`shr_round` by a signed `j`: five modes, and whether Exact is printed."""
+        if j < 0:
+            return [f"{limbs_text(shifted(a, -j))}:0"] * 5, True
+        return rounded_right(a, j)
+
+    nearest = []
+    for ok, j in ((right_ok, k), (left_ok, -k)):
+        if not ok:
+            parts += ["-"] * 15
+            continue
+        modes, exact = round_by(j)
+        for m in modes:
+            parts += [m] * 3
+        if exact:
+            parts += [modes[0]] * 3
+        nearest.append(modes[4])
+    parts += nearest if fits64 and left_ok and right_ok else ["-"] * 2
+    return " ".join(parts)
+
+
+def random_signed_shift(rng):
+    """Small amounts of either sign, limb boundaries, and huge ones, past 2 ^ 64 too."""
+    pick = rng.random()
+    if pick < 0.3:
+        k = rng.choice([0, 1, 63, 64, 65, 127, 128, 129, 191, 192, 256])
+    elif pick < 0.8:
+        k = rng.randrange(400)
+    elif pick < 0.9:
+        k = rng.choice([100_001, 2**32, 2**63 - 1, 2**63, 2**64 - 1, 2**64, 2**64 + 1, 2**100, 2**127 - 1])
+    else:
+        return -2**127
+    return k if rng.random() < 0.5 else -k
+
+
 def random_round(rng):
     """A shift amount and a number whose low bits are often exactly half, all zero, or one off."""
     k = random_shift(rng) if rng.random() < 0.8 else rng.randrange(4)
@@ -263,6 +343,14 @@ def requests(rng, count):
         k, limbs = random_round(rng)
         exact = 1 if value_of(limbs) % (1 << k) == 0 else 0
         out.append((f"r {k} {exact} {' '.join(map(str, limbs))}", round_answer(k, limbs)))
+    for _ in range(count):
+        k = random_signed_shift(rng)
+        limbs = random_round(rng)[1] if 0 <= k < 400 and rng.random() < 0.5 else random_limbs(rng)
+        if abs(k) < 400 and k < 0 and rng.random() < 0.5:
+            limbs = limbs_of(value_of(limbs) << -k | (rng.choice([0, 1 << (-k - 1)]) if k < 0 else 0))
+        out.append((f"t {k} {' '.join(map(str, limbs))}", signed_answer(k, limbs)))
+    for k in (2**64, 2**100, -2**127, 2**127 - 1, -2**64):  # zero moves any distance
+        out.append((f"t {k}", signed_answer(k, [])))
     for _ in range(count // 4):
         a, b = random_pair(rng)
         a, b = a[:4], b[:4]  # bit access is checked at every index, so keep numbers short

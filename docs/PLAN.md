@@ -110,7 +110,13 @@ unused.
   operator of `Natural` (`+=`, `-=`, `<<=`, `>>=`, `&=`, `|=`, `^=`, `set_bit`, `clear_bit`,
   `flip_bit`, `shr_round_assign`) and every by-value form works in the limbs it owns.
 
-Next: shifts by `u128` and signed amounts; then Milestone 3.
+- Shifts by every primitive integer type: `<<`, `>>` and their assign forms by `u128` and by
+  signed amounts (negative shifts the other way); `ShrRound` and `ShrRoundAssign` by `u128` and
+  signed amounts; `ShlRound` and `ShlRoundAssign` (new traits in `base`) by signed amounts. A
+  shift left by 2 ^ 64 bits or more panics unless the number is zero. `&a - b` subtracts into
+  `b`'s limbs (`limbs_sub::sub_in_place_right`).
+
+Next: Milestone 3.
 
 Decided 2026-12-20: multiplication and division of a `Natural` by one limb are internal
 (`pub(crate)` or in `limbs/`), not public mixed operations. As in Malachite, mixed

@@ -170,6 +170,17 @@ found here.
   `mul_left_comm` given to `omega` as an equation; `omega` alone can't multiply out products of
   unknowns.
 
+## Signed amounts
+
+- **ℤ in contracts is a quotient, with no constructors to match on.** State a signed amount's
+  meaning with `cond (is_below k (pos 0)) … …` and `magnitude k` (from
+  `Rattle.core.specs.Numbers.Int`), and test it in code with `k.is_negative()` and
+  `k.unsigned_abs()`, whose contracts give exactly those terms. Written so, every signed shift
+  and rounding shift proved by the default tactic.
+- **A `_` arm hides what a match knows.** Matching `Natural::Small(0)` and then `_` left the
+  `Large` case without its invariant, so "the number isn't zero" didn't follow. An explicit
+  `Natural::Large { limbs: _limbs, .. }` arm brings `invariant_of-self` into scope.
+
 ## Comparisons and clone
 
 - **A written `PartialEq`/`Ord` states its functions in `specs/Impls.antt` and proves its laws in

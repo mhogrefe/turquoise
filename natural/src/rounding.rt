@@ -5,19 +5,18 @@
 //! `AzNat.shiftRightRound`: the low bits decide whether to add one to the plain shift, and they
 //! are read first, so that the forms that own the number can shift its limbs in place.
 
-use base::bits::BitAccess;
-use base::rounding::{RoundingMode, ShrRound, ShrRoundAssign};
+use base::rounding::{RoundingMode, ShlRound, ShlRoundAssign, ShrRound, ShrRoundAssign};
 use core::cmp::Ordering;
 
 ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
-ghost { from Rattle.base.specs.Rounding use inexact, round_div };
+ghost { from Rattle.base.specs.Rounding use ShlRoundsBy, ShrRoundsBy, inexact, round_div, shl_round_by_panics, shr_round_by_panics };
 
 use crate::Natural;
 
 impl Natural {
     /// Whether `2 ^ bits` divides the number: whether its low `bits` bits are all zero.
     #[total]
-    fn divisible_by_power_of_two(&self, bits: u64) -> bool
+    fn divisible_by_power_of_two(&self, bits: u128) -> bool
         ensures { result ≡ eqb (self.now % 2 ^ bits) 0 }
     {
         match self {
@@ -25,7 +24,7 @@ impl Natural {
                 if bits >= 64 {
                     *x == 0
                 } else {
-                    *x & ((1u64 << bits) - 1) == 0
+                    *x & ((1u64 << (bits as u64)) - 1) == 0
                 }
             }
             Natural::Large { limbs, .. } => limbs_shift::divisible_by_power_of_two(limbs, bits),
@@ -34,7 +33,7 @@ impl Natural {
 
     /// Whether `self / 2 ^ bits` is exact, and whether rounding it by `rm` takes the floor plus
     /// one. Only bits of `self` are read, so the quotient can then be made in place.
-    fn shr_round_up(&self, bits: u64, rm: RoundingMode) -> (bool, bool)
+    fn shr_round_up(&self, bits: u128, rm: RoundingMode) -> (bool, bool)
         panics_only_if { inexact rm self.now (2 ^ bits) }
         ensures exact { result.0 ≡ eqb (self.now % 2 ^ bits) 0 }
         ensures up { round_div rm self.now (2 ^ bits) ≡ self.now / 2 ^ bits + cond result.1 1 0 }
@@ -52,9 +51,9 @@ impl Natural {
                 // The shift isn't exact, so `bits` is positive. Bit `bits - 1` says whether the
                 // remainder is at least half, the bits below it whether it is more, and bit
                 // `bits`, the quotient's lowest, settles a tie.
-                if !self.get_bit(bits - 1) {
+                if !self.bit_at(bits - 1) {
                     (false, false)
-                } else if !self.divisible_by_power_of_two(bits - 1) || self.get_bit(bits) {
+                } else if !self.divisible_by_power_of_two(bits - 1) || self.bit_at(bits) {
                     (false, true)
                 } else {
                     (false, false)
@@ -66,12 +65,12 @@ impl Natural {
 
     /// `self / 2 ^ bits`, rounded by `rm`, and how that compares with the exact quotient: the
     /// body of every `ShrRound` impl that takes a reference.
-    fn shr_round_u64(&self, bits: u64, rm: RoundingMode) -> (Natural, Ordering)
+    fn shr_round_ref(&self, bits: u128, rm: RoundingMode) -> (Natural, Ordering)
         panics_only_if { inexact rm self.now (2 ^ bits) }
         ensures { (result.0 ≡ round_div rm self.now (2 ^ bits)) × (result.1 ≡ nat_cmp (result.0 * 2 ^ bits) self.now) }
     {
         let (exact, up) = self.shr_round_up(bits, rm);
-        let q = self >> bits;
+        let q = self.shr_ref(bits);
         if up {
             (q + Natural::Small(1), Ordering::Greater)
         } else if exact {
@@ -82,7 +81,7 @@ impl Natural {
     }
 
     /// The same, shifting this number's own limbs in place.
-    fn shr_round_owned(self, bits: u64, rm: RoundingMode) -> (Natural, Ordering)
+    fn shr_round_owned(self, bits: u128, rm: RoundingMode) -> (Natural, Ordering)
         panics_only_if { inexact rm self (2 ^ bits) }
         ensures { (result.0 ≡ round_div rm self (2 ^ bits)) × (result.1 ≡ nat_cmp (result.0 * 2 ^ bits) self) }
     {
@@ -113,7 +112,7 @@ macro_rules! shr_rounds {
             fn shr_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
                 panics_only_if { inexact rm self.now (2 ^ bits) }
             {
-                self.shr_round_u64(bits as u64, rm)
+                self.shr_round_ref(bits as u128, rm)
             }
         }
 
@@ -128,7 +127,7 @@ macro_rules! shr_rounds {
             fn shr_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
                 panics_only_if { inexact rm self (2 ^ bits) }
             {
-                self.shr_round_owned(bits as u64, rm)
+                self.shr_round_owned(bits as u128, rm)
             }
         }
 
@@ -144,7 +143,7 @@ macro_rules! shr_rounds {
                 panics_only_if { inexact rm self.old (2 ^ bits) }
             {
                 let this = core::mem::replace(self, Natural::Small(0));
-                let (q, order) = this.shr_round_owned(bits as u64, rm);
+                let (q, order) = this.shr_round_owned(bits as u128, rm);
                 *self = q;
                 order
             }
@@ -152,4 +151,130 @@ macro_rules! shr_rounds {
     )*};
 }
 
-shr_rounds!(u8 u16 u32 u64 usize);
+shr_rounds!(u8 u16 u32 u64 u128 usize);
+
+// Rounding shifts by a signed amount. Shifting right by a negative amount shifts left, exactly;
+// shifting left by a negative amount shifts right and rounds. `$far` is the left shift: by a
+// `u64` for amounts that fit in 64 bits, which never panics, and `shl_far_*` for `i128`.
+macro_rules! signed_rounding_shifts {
+    ($($T:ident $far_ref:ident $far_owned:ident $Wide:ident;)*) => {$(
+        /// `self / 2 ^ bits` rounded by `rm`, or `self * 2 ^ -bits` for a negative amount, and
+        /// how that compares with the exact value.
+        impl<'a> ShrRound<$T> for &'a Natural {
+            type Output = Natural;
+
+            ghost gives = { λ n bits rm result order. ShrRoundsBy rm n.now bits result order };
+
+            fn shr_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
+                panics_only_if { shr_round_by_panics rm self.now bits }
+            {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    (self.$far_ref(m as $Wide), Ordering::Equal)
+                } else {
+                    self.shr_round_ref(m as u128, rm)
+                }
+            }
+        }
+
+        impl ShrRound<$T> for Natural {
+            type Output = Natural;
+
+            ghost gives = { λ n bits rm result order. ShrRoundsBy rm n bits result order };
+
+            fn shr_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
+                panics_only_if { shr_round_by_panics rm self bits }
+            {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    (self.$far_owned(m as $Wide), Ordering::Equal)
+                } else {
+                    self.shr_round_owned(m as u128, rm)
+                }
+            }
+        }
+
+        impl ShrRoundAssign<$T> for Natural {
+            ghost gives = { λ n bits rm after order. ShrRoundsBy rm n bits after order };
+
+            fn shr_round_assign(&mut self, bits: $T, rm: RoundingMode) -> Ordering
+                panics_only_if { shr_round_by_panics rm self.old bits }
+            {
+                let this = core::mem::replace(self, Natural::Small(0));
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    *self = this.$far_owned(m as $Wide);
+                    Ordering::Equal
+                } else {
+                    let (q, order) = this.shr_round_owned(m as u128, rm);
+                    *self = q;
+                    order
+                }
+            }
+        }
+
+        /// `self * 2 ^ bits`, or `self / 2 ^ -bits` rounded by `rm` for a negative amount, and
+        /// how that compares with the exact value.
+        impl<'a> ShlRound<$T> for &'a Natural {
+            type Output = Natural;
+
+            ghost gives = { λ n bits rm result order. ShlRoundsBy rm n.now bits result order };
+
+            fn shl_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
+                panics_only_if { shl_round_by_panics rm self.now bits }
+            {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    self.shr_round_ref(m as u128, rm)
+                } else {
+                    (self.$far_ref(m as $Wide), Ordering::Equal)
+                }
+            }
+        }
+
+        impl ShlRound<$T> for Natural {
+            type Output = Natural;
+
+            ghost gives = { λ n bits rm result order. ShlRoundsBy rm n bits result order };
+
+            fn shl_round(self, bits: $T, rm: RoundingMode) -> (Natural, Ordering)
+                panics_only_if { shl_round_by_panics rm self bits }
+            {
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    self.shr_round_owned(m as u128, rm)
+                } else {
+                    (self.$far_owned(m as $Wide), Ordering::Equal)
+                }
+            }
+        }
+
+        impl ShlRoundAssign<$T> for Natural {
+            ghost gives = { λ n bits rm after order. ShlRoundsBy rm n bits after order };
+
+            fn shl_round_assign(&mut self, bits: $T, rm: RoundingMode) -> Ordering
+                panics_only_if { shl_round_by_panics rm self.old bits }
+            {
+                let this = core::mem::replace(self, Natural::Small(0));
+                let m = bits.unsigned_abs();
+                if bits.is_negative() {
+                    let (q, order) = this.shr_round_owned(m as u128, rm);
+                    *self = q;
+                    order
+                } else {
+                    *self = this.$far_owned(m as $Wide);
+                    Ordering::Equal
+                }
+            }
+        }
+    )*};
+}
+
+signed_rounding_shifts! {
+    i8 shl_ref shl_owned u64;
+    i16 shl_ref shl_owned u64;
+    i32 shl_ref shl_owned u64;
+    i64 shl_ref shl_owned u64;
+    isize shl_ref shl_owned u64;
+    i128 shl_far_ref shl_far_owned u128;
+}
