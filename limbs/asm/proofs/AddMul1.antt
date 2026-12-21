@@ -1,0 +1,1436 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `add_mul_1`'s code meets its contract. Written by scripts/asm_add_mul_1.py: edit that, not this.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleAssembly.Body use Argument, Implements, by_value, passed, shared_slice, unique_slice, unsigned
+from RattleAssembly.Calls use Entry, Passed, registers_at, saved, word
+from RattleAssembly.Machine use Instruction
+from RattleAssembly.Proofs.Filling use IsFilled, get_or-tabulated, length-tabulated, tabulated
+from RattleAssembly.Proofs.Lanes use lane-first
+from RattleAssembly.Proofs.Running use Block, Contents, From, Job, begin, job, run, stored, with_area, within
+from RattleAssembly.Scalar use flags_of
+from RattleAssembly.State use
+    Register, Registers, lane, r10, r11, r12, r13, r14, r15, r8, r9, rax, rbp, rbx, rcx, rdi, rdx, rsi,
+    rsp, set_flags, set_general, size64
+from Rattle.limbs_asm.crate.proofs.Machine use
+    Fit, cond-le, div-unique, eqb-zero, fills-to, limbs-of-get_or, neg-bit, not-eqb, only-above,
+    sum-step, with_flag
+from Rattle.limbs_asm.specs.AddMul1 use
+    a_from, a_limb, after_eight, after_four, after_one, after_two, b_from, b_limb, b_part, block,
+    blocks, body, code, finish, fold, one, save, tail, two
+from Rattle.limbs_value.specs.Lemmas.Value use value-take-suc, weight-suc
+from Rattle.limbs_value.specs.Value use value
+from native.Bits use bit_and-one, bit_and-two-pow, bit_and_self, test_bit, test_bit_def
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-eq_default, length, take, take_of_length-le
+from native.Nat use add-mul, mod-add-div, mul-add, mul-le-mul, mul_assoc, mul_comm, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## The row, limb by limb
+
+-- The carry into limb `at + i` of `acc + 2 ^ (64 * at) * xs * y`.
+pub carry_at : List ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ
+carry_at acc at xs y zero = 0
+carry_at acc at xs y (suc i) =
+    (get_or acc (at + i) 0 + y * get_or xs i 0 + carry_at acc at xs y i) / 2 ^ 64
+
+pub carry_at-zero : (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y : ℕ) → carry_at acc at xs y 0 ≡ 0
+unfolding carry_at
+carry_at-zero acc at xs y = refl
+
+pub carry_at-next : (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y i : ℕ)
+    → carry_at acc at xs y (i + 1)
+      ≡ (get_or acc (at + i) 0 + y * get_or xs i 0 + carry_at acc at xs y i) / 2 ^ 64
+unfolding carry_at
+carry_at-next acc at xs y i = let e : i + 1 ≡ suc i = omega in ap (carry_at acc at xs y) e
+
+abbrev pub sum_limb : List ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ
+sum_limb acc at xs y i = (get_or acc (at + i) 0 + y * get_or xs i 0 + carry_at acc at xs y i) % 2 ^ 64
+
+-- What `acc` holds afterward: the row's limbs from `at` to `at + length xs`, and else as before.
+pub wanted : List ℕ → ℕ → List ℕ → ℕ → ℕ → ℕ
+wanted acc at xs y j =
+    cond (ltb j at) (get_or acc j 0)
+      (cond (ltb j (at + length xs)) (sum_limb acc at xs y (j - at)) (get_or acc j 0))
+
+pub wanted-below : (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y j : ℕ) → j < at
+    → wanted acc at xs y j ≡ get_or acc j 0
+unfolding wanted
+wanted-below acc at xs y j is_below = grind
+
+pub wanted-in : (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y k : ℕ) → k < length xs
+    → wanted acc at xs y (at + k) ≡ sum_limb acc at xs y k
+unfolding wanted
+wanted-in acc at xs y k is_in =
+    let back : at + k - at ≡ k = omega in
+    let step : wanted acc at xs y (at + k) ≡ sum_limb acc at xs y (at + k - at) = grind in
+    step ∙ ap (sum_limb acc at xs y) back
+
+pub wanted-above : (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y j : ℕ) → at + length xs ≤ j
+    → wanted acc at xs y j ≡ get_or acc j 0
+unfolding wanted
+wanted-above acc at xs y j is_above = grind
+
+pub carry_at-lt : (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y : ℕ) → Fit acc → Fit xs → y < 2 ^ 64
+    → (i : ℕ) → carry_at acc at xs y i < 2 ^ 64
+carry_at-lt acc at xs y af xf yf zero = omega (carry_at-zero acc at xs y)
+carry_at-lt acc at xs y af xf yf (suc i) =
+    let step = carry_at-next acc at xs y i in
+    let below = carry_at-lt acc at xs y af xf yf i in
+    let p : y * get_or xs i 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+        mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf i)) in
+    let e : i + 1 ≡ suc i = omega in
+    rw (← (ap (carry_at acc at xs y) e)) (omega (step, below, p, af (at + i)))
+
+mod _ (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y : ℕ) (fits : at + length xs ≤ length acc) where
+  abbrev T : List ℕ
+  T = tabulated (length acc) (wanted acc at xs y)
+
+  -- Below `at`, the limbs are as they were.
+  pre : (k : ℕ) → k ≤ at → value (take k T) ≡ value (take k acc)
+  pre zero _ = omega
+  pre (suc k) is_in =
+      let same : get_or T k 0 ≡ get_or acc k 0 =
+          get_or-tabulated (length acc) (wanted acc at xs y) k omega ∙ wanted-below acc at xs y k omega in
+      rw (value-take-suc k T, value-take-suc k acc, same) (omega (pre k omega))
+
+  -- Through limb `at + i`, the row and its carry.
+  mid : (i : ℕ) → i ≤ length xs
+      → value (take (at + i) T) + 2 ^ (64 * (at + i)) * carry_at acc at xs y i
+        ≡ value (take (at + i) acc) + 2 ^ (64 * at) * (value (take i xs) * y)
+  mid zero _ =
+      let e : at + 0 ≡ at = omega in
+      rw (e, carry_at-zero acc at xs y) (omega (pre at omega))
+  mid (suc i) is_in =
+      let k = at + i in
+      let Wat = 2 ^ (64 * at) in
+      let Wi = 2 ^ (64 * i) in
+      let W = 2 ^ (64 * k) in
+      let a = get_or acc k 0 in
+      let x = get_or xs i 0 in
+      let c = carry_at acc at xs y i in
+      let V = value (take i xs) in
+      let s = a + y * x + c in
+      let before = mid i omega in
+      let limb : get_or T k 0 ≡ s % 2 ^ 64 =
+          get_or-tabulated (length acc) (wanted acc at xs y) k omega ∙ wanted-in acc at xs y i omega in
+      let n1 : suc i ≡ i + 1 = omega in
+      let carry : carry_at acc at xs y (suc i) ≡ s / 2 ^ 64 =
+          ap (carry_at acc at xs y) n1 ∙ carry_at-next acc at xs y i in
+      let split : s % 2 ^ 64 + 2 ^ 64 * (s / 2 ^ 64) ≡ s = mod-add-div s (2 ^ 64) in
+      let e1 : W * (s % 2 ^ 64) + W * (2 ^ 64 * (s / 2 ^ 64)) ≡ W * s =
+          sym (mul-add W (s % 2 ^ 64) (2 ^ 64 * (s / 2 ^ 64))) ∙ ap (λ t. W * t) split in
+      let e2 : W * s ≡ W * a + W * (y * x) + W * c =
+          mul-add W (a + y * x) c ∙ ap (λ t. t + W * c) (mul-add W a (y * x)) in
+      let e3 : 2 ^ 64 * W * (s / 2 ^ 64) ≡ W * (2 ^ 64 * (s / 2 ^ 64)) =
+          ap (λ t. t * (s / 2 ^ 64)) (mul_comm (2 ^ 64) W) ∙ mul_assoc W (2 ^ 64) (s / 2 ^ 64) in
+      let weight : W ≡ Wat * Wi = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * at) (64 * i) in
+      let f1 : (V + Wi * x) * y ≡ V * y + Wi * (y * x) =
+          add-mul V (Wi * x) y ∙ ap (λ t. V * y + t) (mul_assoc Wi x y ∙ ap (λ t. Wi * t) (mul_comm x y)) in
+      let f2 : Wat * (V * y + Wi * (y * x)) ≡ Wat * (V * y) + W * (y * x) =
+          mul-add Wat (V * y) (Wi * (y * x))
+          ∙ ap (λ t. Wat * (V * y) + t) (sym (mul_assoc Wat Wi (y * x)) ∙ ap (λ t. t * (y * x)) (sym weight)) in
+      let e4 : Wat * ((V + Wi * x) * y) ≡ Wat * (V * y) + W * (y * x) = ap (λ t. Wat * t) f1 ∙ f2 in
+      let e : at + suc i ≡ suc k = omega in
+      rw (e, value-take-suc k T, value-take-suc k acc, value-take-suc i xs, limb, carry, weight-suc k)
+        (omega (before, e1, e2, e3, e4))
+
+  -- Above the row, the limbs are as they were.
+  post : (j : ℕ) → at + length xs + j ≤ length acc
+      → value (take (at + length xs + j) T) + 2 ^ (64 * (at + length xs)) * carry_at acc at xs y (length xs)
+        ≡ value (take (at + length xs + j) acc) + 2 ^ (64 * at) * (value xs * y)
+  post zero _ =
+      let e : at + length xs + 0 ≡ at + length xs = omega in
+      let whole_xs = take_of_length-le xs {i = length xs} omega in
+      rw e (rw whole_xs at (mid (length xs) omega))
+  post (suc j) is_in =
+      let k = at + length xs + j in
+      let same : get_or T k 0 ≡ get_or acc k 0 =
+          get_or-tabulated (length acc) (wanted acc at xs y) k omega ∙ wanted-above acc at xs y k omega in
+      let e : at + length xs + suc j ≡ suc k = omega in
+      rw (e, value-take-suc k T, value-take-suc k acc, same) (omega (post j omega))
+
+  pub whole : value T + 2 ^ (64 * (at + length xs)) * carry_at acc at xs y (length xs)
+      ≡ value acc + 2 ^ (64 * at) * (value xs * y)
+  whole =
+      let j = length acc - (at + length xs) in
+      let all = post j omega in
+      let e : at + length xs + j ≡ length acc = omega in
+      rw (e, take_of_length-le T (omega (length-tabulated (length acc) (wanted acc at xs y))),
+          take_of_length-le acc omega) at all
+
+-- One limb of B: the word from A, the limb of `acc` and the carry make the row's limb, and the
+-- two chains' carries out make the row's next carry.
+b-step : (t v e e' P C a : ℕ) (g : Bool)
+    → t + 2 ^ 64 * e' ≡ P + e
+    → e + cond g 1 0 ≡ C
+    → v ≡ a
+    → (t + (v + cond g 1 0)) % 2 ^ 64 + 2 ^ 64 * cond (leb (2 ^ 64) (t + (v + cond g 1 0))) 1 0
+      ≡ t + (v + cond g 1 0)
+    → ((t + (v + cond g 1 0)) % 2 ^ 64 ≡ (a + P + C) % 2 ^ 64)
+      × (e' + cond (leb (2 ^ 64) (t + (v + cond g 1 0))) 1 0 ≡ (a + P + C) / 2 ^ 64)
+b-step t v e e' P C a g rel inv v_is step = (omega, omega)
+
+-- What the registers become.
+abbrev give_to : Register → ℕ → Bool → Registers → Registers
+give_to r v f s = set_flags (flags_of size64 v (some f)) (set_general r v s)
+
+abbrev with_sum : Register → ℕ → Registers → Registers
+with_sum r n s = give_to r (n % 2 ^ 64) (leb (2 ^ 64) n) s
+
+-- After `test_imm`.
+abbrev tested : ℕ → ℕ → Registers → Registers
+tested a n s = set_flags (flags_of size64 (bit_and a n) (some false)) s
+
+abbrev product_to : (high low : Register) (lo hi : ℕ) → Registers → Registers
+product_to h l lo hi s = set_general h hi (set_general l lo s)
+
+seven : {a0 a1 a2 a3 a4 a5 a6 b0 b1 b2 b3 b4 b5 b6 : ℕ}
+    → a0 ≡ b0 → a1 ≡ b1 → a2 ≡ b2 → a3 ≡ b3 → a4 ≡ b4 → a5 ≡ b5 → a6 ≡ b6
+    → [ a0, a1, a2, a3, a4, a5, a6 ] ≡ [ b0, b1, b2, b3, b4, b5, b6 ]
+seven e0 e1 e2 e3 e4 e5 e6 = rw (e0, e1, e2, e3, e4, e5, e6) refl
+
+-- The low bits of `n`, as `test_imm` and `je` read them.
+bit-four : (a n : ℕ) (b : Bool) → a ≡ n → eqb (bit_and a 4) 0 ≡ b
+    → cond b (n / 4 % 2 ≡ 0) (n / 4 % 2 ≡ 1)
+bit-four a n true an is =
+    let e1 : bit_and n 4 ≡ cond (test_bit n 2) 4 0 = bit_and-two-pow 2 n in
+    let e2 : test_bit n 2 ≡ eqb (n / 4 % 2) 1 = test_bit_def n 2 in
+    grind (e1, e2, rw an at is)
+bit-four a n false an is =
+    let e1 : bit_and n 4 ≡ cond (test_bit n 2) 4 0 = bit_and-two-pow 2 n in
+    let e2 : test_bit n 2 ≡ eqb (n / 4 % 2) 1 = test_bit_def n 2 in
+    grind (e1, e2, rw an at is)
+
+bit-two : (a n : ℕ) (b : Bool) → a ≡ n → eqb (bit_and a 2) 0 ≡ b
+    → cond b (n / 2 % 2 ≡ 0) (n / 2 % 2 ≡ 1)
+bit-two a n true an is =
+    let e1 : bit_and n 2 ≡ cond (test_bit n 1) 2 0 = bit_and-two-pow 1 n in
+    let e2 : test_bit n 1 ≡ eqb (n / 2 % 2) 1 = test_bit_def n 1 in
+    grind (e1, e2, rw an at is)
+bit-two a n false an is =
+    let e1 : bit_and n 2 ≡ cond (test_bit n 1) 2 0 = bit_and-two-pow 1 n in
+    let e2 : test_bit n 1 ≡ eqb (n / 2 % 2) 1 = test_bit_def n 1 in
+    grind (e1, e2, rw an at is)
+
+bit-one : (a n : ℕ) (b : Bool) → a ≡ n → eqb (bit_and a 1) 0 ≡ b → cond b (n % 2 ≡ 0) (n % 2 ≡ 1)
+bit-one a n true an is =
+    let e1 : bit_and n 1 ≡ cond (test_bit n 0) 1 0 = bit_and-one n in
+    let e2 : test_bit n 0 ≡ eqb (n / 1 % 2) 1 = test_bit_def n 0 in
+    grind (e1, e2, rw an at is)
+bit-one a n false an is =
+    let e1 : bit_and n 1 ≡ cond (test_bit n 0) 1 0 = bit_and-one n in
+    let e2 : test_bit n 0 ≡ eqb (n / 1 % 2) 1 = test_bit_def n 0 in
+    grind (e1, e2, rw an at is)
+
+-- ## The code
+
+mod _ (acc : List ℕ) (at : ℕ) (xs : List ℕ) (y : ℕ) where
+  abbrev pub arguments : List Argument
+  arguments = [ unique_slice (unsigned size64) acc, by_value (unsigned size64) at,
+      shared_slice (unsigned size64) xs, by_value (unsigned size64) y ]
+
+  abbrev pub sums : List ℕ
+  sums = tabulated (length acc) (wanted acc at xs y)
+
+  abbrev call : List Passed
+  call = passed arguments (sums, tt)
+
+  -- Between blocks: limbs below `at + base` are done, and rbx + rbp is the carry into the next.
+  record Mid (entry : Entry) (base : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    rsp_is : s.general rsp ≡ entry.general rsp
+    v0 : s.vector 0 ≡ entry.general rbx
+    v1 : s.vector 1 ≡ entry.general rbp
+    v2 : s.vector 2 ≡ entry.general r12
+    v3 : s.vector 3 ≡ entry.general r13
+    v4 : s.vector 4 ≡ entry.general r14
+    v5 : s.vector 5 ≡ entry.general r15
+    v6 : s.vector 6 ≡ length xs
+    rdi_is : s.general rdi ≡ entry.general rdi + 8 * (at + base)
+    rsi_is : s.general rsi ≡ entry.general rcx + 8 * base
+    rdx_is : s.general rdx ≡ y
+    within_n : base ≤ length xs
+    b_bit : s.general rbp ≤ 1
+    carried : s.general rbx + s.general rbp ≡ carry_at acc at xs y base
+    has_source : (j : ℕ) → c 1 j ≡ get_or xs j 0
+    filled : IsFilled (at + base) (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+
+  mod _ (entry : Entry)
+      (bounds : (at + length xs ≤ length acc)
+        × entry.general rdi + 8 * length acc < 2 ^ 64
+        × entry.general rcx + 8 * length xs < 2 ^ 64
+        × 8 * length acc < 2 ^ 63)
+      (words : (r : Register) → entry.general r < 2 ^ 64)
+      (af : Fit acc) (xf : Fit xs) (yf : y < 2 ^ 64) where
+    abbrev this : Job
+    this = job code call (some (word size64 (carry_at acc at xs y (length xs)))) entry
+
+    -- Chain A, limb 0: r8 takes the low word of the product plus the high word in rbx, and
+    -- rax the high word.
+    a0 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents)
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base < length xs
+        → s.general rbx < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base) 0 + s.general rbx
+            → Block this rest (give_to r8 t f' (product_to rax r8 lo hi s)) c)
+        → Block this (a_limb 0 rest) s c
+    a0 rest base s c rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base) in
+        let p_is : P ≡ y * get_or xs (base) 0 = rw (rdx_is, src (base)) in
+        let p_le : y * get_or xs (base) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + s.general rbx in
+        let step = sum-step N (omega hp) in
+        (within 1 (base) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain A, limb 1: r9 takes the low word of the product plus the high word in rax, and
+    -- rbx the high word.
+    a1 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents) (f : Bool)
+        → s.flags.carry ≡ some f
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base + 1 < length xs
+        → s.general rax < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base + 1) 0 + (s.general rax + cond f 1 0)
+            → Block this rest (give_to r9 t f' (product_to rbx r9 lo hi s)) c)
+        → Block this (a_limb 1 rest) s c
+    a1 rest base s c f has rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base + 1) in
+        let p_is : P ≡ y * get_or xs (base + 1) 0 = rw (rdx_is, src (base + 1)) in
+        let p_le : y * get_or xs (base + 1) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base + 1))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + (s.general rax + cond f 1 0) in
+        let step = sum-step N (omega (hp, cond-le f)) in
+        with_flag s f has (λ q. Block this (a_limb 1 rest) q c)
+          (within 1 (base + 1) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain A, limb 2: r10 takes the low word of the product plus the high word in rbx, and
+    -- rax the high word.
+    a2 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents) (f : Bool)
+        → s.flags.carry ≡ some f
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base + 2 < length xs
+        → s.general rbx < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base + 2) 0 + (s.general rbx + cond f 1 0)
+            → Block this rest (give_to r10 t f' (product_to rax r10 lo hi s)) c)
+        → Block this (a_limb 2 rest) s c
+    a2 rest base s c f has rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base + 2) in
+        let p_is : P ≡ y * get_or xs (base + 2) 0 = rw (rdx_is, src (base + 2)) in
+        let p_le : y * get_or xs (base + 2) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base + 2))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + (s.general rbx + cond f 1 0) in
+        let step = sum-step N (omega (hp, cond-le f)) in
+        with_flag s f has (λ q. Block this (a_limb 2 rest) q c)
+          (within 1 (base + 2) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain A, limb 3: r11 takes the low word of the product plus the high word in rax, and
+    -- rbx the high word.
+    a3 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents) (f : Bool)
+        → s.flags.carry ≡ some f
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base + 3 < length xs
+        → s.general rax < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base + 3) 0 + (s.general rax + cond f 1 0)
+            → Block this rest (give_to r11 t f' (product_to rbx r11 lo hi s)) c)
+        → Block this (a_limb 3 rest) s c
+    a3 rest base s c f has rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base + 3) in
+        let p_is : P ≡ y * get_or xs (base + 3) 0 = rw (rdx_is, src (base + 3)) in
+        let p_le : y * get_or xs (base + 3) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base + 3))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + (s.general rax + cond f 1 0) in
+        let step = sum-step N (omega (hp, cond-le f)) in
+        with_flag s f has (λ q. Block this (a_limb 3 rest) q c)
+          (within 1 (base + 3) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain A, limb 4: r12 takes the low word of the product plus the high word in rbx, and
+    -- rax the high word.
+    a4 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents) (f : Bool)
+        → s.flags.carry ≡ some f
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base + 4 < length xs
+        → s.general rbx < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base + 4) 0 + (s.general rbx + cond f 1 0)
+            → Block this rest (give_to r12 t f' (product_to rax r12 lo hi s)) c)
+        → Block this (a_limb 4 rest) s c
+    a4 rest base s c f has rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base + 4) in
+        let p_is : P ≡ y * get_or xs (base + 4) 0 = rw (rdx_is, src (base + 4)) in
+        let p_le : y * get_or xs (base + 4) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base + 4))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + (s.general rbx + cond f 1 0) in
+        let step = sum-step N (omega (hp, cond-le f)) in
+        with_flag s f has (λ q. Block this (a_limb 4 rest) q c)
+          (within 1 (base + 4) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain A, limb 5: r13 takes the low word of the product plus the high word in rax, and
+    -- rbx the high word.
+    a5 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents) (f : Bool)
+        → s.flags.carry ≡ some f
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base + 5 < length xs
+        → s.general rax < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base + 5) 0 + (s.general rax + cond f 1 0)
+            → Block this rest (give_to r13 t f' (product_to rbx r13 lo hi s)) c)
+        → Block this (a_limb 5 rest) s c
+    a5 rest base s c f has rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base + 5) in
+        let p_is : P ≡ y * get_or xs (base + 5) 0 = rw (rdx_is, src (base + 5)) in
+        let p_le : y * get_or xs (base + 5) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base + 5))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + (s.general rax + cond f 1 0) in
+        let step = sum-step N (omega (hp, cond-le f)) in
+        with_flag s f has (λ q. Block this (a_limb 5 rest) q c)
+          (within 1 (base + 5) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain A, limb 6: r14 takes the low word of the product plus the high word in rbx, and
+    -- rax the high word.
+    a6 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents) (f : Bool)
+        → s.flags.carry ≡ some f
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base + 6 < length xs
+        → s.general rbx < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base + 6) 0 + (s.general rbx + cond f 1 0)
+            → Block this rest (give_to r14 t f' (product_to rax r14 lo hi s)) c)
+        → Block this (a_limb 6 rest) s c
+    a6 rest base s c f has rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base + 6) in
+        let p_is : P ≡ y * get_or xs (base + 6) 0 = rw (rdx_is, src (base + 6)) in
+        let p_le : y * get_or xs (base + 6) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base + 6))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + (s.general rbx + cond f 1 0) in
+        let step = sum-step N (omega (hp, cond-le f)) in
+        with_flag s f has (λ q. Block this (a_limb 6 rest) q c)
+          (within 1 (base + 6) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain A, limb 7: r15 takes the low word of the product plus the high word in rax, and
+    -- rbx the high word.
+    a7 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents) (f : Bool)
+        → s.flags.carry ≡ some f
+        → s.general rsi ≡ entry.general rcx + 8 * base
+        → s.general rdx ≡ y
+        → ((j : ℕ) → c 1 j ≡ get_or xs j 0)
+        → base + 7 < length xs
+        → s.general rax < 2 ^ 64
+        → ((lo hi t : ℕ) (f' : Bool) → t < 2 ^ 64 → hi < 2 ^ 64
+            → t + 2 ^ 64 * (hi + cond f' 1 0) ≡ y * get_or xs (base + 7) 0 + (s.general rax + cond f 1 0)
+            → Block this rest (give_to r15 t f' (product_to rbx r15 lo hi s)) c)
+        → Block this (a_limb 7 rest) s c
+    a7 rest base s c f has rsi_is rdx_is src fits hp next =
+        let P = s.general rdx * c 1 (base + 7) in
+        let p_is : P ≡ y * get_or xs (base + 7) 0 = rw (rdx_is, src (base + 7)) in
+        let p_le : y * get_or xs (base + 7) 0 ≤ (2 ^ 64 - 1) * (2 ^ 64 - 1) =
+            mul-le-mul {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} (omega yf) (omega (xf (base + 7))) in
+        let lo = P % 2 ^ 64 in
+        let hi = P / 2 ^ 64 in
+        let hi_lt : hi < 2 ^ 64 = omega (p_is, p_le) in
+        let split : lo + 2 ^ 64 * hi ≡ P = mod-add-div P (2 ^ 64) in
+        let N = lo + (s.general rax + cond f 1 0) in
+        let step = sum-step N (omega (hp, cond-le f)) in
+        with_flag s f has (λ q. Block this (a_limb 7 rest) q c)
+          (within 1 (base + 7) omega
+            (next lo hi (N % 2 ^ 64) (leb (2 ^ 64) N) omega hi_lt
+              (omega (split, step, p_is))))
+
+    -- Chain B, limb 0: r8 is added into `acc` at `idx`, and the row's limb is stored there.
+    b0 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 0
+        → idx + 1 ≡ idx'
+        → base < length xs
+        → s.general r8 < 2 ^ 64
+        → s.general r8 + 2 ^ 64 * e' ≡ y * get_or xs (base) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 1)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r8 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 0 rest) s c
+    b0 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base))) in
+        let N = s.general r8 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r8) v e e' (y * get_or xs (base) 0) (carry_at acc at xs y (base))
+            (get_or acc (at + (base)) 0) g rel inv v_is step in
+        let next_is : base + 1 ≡ base + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 1)
+            ≡ (get_or acc (at + (base)) 0 + y * get_or xs (base) 0 + carry_at acc at xs y (base)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base) in
+        let in_row = wanted-in acc at xs y (base) fits in
+        with_flag s g has (λ q. Block this (b_limb 0 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- Chain B, limb 1: r9 is added into `acc` at `idx`, and the row's limb is stored there.
+    b1 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 1
+        → idx + 1 ≡ idx'
+        → base + 1 < length xs
+        → s.general r9 < 2 ^ 64
+        → s.general r9 + 2 ^ 64 * e' ≡ y * get_or xs (base + 1) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base + 1)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 2)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r9 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 1 rest) s c
+    b1 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base + 1) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base + 1)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base + 1))) in
+        let N = s.general r9 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r9) v e e' (y * get_or xs (base + 1) 0) (carry_at acc at xs y (base + 1))
+            (get_or acc (at + (base + 1)) 0) g rel inv v_is step in
+        let next_is : base + 2 ≡ base + 1 + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 2)
+            ≡ (get_or acc (at + (base + 1)) 0 + y * get_or xs (base + 1) 0 + carry_at acc at xs y (base + 1)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base + 1) in
+        let in_row = wanted-in acc at xs y (base + 1) fits in
+        with_flag s g has (λ q. Block this (b_limb 1 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base + 1) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- Chain B, limb 2: r10 is added into `acc` at `idx`, and the row's limb is stored there.
+    b2 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 2
+        → idx + 1 ≡ idx'
+        → base + 2 < length xs
+        → s.general r10 < 2 ^ 64
+        → s.general r10 + 2 ^ 64 * e' ≡ y * get_or xs (base + 2) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base + 2)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 3)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r10 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 2 rest) s c
+    b2 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base + 2) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base + 2)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base + 2))) in
+        let N = s.general r10 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r10) v e e' (y * get_or xs (base + 2) 0) (carry_at acc at xs y (base + 2))
+            (get_or acc (at + (base + 2)) 0) g rel inv v_is step in
+        let next_is : base + 3 ≡ base + 2 + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 3)
+            ≡ (get_or acc (at + (base + 2)) 0 + y * get_or xs (base + 2) 0 + carry_at acc at xs y (base + 2)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base + 2) in
+        let in_row = wanted-in acc at xs y (base + 2) fits in
+        with_flag s g has (λ q. Block this (b_limb 2 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base + 2) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- Chain B, limb 3: r11 is added into `acc` at `idx`, and the row's limb is stored there.
+    b3 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 3
+        → idx + 1 ≡ idx'
+        → base + 3 < length xs
+        → s.general r11 < 2 ^ 64
+        → s.general r11 + 2 ^ 64 * e' ≡ y * get_or xs (base + 3) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base + 3)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 4)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r11 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 3 rest) s c
+    b3 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base + 3) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base + 3)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base + 3))) in
+        let N = s.general r11 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r11) v e e' (y * get_or xs (base + 3) 0) (carry_at acc at xs y (base + 3))
+            (get_or acc (at + (base + 3)) 0) g rel inv v_is step in
+        let next_is : base + 4 ≡ base + 3 + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 4)
+            ≡ (get_or acc (at + (base + 3)) 0 + y * get_or xs (base + 3) 0 + carry_at acc at xs y (base + 3)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base + 3) in
+        let in_row = wanted-in acc at xs y (base + 3) fits in
+        with_flag s g has (λ q. Block this (b_limb 3 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base + 3) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- Chain B, limb 4: r12 is added into `acc` at `idx`, and the row's limb is stored there.
+    b4 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 4
+        → idx + 1 ≡ idx'
+        → base + 4 < length xs
+        → s.general r12 < 2 ^ 64
+        → s.general r12 + 2 ^ 64 * e' ≡ y * get_or xs (base + 4) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base + 4)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 5)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r12 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 4 rest) s c
+    b4 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base + 4) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base + 4)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base + 4))) in
+        let N = s.general r12 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r12) v e e' (y * get_or xs (base + 4) 0) (carry_at acc at xs y (base + 4))
+            (get_or acc (at + (base + 4)) 0) g rel inv v_is step in
+        let next_is : base + 5 ≡ base + 4 + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 5)
+            ≡ (get_or acc (at + (base + 4)) 0 + y * get_or xs (base + 4) 0 + carry_at acc at xs y (base + 4)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base + 4) in
+        let in_row = wanted-in acc at xs y (base + 4) fits in
+        with_flag s g has (λ q. Block this (b_limb 4 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base + 4) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- Chain B, limb 5: r13 is added into `acc` at `idx`, and the row's limb is stored there.
+    b5 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 5
+        → idx + 1 ≡ idx'
+        → base + 5 < length xs
+        → s.general r13 < 2 ^ 64
+        → s.general r13 + 2 ^ 64 * e' ≡ y * get_or xs (base + 5) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base + 5)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 6)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r13 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 5 rest) s c
+    b5 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base + 5) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base + 5)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base + 5))) in
+        let N = s.general r13 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r13) v e e' (y * get_or xs (base + 5) 0) (carry_at acc at xs y (base + 5))
+            (get_or acc (at + (base + 5)) 0) g rel inv v_is step in
+        let next_is : base + 6 ≡ base + 5 + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 6)
+            ≡ (get_or acc (at + (base + 5)) 0 + y * get_or xs (base + 5) 0 + carry_at acc at xs y (base + 5)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base + 5) in
+        let in_row = wanted-in acc at xs y (base + 5) fits in
+        with_flag s g has (λ q. Block this (b_limb 5 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base + 5) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- Chain B, limb 6: r14 is added into `acc` at `idx`, and the row's limb is stored there.
+    b6 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 6
+        → idx + 1 ≡ idx'
+        → base + 6 < length xs
+        → s.general r14 < 2 ^ 64
+        → s.general r14 + 2 ^ 64 * e' ≡ y * get_or xs (base + 6) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base + 6)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 7)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r14 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 6 rest) s c
+    b6 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base + 6) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base + 6)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base + 6))) in
+        let N = s.general r14 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r14) v e e' (y * get_or xs (base + 6) 0) (carry_at acc at xs y (base + 6))
+            (get_or acc (at + (base + 6)) 0) g rel inv v_is step in
+        let next_is : base + 7 ≡ base + 6 + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 7)
+            ≡ (get_or acc (at + (base + 6)) 0 + y * get_or xs (base + 6) 0 + carry_at acc at xs y (base + 6)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base + 6) in
+        let in_row = wanted-in acc at xs y (base + 6) fits in
+        with_flag s g has (λ q. Block this (b_limb 6 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base + 6) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- Chain B, limb 7: r15 is added into `acc` at `idx`, and the row's limb is stored there.
+    b7 : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + 7
+        → idx + 1 ≡ idx'
+        → base + 7 < length xs
+        → s.general r15 < 2 ^ 64
+        → s.general r15 + 2 ^ 64 * e' ≡ y * get_or xs (base + 7) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y (base + 7)
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y (base + 8)
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to r15 r g' s) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb 7 rest) s c
+    b7 rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + (base + 7) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + (base + 7)) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + (base + 7))) in
+        let N = s.general r15 + (v + cond g 1 0) in
+        let step = sum-step N (omega (tf, v_lt, cond-le g)) in
+        let both = b-step (s.general r15) v e e' (y * get_or xs (base + 7) 0) (carry_at acc at xs y (base + 7))
+            (get_or acc (at + (base + 7)) 0) g rel inv v_is step in
+        let next_is : base + 8 ≡ base + 7 + 1 = omega in
+        let carry_next : carry_at acc at xs y (base + 8)
+            ≡ (get_or acc (at + (base + 7)) 0 + y * get_or xs (base + 7) 0 + carry_at acc at xs y (base + 7)) / 2 ^ 64 =
+            ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y (base + 7) in
+        let in_row = wanted-in acc at xs y (base + 7) fits in
+        with_flag s g has (λ q. Block this (b_limb 7 rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next (N % 2 ^ 64) (leb (2 ^ 64) N) (omega (both.1, carry_next))
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + (base + 7) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+
+    -- A block of 1: chain A through all 1 limbs, then chain B.
+    block1 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents)
+        → base + 1 ≤ length xs
+        → Mid entry base s c
+        → ((s' : Registers) (c' : Contents) → Mid entry (base + 1) s' c'
+            → s'.general rcx ≡ s.general rcx → Block this rest s' c')
+        → Block this (block 1 rest) s c
+    block1 rest base s c fits now next =
+        let h_lt : s.general rbx < 2 ^ 64 =
+            omega (now.carried, carry_at-lt acc at xs y af xf yf base) in
+        a0 (a_from 1 0 (fold 1 (b_part 1 rest))) base s c now.rsi_is now.rdx_is now.has_source (omega) h_lt
+          λ lo0 hi0 t0 f1 t0_lt hi0_lt rel0.
+        let s1 = give_to r8 t0 f1 (product_to rax r8 lo0 hi0 s) in
+        let sA0 = with_sum rax (hi0 + (0 + cond f1 1 0)) s1 in
+        let sA = set_general rbx ((hi0 + (0 + cond f1 1 0)) % 2 ^ 64) sA0 in
+        let b_in = s.general rbp in
+        let sF = give_to rbp ((0 + 2 ^ 64 - b_in) % 2 ^ 64) (ltb 0 b_in) sA in
+        let g0_is : s.general rbx + cond (ltb 0 b_in) 1 0 ≡ carry_at acc at xs y base =
+            omega (now.carried, neg-bit b_in now.b_bit) in
+        b0 (b_from 1 0 (save 1 rest)) base (at + base) (at + (base + 1)) (s.general rbx) (hi0 + cond f1 1 0) sF c (ltb 0 b_in) refl now.rdi_is
+          (omega) (omega) (omega) t0_lt rel0 g0_is now.filled
+          λ r0 g1 carry1 filled1.
+        let c1 = with_area 0 (stored size64 (at + base) 1 r0 (c 0)) c in
+        let sB1 = give_to r8 r0 g1 sF in
+        next _ _ (record {
+            rsp_is = now.rsp_is;
+            v0 = now.v0;
+            v1 = now.v1;
+            v2 = now.v2;
+            v3 = now.v3;
+            v4 = now.v4;
+            v5 = now.v5;
+            v6 = now.v6;
+            rdi_is = omega (now.rdi_is, bounds.1, fits, bounds.0);
+            rsi_is = omega (now.rsi_is, bounds.2, fits);
+            rdx_is = now.rdx_is;
+            within_n = fits;
+            b_bit = omega (cond-le g1);
+            carried = omega (carry1, cond-le f1, cond-le g1, carry_at-lt acc at xs y af xf yf (base + 1));
+            has_source = now.has_source;
+            filled = filled1;
+          })
+          refl
+
+    -- A block of 2: chain A through all 2 limbs, then chain B.
+    block2 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents)
+        → base + 2 ≤ length xs
+        → Mid entry base s c
+        → ((s' : Registers) (c' : Contents) → Mid entry (base + 2) s' c'
+            → s'.general rcx ≡ s.general rcx → Block this rest s' c')
+        → Block this (block 2 rest) s c
+    block2 rest base s c fits now next =
+        let h_lt : s.general rbx < 2 ^ 64 =
+            omega (now.carried, carry_at-lt acc at xs y af xf yf base) in
+        a0 (a_from 1 1 (fold 2 (b_part 2 rest))) base s c now.rsi_is now.rdx_is now.has_source (omega) h_lt
+          λ lo0 hi0 t0 f1 t0_lt hi0_lt rel0.
+        let s1 = give_to r8 t0 f1 (product_to rax r8 lo0 hi0 s) in
+        a1 (a_from 2 0 (fold 2 (b_part 2 rest))) base s1 c f1 refl now.rsi_is now.rdx_is now.has_source (omega) hi0_lt
+          λ lo1 hi1 t1 f2 t1_lt hi1_lt rel1.
+        let s2 = give_to r9 t1 f2 (product_to rbx r9 lo1 hi1 s1) in
+        let sA = with_sum rbx (hi1 + (0 + cond f2 1 0)) s2 in
+        let b_in = s.general rbp in
+        let sF = give_to rbp ((0 + 2 ^ 64 - b_in) % 2 ^ 64) (ltb 0 b_in) sA in
+        let g0_is : s.general rbx + cond (ltb 0 b_in) 1 0 ≡ carry_at acc at xs y base =
+            omega (now.carried, neg-bit b_in now.b_bit) in
+        b0 (b_from 1 1 (save 2 rest)) base (at + base) (at + base + 1) (s.general rbx) (hi0 + cond f1 1 0) sF c (ltb 0 b_in) refl now.rdi_is
+          (omega) (omega) (omega) t0_lt rel0 g0_is now.filled
+          λ r0 g1 carry1 filled1.
+        let c1 = with_area 0 (stored size64 (at + base) 1 r0 (c 0)) c in
+        let sB1 = give_to r8 r0 g1 sF in
+        b1 (b_from 2 0 (save 2 rest)) base (at + base + 1) (at + (base + 2)) (hi0 + cond f1 1 0) (hi1 + cond f2 1 0) sB1 c1 g1 refl now.rdi_is
+          (omega) (omega) (omega) t1_lt rel1 carry1 filled1
+          λ r1 g2 carry2 filled2.
+        let c2 = with_area 0 (stored size64 (at + base + 1) 1 r1 (c1 0)) c1 in
+        let sB2 = give_to r9 r1 g2 sB1 in
+        next _ _ (record {
+            rsp_is = now.rsp_is;
+            v0 = now.v0;
+            v1 = now.v1;
+            v2 = now.v2;
+            v3 = now.v3;
+            v4 = now.v4;
+            v5 = now.v5;
+            v6 = now.v6;
+            rdi_is = omega (now.rdi_is, bounds.1, fits, bounds.0);
+            rsi_is = omega (now.rsi_is, bounds.2, fits);
+            rdx_is = now.rdx_is;
+            within_n = fits;
+            b_bit = omega (cond-le g2);
+            carried = omega (carry2, cond-le f2, cond-le g2, carry_at-lt acc at xs y af xf yf (base + 2));
+            has_source = now.has_source;
+            filled = filled2;
+          })
+          refl
+
+    -- A block of 4: chain A through all 4 limbs, then chain B.
+    block4 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents)
+        → base + 4 ≤ length xs
+        → Mid entry base s c
+        → ((s' : Registers) (c' : Contents) → Mid entry (base + 4) s' c'
+            → s'.general rcx ≡ s.general rcx → Block this rest s' c')
+        → Block this (block 4 rest) s c
+    block4 rest base s c fits now next =
+        let h_lt : s.general rbx < 2 ^ 64 =
+            omega (now.carried, carry_at-lt acc at xs y af xf yf base) in
+        a0 (a_from 1 3 (fold 4 (b_part 4 rest))) base s c now.rsi_is now.rdx_is now.has_source (omega) h_lt
+          λ lo0 hi0 t0 f1 t0_lt hi0_lt rel0.
+        let s1 = give_to r8 t0 f1 (product_to rax r8 lo0 hi0 s) in
+        a1 (a_from 2 2 (fold 4 (b_part 4 rest))) base s1 c f1 refl now.rsi_is now.rdx_is now.has_source (omega) hi0_lt
+          λ lo1 hi1 t1 f2 t1_lt hi1_lt rel1.
+        let s2 = give_to r9 t1 f2 (product_to rbx r9 lo1 hi1 s1) in
+        a2 (a_from 3 1 (fold 4 (b_part 4 rest))) base s2 c f2 refl now.rsi_is now.rdx_is now.has_source (omega) hi1_lt
+          λ lo2 hi2 t2 f3 t2_lt hi2_lt rel2.
+        let s3 = give_to r10 t2 f3 (product_to rax r10 lo2 hi2 s2) in
+        a3 (a_from 4 0 (fold 4 (b_part 4 rest))) base s3 c f3 refl now.rsi_is now.rdx_is now.has_source (omega) hi2_lt
+          λ lo3 hi3 t3 f4 t3_lt hi3_lt rel3.
+        let s4 = give_to r11 t3 f4 (product_to rbx r11 lo3 hi3 s3) in
+        let sA = with_sum rbx (hi3 + (0 + cond f4 1 0)) s4 in
+        let b_in = s.general rbp in
+        let sF = give_to rbp ((0 + 2 ^ 64 - b_in) % 2 ^ 64) (ltb 0 b_in) sA in
+        let g0_is : s.general rbx + cond (ltb 0 b_in) 1 0 ≡ carry_at acc at xs y base =
+            omega (now.carried, neg-bit b_in now.b_bit) in
+        b0 (b_from 1 3 (save 4 rest)) base (at + base) (at + base + 1) (s.general rbx) (hi0 + cond f1 1 0) sF c (ltb 0 b_in) refl now.rdi_is
+          (omega) (omega) (omega) t0_lt rel0 g0_is now.filled
+          λ r0 g1 carry1 filled1.
+        let c1 = with_area 0 (stored size64 (at + base) 1 r0 (c 0)) c in
+        let sB1 = give_to r8 r0 g1 sF in
+        b1 (b_from 2 2 (save 4 rest)) base (at + base + 1) (at + base + 2) (hi0 + cond f1 1 0) (hi1 + cond f2 1 0) sB1 c1 g1 refl now.rdi_is
+          (omega) (omega) (omega) t1_lt rel1 carry1 filled1
+          λ r1 g2 carry2 filled2.
+        let c2 = with_area 0 (stored size64 (at + base + 1) 1 r1 (c1 0)) c1 in
+        let sB2 = give_to r9 r1 g2 sB1 in
+        b2 (b_from 3 1 (save 4 rest)) base (at + base + 2) (at + base + 3) (hi1 + cond f2 1 0) (hi2 + cond f3 1 0) sB2 c2 g2 refl now.rdi_is
+          (omega) (omega) (omega) t2_lt rel2 carry2 filled2
+          λ r2 g3 carry3 filled3.
+        let c3 = with_area 0 (stored size64 (at + base + 2) 1 r2 (c2 0)) c2 in
+        let sB3 = give_to r10 r2 g3 sB2 in
+        b3 (b_from 4 0 (save 4 rest)) base (at + base + 3) (at + (base + 4)) (hi2 + cond f3 1 0) (hi3 + cond f4 1 0) sB3 c3 g3 refl now.rdi_is
+          (omega) (omega) (omega) t3_lt rel3 carry3 filled3
+          λ r3 g4 carry4 filled4.
+        let c4 = with_area 0 (stored size64 (at + base + 3) 1 r3 (c3 0)) c3 in
+        let sB4 = give_to r11 r3 g4 sB3 in
+        next _ _ (record {
+            rsp_is = now.rsp_is;
+            v0 = now.v0;
+            v1 = now.v1;
+            v2 = now.v2;
+            v3 = now.v3;
+            v4 = now.v4;
+            v5 = now.v5;
+            v6 = now.v6;
+            rdi_is = omega (now.rdi_is, bounds.1, fits, bounds.0);
+            rsi_is = omega (now.rsi_is, bounds.2, fits);
+            rdx_is = now.rdx_is;
+            within_n = fits;
+            b_bit = omega (cond-le g4);
+            carried = omega (carry4, cond-le f4, cond-le g4, carry_at-lt acc at xs y af xf yf (base + 4));
+            has_source = now.has_source;
+            filled = filled4;
+          })
+          refl
+
+    -- A block of 8: chain A through all 8 limbs, then chain B.
+    block8 : (rest : List Instruction) (base : ℕ) (s : Registers) (c : Contents)
+        → base + 8 ≤ length xs
+        → Mid entry base s c
+        → ((s' : Registers) (c' : Contents) → Mid entry (base + 8) s' c'
+            → s'.general rcx ≡ s.general rcx → Block this rest s' c')
+        → Block this (block 8 rest) s c
+    block8 rest base s c fits now next =
+        let h_lt : s.general rbx < 2 ^ 64 =
+            omega (now.carried, carry_at-lt acc at xs y af xf yf base) in
+        a0 (a_from 1 7 (fold 8 (b_part 8 rest))) base s c now.rsi_is now.rdx_is now.has_source (omega) h_lt
+          λ lo0 hi0 t0 f1 t0_lt hi0_lt rel0.
+        let s1 = give_to r8 t0 f1 (product_to rax r8 lo0 hi0 s) in
+        a1 (a_from 2 6 (fold 8 (b_part 8 rest))) base s1 c f1 refl now.rsi_is now.rdx_is now.has_source (omega) hi0_lt
+          λ lo1 hi1 t1 f2 t1_lt hi1_lt rel1.
+        let s2 = give_to r9 t1 f2 (product_to rbx r9 lo1 hi1 s1) in
+        a2 (a_from 3 5 (fold 8 (b_part 8 rest))) base s2 c f2 refl now.rsi_is now.rdx_is now.has_source (omega) hi1_lt
+          λ lo2 hi2 t2 f3 t2_lt hi2_lt rel2.
+        let s3 = give_to r10 t2 f3 (product_to rax r10 lo2 hi2 s2) in
+        a3 (a_from 4 4 (fold 8 (b_part 8 rest))) base s3 c f3 refl now.rsi_is now.rdx_is now.has_source (omega) hi2_lt
+          λ lo3 hi3 t3 f4 t3_lt hi3_lt rel3.
+        let s4 = give_to r11 t3 f4 (product_to rbx r11 lo3 hi3 s3) in
+        a4 (a_from 5 3 (fold 8 (b_part 8 rest))) base s4 c f4 refl now.rsi_is now.rdx_is now.has_source (omega) hi3_lt
+          λ lo4 hi4 t4 f5 t4_lt hi4_lt rel4.
+        let s5 = give_to r12 t4 f5 (product_to rax r12 lo4 hi4 s4) in
+        a5 (a_from 6 2 (fold 8 (b_part 8 rest))) base s5 c f5 refl now.rsi_is now.rdx_is now.has_source (omega) hi4_lt
+          λ lo5 hi5 t5 f6 t5_lt hi5_lt rel5.
+        let s6 = give_to r13 t5 f6 (product_to rbx r13 lo5 hi5 s5) in
+        a6 (a_from 7 1 (fold 8 (b_part 8 rest))) base s6 c f6 refl now.rsi_is now.rdx_is now.has_source (omega) hi5_lt
+          λ lo6 hi6 t6 f7 t6_lt hi6_lt rel6.
+        let s7 = give_to r14 t6 f7 (product_to rax r14 lo6 hi6 s6) in
+        a7 (a_from 8 0 (fold 8 (b_part 8 rest))) base s7 c f7 refl now.rsi_is now.rdx_is now.has_source (omega) hi6_lt
+          λ lo7 hi7 t7 f8 t7_lt hi7_lt rel7.
+        let s8 = give_to r15 t7 f8 (product_to rbx r15 lo7 hi7 s7) in
+        let sA = with_sum rbx (hi7 + (0 + cond f8 1 0)) s8 in
+        let b_in = s.general rbp in
+        let sF = give_to rbp ((0 + 2 ^ 64 - b_in) % 2 ^ 64) (ltb 0 b_in) sA in
+        let g0_is : s.general rbx + cond (ltb 0 b_in) 1 0 ≡ carry_at acc at xs y base =
+            omega (now.carried, neg-bit b_in now.b_bit) in
+        b0 (b_from 1 7 (save 8 rest)) base (at + base) (at + base + 1) (s.general rbx) (hi0 + cond f1 1 0) sF c (ltb 0 b_in) refl now.rdi_is
+          (omega) (omega) (omega) t0_lt rel0 g0_is now.filled
+          λ r0 g1 carry1 filled1.
+        let c1 = with_area 0 (stored size64 (at + base) 1 r0 (c 0)) c in
+        let sB1 = give_to r8 r0 g1 sF in
+        b1 (b_from 2 6 (save 8 rest)) base (at + base + 1) (at + base + 2) (hi0 + cond f1 1 0) (hi1 + cond f2 1 0) sB1 c1 g1 refl now.rdi_is
+          (omega) (omega) (omega) t1_lt rel1 carry1 filled1
+          λ r1 g2 carry2 filled2.
+        let c2 = with_area 0 (stored size64 (at + base + 1) 1 r1 (c1 0)) c1 in
+        let sB2 = give_to r9 r1 g2 sB1 in
+        b2 (b_from 3 5 (save 8 rest)) base (at + base + 2) (at + base + 3) (hi1 + cond f2 1 0) (hi2 + cond f3 1 0) sB2 c2 g2 refl now.rdi_is
+          (omega) (omega) (omega) t2_lt rel2 carry2 filled2
+          λ r2 g3 carry3 filled3.
+        let c3 = with_area 0 (stored size64 (at + base + 2) 1 r2 (c2 0)) c2 in
+        let sB3 = give_to r10 r2 g3 sB2 in
+        b3 (b_from 4 4 (save 8 rest)) base (at + base + 3) (at + base + 4) (hi2 + cond f3 1 0) (hi3 + cond f4 1 0) sB3 c3 g3 refl now.rdi_is
+          (omega) (omega) (omega) t3_lt rel3 carry3 filled3
+          λ r3 g4 carry4 filled4.
+        let c4 = with_area 0 (stored size64 (at + base + 3) 1 r3 (c3 0)) c3 in
+        let sB4 = give_to r11 r3 g4 sB3 in
+        b4 (b_from 5 3 (save 8 rest)) base (at + base + 4) (at + base + 5) (hi3 + cond f4 1 0) (hi4 + cond f5 1 0) sB4 c4 g4 refl now.rdi_is
+          (omega) (omega) (omega) t4_lt rel4 carry4 filled4
+          λ r4 g5 carry5 filled5.
+        let c5 = with_area 0 (stored size64 (at + base + 4) 1 r4 (c4 0)) c4 in
+        let sB5 = give_to r12 r4 g5 sB4 in
+        b5 (b_from 6 2 (save 8 rest)) base (at + base + 5) (at + base + 6) (hi4 + cond f5 1 0) (hi5 + cond f6 1 0) sB5 c5 g5 refl now.rdi_is
+          (omega) (omega) (omega) t5_lt rel5 carry5 filled5
+          λ r5 g6 carry6 filled6.
+        let c6 = with_area 0 (stored size64 (at + base + 5) 1 r5 (c5 0)) c5 in
+        let sB6 = give_to r13 r5 g6 sB5 in
+        b6 (b_from 7 1 (save 8 rest)) base (at + base + 6) (at + base + 7) (hi5 + cond f6 1 0) (hi6 + cond f7 1 0) sB6 c6 g6 refl now.rdi_is
+          (omega) (omega) (omega) t6_lt rel6 carry6 filled6
+          λ r6 g7 carry7 filled7.
+        let c7 = with_area 0 (stored size64 (at + base + 6) 1 r6 (c6 0)) c6 in
+        let sB7 = give_to r14 r6 g7 sB6 in
+        b7 (b_from 8 0 (save 8 rest)) base (at + base + 7) (at + (base + 8)) (hi6 + cond f7 1 0) (hi7 + cond f8 1 0) sB7 c7 g7 refl now.rdi_is
+          (omega) (omega) (omega) t7_lt rel7 carry7 filled7
+          λ r7 g8 carry8 filled8.
+        let c8 = with_area 0 (stored size64 (at + base + 7) 1 r7 (c7 0)) c7 in
+        let sB8 = give_to r15 r7 g8 sB7 in
+        next _ _ (record {
+            rsp_is = now.rsp_is;
+            v0 = now.v0;
+            v1 = now.v1;
+            v2 = now.v2;
+            v3 = now.v3;
+            v4 = now.v4;
+            v5 = now.v5;
+            v6 = now.v6;
+            rdi_is = omega (now.rdi_is, bounds.1, fits, bounds.0);
+            rsi_is = omega (now.rsi_is, bounds.2, fits);
+            rdx_is = now.rdx_is;
+            within_n = fits;
+            b_bit = omega (cond-le g8);
+            carried = omega (carry8, cond-le f8, cond-le g8, carry_at-lt acc at xs y af xf yf (base + 8));
+            has_source = now.has_source;
+            filled = filled8;
+          })
+          refl
+
+    by_finish : (base : ℕ) (s : Registers) (c : Contents) → base ≡ length xs → Mid entry base s c
+        → From this finish s c
+    by_finish base s c at_end now =
+        let n = length xs in
+        let lt = carry_at-lt acc at xs y af xf yf base in
+        let ends = ap (carry_at acc at xs y) at_end in
+        let back : (v : ℕ) (r : Register) → v ≡ entry.general r → lane size64 0 v ≡ entry.general r =
+            λ v r is. lane-first size64 0 v omega ∙ omega (is, words r) in
+        run (seven now.rsp_is (back _ rbx now.v0) (back _ rbp now.v1) (back _ r12 now.v2)
+            (back _ r13 now.v3) (back _ r14 now.v4) (back _ r15 now.v5),
+          omega (now.carried, lt, ends),
+          (λ j is_in.
+              let cases : (j < at + n) ⊎ (at + n ≤ j) = omega in
+              let mine : c 0 j ≡ wanted acc at xs y j = elim cases [
+                  | inl low ↦ now.filled.below j (omega (at_end, low))
+                  | inr high ↦
+                      now.filled.above j (omega (at_end, high)) ∙ sym (wanted-above acc at xs y j high)
+                ] in
+              mine ∙ sym (get_or-tabulated (length acc) (wanted acc at xs y) j is_in),
+            tt))
+
+    by_one : (base : ℕ) (s : Registers) (c : Contents)
+        → s.general rcx ≡ length xs
+        → base + length xs % 2 ≡ length xs
+        → Mid entry base s c
+        → From this one s c
+    by_one base s c rcx_is total now =
+        let n = length xs in
+        run
+          ( λ unset.
+              let bit = bit-one (s.general rcx) n true rcx_is unset in
+              by_finish base _ _ (omega (total, bit)) (record {
+                rsp_is = now.rsp_is;
+                v0 = now.v0;
+                v1 = now.v1;
+                v2 = now.v2;
+                v3 = now.v3;
+                v4 = now.v4;
+                v5 = now.v5;
+                v6 = now.v6;
+                rdi_is = now.rdi_is;
+                rsi_is = now.rsi_is;
+                rdx_is = now.rdx_is;
+                within_n = now.within_n;
+                b_bit = now.b_bit;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+          , λ isset.
+              let bit = bit-one (s.general rcx) n false rcx_is isset in
+              block1 after_one base (tested (s.general rcx) 1 s) c (omega (total, bit)) (record {
+                rsp_is = now.rsp_is;
+                v0 = now.v0;
+                v1 = now.v1;
+                v2 = now.v2;
+                v3 = now.v3;
+                v4 = now.v4;
+                v5 = now.v5;
+                v6 = now.v6;
+                rdi_is = now.rdi_is;
+                rsi_is = now.rsi_is;
+                rdx_is = now.rdx_is;
+                within_n = now.within_n;
+                b_bit = now.b_bit;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+                λ s1 c1 m1 same1.
+                  by_finish (base + 1) s1 c1 (omega (total, bit)) m1
+          )
+
+    by_two : (base : ℕ) (s : Registers) (c : Contents)
+        → s.general rcx ≡ length xs
+        → base + length xs % 4 ≡ length xs
+        → Mid entry base s c
+        → From this two s c
+    by_two base s c rcx_is total now =
+        let n = length xs in
+        run
+          ( λ unset.
+              let bit = bit-two (s.general rcx) n true rcx_is unset in
+              by_one base _ _ rcx_is (omega (total, bit)) (record {
+                rsp_is = now.rsp_is;
+                v0 = now.v0;
+                v1 = now.v1;
+                v2 = now.v2;
+                v3 = now.v3;
+                v4 = now.v4;
+                v5 = now.v5;
+                v6 = now.v6;
+                rdi_is = now.rdi_is;
+                rsi_is = now.rsi_is;
+                rdx_is = now.rdx_is;
+                within_n = now.within_n;
+                b_bit = now.b_bit;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+          , λ isset.
+              let bit = bit-two (s.general rcx) n false rcx_is isset in
+              block2 after_two base (tested (s.general rcx) 2 s) c (omega (total, bit)) (record {
+                rsp_is = now.rsp_is;
+                v0 = now.v0;
+                v1 = now.v1;
+                v2 = now.v2;
+                v3 = now.v3;
+                v4 = now.v4;
+                v5 = now.v5;
+                v6 = now.v6;
+                rdi_is = now.rdi_is;
+                rsi_is = now.rsi_is;
+                rdx_is = now.rdx_is;
+                within_n = now.within_n;
+                b_bit = now.b_bit;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+                λ s2 c2 m2 same2.
+                  by_one (base + 2) s2 c2 (same2 ∙ rcx_is) (omega (total, bit)) m2
+          )
+
+    by_tail : (base : ℕ) (s : Registers) (c : Contents)
+        → base + length xs % 8 ≡ length xs
+        → Mid entry base s c
+        → From this tail s c
+    by_tail base s c total now =
+        let n = length xs in
+        let L = lane size64 0 (s.vector 6) in
+        let back : L ≡ n = lane-first size64 0 _ omega ∙ omega (now.v6, bounds.2) in
+        run
+          ( λ unset.
+              let bit = bit-four (lane size64 0 (s.vector 6)) n true back unset in
+              by_two base _ _ back (omega (total, bit)) (record {
+                rsp_is = now.rsp_is;
+                v0 = now.v0;
+                v1 = now.v1;
+                v2 = now.v2;
+                v3 = now.v3;
+                v4 = now.v4;
+                v5 = now.v5;
+                v6 = now.v6;
+                rdi_is = now.rdi_is;
+                rsi_is = now.rsi_is;
+                rdx_is = now.rdx_is;
+                within_n = now.within_n;
+                b_bit = now.b_bit;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+          , λ isset.
+              let bit = bit-four (lane size64 0 (s.vector 6)) n false back isset in
+              block4 after_four base (tested L 4 (set_general rcx L s)) c (omega (total, bit)) (record {
+                rsp_is = now.rsp_is;
+                v0 = now.v0;
+                v1 = now.v1;
+                v2 = now.v2;
+                v3 = now.v3;
+                v4 = now.v4;
+                v5 = now.v5;
+                v6 = now.v6;
+                rdi_is = now.rdi_is;
+                rsi_is = now.rsi_is;
+                rdx_is = now.rdx_is;
+                within_n = now.within_n;
+                b_bit = now.b_bit;
+                carried = now.carried;
+                has_source = now.has_source;
+                filled = now.filled;
+              })
+                λ s4 c4 m4 same4.
+                  by_two (base + 4) s4 c4 (same4 ∙ back) (omega (total, bit)) m4
+          )
+
+    by_blocks : (left base : ℕ) (s : Registers) (c : Contents)
+        → s.general rcx ≤ left
+        → 1 ≤ s.general rcx
+        → base + 8 * s.general rcx + length xs % 8 ≡ length xs
+        → Mid entry base s c
+        → From this blocks s c
+    by_blocks zero base s c fuel pos total now = absurd (omega)
+    by_blocks (suc left) base s c fuel pos total now =
+        run (block8 after_eight base s c (omega) now λ s8 c8 m8 same8.
+          let after = (s8.general rcx + 2 ^ 64 - 1) % 2 ^ 64 in
+          let lower : after ≡ s.general rcx - 1 = omega (same8, pos, total) in
+          ( λ again.
+              let is_more : 1 ≤ after = not-eqb after true again in
+              by_blocks left (base + 8) _ _ omega omega omega (record {
+                rsp_is = m8.rsp_is;
+                v0 = m8.v0;
+                v1 = m8.v1;
+                v2 = m8.v2;
+                v3 = m8.v3;
+                v4 = m8.v4;
+                v5 = m8.v5;
+                v6 = m8.v6;
+                rdi_is = m8.rdi_is;
+                rsi_is = m8.rsi_is;
+                rdx_is = m8.rdx_is;
+                within_n = m8.within_n;
+                b_bit = m8.b_bit;
+                carried = m8.carried;
+                has_source = m8.has_source;
+                filled = m8.filled;
+              })
+          , λ ended.
+              let is_last : after ≡ 0 = not-eqb after false ended in
+              by_tail (base + 8) _ _ omega (record {
+                rsp_is = m8.rsp_is;
+                v0 = m8.v0;
+                v1 = m8.v1;
+                v2 = m8.v2;
+                v3 = m8.v3;
+                v4 = m8.v4;
+                v5 = m8.v5;
+                v6 = m8.v6;
+                rdi_is = m8.rdi_is;
+                rsi_is = m8.rsi_is;
+                rdx_is = m8.rdx_is;
+                within_n = m8.within_n;
+                b_bit = m8.b_bit;
+                carried = m8.carried;
+                has_source = m8.has_source;
+                filled = m8.filled;
+              })
+          ))
+
+  abbrev Above : List ℕ → Type 0
+  Above l = (k : ℕ) → at + length xs ≤ k → get_or l k 0 ≡ get_or acc k 0
+
+  sums-above : at + length xs ≤ length acc → Above sums
+  sums-above fits k high =
+      let cases : (k < length acc) ⊎ (length acc ≤ k) = omega in
+      elim cases [
+        | inl is_in ↦
+            get_or-tabulated (length acc) (wanted acc at xs y) k is_in ∙ wanted-above acc at xs y k high
+        | inr past ↦
+            get_or-eq_default sums 0 {n = k} (omega (length-tabulated (length acc) (wanted acc at xs y), past))
+            ∙ sym (get_or-eq_default acc 0 {n = k} past)
+      ]
+
+  sums-fit : Fit acc → Fit xs → y < 2 ^ 64 → (i : ℕ) → i < length sums → get_or sums i 0 < 2 ^ 64
+  sums-fit af xf yf i is_in =
+      let L = length acc in
+      let n = length xs in
+      let at_i = get_or-tabulated L (wanted acc at xs y) i (omega (length-tabulated L (wanted acc at xs y))) in
+      let cases : (i < at) ⊎ ((at ≤ i × i < at + n) ⊎ (at + n ≤ i)) = omega in
+      let w_fit : wanted acc at xs y i < 2 ^ 64 = elim cases [
+          | inl low ↦ omega (wanted-below acc at xs y i low, af i)
+          | inr (inl inside) ↦
+              let e : at + (i - at) ≡ i = omega in
+              omega (rw e at (wanted-in acc at xs y (i - at) (omega inside)))
+          | inr (inr high) ↦ omega (wanted-above acc at xs y i high, af i)
+        ] in
+      omega (at_i, w_fit)
+
+  -- The contract, as a pair.
+  abbrev pub Allowed : ℕ → List ℕ × Unit {0} → Type 0
+  Allowed r left =
+      (value left.0 + 2 ^ (64 * (at + length xs)) * r ≡ value acc + 2 ^ (64 * at) * (value xs * y))
+      × Above left.0
+
+  -- `Allows` is the contract in whatever form the caller states it.
+  pub implements : (Allows : ℕ → List ℕ × Unit {0} → Type 0)
+      → ((r : ℕ) (left : List ℕ × Unit {0}) → Allowed r left → Allows r left)
+      → ((r : ℕ) (left : List ℕ × Unit {0}) → Allows r left → Allowed r left)
+      → at + length xs ≤ length acc → Fit acc → Fit xs → y < 2 ^ 64
+      → Implements body arguments (some (unsigned size64)) Allows
+  implements Allows into from fits af xf yf = record {
+    result = carry_at acc at xs y (length xs);
+    left = (sums, tt);
+    is_valid =
+        (carry_at-lt acc at xs y af xf yf (length xs),
+          ((length-tabulated _ _,
+              λ i is_in. sums-fit af xf yf i (omega (is_in, length-tabulated (length acc) (wanted acc at xs y)))),
+            tt));
+    is_allowed = into _ _ (whole acc at xs y fits, sums-above fits);
+    is_only = λ other others valid given.
+        let allows = from other others given in
+        let L = length acc in
+        let lm = length-tabulated L (wanted acc at xs y) in
+        let fo = limbs-of-get_or others.0 (λ i is_in. valid.1.0.1 i (omega valid.1.0.0)) in
+        let fm = limbs-of-get_or sums (sums-fit af xf yf) in
+        let both = only-above acc (at + length xs) others.0 sums (carry_at acc at xs y (length xs)) other
+            valid.1.0.0 lm fo fm allows.1 (sums-above fits) (allows.0 ∙ sym (whole acc at xs y fits)) fits in
+        (both.0, λ i. (both.1 i, tt));
+    computes = begin omega λ entry known.
+        let passes = known.passes in
+        let n = length xs in
+        let at_is : entry.general rdx ≡ at = omega in
+        let r8_is : entry.general r8 ≡ n = omega in
+        let y_is : entry.general r9 ≡ y = omega in
+        let q = entry.general r8 / 8 in
+        let bounds : (at + length xs ≤ length acc)
+            × entry.general rdi + 8 * length acc < 2 ^ 64
+            × entry.general rcx + 8 * length xs < 2 ^ 64
+            × 8 * length acc < 2 ^ 63 = (fits, omega, omega, omega) in
+        ( λ no_blocks.
+            let raw : bit_and q q ≡ 0 = eqb-zero _ true no_blocks in
+            let none : q ≡ 0 = sym (bit_and_self q) ∙ raw in
+            by_tail entry bounds known.are_words af xf yf 0 _ _ (omega (none, r8_is)) (record {
+                rsp_is = refl;
+                v0 = refl;
+                v1 = refl;
+                v2 = refl;
+                v3 = refl;
+                v4 = refl;
+                v5 = refl;
+                v6 = r8_is;
+                rdi_is = omega (at_is, bounds.1);
+                rsi_is = omega;
+                rdx_is = y_is;
+                within_n = omega;
+                b_bit = omega;
+                carried = omega (carry_at-zero acc at xs y);
+                has_source = λ _. refl;
+                filled = record {
+                  below = λ j is_below. sym (wanted-below acc at xs y j (omega is_below));
+                  above = λ _ _. refl;
+                };
+              })
+        , λ has_blocks.
+            let raw : 1 ≤ bit_and q q = eqb-zero _ false has_blocks in
+            let some_blocks : 1 ≤ q = rw (bit_and_self q) at raw in
+            by_blocks entry bounds known.are_words af xf yf n 0 _ _ (omega r8_is) some_blocks
+              (omega r8_is) (record {
+                rsp_is = refl;
+                v0 = refl;
+                v1 = refl;
+                v2 = refl;
+                v3 = refl;
+                v4 = refl;
+                v5 = refl;
+                v6 = r8_is;
+                rdi_is = omega (at_is, bounds.1);
+                rsi_is = omega;
+                rdx_is = y_is;
+                within_n = omega;
+                b_bit = omega;
+                carried = omega (carry_at-zero acc at xs y);
+                has_source = λ _. refl;
+                filled = record {
+                  below = λ j is_below. sym (wanted-below acc at xs y j (omega is_below));
+                  above = λ _ _. refl;
+                };
+              })
+        );
+  }

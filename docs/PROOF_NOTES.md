@@ -472,6 +472,26 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
     `div-unique` to the low parts.
   - Several `ensures` clauses reach `Implements` as a record with a field per clause. Prove
     `implements` for any `Allows`, with maps to and from your own pair.
+- **Registers that differ by limb.** A lemma for limb `k` with `k` a variable gets stuck: which
+  register `temp k` is, and so every lookup after a write to it. `scripts/asm_add_mul_1.py` writes
+  one lemma for each `k` instead, from a template, and every register in them is a constant.
+- **Values, not states, in a continuation.** A limb lemma gives its continuation the new values
+  as variables (`lo hi t f'`), and the state as an expression over them (`give_to r8 t f' (…)`).
+  The terms then stay small down a block.
+  - The caller writes the next state itself, with the same small abbreviations
+    (`give_to`, `with_sum`, `product_to`, `tested`).
+  - A `_` for a state is solved only where the expected type is a `From` or `Finishes`. Where it
+    is a `Block` of code that still has to unfold, the state has to be written.
+- **`with_flag` and written states.** After `with_flag`, the code runs on
+  `record s { flags = … }`, while the continuation names `s`. They agree once `set_flags` replaces
+  the flags, by record eta, so the continuation can still be stated over `s`.
+- **Saved registers without a stack.** The model has no stack, so a kernel that needs rbx, rbp
+  and r12–r15 keeps them in vector registers with `vmovq`. Vector registers aren't in `saved`.
+  The proof needs `known.are_words` to show that `lane size64 0` of the copy is the register
+  again.
+- **Bits of a count.** `test_imm` with `je` tests `eqb (bit_and n 4) 0`. Combine
+  `bit_and-two-pow` with `test_bit_def` as typed `let`s, then use `grind`. `n / 2 ^ 0` doesn't
+  reduce, so state it as `n / 1`.
 - **Arithmetic.** `omega` handles the `% 2 ^ 64` of `wrap` and `effective` given the address
   bounds from `Passes`. When a bound computes to a literal, give `mul-le-mul`'s implicit
   arguments. `grind` proves one limb's carry step (`limb-step`, `mul-step`) by cases on the flag.

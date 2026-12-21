@@ -7,18 +7,20 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Machine
 pub mod AddInto
 pub mod Mul1
+pub mod AddMul1
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
 use Rattle.limbs_asm.crate.assembly as assembly
 from Rattle.limbs_asm.crate.needs use
-    add_into-loop-i-preserved-goal, add_into-returns-goal, mul_1-loop-i-preserved-goal, mul_1-returns-goal
+    add_into-loop-i-preserved-goal, add_into-returns-goal, mul_1-loop-i-preserved-goal, mul_1-returns-goal,
+    add_mul_1-loop-i-preserved-goal, add_mul_1-returns-goal
 from Rattle.limbs_value.specs.Lemmas.Value use value-set, value-take-suc, weight-suc
 from Rattle.limbs_value.specs.Value use value
 from native.List use
     elements, get_elem?-eq-get_or, get_or, get_or-set-ne, get_or-set_same, take-set_of_le, length, length-set, lengths, set, take,
     take-length, take_of_length-le
-from native.Nat use mul-add, mul_assoc, mul_comm, pow-add
+from native.Nat use add-mul, mul-add, mul_assoc, mul_comm, pow-add
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -159,3 +161,82 @@ pub mul_1-asm-by_hand {𝓁} : assembly.mul_1 {𝓁}
 mul_1-asm-by_hand _ out xs y valid same =
     Mul1.implements out.old xs.now y _ (λ r left it. it) (λ r left it. it) same
       (Machine.fit-of xs.now valid.1.0.1) valid.1.1.0
+
+-- One step of a row: limb `at + i` takes the low half of `x * y + c + v`, where `v` was there,
+-- and the high half is carried. `K` is the weight of that limb, `Wat * Wi`.
+row-step : (N C O T x y c v lo hi Wat Wi : ℕ)
+    → N + Wat * Wi * v ≡ C + Wat * Wi * lo
+    → lo + hi * 2 ^ 64 ≡ x * y + c + v
+    → C + Wat * Wi * c ≡ O + Wat * (T * y)
+    → N + 2 ^ 64 * (Wat * Wi) * hi ≡ O + Wat * ((T + Wi * x) * y)
+row-step N C O T x y c v lo hi Wat Wi set-at halves before =
+    let K = Wat * Wi in
+    let e1 : K * (lo + hi * 2 ^ 64) ≡ K * (x * y + c + v) = ap (λ t. K * t) halves in
+    let e2 : K * (lo + hi * 2 ^ 64) ≡ K * lo + K * (hi * 2 ^ 64) = mul-add K lo (hi * 2 ^ 64) in
+    let e3 : K * (x * y + c + v) ≡ K * (x * y) + K * c + K * v =
+        mul-add K (x * y + c) v ∙ ap (λ t. t + K * v) (mul-add K (x * y) c) in
+    let e4 : 2 ^ 64 * K * hi ≡ K * (hi * 2 ^ 64) =
+        ap (λ t. t * hi) (mul_comm (2 ^ 64) K) ∙ mul_assoc K (2 ^ 64) hi ∙ ap (λ t. K * t) (mul_comm (2 ^ 64) hi) in
+    let e5 : Wat * ((T + Wi * x) * y) ≡ Wat * (T * y) + K * (x * y) =
+        ap (λ t. Wat * t) (add-mul T (Wi * x) y) ∙ mul-add Wat (T * y) (Wi * x * y)
+        ∙ ap (λ t. Wat * (T * y) + t) (ap (λ t. Wat * t) (mul_assoc Wi x y) ∙ sym (mul_assoc Wat Wi (x * y))) in
+    omega (set-at, before, e1, e2, e3, e4, e5)
+
+pub add_mul_1-loop-i-preserved {𝓁} : add_mul_1-loop-i-preserved-goal {𝓁}
+add_mul_1-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let orig = known.args.acc.old in
+    let cur = known.loop-i.acc in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let k = at + i in
+    let inside : k < length cur = omega (known.loop-i-test.is, inv.1, inv.2, inv.3) in
+    let x = known.element-xs.value in
+    let v = known.element-acc.value in
+    let lo = known.carrying_mul_add-low.result.0 in
+    let hi = known.carrying_mul_add-low.result.1 in
+    let x-at : get_or xs i 0 ≡ x =
+        cc (get_elem?-eq-get_or xs 0 {n = i} (omega (known.loop-i-test.is, inv.1)), known.element-xs.is) in
+    let v-at : get_or cur k 0 ≡ v = cc (get_elem?-eq-get_or cur 0 {n = k} inside, known.element-acc.is) in
+    let Wat = 2 ^ (64 * at) in
+    let Wi = 2 ^ (64 * i) in
+    let weight : 2 ^ (64 * k) ≡ Wat * Wi = ap (λ e. 2 ^ e) (omega) ∙ pow-add 2 (64 * at) (64 * i) in
+    let set-at : value (set cur k lo) + Wat * Wi * v ≡ value cur + Wat * Wi * lo =
+        rw (← weight) (rw (← v-at) (value-set cur k lo inside)) in
+    let halves : lo + hi * 2 ^ 64 ≡ x * known.args.y + known.loop-i.carry + v =
+        grind known.carrying_mul_add-low.ensures.value in
+    let before : value cur + Wat * Wi * known.loop-i.carry ≡ value orig + Wat * (value (take i xs) * known.args.y) =
+        rw (← weight) inv.5 in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let take-next : value (take known.i.result xs) ≡ value (take i xs) + Wi * x =
+        ap (λ j. value (take j xs)) next ∙ value-take-suc i xs ∙ ap (λ t. value (take i xs) + Wi * t) x-at in
+    let top : 2 ^ (64 * (at + known.i.result)) ≡ 2 ^ 64 * (Wat * Wi) =
+        ap (λ e. 2 ^ e) (omega next) ∙ weight-suc k ∙ ap (λ t. 2 ^ 64 * t) weight in
+    let step = row-step (value (set cur k lo)) (value cur) (value orig) (value (take i xs)) x known.args.y
+        known.loop-i.carry v lo hi Wat Wi set-at halves before in
+    ( omega (next, known.loop-i-test.is)
+    , inv.1
+    , length-set cur k lo ∙ inv.2
+    , inv.3
+    , λ j later. get_or-set-ne cur k j lo 0 (λ e. omega (e, later, next)) ∙ inv.4 j (omega (later, next))
+    , ap (λ t. value (set cur k lo) + t * hi) top
+        ∙ step ∙ ap (λ t. value orig + Wat * (t * known.args.y)) (sym take-next)
+    )
+
+pub add_mul_1-returns {𝓁} : add_mul_1-returns-goal {𝓁}
+add_mul_1-returns known =
+    let xs = known.args.xs.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let ended : i ≡ length xs = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let whole : take i xs ≡ xs = take_of_length-le xs (omega ended) in
+    ap (λ l. value l + 2 ^ (64 * (known.args.at + length xs)) * known.loop-i.carry) known.end-acc
+    ∙ ap (λ j. value known.loop-i.acc + 2 ^ (64 * (known.args.at + j)) * known.loop-i.carry) (sym ended)
+    ∙ inv.5 ∙ ap (λ l. value known.args.acc.old + 2 ^ (64 * known.args.at) * (value l * known.args.y)) whole
+
+pub add_mul_1-asm-by_hand {𝓁} : assembly.add_mul_1 {𝓁}
+add_mul_1-asm-by_hand _ acc at xs y valid fits =
+    AddMul1.implements acc.old at xs.now y _
+      (λ r left it. record { value = it.0; above = it.1 }) (λ r left it. (it.value, it.above))
+      fits (Machine.fit-of acc.old valid.0.1) (Machine.fit-of xs.now valid.1.1.0.1) valid.1.1.1.0

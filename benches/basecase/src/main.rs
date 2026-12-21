@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `n` by `m` limb products, schoolbook: `limbs_mul::mul_basecase`, rows of the machine-code
-//! `mul_1` and `add_into`, against `limbs_mul::mul`, compiled rows of `add_mul_limb_at`. Best of
-//! five, in nanoseconds a limb product (`n * m`). Both must give the same limbs.
+//! `add_mul_1`, against `limbs_mul::mul`, compiled rows of `add_mul_limb_at`. Best of five, in
+//! nanoseconds a limb product (`n * m`). Both must give the same limbs.
 
 use std::time::Instant;
 
@@ -19,7 +19,7 @@ fn next(state: &mut u64) -> u64 {
 
 fn main() {
     let shapes: Vec<(usize, usize)> = vec![
-        (2, 2), (4, 4), (8, 8), (12, 12), (16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
+        (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (7, 7), (8, 8), (12, 12), (16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
         (16, 8), (32, 8), (64, 16), (96, 32),
     ];
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
@@ -27,14 +27,14 @@ fn main() {
     let mut wrong = 0;
     for n in 1..40 {
         for m in 1..12 {
-            for kind in 0..2 {
+            for kind in 0..4 {
                 let mut xs: Vec<u64> = Vec::with_capacity(n);
                 let mut ys: Vec<u64> = Vec::with_capacity(m);
                 for _ in 0..n {
-                    xs.push(if kind == 0 { next(&mut state) } else { u64::MAX });
+                    xs.push(if kind == 0 || kind == 3 { next(&mut state) } else { u64::MAX });
                 }
                 for _ in 0..m {
-                    ys.push(if kind == 0 { next(&mut state) } else { u64::MAX });
+                    ys.push(if kind == 0 || kind == 2 { next(&mut state) } else { u64::MAX });
                 }
                 if limbs_mul::mul_basecase(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
                     wrong += 1;

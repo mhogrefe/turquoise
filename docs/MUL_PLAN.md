@@ -468,17 +468,52 @@ a limb product:
 | 32×32 | 0.84 | 0.94 | 0.48 (Karatsuba) |
 | 64×64 | 0.77 | 0.97 | — |
 
-At 64 limbs a row takes about 130 cycles: both passes are at the one-chain floor. Below about
-20 limbs the scratch allocation and two calls a row cost more than they save.
+At 64 limbs a row takes about 130 cycles: both passes are at the one-chain floor.
+
+#### One pass: `add_mul_1`
+
+`limbs_asm::add_mul_1` adds a row in one pass. Each block of 8 limbs runs two chains in turn:
+
+- **Chain A** forms the products, each plus the high word before, into r8–r15.
+- **Chain B** adds those products into the accumulator.
+
+B's carry is kept in a register as 0 or 1 between blocks. Flags are renamed, so A's next block
+runs under B's. The kernel needs every general register, so the six callee-saved ones go to
+vector registers for the call: the model has no stack.
+
+Measured in a C harness, against the two-pass rows (cycles a limb product):
+
+| variant | 16 limbs | 64 limbs |
+|---|---|---|
+| two passes | 1.82 | 1.78 |
+| blocks of 4 | 1.55 | 1.72 |
+| blocks of 8 | 1.45 | 1.49 |
+| blocks of 8, products in vector registers | 2.14 | 2.11 |
+
+`mul_basecase` on `add_mul_1`, from Rattle, in ns a limb product:
+
+| shape | `mul_basecase` | `mul` (compiled) | GMP `mul_n` |
+|---|---|---|---|
+| 4×4 | 1.59 | 1.66 | 0.73 |
+| 8×8 | 0.90 | 1.00 | 0.60 |
+| 16×16 | 0.69 | 0.93 | 0.60 |
+| 24×24 | 0.59 | 0.95 | 0.61 |
+| 32×32 | 0.55 | 0.94 | 0.48 (Karatsuba) |
+| 64×64 | 0.505 | 0.97 | 0.38 (Karatsuba) |
+
+From 24 limbs on, this is faster than GMP's schoolbook. Below that, what is left is per call:
+
+- allocating and zeroing the output;
+- the Rattle loop;
+- each row's 14 register saves and restores.
 
 Next:
 
-1. A single-pass `addmul_1`. It alternates blocks of the multiply chain and of the add chain,
-   and saves each chain's CF in a register (`setc`, restored by `bt`). Flags are renamed, so the
-   two chains overlap. The estimate is 1.25–1.5 cycles a limb product, about 0.45 ns, and no
-   scratch row.
+1. One machine-code kernel for the whole schoolbook product. It would save registers once, write
+   the first row with a `mul_1` pass instead of zeroing, and keep the rows' loop in registers.
 2. The same for squaring.
-3. Toom's additions on `add_into` and a matching subtraction kernel.
+3. `mul`, `square` and `Natural` on these kernels, with the thresholds measured again.
+4. Toom's additions on `add_into` and a matching subtraction kernel.
 
 ## Milestones
 

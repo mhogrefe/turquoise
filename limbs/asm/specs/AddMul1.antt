@@ -1,0 +1,167 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `add_mul_1` in x86-64: `acc[at..at+n] += xs * y` in one pass with two carry chains.
+--
+-- A block of `b` limbs (8 in the loop, then 4, 2 and 1 for the rest) runs in two parts. Chain A
+-- forms the products `xs[i] * y` into r8 to r15, each plus the high word of the one before, and
+-- folds its last carry into that high word, which it leaves in rbx. Chain B adds those words
+-- into `acc`, with its carry kept in rbp as 0 or 1 between blocks. A's next block reads only rbx,
+-- so it starts before B's block ends, and the two chains overlap.
+--
+-- The loop uses every register, so on entry rbx, rbp and r12 to r15 go to vector registers 0 to
+-- 5, and come back before the return. Vector register 6 holds `n`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌
+from RattleAssembly.Body use Body
+from RattleAssembly.Notation use
+    Instruction, adc, add, at, dec, equal, imm, indexed, jcc, label, lea, mem, mov, mulx, neg,
+    not_equal, r10, r11, r12, r13, r14, r15, r8, r9, rax, rbp, rbx, rcx, rdi, rdx, reg, ret, rsi,
+    shr, size64, store, test, test_imm, vmovq, vmovq_out
+from RattleAssembly.State use Register
+from std.List use List, [], ◌∷◌
+
+abbrev pub blocks : ℕ
+blocks = 0
+
+abbrev pub tail : ℕ
+tail = 1
+
+abbrev pub two : ℕ
+two = 2
+
+abbrev pub one : ℕ
+one = 3
+
+abbrev pub finish : ℕ
+finish = 4
+
+-- Where limb `k` of a block keeps its product's low word, from A until B.
+abbrev pub temp : ℕ → Register
+temp zero = r8
+temp (suc zero) = r9
+temp (suc (suc zero)) = r10
+temp (suc (suc (suc zero))) = r11
+temp (suc (suc (suc (suc zero)))) = r12
+temp (suc (suc (suc (suc (suc zero))))) = r13
+temp (suc (suc (suc (suc (suc (suc zero)))))) = r14
+temp (suc (suc (suc (suc (suc (suc (suc _))))))) = r15
+
+-- Where limb `k`'s high word goes: rax and rbx by turns, so the one before is still there.
+abbrev pub high : ℕ → Register
+high zero = rax
+high (suc zero) = rbx
+high (suc (suc k)) = high k
+
+-- Chain A for limb `k`: the product, plus the high word before (rbx before limb 0).
+abbrev pub a_limb : ℕ → List Instruction → List Instruction
+a_limb zero rest = mulx rax r8 (mem (at rsi 0)) ∷ add r8 (reg rbx) ∷ rest
+a_limb (suc k) rest =
+    mulx (high (suc k)) (temp (suc k)) (mem (at rsi (8 * suc k)))
+    ∷ adc (temp (suc k)) (reg (high k))
+    ∷ rest
+
+-- Chain B for limb `k`: add the word into `acc`.
+abbrev pub b_limb : ℕ → List Instruction → List Instruction
+b_limb k rest =
+    adc (temp k) (mem (at rdi (8 * k)))
+    ∷ store size64 (at rdi (8 * k)) (temp k)
+    ∷ rest
+
+abbrev pub a_from : ℕ → ℕ → List Instruction → List Instruction
+a_from k zero rest = rest
+a_from k (suc count) rest = a_limb k (a_from (suc k) count rest)
+
+abbrev pub b_from : ℕ → ℕ → List Instruction → List Instruction
+b_from k zero rest = rest
+b_from k (suc count) rest = b_limb k (b_from (suc k) count rest)
+
+-- A's last carry joins the last high word, which ends up in rbx.
+abbrev pub fold : ℕ → List Instruction → List Instruction
+fold zero rest = rest
+fold (suc zero) rest = adc rax (imm 0) ∷ mov rbx (reg rax) ∷ rest
+fold (suc (suc _)) rest = adc rbx (imm 0) ∷ rest
+
+-- B's carry goes to rbp, and the pointers move on.
+abbrev pub save : ℕ → List Instruction → List Instruction
+save b rest =
+    mov rbp (imm 0)
+    ∷ adc rbp (imm 0)
+    ∷ lea rdi (at rdi (8 * b))
+    ∷ lea rsi (at rsi (8 * b))
+    ∷ rest
+
+-- Chain B: `neg` sets the carry exactly when rbp is 1.
+abbrev pub b_part : ℕ → List Instruction → List Instruction
+b_part b rest = neg rbp ∷ b_from 0 b (save b rest)
+
+abbrev pub block : ℕ → List Instruction → List Instruction
+block b rest = a_from 0 b (fold b (b_part b rest))
+
+-- The carry is rbx + rbp; then the saved registers come back.
+abbrev pub ending : List Instruction
+ending =
+    mov rax (reg rbx)
+    ∷ add rax (reg rbp)
+    ∷ vmovq_out rbx 0
+    ∷ vmovq_out rbp 1
+    ∷ vmovq_out r12 2
+    ∷ vmovq_out r13 3
+    ∷ vmovq_out r14 4
+    ∷ vmovq_out r15 5
+    ∷ ret
+    ∷ []
+
+abbrev pub after_one : List Instruction
+after_one = label finish ∷ ending
+
+abbrev pub after_two : List Instruction
+after_two =
+    label one
+    ∷ test_imm size64 (reg rcx) 1
+    ∷ jcc equal finish
+    ∷ block 1 after_one
+
+abbrev pub after_four : List Instruction
+after_four =
+    label two
+    ∷ test_imm size64 (reg rcx) 2
+    ∷ jcc equal one
+    ∷ block 2 after_two
+
+-- After a block of eight: count the blocks, then take 4, 2 and 1 limbs by the bits of `n`.
+abbrev pub after_eight : List Instruction
+after_eight =
+    dec rcx
+    ∷ jcc not_equal blocks
+    ∷ label tail
+    ∷ vmovq_out rcx 6
+    ∷ test_imm size64 (reg rcx) 4
+    ∷ jcc equal two
+    ∷ block 4 after_four
+
+-- `acc` is in rdi and rsi, `at` in rdx, `xs` in rcx and r8, and `y` in r9. rdi moves to limb
+-- `at`, rsi takes `xs`, and rdx `y`, where `mulx` reads it. rcx counts the blocks of eight.
+abbrev pub code : List Instruction
+code =
+    vmovq 0 rbx
+    ∷ vmovq 1 rbp
+    ∷ vmovq 2 r12
+    ∷ vmovq 3 r13
+    ∷ vmovq 4 r14
+    ∷ vmovq 5 r15
+    ∷ vmovq 6 r8
+    ∷ lea rdi (indexed rdi rdx size64 0)
+    ∷ mov rsi (reg rcx)
+    ∷ mov rdx (reg r9)
+    ∷ mov rcx (reg r8)
+    ∷ shr rcx 3
+    ∷ mov rbx (imm 0)
+    ∷ mov rbp (imm 0)
+    ∷ test rcx rcx
+    ∷ jcc equal tail
+    ∷ label blocks
+    ∷ block 8 after_eight
+
+abbrev pub body : Body
+body = record { code = code; Claims = Unit }
