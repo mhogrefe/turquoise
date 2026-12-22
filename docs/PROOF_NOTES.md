@@ -747,6 +747,11 @@ the Toom-3 notes:
 - A planted bug that changes which steps a function has (an operation removed, or its operands
   swapped) is refused by the answers' names before any arithmetic is checked. That only shows
   the answers are tied to the code; plant bugs that keep every step and change a value.
+- A base case of a recursion that skips calls can reuse the step lemma at size zero: `forward-two`
+  is `forward-step` with `k = 0`, its two halves given by `dft-zero`. No new transform algebra.
+- Look for data-dependent branches in hot loops before anything subtler: `to_residue`'s test of
+  the sign of a random residue cost 10% of a product. The branch-free form (`x + p`, then one
+  conditional subtraction) was proved by one Kernel lemma, `shifted_cast`.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

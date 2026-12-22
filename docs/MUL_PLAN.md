@@ -757,6 +757,11 @@ Progress (2026-12-22):
   four lanes (`butterflies4`, `butterflies_back4`; 160 → 157). Profile after: the levels 48% of the
   transform's time (stores dominate), `residues`' own passes 19%, the CRT 11% (no division calls:
   the `u128` remainders by constants compile to products), the recursion 13%, `powers` 7%.
+- Speed, step 2: `forward` and `backward` of two points as one scalar butterfly (157 → 141), and
+  `to_residue` without a branch on the sign (141 → 126). The transform now wins over Toom from
+  4,096² (it was 12,000), so the dispatch moved to 4,000 limbs (7,500 for squares), at a fill above
+  3/4 of the power of two. `benches/ntt` adds exact checks against schoolbook above the threshold:
+  0 wrong of 750.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even

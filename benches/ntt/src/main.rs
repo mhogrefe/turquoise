@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Checks `limbs_ntt::mul_ntt` against `limbs_toom::mul` below its dispatch threshold, and
-//! everywhere modulo `2^61 - 1`, on random limbs, limbs of all ones and
+//! everywhere modulo `2^61 - 1`, and against schoolbook at a few sizes above the threshold, on random limbs, limbs of all ones and
 //! half zeros, at small, odd and large lengths and at unequal lengths, then times the two. Best
 //! of three, in nanoseconds a limb of the product.
 
@@ -92,6 +92,18 @@ fn main() {
             checked += 1;
         }
     }
+    // Exact checks against schoolbook above the dispatch threshold.
+    for &(n, m) in [(4100usize, 4100usize), (6000, 5003), (8192, 8192), (12000, 4000)].iter() {
+        for kind in 0..3 {
+            let xs = limbs(&mut state, n, kind);
+            let ys = limbs(&mut state, m, (kind + 1) % 3);
+            if ntt(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
+                println!("wrong product against schoolbook at {} by {}, kind {}", n, m, kind);
+                wrong += 1;
+            }
+            checked += 1;
+        }
+    }
     println!("{} wrong of {}", wrong, checked);
     println!("{:>7} {:>9} {:>9} {:>9} {:>9}", "n", "ntt", "toom", "ntt sq", "toom sq");
     let mut n = 1024;
@@ -124,6 +136,24 @@ fn main() {
         println!("{:>7} {:>9.2} {:>9.2} {:>9.2} {:>9.2}", n, best[0] / (2 * n) as f64, best[1] / (2 * n) as f64,
             best[2] / (2 * n) as f64, best[3] / (2 * n) as f64);
         n = if n < 4096 { n * 2 } else if n < 32768 { n + n / 4 } else { n * 2 };
+    }
+    // One prime's convolution alone, at 2^13 points (a 4096 by 4096 product).
+    let xs = limbs(&mut state, 4096, 0);
+    let ys = limbs(&mut state, 4096, 0);
+    if xs.len() + ys.len() <= 8192 {
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            for _ in 0..50 {
+                let r = limbs_ntt::residues(0, 13, &xs, &ys);
+                checksum = checksum.wrapping_add(r[0]);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / 50.0;
+            if ns < best {
+                best = ns;
+            }
+        }
+        println!("residues at 2^13: {:.0} ns, {:.2} ns a butterfly of its 3 transforms", best, best / (3.0 * 13.0 * 4096.0));
     }
     println!("checksum {}", checksum);
 }
