@@ -735,8 +735,10 @@ Progress (2026-12-22):
   The convolution theorem is proved against `specs.cconv`: the inverse at `w^(2^k−1)` of a pointwise
   product of two transforms at `w` is `2^k` times the cyclic convolution. The algebra needed no
   primality and no inverse of `2^k`.
-- Next: the pointwise product, the twiddle tables and roots for the three primes, the scale by
-  `2^(−k)`, the CRT, then dispatch.
+- The pointwise product and the twiddle tables are proved (`pointwise`, `center`, `powers`,
+  `table`). A table's spec is in terms of the residue of its root, so no ghost is needed there.
+- Next: the roots for the three primes (each `g^((p−1)/2^k)`, proved a root of `−1` by
+  computation), the scale by `2^(−k)`, the CRT, then dispatch.
 
 ## Milestones
 

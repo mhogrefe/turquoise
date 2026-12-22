@@ -683,6 +683,15 @@ the Toom-3 notes:
   by parity (`div-add-mod m 2`) avoids every divisibility lemma but `(2q + c) % 2X = 2(q % X) + c`.
 - Fubini for finite sums (`sum-swap`), `sum-prod` and `sum-mul` are short inductions, and with them
   the convolution theorem is one chain of five steps.
+- Float comparisons: an `if d > p` gives `float_lt p d ≡ true` or `≡ false`. `lt_iff`
+  (`RattleFloats.Proofs.Compare`) turns `T (F.lt x y)` into `val x < val y` for finite operands. On ℚ,
+  `x < y` is `¬ (y ≤ x)`, so a failed test gives `≤` by `QL.stable`. Compare whole numbers
+  (`x + x` against `p`, not `x` against `p/2`) so that every value stays exact.
+- The literal `1.0` is `float_of_bits binary64 4607182418800017408`, which computes to
+  `fin false 1 (pos 0)`. Its `val` is `nat 1` by `unfolding val` and `refl`.
+- Goals with no step between them share one fact record, named after the first, such as
+  `known.at-mulmod-x-requires-clause-unnamed-1`. A helper over that record type serves all of them.
+- A `while j < out.len()` loop's test is `j < len.result`; `omega` needs `len.ensures.value` too.
 
 ## Practice
 
