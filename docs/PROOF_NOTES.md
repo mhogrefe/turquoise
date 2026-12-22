@@ -793,6 +793,14 @@ the Toom-3 notes:
   returns `residues_square(…)` when `square` is set, and every later fact and goal of `residues`
   keeps its name. The copy's answers come from the original's by renaming, with the fact names
   that shift (`deref_mut-k`, `deref-k`) read from the first error.
+- `rw (← e) fact`, where `e` rewrites a lane of a splat to a constant such as
+  `of_bits binary64 4751297606875873280`, can fail: the checker computes the constant inside the
+  fact, and the rewrite no longer matches. Move the fact along `e` with
+  `subst (λ c. MulmodOut p h c t) e …` instead; give `O` a type for the same reason.
+- Rattle's lane casts are `map`s of the scalar casts (`u64` to `u32` is `x mod 2^32`, `u32` to
+  `f64` is `of_int binary64 (pos x)`), so the scalar lemmas apply lane by lane. `grind` does not look
+  into `zip_with` against a `replicate` (a splat); a three-clause induction does it
+  (`Load.zip-replicate`).
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

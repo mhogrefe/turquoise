@@ -627,6 +627,30 @@ pub fn limb(p: f64, pinv: f64, x: u64) -> f64
     reduce(p, pinv, mulmod(p, pinv, hi, 4294967296.0) + lo)
 }
 
+/// `limb` of the first four limbs of `xs`, in lanes, into the first four places of `out`.
+#[total]
+pub fn limbs4(p: f64, pinv: f64, xs: &[u64], out: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires large { 2 ^ 33 ≤ specs.modulus p }
+    requires length { 4 ≤ length xs.now × 4 ≤ length out.old }
+    ensures rest { drop 4 out.new ≡ drop 4 out.old }
+    ensures length { length out.new ≡ length out.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane out.new i)
+            × (specs.res p out.new i ≡ get_or xs.now i 0 % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let v: Simd<u64, 4> = Simd::from_slice(xs);
+    let hi: Simd<u32, 4> = (v >> Simd::splat(32)).cast();
+    let lo: Simd<u32, 4> = v.cast();
+    let h: Simd<f64, 4> = hi.cast();
+    let l: Simd<f64, 4> = lo.cast();
+    let t = vmulmod(ps, pis, h, Simd::splat(4294967296.0));
+    vreduce(ps, pis, t + l).copy_to_slice(out);
+}
+
 /// `out_j = xs_j mod p` below the length of `xs`, and 0 above it.
 #[total]
 pub fn load(p: f64, pinv: f64, xs: &[u64], out: &mut [f64])
@@ -640,6 +664,13 @@ pub fn load(p: f64, pinv: f64, xs: &[u64], out: &mut [f64])
     }
 {
     let mut j = 0;
+    // Four limbs at a time in lanes, then the rest one at a time.
+    'lanes: while j + 4 <= xs.len() {
+        let (_, o) = out.split_at_mut(j);
+        let (_, x) = xs.split_at(j);
+        limbs4(p, pinv, x, o);
+        j += 4;
+    }
     while j < out.len() {
         out[j] = if j < xs.len() { limb(p, pinv, xs[j]) } else { 0.0 };
         j += 1;

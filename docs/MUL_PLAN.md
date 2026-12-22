@@ -782,6 +782,8 @@ Progress (2026-12-22):
   from 100 to 78. The dispatch was retuned against Toom alone, since the transform had become
   much faster: products from 3,000 limbs at a good fill and 10,240 in all at any fill, squares
   from 3,200 and 9,728. The bench now checks squares too (1,497 checks).
+- Speed, step 9: `load` four limbs at a time in lanes (`limbs4`): `residues` at `2^13` from 182
+  to 178.5 µs, 152580² from 197 to 184 ns a limb.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
