@@ -664,22 +664,30 @@ Threshold sweep (ns a limb product; Toom-3 alone, then Toom-4 from 400, 600, 800
 | 2048 | 0.099 | 0.095 | 0.093 | 0.093 |
 
 `TOOM4_THRESHOLD` is 600. Squares gain only at 1024 and above (2048: 0.077 → 0.074), and lose at
-800 and 1300 by 2–3%, since the squaring form still evaluates `ys`: `TOOM4_SQUARE_THRESHOLD` is
-1500 until it doesn't. Against Malachite and GMP (black boxes): 768² 0.152 against 0.166 and
+800 and 1300 by 2–3%, since the squaring form still evaluated `ys`: `TOOM4_SQUARE_THRESHOLD` was
+1500 until it didn't (below). Against Malachite and GMP (black boxes): 768² 0.152 against 0.166 and
 0.115; 1024² 0.133 against 0.095 and 0.100; 2048² 0.093 against 0.049 and 0.066. From 1024
 limbs, Malachite's transform is ahead, and the gap grows with `n`. Closing it is milestone 4's
 job; Toom-6.5 and Toom-8.5 would only narrow it.
 
+### Squares evaluate once (2026-12-22)
+
+Toom-3 and Toom-4 now evaluate a square's one operand once and square each value: in each
+helper that evaluates and multiplies (`values3_one`, `values3_minus`, `values3_two`,
+`values_pm1`, `values_pm2`, `value_half`), a `square` branch skips the second evaluation, and
+the sign of `v(−t)` is then positive. Squares (ns a limb product): 384 0.165 → 0.159, 512 0.142 →
+0.138, 1024 0.109 → 0.102, 2048 0.074 → 0.070, 4096 0.053 → 0.050. `TOOM4_SQUARE_THRESHOLD`
+moved from 1500 to 1000; Toom-3's stays at 300.
+
 Next:
 
-1. Toom squaring that evaluates once (Toom-3 and Toom-4), then lower `TOOM4_SQUARE_THRESHOLD`.
-2. Fused evaluation passes (`a + 2b`, `a + 4b`, one pass for both parts of an evaluation), and
+1. Fused evaluation passes (`a + 2b`, `a + 4b`, one pass for both parts of an evaluation), and
    the shifts in machine code: most of `toom4_step`'s 50 linear passes are Rattle loops.
-3. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
-4. `limbs_mul::square` into a slice, so that Karatsuba's leaves don't allocate.
-5. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
+2. Toom-(3,2) and Toom-(4,2) for unbalanced operands, in place of equal pieces.
+3. `limbs_mul::square` into a slice, so that Karatsuba's leaves don't allocate.
+4. A basecase on two rows at a time (`add_mul_2`), since `add_mul_1` is 63% of a 1024-limb
    product.
-6. The small-prime transform (milestone 4), which is where the large sizes are decided.
+5. The small-prime transform (milestone 4), which is where the large sizes are decided.
 
 ## Milestones
 

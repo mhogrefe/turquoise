@@ -576,6 +576,15 @@ the Toom-3 notes:
 - `grind` proved the degree-6 identity for the product of two four-piece numbers in two seconds,
   given the powers as names (`K2 ≡ K * K`, …, `K6 ≡ K5 * K`) and rewritten away first.
 - A planted bug (`c₃` added at limb `4k`) was refused.
+- **Moving a stage into a helper renames the caller's facts.** Toom-3's evaluations moved into
+  `values3_*` helpers, and the old answers then named facts that no longer existed
+  (`borrow-product-8`, `borrow-split_at_mut-10`, `ranges-returned-v2-6`, …). To get the new names, delete
+  one answer: its goal reopens and the full fact list is printed. Then rename with a script, all
+  in one pass, since the old and new names overlap (`borrow-product-8` became `borrow-product-2`,
+  which had been `v1`'s). Branching inside the caller instead would have renamed even more, into
+  `if-square.v1` and the like. The helper's own branch was proved by the tactic, and one hand
+  answer in the caller (`v(−1)`'s product) became unnecessary.
+- A `let (a, b) = f(..)` names its call's facts after the first binder only: `values3_minus-a_neg`.
 
 ## Subtraction kernels
 

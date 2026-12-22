@@ -32,7 +32,7 @@ pub const TOOM3_SQUARE_THRESHOLD: usize = 300;
 pub const TOOM4_THRESHOLD: usize = 600;
 
 /// From this many limbs, squaring uses Toom-4 (`toom4_step` with `square`); at least 64.
-pub const TOOM4_SQUARE_THRESHOLD: usize = 1500;
+pub const TOOM4_SQUARE_THRESHOLD: usize = 1000;
 
 /// Adds `c` into `xs` at limb `at`, the carry running up until it is spent, and returns the
 /// carry out of the top.
@@ -285,35 +285,17 @@ fn toom3_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64], squa
     prove! { n ≤ 3 * k × 3 * k ≤ n + 2 × m ≤ k × 0 < m };
     prove! { length v1.old ≡ 2 * k + 2 × length vm1.old ≡ 2 * k + 2 × length v2.old ≡ 2 * k + 2 };
     prove! { 4 * (k + 1) ≤ length rest.old };
-    {
-        let (ea, eb) = v2.split_at_mut(k + 1);
-        eval_one(ea, a0, a1, a2);
-        eval_one(eb, b0, b1, b2);
-        product(v1, ea, eb, rest, square);
-    }
-    let (a_neg, b_neg) = {
-        let (ea, eb) = v2.split_at_mut(k + 1);
-        let (ta, tb) = vm1.split_at_mut(k + 1);
-        let a_neg = eval_minus(ea, ta, a0, a1, a2);
-        let b_neg = eval_minus(eb, tb, b0, b1, b2);
-        (a_neg, b_neg)
-    };
+    values3_one(v1, v2, a0, a1, a2, b0, b1, b2, rest, square);
+    let (a_neg, b_neg) = values3_minus(vm1, v2, a0, a1, a2, b0, b1, b2, rest, square);
     prove! { a_neg ≡ ltb (value a0.now + value a2.now) (value a1.now) };
     prove! { b_neg ≡ ltb (value b0.now + value b2.now) (value b1.now) };
-    {
-        let (ea, eb) = v2.split_at_mut(k + 1);
-        product(vm1, ea, eb, rest, square);
-    }
     prove! {
         value vm1.old ≡ cond a_neg (value a1.now - (value a0.now + value a2.now)) (value a0.now + value a2.now - value a1.now)
             * cond b_neg (value b1.now - (value b0.now + value b2.now)) (value b0.now + value b2.now - value b1.now)
     };
     {
         let (e, _) = out.split_at_mut(2 * k + 2);
-        let (ea, eb) = e.split_at_mut(k + 1);
-        eval_two(ea, a0, a1, a2);
-        eval_two(eb, b0, b1, b2);
-        product(v2, ea, eb, rest, square);
+        values3_two(v2, e, a0, a1, a2, b0, b1, b2, rest, square);
     }
     prove! {
         value v2.old ≡ (value a0.now + 2 * value a1.now + 4 * value a2.now) * (value b0.now + 2 * value b1.now + 4 * value b2.now)
@@ -631,9 +613,14 @@ fn values_pm1(v: &mut [u64], vm: &mut [u64], w: &mut [u64], h: &mut [u64], a0: &
     let (ma, mb) = rest.split_at_mut(k1);
     let (ea, eb) = h.split_at_mut(k1);
     let sa = eval_pm1(ea, ma, ta, a0, a1, a2, a3);
+    if square {
+        product(v, ea, ea, scratch, true);
+        product(vm, ma, ma, scratch, true);
+        return false;
+    }
     let sb = eval_pm1(eb, mb, tb, b0, b1, b2, b3);
-    product(v, ea, eb, scratch, square);
-    product(vm, ma, mb, scratch, square);
+    product(v, ea, eb, scratch, false);
+    product(vm, ma, mb, scratch, false);
     sa != sb
 }
 
@@ -660,9 +647,14 @@ fn values_pm2(v: &mut [u64], vm: &mut [u64], w: &mut [u64], h: &mut [u64], a0: &
     let (ma, mb) = rest.split_at_mut(k1);
     let (ea, eb) = h.split_at_mut(k1);
     let sa = eval_pm2(ea, ma, ta, a0, a1, a2, a3);
+    if square {
+        product(v, ea, ea, scratch, true);
+        product(vm, ma, ma, scratch, true);
+        return false;
+    }
     let sb = eval_pm2(eb, mb, tb, b0, b1, b2, b3);
-    product(v, ea, eb, scratch, square);
-    product(vm, ma, mb, scratch, square);
+    product(v, ea, eb, scratch, false);
+    product(vm, ma, mb, scratch, false);
     sa != sb
 }
 
@@ -686,8 +678,12 @@ fn value_half(v: &mut [u64], w: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64], 
     let k1 = a0.len() + 1;
     let (ea, eb) = w.split_at_mut(k1);
     eval_half(ea, a0, a1, a2, a3);
+    if square {
+        product(v, ea, ea, scratch, true);
+        return;
+    }
     eval_half(eb, b0, b1, b2, b3);
-    product(v, ea, eb, scratch, square);
+    product(v, ea, eb, scratch, false);
 }
 
 /// `out = xs * ys` for `xs` and `ys` of one length `n` by Toom-4 (Bodrato and Zanoni's points 0,
@@ -785,6 +781,97 @@ fn toom4_step(out: &mut [u64], xs: &[u64], ys: &[u64], scratch: &mut [u64], squa
     add_at_exact(out, 3 * k, vm1);
     add_at_exact(out, 4 * k, v2);
     add_at_exact(out, 5 * k, vm2);
+}
+
+/// Toom-3's `v = A(1) B(1)` for `A = a₀ + a₁ y + a₂ y²` and `B` alike; `w` is room for the evaluations.
+/// A square evaluates once.
+#[total]
+fn values3_one(v: &mut [u64], w: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64], b0: &[u64], b1: &[u64], b2: &[u64],
+    scratch: &mut [u64], square: bool)
+    requires { length b0.now ≡ length a0.now }
+    requires {
+        length a1.now ≤ length a0.now × length a2.now ≤ length a0.now × length b1.now ≤ length a0.now
+        × length b2.now ≤ length a0.now
+    }
+    requires { length w.old ≡ 2 * (length a0.now + 1) × length v.old ≡ 2 * (length a0.now + 1) }
+    requires { 4 * (length a0.now + 1) ≤ length scratch.old }
+    requires { square ≡ true → (b0.now ≡ a0.now) × (b1.now ≡ a1.now) × (b2.now ≡ a2.now) }
+    ensures { value v.new ≡ (value a0.now + value a1.now + value a2.now) * (value b0.now + value b1.now + value b2.now) }
+{
+    let k1 = a0.len() + 1;
+    let (ea, eb) = w.split_at_mut(k1);
+    eval_one(ea, a0, a1, a2);
+    if square {
+        product(v, ea, ea, scratch, true);
+        return;
+    }
+    eval_one(eb, b0, b1, b2);
+    product(v, ea, eb, scratch, false);
+}
+
+/// As `values3_one` at 2.
+#[total]
+fn values3_two(v: &mut [u64], w: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64], b0: &[u64], b1: &[u64], b2: &[u64],
+    scratch: &mut [u64], square: bool)
+    requires { length b0.now ≡ length a0.now }
+    requires {
+        length a1.now ≤ length a0.now × length a2.now ≤ length a0.now × length b1.now ≤ length a0.now
+        × length b2.now ≤ length a0.now
+    }
+    requires { length w.old ≡ 2 * (length a0.now + 1) × length v.old ≡ 2 * (length a0.now + 1) }
+    requires { 4 * (length a0.now + 1) ≤ length scratch.old }
+    requires { square ≡ true → (b0.now ≡ a0.now) × (b1.now ≡ a1.now) × (b2.now ≡ a2.now) }
+    ensures { value v.new ≡ (value a0.now + 2 * value a1.now + 4 * value a2.now) * (value b0.now + 2 * value b1.now + 4 * value b2.now) }
+{
+    let k1 = a0.len() + 1;
+    let (ea, eb) = w.split_at_mut(k1);
+    eval_two(ea, a0, a1, a2);
+    if square {
+        product(v, ea, ea, scratch, true);
+        return;
+    }
+    eval_two(eb, b0, b1, b2);
+    product(v, ea, eb, scratch, false);
+}
+
+/// Toom-3's `v = |A(−1) B(−1)|`, and whether each of `A(−1)` and `B(−1)` is negative; `w` holds the
+/// evaluations, and `v` is their scratch before it takes the product.
+#[total]
+fn values3_minus(v: &mut [u64], w: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64], b0: &[u64], b1: &[u64], b2: &[u64],
+    scratch: &mut [u64], square: bool) -> (bool, bool)
+    requires { length b0.now ≡ length a0.now }
+    requires {
+        length a1.now ≤ length a0.now × length a2.now ≤ length a0.now × length b1.now ≤ length a0.now
+        × length b2.now ≤ length a0.now
+    }
+    requires { length w.old ≡ 2 * (length a0.now + 1) × length v.old ≡ 2 * (length a0.now + 1) }
+    requires { 4 * (length a0.now + 1) ≤ length scratch.old }
+    requires { square ≡ true → (b0.now ≡ a0.now) × (b1.now ≡ a1.now) × (b2.now ≡ a2.now) }
+    ensures value {
+        value v.new ≡ cond result.0 (value a1.now - (value a0.now + value a2.now)) (value a0.now + value a2.now - value a1.now)
+            * cond result.1 (value b1.now - (value b0.now + value b2.now)) (value b0.now + value b2.now - value b1.now)
+    }
+    ensures signs {
+        result.0 ≡ ltb (value a0.now + value a2.now) (value a1.now)
+        × result.1 ≡ ltb (value b0.now + value b2.now) (value b1.now)
+    }
+{
+    let k1 = a0.len() + 1;
+    let (ea, eb) = w.split_at_mut(k1);
+    let a_neg = {
+        let (ta, _) = v.split_at_mut(k1);
+        eval_minus(ea, ta, a0, a1, a2)
+    };
+    if square {
+        product(v, ea, ea, scratch, true);
+        return (a_neg, a_neg);
+    }
+    let b_neg = {
+        let (_, tb) = v.split_at_mut(k1);
+        eval_minus(eb, tb, b0, b1, b2)
+    };
+    product(v, ea, eb, scratch, false);
+    (a_neg, b_neg)
 }
 
 /// `xs = 0`.
