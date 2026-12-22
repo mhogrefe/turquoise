@@ -786,22 +786,6 @@ pub fn roots3(p: f64, pinv: f64, i: usize, k: u32) -> (f64, f64, f64, f64)
     (square(p, pinv, z, m), square(p, pinv, zi, m), o, o2)
 }
 
-/// The residue that `x` holds, as an integer below `p`.
-#[total]
-pub fn to_residue(p: f64, x: f64) -> u64
-    requires { specs.Modulus p }
-    requires below { specs.Below p x }
-    ensures { result ≡ specs.residue p x }
-{
-    // x + p is a whole number in (0, 2p): no branch on the sign, which a random residue would
-    // mispredict half the time, and a conditional subtraction the compiler makes a select.
-    // Cast through i64: x + p is below 2^63, and x86-64 without AVX-512 has no unsigned
-    // conversion, so `as u64` would take two conversions and a select.
-    let r = ((x + p) as i64) as u64;
-    let n = p as u64;
-    if r >= n { r - n } else { r }
-}
-
 /// `x` modulo `p`, at most `p` in size, from its halves: `hi·2^32 + lo`.
 #[total]
 pub fn limb(p: f64, pinv: f64, x: u64) -> f64
@@ -1065,64 +1049,139 @@ pub fn join3(p: f64, pinv: f64, o: f64, o2: f64, zit: &[f64], zi2t: &[f64], a: &
 const Q0: u64 = 1108307720798209;
 const Q1: u64 = 659706976665601;
 const Q2: u64 = 910395627798529;
-const I01: u64 = 271644049215246;
-const I012: u64 = 76664894972491;
-const I01S: u64 = 7595718147998009544;
-const Q0M2: u64 = 197912092999680;
-const Q0M2S: u64 = 4010161755154245946;
-const I012S: u64 = 1553410027259413227;
 /// The low and high 64 bits of `Q0 Q1`.
 const M_LO: u64 = 1768014697463809;
 const M_HI: u64 = 39636172800;
 
-/// `a·w mod p` by Shoup's method: given `wp = ⌊w·2^64/p⌋`, the quotient `⌊a·wp/2^64⌋` falls short
-/// of `⌊a·w/p⌋` by at most one, so the remainder it leaves is below `2p`, and one subtraction of `p`
-/// finishes. No division.
+/// `d0 + q0 d1 + q0 q1 d2` as three limbs, from the digits kept as `q0 + d0`, `q1 + d1`, `q2 + d2`.
 #[total]
-pub fn mulmod_shoup(a: u64, w: u64, wp: u64, p: u64) -> u64
-    requires { w < p × 1 ≤ p × p < 2 ^ 63 × wp ≡ w * 2 ^ 64 / p }
-    ensures { result ≡ a * w % p }
-{
-    let q = (a as u128 * wp as u128 >> 64) as u64;
-    let r = (a as u128 * w as u128 - q as u128 * p as u128) as u64;
-    if r >= p { r - p } else { r }
-}
-
-/// The number below `q0 q1 q2` with residues `r0`, `r1`, `r2`, as three limbs, by Garner's method.
-#[total]
-pub fn crt(r0: u64, r1: u64, r2: u64) -> (u64, u64, u64)
-    requires { r0 < specs.q0 × r1 < specs.q1 × r2 < specs.q2 }
+pub fn crt_digits(s0: f64, s1: f64, s2: f64) -> (u64, u64, u64)
+    requires {
+        ((d : ℕ) × specs.Stored specs.q0 d s0) × ((d : ℕ) × specs.Stored specs.q1 d s1)
+        × ((d : ℕ) × specs.Stored specs.q2 d s2)
+    }
     ensures {
-        (c : ℕ) → c < specs.q0 * specs.q1 * specs.q2
-        → c % specs.q0 ≡ r0 → c % specs.q1 ≡ r1 → c % specs.q2 ≡ r2
-        → result.0 + 2 ^ 64 * result.1 + 2 ^ 128 * result.2 ≡ c
+        (d0 d1 d2 : ℕ) → specs.Stored specs.q0 d0 s0 → specs.Stored specs.q1 d1 s1 → specs.Stored specs.q2 d2 s2
+        → result.0 + 2 ^ 64 * result.1 + 2 ^ 128 * result.2 ≡ d0 + specs.q0 * d1 + specs.q0 * specs.q1 * d2
     }
 {
-    let a = (r1 + Q1 - r0 % Q1) % Q1;
-    let t1 = mulmod_shoup(a, I01, I01S, Q1);
-    let u = r0 as u128 + Q0 as u128 * t1 as u128;
-    // u ≡ r0 + (Q0 mod Q2)·t1 (mod Q2), with no 128-bit division.
-    let v = r0 % Q2 + mulmod_shoup(t1, Q0M2, Q0M2S, Q2);
-    let b = (r2 + 2 * Q2 - v) % Q2;
-    let t2 = mulmod_shoup(b, I012, I012S, Q2) as u128;
-    let lo = M_LO as u128 * t2;
-    let hi = M_HI as u128 * t2;
+    // Through i64: x86-64 without AVX-512 has no unsigned conversion.
+    let d0 = (s0 as i64) as u64 - Q0;
+    let d1 = (s1 as i64) as u64 - Q1;
+    let d2 = ((s2 as i64) as u64 - Q2) as u128;
+    let u = d0 as u128 + Q0 as u128 * d1 as u128;
+    let lo = M_LO as u128 * d2;
+    let hi = M_HI as u128 * d2;
     let s0 = u % 18446744073709551616 + lo % 18446744073709551616;
     let s1 = (u >> 64) + (lo >> 64) + hi + (s0 >> 64);
     ((s0 % 18446744073709551616) as u64, (s1 % 18446744073709551616) as u64, (s1 >> 64) as u64)
 }
 
-/// The cyclic convolution of `xs` and `ys` over `2^k` points, modulo prime `i`, as integers below
-/// the prime.
+/// q0⁻¹ modulo q1, (q0 q1)⁻¹ modulo q2 and q0 modulo q2, each at most half its prime.
+const I01F: f64 = 271644049215246.0;
+const I012F: f64 = 76664894972491.0;
+const Q0M2F: f64 = 197912092999680.0;
+
+/// `x + p` where `x` is negative, else `x`, in each of four lanes: a residue in (−p, p) as a digit
+/// in [0, p).
 #[total]
-pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<u64>
+pub fn vlift(p: Simd<f64, 4>, x: Simd<f64, 4>) -> Simd<f64, 4>
+    requires { specs.Lanes (λ i. specs.Modulus (specs.lane p i) × specs.Below (specs.lane p i) (specs.lane x i)) }
+    ensures {
+        specs.Lanes (λ i. specs.Digit (specs.modulus (specs.lane p i)) (specs.lane result i)
+            × (specs.residue (specs.lane p i) (specs.lane result i) ≡ specs.residue (specs.lane p i) (specs.lane x i)))
+    }
+{
+    let z: Simd<f64, 4> = Simd::splat(0.0);
+    x.simd_lt(z).select(x + p, x)
+}
+
+/// Garner's digits of four coefficients, in lanes, in place: from their residues modulo the three
+/// primes, `y0 = x0 mod q0`, `t1 = (x1 − y0) q0⁻¹ mod q1` and
+/// `t2 = (x2 − y0 − q0 t1) (q0 q1)⁻¹ mod q2`, each in [0, q), kept as `q + y0`, `q + t1` and
+/// `q + t2`: positive, so that a cast reads them with no test. The coefficient is then
+/// `y0 + q0 t1 + q0 q1 t2`.
+#[total]
+pub fn garner4(x0: &mut [f64], x1: &mut [f64], x2: &mut [f64])
+    requires length { 4 ≤ length x0.old × 4 ≤ length x1.old × 4 ≤ length x2.old }
+    requires inputs {
+        specs.Lanes (λ i. specs.Flight specs.q0 (specs.lane x0.old i) × specs.Flight specs.q1 (specs.lane x1.old i)
+            × specs.Flight specs.q2 (specs.lane x2.old i))
+    }
+    ensures rest { drop 4 x0.new ≡ drop 4 x0.old × drop 4 x1.new ≡ drop 4 x1.old × drop 4 x2.new ≡ drop 4 x2.old }
+    ensures length {
+        length x0.new ≡ length x0.old × length x1.new ≡ length x1.old × length x2.new ≡ length x2.old
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Digits (specs.lane x0.old i) (specs.lane x1.old i) (specs.lane x2.old i)
+            (specs.lane x0.new i) (specs.lane x1.new i) (specs.lane x2.new i))
+    }
+{
+    let (p0, _, _, _) = prime(0);
+    let (p1, pinv1, _, _) = prime(1);
+    let (p2, pinv2, _, _) = prime(2);
+    let q0: Simd<f64, 4> = Simd::splat(p0);
+    let q1: Simd<f64, 4> = Simd::splat(p1);
+    let q2: Simd<f64, 4> = Simd::splat(p2);
+    let i1: Simd<f64, 4> = Simd::splat(pinv1);
+    let i2: Simd<f64, 4> = Simd::splat(pinv2);
+    let k1: Simd<f64, 4> = Simd::splat(I01F);
+    let k2: Simd<f64, 4> = Simd::splat(I012F);
+    let k3: Simd<f64, 4> = Simd::splat(Q0M2F);
+    let a: Simd<f64, 4> = Simd::from_slice(x0);
+    let b: Simd<f64, 4> = Simd::from_slice(x1);
+    let c: Simd<f64, 4> = Simd::from_slice(x2);
+    let y0 = vlift(q0, a);
+    let t1 = vlift(q1, vmulmod(q1, i1, b - y0, k1));
+    let e = vmulmod(q2, i2, t1, k3);
+    let t2 = vlift(q2, vmulmod(q2, i2, c - y0 - e, k2));
+    (y0 + q0).copy_to_slice(x0);
+    (t1 + q1).copy_to_slice(x1);
+    (t2 + q2).copy_to_slice(x2);
+}
+
+/// `garner4` over whole arrays, whose length is a multiple of 4.
+#[total]
+pub fn digits(x0: &mut [f64], x1: &mut [f64], x2: &mut [f64])
+    requires length { length x1.old ≡ length x0.old × length x2.old ≡ length x0.old × length x0.old % 4 ≡ 0 }
+    requires inputs {
+        (i : ℕ) → i < length x0.old
+        → specs.Flight specs.q0 (specs.lane x0.old i) × specs.Flight specs.q1 (specs.lane x1.old i)
+          × specs.Flight specs.q2 (specs.lane x2.old i)
+    }
+    ensures length {
+        length x0.new ≡ length x0.old × length x1.new ≡ length x0.old × length x2.new ≡ length x0.old
+    }
+    ensures digits {
+        (i : ℕ) → i < length x0.old
+        → specs.Digits (specs.lane x0.old i) (specs.lane x1.old i) (specs.lane x2.old i)
+            (specs.lane x0.new i) (specs.lane x1.new i) (specs.lane x2.new i)
+    }
+{
+    let n = x0.len();
+    let mut j = 0;
+    while j < n {
+        let (_, a) = x0.split_at_mut(j);
+        let (_, b) = x1.split_at_mut(j);
+        let (_, c) = x2.split_at_mut(j);
+        garner4(a, b, c);
+        j += 4;
+    }
+}
+
+/// The cyclic convolution of `xs` and `ys` over `2^k` points, modulo prime `i`, as whole doubles
+/// below the prime in size.
+#[total]
+pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<f64>
     requires { i < 3 }
     requires size { k ≤ 20 }
     requires length { length xs.now ≤ 2 ^ k × length ys.now ≤ 2 ^ k }
     requires same { square ≡ true → ys.now ≡ xs.now }
     ensures length { length result ≡ 2 ^ k }
     ensures residues {
-        (j : ℕ) → j < 2 ^ k → get_or result j 0 ≡ specs.cconv k xs.now ys.now j % specs.q i
+        (j : ℕ) → j < 2 ^ k
+        → specs.Flight (specs.q i) (specs.lane result j)
+          × (specs.held (specs.q i) (specs.lane result j) ≡ specs.cconv k xs.now ys.now j % specs.q i)
     }
 {
     if square {
@@ -1152,12 +1211,12 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<u
     pointwise(p, pinv, &mut a, &b);
     prove! { length a ≡ n };
     backward(p, pinv, &tv[4..], &mut a, k, false);
-    // The scale by 2^-k, in the same pass that converts each residue to an integer.
+    // The scale by 2^-k.
     let s = inverse_power(p, k);
-    let mut out: Vec<u64> = Vec::new();
+    let mut out: Vec<f64> = Vec::new();
     let mut j = 0;
     while j < n {
-        out.push(to_residue(p, mulmod(p, pinv, a[j], s)));
+        out.push(mulmod(p, pinv, a[j], s));
         j += 1;
     }
     out
@@ -1167,13 +1226,15 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<u
 /// thirds (`split3`), convolve the thirds by transforms of `2^k` points (`cyclic3`), recombine
 /// (`join3`), and scale by `(3·2^k)^-1`.
 #[total]
-pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<u64>
+pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64>
     requires { i < 3 }
     requires size { k ≤ 20 }
     requires length { length xs.now ≤ 3 * 2 ^ k × length ys.now ≤ 3 * 2 ^ k }
     ensures length { length result ≡ 3 * 2 ^ k }
     ensures residues {
-        (j : ℕ) → j < 3 * 2 ^ k → get_or result j 0 ≡ specs.cconvn (3 * 2 ^ k) xs.now ys.now j % specs.q i
+        (j : ℕ) → j < 3 * 2 ^ k
+        → specs.Flight (specs.q i) (specs.lane result j)
+          × (specs.held (specs.q i) (specs.lane result j) ≡ specs.cconvn (3 * 2 ^ k) xs.now ys.now j % specs.q i)
     }
 {
     let (p, pinv, w, v) = roots(i, k);
@@ -1213,10 +1274,10 @@ pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<u64>
     cyclic3(p, pinv, &tw[4..], &tv[4..], &mut a, &mut b, k, n);
     join3(p, pinv, o, o2, &zit, &zi2t, &mut a);
     let s = inverse_power3(p, k);
-    let mut out: Vec<u64> = Vec::new();
+    let mut out: Vec<f64> = Vec::new();
     let mut j = 0;
     while j < n3 {
-        out.push(to_residue(p, mulmod(p, pinv, a[j], s)));
+        out.push(mulmod(p, pinv, a[j], s));
         j += 1;
     }
     out
@@ -1224,13 +1285,15 @@ pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<u64>
 
 /// `residues` of a square: one load and one forward transform.
 #[total]
-pub fn residues_square(i: usize, k: u32, xs: &[u64]) -> Vec<u64>
+pub fn residues_square(i: usize, k: u32, xs: &[u64]) -> Vec<f64>
     requires { i < 3 }
     requires size { k ≤ 20 }
     requires length { length xs.now ≤ 2 ^ k }
     ensures length { length result ≡ 2 ^ k }
     ensures residues {
-        (j : ℕ) → j < 2 ^ k → get_or result j 0 ≡ specs.cconv k xs.now xs.now j % specs.q i
+        (j : ℕ) → j < 2 ^ k
+        → specs.Flight (specs.q i) (specs.lane result j)
+          × (specs.held (specs.q i) (specs.lane result j) ≡ specs.cconv k xs.now xs.now j % specs.q i)
     }
 {
     let (p, pinv, w, v) = roots(i, k);
@@ -1253,46 +1316,50 @@ pub fn residues_square(i: usize, k: u32, xs: &[u64]) -> Vec<u64>
     pointwise_square(p, pinv, &mut a);
     prove! { length a ≡ n };
     backward(p, pinv, &tv[4..], &mut a, k, false);
-    // The scale by 2^-k, in the same pass that converts each residue to an integer.
+    // The scale by 2^-k.
     let s = inverse_power(p, k);
-    let mut out: Vec<u64> = Vec::new();
+    let mut out: Vec<f64> = Vec::new();
     let mut j = 0;
     while j < n {
-        out.push(to_residue(p, mulmod(p, pinv, a[j], s)));
+        out.push(mulmod(p, pinv, a[j], s));
         j += 1;
     }
     out
 }
 
 /// The product of `xs` and `ys` from the residues `r0`, `r1`, `r2` of a cyclic convolution of
-/// `len` points with no wraparound, combined by the Chinese remainder theorem, with the carries
-/// propagated.
+/// `len` points with no wraparound, combined by the Chinese remainder theorem in Garner's form
+/// (`digits`, which overwrites the residues), with the carries propagated.
 #[total]
-pub fn recompose(xs: &[u64], ys: &[u64], r0: &[u64], r1: &[u64], r2: &[u64]) -> Vec<u64>
+pub fn recompose(xs: &[u64], ys: &[u64], r0: &mut [f64], r1: &mut [f64], r2: &mut [f64]) -> Vec<u64>
     ghost len: { ℕ }
     requires length { length xs.now + length ys.now ≤ len }
     requires size { len ≤ 3 * 2 ^ 19 }
     requires positive { 1 ≤ len }
     requires lengths {
-        length xs.now + length ys.now ≤ length r0.now × length xs.now + length ys.now ≤ length r1.now
-        × length xs.now + length ys.now ≤ length r2.now
+        length r0.old ≡ len × length r1.old ≡ len × length r2.old ≡ len × len % 4 ≡ 0
     }
     requires residues {
         (j : ℕ) → j < len
-        → (get_or r0.now j 0 ≡ specs.cconvn len xs.now ys.now j % specs.q 0)
-          × (get_or r1.now j 0 ≡ specs.cconvn len xs.now ys.now j % specs.q 1)
-          × (get_or r2.now j 0 ≡ specs.cconvn len xs.now ys.now j % specs.q 2)
+        → (specs.Flight specs.q0 (specs.lane r0.old j)
+            × (specs.held specs.q0 (specs.lane r0.old j) ≡ specs.cconvn len xs.now ys.now j % specs.q 0))
+          × (specs.Flight specs.q1 (specs.lane r1.old j)
+            × (specs.held specs.q1 (specs.lane r1.old j) ≡ specs.cconvn len xs.now ys.now j % specs.q 1))
+          × (specs.Flight specs.q2 (specs.lane r2.old j)
+            × (specs.held specs.q2 (specs.lane r2.old j) ≡ specs.cconvn len xs.now ys.now j % specs.q 2))
     }
     ensures { value result ≡ value xs.now * value ys.now }
     ensures length { length result ≡ length xs.now + length ys.now }
 {
+    // Garner's digits in lanes, then the limbs and carries one coefficient at a time.
+    digits(r0, r1, r2);
     let total = xs.len() + ys.len();
     let mut out: Vec<u64> = Vec::new();
     let mut lo: u64 = 0;
     let mut hi: u64 = 0;
     let mut j = 0;
     while j < total {
-        let (d0, d1, d2) = crt(r0[j], r1[j], r2[j]);
+        let (d0, d1, d2) = crt_digits(r0[j], r1[j], r2[j]);
         let s0 = lo as u128 + d0 as u128;
         out.push((s0 % 18446744073709551616) as u64);
         let s1 = hi as u128 + d1 as u128 + (s0 >> 64);
@@ -1306,34 +1373,34 @@ pub fn recompose(xs: &[u64], ys: &[u64], r0: &[u64], r1: &[u64], r2: &[u64]) -> 
 /// The product of `xs` and `ys`, by cyclic convolutions of `2^k` points modulo three primes.
 #[total]
 pub fn mul_ntt(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
-    requires size { k ≤ 20 }
+    requires size { 2 ≤ k × k ≤ 20 }
     requires same { square ≡ true → ys.now ≡ xs.now }
     requires length { length xs.now + length ys.now ≤ 2 ^ k }
     ensures { value result ≡ value xs.now * value ys.now }
     ensures length { length result ≡ length xs.now + length ys.now }
 {
-    let r0 = residues(0, k, xs, ys, square);
-    let r1 = residues(1, k, xs, ys, square);
-    let r2 = residues(2, k, xs, ys, square);
-    recompose(xs, ys, &r0, &r1, &r2)
+    let mut r0 = residues(0, k, xs, ys, square);
+    let mut r1 = residues(1, k, xs, ys, square);
+    let mut r2 = residues(2, k, xs, ys, square);
+    recompose(xs, ys, &mut r0, &mut r1, &mut r2)
 }
 
 /// The product of `xs` and `ys`, by cyclic convolutions of `3·2^k` points modulo three primes.
 #[total]
 pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32) -> Vec<u64>
-    requires size { k ≤ 19 }
+    requires size { 2 ≤ k × k ≤ 19 }
     requires length { length xs.now + length ys.now ≤ 3 * 2 ^ k }
     ensures { value result ≡ value xs.now * value ys.now }
     ensures length { length result ≡ length xs.now + length ys.now }
 {
-    let r0 = residues3(0, k, xs, ys);
-    let r1 = residues3(1, k, xs, ys);
-    let r2 = residues3(2, k, xs, ys);
-    recompose(xs, ys, &r0, &r1, &r2)
+    let mut r0 = residues3(0, k, xs, ys);
+    let mut r1 = residues3(1, k, xs, ys);
+    let mut r2 = residues3(2, k, xs, ys);
+    recompose(xs, ys, &mut r0, &mut r1, &mut r2)
 }
 
-/// `mul_ntt` at the smallest `k` that leaves no wraparound, or `mul_ntt3` when `3·2^(k−2)` points
-/// suffice.
+/// `mul_ntt` at the smallest `k` from 2 that leaves no wraparound, or `mul_ntt3` when `3·2^(k−2)`
+/// points suffice, from 12.
 #[total]
 pub fn product(xs: &[u64], ys: &[u64], square: bool) -> Vec<u64>
     requires { length xs.now + length ys.now ≤ 2 ^ 20 }
@@ -1342,13 +1409,14 @@ pub fn product(xs: &[u64], ys: &[u64], square: bool) -> Vec<u64>
     ensures length { length result ≡ length xs.now + length ys.now }
 {
     let total = xs.len() + ys.len();
-    let mut k: u32 = 0;
+    // At least 4 points: Garner's step works four at a time.
+    let mut k: u32 = 2;
     while (1usize << k) < total {
         k += 1;
     }
     // A product that fits in 3/4 of the power of two takes three transforms of 3·2^(k−2) points
     // instead. A square keeps the power of two: there it needs two transforms, not three.
-    if !square && k >= 2 && total <= (3usize << (k - 2)) {
+    if !square && k >= 4 && total <= (3usize << (k - 2)) {
         return mul_ntt3(xs, ys, k - 2);
     }
     mul_ntt(xs, ys, k, square)

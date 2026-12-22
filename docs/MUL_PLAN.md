@@ -854,8 +854,18 @@ Progress (2026-12-22):
   `vcenter` (comparisons and `select` instead of branches). 4096² from 68.7 to 67.6 ns a limb,
   38145² from 107.7 to 101.3, 152580² from 119.7 to 114. `pointwise` in lanes was tried and
   measured no faster; it was not kept.
-- Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
-  kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+- Speed, step 16 (2026-12-22): Garner's CRT in lanes. `residues` now returns its scaled doubles
+  (`Flight`: below `q` in size, holding the residue), with no conversion to integers. `recompose`
+  runs `digits` over the three arrays in place (`garner4`: four coefficients by three `vmulmod`s
+  and lifts into `[0, q)`, each digit kept as `q + d`, positive, so that a cast reads it with no
+  test), then `crt_digits` a coefficient at a time: three casts and `d0 + q0 d1 + q0q1 d2` as
+  three limbs, then the carries. `crt`, `mulmod_shoup`, `to_residue` and `proofs/Shoup.antt` are
+  gone. `product` starts at `2^2` points and takes `3·2^(k−2)` from 12, so that every length is a
+  multiple of 4; `mul_ntt` and `mul_ntt3` require `2 ≤ k`. Products 3–14% faster (1024² 59.3 to
+  51.2 ns a limb, 4096² 67.5 to 59.7, 38145² 102.5 to 94.3, 152580² 116.3 to 112.3), squares
+  7–18%. The Toom dispatch was not swept again, though the gain is largest near its thresholds.
+- Next, stage 4 above, a proved step at a time: sweep the dispatch again; no allocation per call
+  and shared tables; the lane kernels in the transform; `finish` folded into `pointwise`; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones

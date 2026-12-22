@@ -908,6 +908,30 @@ the Toom-3 notes:
   `RattleTypes.Slice.Masks`) turns a selected lane into `cond`. A lemma by clauses on the two
   booleans (`center-pick`) then reuses the scalar proof.
 
+- **A float cast needs `C.whole`, which excludes −0.** `x as i64` is defined only for a whole
+  double other than −0, and a lift `x < 0 ? x + p : x` leaves −0 alone, so a digit in `[0, p)`
+  could not be cast without a proof that it is no −0. Garner's digits are kept as `p + d`
+  instead (`Stored`): strictly positive, cast by `cast_positive`, and `− p` in integers takes no
+  test. Look for such an offset before proving facts about signed zeros.
+- **Garner's digits must be the true digits, not centred residues.** A first version kept `t1`
+  in `(−p1, p1)` and reduced `t1 · q0` modulo `q2`; `t1 − p1` and `t1` differ modulo `q2`, and the
+  prototype's assertion failed. The prototype, plain Rust beside `Simd`, caught it in a minute.
+- **`rw (a, b) h` rewrites the goal, not `h`.** To bring a hypothesis to a stated type, write
+  `let h' : T = rw (← a, ← b) h`: the goal `T` is rewritten back into `h`'s type.
+- **A parameter can hide a module alias.** A parameter named `F` made `F.sub binary64 b y` a
+  projection of it ("the components of a `×` type are projected with `.0`"). Likewise a spec
+  named `Held` clashed with `RattleFloats.Proofs.Held` in `Kernel.antt`; the spec is `Flight`.
+- **In `proofs/Lib.antt`, `value` is the value of limbs.** Lemmas about `value`, `modulo` and
+  `<` of floats and rationals go in `Kernel.antt`, which imports those.
+- **Delete a section by its own name, not by the next heading.** Cutting from `-- ---- to_residue`
+  to `-- ---- limb` also took `crt_digits`' answers, which had been put just above `limb`. The
+  trials by `--only` had passed; the full build found the goals open. Run the full trial after
+  deleting.
+- **Two passes can be as fast as one.** Garner's step in lanes over three whole arrays, then the
+  scalar limbs and carries, ran as fast as blocks of 64 and much faster than fusing per vector
+  of four: three dependent `vmulmod`s are about 100 cycles, and per four coefficients they did not
+  overlap the carry chain. Prototype the shapes before proving one.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

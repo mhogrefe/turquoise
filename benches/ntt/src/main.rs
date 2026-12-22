@@ -73,6 +73,16 @@ fn ntt_square(xs: &[u64]) -> Vec<u64> {
     }
 }
 
+/// Residues held in doubles below p in size, as integers below p.
+fn ints(v: &[f64], p: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    for &x in v {
+        let r = x as i64;
+        out.push(if r < 0 { (r + p as i64) as u64 } else { r as u64 });
+    }
+    out
+}
+
 fn main() {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut checksum: u64 = 0;
@@ -83,7 +93,7 @@ fn main() {
         let mut r = 0;
         while r < 20000 && xs.len() + ys.len() <= 8192 {
             let v = limbs_ntt::residues(0, 13, &xs, &ys, false);
-            checksum = checksum.wrapping_add(v[0]);
+            checksum = checksum.wrapping_add(v[0] as i64 as u64);
             r += 1;
         }
         println!("{}", checksum);
@@ -166,7 +176,7 @@ fn main() {
                 let ys = limbs(&mut state, m, (kind + 1) % 3);
                 for i in 0..3 {
                     let fits = xs.len() <= (3usize << k) && ys.len() <= (3usize << k);
-                    if !fits || limbs_ntt::residues3(i, k, &xs, &ys) != cyclic(&xs, &ys, len, primes[i]) {
+                    if !fits || ints(&limbs_ntt::residues3(i, k, &xs, &ys), primes[i]) != cyclic(&xs, &ys, len, primes[i]) {
                         if wrong < 5 {
                             println!("wrong residues3 at k {}, {} by {}, prime {}", k, n, m, i);
                         }
@@ -219,7 +229,7 @@ fn main() {
             let start = Instant::now();
             for _ in 0..50 {
                 let r = limbs_ntt::residues(0, 13, &xs, &ys, false);
-                checksum = checksum.wrapping_add(r[0]);
+                checksum = checksum.wrapping_add(r[0] as i64 as u64);
             }
             let ns = start.elapsed().as_nanos() as f64 / 50.0;
             if ns < best {
@@ -240,7 +250,7 @@ fn main() {
             let start = Instant::now();
             for _ in 0..30 {
                 let r = if t == 0 { limbs_ntt::residues3(0, 12, &xs, &ys) } else { limbs_ntt::residues(0, 14, &xs, &ys, false) };
-                checksum = checksum.wrapping_add(r[0]);
+                checksum = checksum.wrapping_add(r[0] as i64 as u64);
             }
             let ns = start.elapsed().as_nanos() as f64 / 30.0;
             if ns < best[t] {
