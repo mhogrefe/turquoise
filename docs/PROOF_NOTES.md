@@ -886,6 +886,17 @@ the Toom-3 notes:
   answer can reach `known.at-returns-clause-Y` for a clause Y below it. When two clauses share a
   long proof, type the helper by the earliest of them (`level_back-out`), or repeat it.
 
+- **Inserting a step renumbers the steps after it.** Adding a `reduce` to `forward`'s one-point
+  case renamed the two-point case's `reduce-a` to `reduce-a-then-k-eq1` and its `prove` to
+  `prove-then-k-eq1`, and its old answers then failed on names. Read the new names in the `.dev`
+  output before fixing the answers.
+- **A planted bug that only renames steps is a weak check.** Storing an unreduced sum by deleting
+  a `vreduce` was refused, but because an answer named the deleted step. To test the bounds,
+  plant in the spec instead: `Wide` at `5p` instead of `2p` was refused by `lin` in the kernel.
+- **A lemma in the rule set can save a dozen answers.** After `forward` required `AllWide`, its
+  callers, which only knew `AllSmall`, each had a new goal; `all-small-wide` in
+  `default_tactic` closed them all.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

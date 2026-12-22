@@ -846,6 +846,10 @@ Progress (2026-12-22):
   `lazy` passed down (`backward(…, !lazy)` for the halves) keeps one copy of each function. 4096²
   from 71.4 to 69.9 ns a limb, 152580² from 124.3 to 121.5. The dispatch was not swept again: the
   transform moved by 2%, less than the spacing of the sweep.
+- Speed, step 14 (2026-12-22): lazy sums in `forward`, the mirror of step 13. A lazy level stores
+  its sums unreduced, the level below reduces, taking inputs up to `2p`: its differences reach
+  `4p`, and `4p · p/2` fits `mulmod`. 4096² from 69.9 to 68.7 ns a limb, 152580² from 121.5 to
+  119.7, `residues` at `2^13` from 158.9 to 155.7 µs.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.

@@ -74,19 +74,21 @@ pub fn vreduce(p: Simd<f64, 4>, pinv: Simd<f64, 4>, x: Simd<f64, 4>) -> Simd<f64
 }
 
 /// Four butterflies of a level at once, in four lanes, on the first four places of `x`, `y` and
-/// `w`: `x_i, y_i ← x_i + y_i, (x_i − y_i) w_i`.
+/// `w`: `x_i, y_i ← x_i + y_i, (x_i − y_i) w_i`, the sum reduced unless `lazy`. Unreduced, the
+/// sums are at most 2p in size, which the next level, reducing, accepts.
 #[total]
-pub fn butterflies4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64])
+pub fn butterflies4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64], lazy: bool)
     requires { specs.Prime p pinv }
     requires length { 4 ≤ length w.now × 4 ≤ length x.old × 4 ≤ length y.old }
     requires inputs {
-        specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.old i)
-            × specs.Twiddle p (specs.lane w.now i))
+        specs.Lanes (λ i. specs.Wide p (specs.lane x.old i) × specs.Wide p (specs.lane y.old i)
+            × specs.Twiddle p (specs.lane w.now i)
+            × (lazy ≡ true → specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.old i)))
     }
     ensures rest { drop 4 x.new ≡ drop 4 x.old × drop 4 y.new ≡ drop 4 y.old }
     ensures length { length x.new ≡ length x.old × length y.new ≡ length y.old }
     ensures lanes {
-        specs.Lanes (λ i. specs.Small p (specs.lane x.new i) × specs.Small p (specs.lane y.new i)
+        specs.Lanes (λ i. specs.Out lazy p (specs.lane x.new i) × specs.Small p (specs.lane y.new i)
             × (specs.res p x.new i ≡ (specs.res p x.old i + specs.res p y.old i) % specs.modulus p)
             × (specs.res p y.new i
               ≡ (specs.res p x.old i + (specs.modulus p - specs.res p y.old i)) % specs.modulus p
@@ -98,19 +100,28 @@ pub fn butterflies4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64])
     let a: Simd<f64, 4> = Simd::from_slice(x);
     let b: Simd<f64, 4> = Simd::from_slice(y);
     let t: Simd<f64, 4> = Simd::from_slice(w);
-    vreduce(ps, pis, a + b).copy_to_slice(x);
+    let s = a + b;
+    if lazy {
+        s.copy_to_slice(x);
+    } else {
+        vreduce(ps, pis, s).copy_to_slice(x);
+    }
     vmulmod(ps, pis, a - b, t).copy_to_slice(y);
 }
 
-/// One level of the network on a block of `2h`: `x_j, x_(h+j) ← x_j + x_(h+j), (x_j − x_(h+j)) w_j`.
+/// One level of the network on a block of `2h`: `x_j, x_(h+j) ← x_j + x_(h+j), (x_j − x_(h+j)) w_j`,
+/// the sums reduced unless `lazy`. Reducing, it takes inputs up to 2p in size; lazy, inputs up to
+/// p, and it leaves sums up to 2p.
 #[total]
-pub fn level(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
+pub fn level(p: f64, pinv: f64, w: &[f64], a: &mut [f64], lazy: bool)
     requires { specs.Prime p pinv }
     requires length { length a.old ≡ 2 * length w.now }
     requires twiddles { (j : ℕ) → j < length w.now → specs.Twiddle p (specs.lane w.now j) }
-    requires small { specs.AllSmall p a.old }
+    requires wide { specs.AllWide p a.old }
+    requires small { lazy ≡ true → specs.AllSmall p a.old }
     ensures length { length a.new ≡ length a.old }
-    ensures small { specs.AllSmall p a.new }
+    ensures wide { specs.AllWide p a.new }
+    ensures small { lazy ≡ false → specs.AllSmall p a.new }
     ensures sums {
         (j : ℕ) → j < length w.now
         → specs.res p a.new j ≡ (specs.res p a.old j + specs.res p a.old (length w.now + j)) % specs.modulus p
@@ -130,14 +141,21 @@ pub fn level(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
         let (_, xs) = lo.split_at_mut(j);
         let (_, ys) = hi.split_at_mut(j);
         let (_, ts) = w.split_at(j);
-        butterflies4(p, pinv, ts, xs, ys);
+        butterflies4(p, pinv, ts, xs, ys, lazy);
         j += 4;
     }
     while j < h {
         let x = lo[j];
         let y = hi[j];
-        prove! { specs.Small p x × specs.Small p y × specs.Twiddle p (specs.lane w.now j) };
-        lo[j] = reduce(p, pinv, x + y);
+        prove! {
+            specs.Wide p x × specs.Wide p y × specs.Twiddle p (specs.lane w.now j)
+            × (lazy ≡ true → specs.Small p x × specs.Small p y)
+        };
+        if lazy {
+            lo[j] = x + y;
+        } else {
+            lo[j] = reduce(p, pinv, x + y);
+        }
         hi[j] = mulmod(p, pinv, x - y, w[j]);
         j += 1;
     }
@@ -179,16 +197,19 @@ pub fn tail8(p: f64, pinv: f64, t1: f64, t2: f64, x: &mut [f64])
 }
 
 /// The transform of `a`, of length `2^k`, at a root `w` of order `2^k` whose powers `tw` holds:
-/// natural order in, bit-reversed order out.
+/// natural order in, bit-reversed order out. Its levels alternate: a lazy one leaves its sums
+/// unreduced (at most 2p in size), and the one below reduces them. The top level is lazy when
+/// `lazy` is; the base cases always reduce, so the output is at most p.
 #[total]
-pub fn forward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32)
+pub fn forward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, lazy: bool)
     ghost w: { ℕ }
     requires { specs.Prime p pinv }
     requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
     requires length { length a.old ≡ 2 ^ k }
     requires table { 2 ^ k ≤ length tw.now + 1 }
     requires twiddles { specs.Twiddles p w tw.now k }
-    requires small { specs.AllSmall p a.old }
+    requires wide { specs.AllWide p a.old }
+    requires small { lazy ≡ true → specs.AllSmall p a.old }
     ensures length { length a.new ≡ length a.old }
     ensures small { specs.AllSmall p a.new }
     ensures transform {
@@ -197,28 +218,32 @@ pub fn forward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32)
     }
 {
     if k == 0 {
+        // One point: its transform is itself, reduced, since it may be up to 2p in size.
+        let x = a[0];
+        prove! { specs.Wide p x };
+        a[0] = reduce(p, pinv, x);
         return;
     }
     if k == 1 {
         // Two points: the twiddle is 1, so the butterfly is a sum and a difference.
         let x = a[0];
         let y = a[1];
-        prove! { specs.Small p x × specs.Small p y };
+        prove! { specs.Wide p x × specs.Wide p y };
         a[0] = reduce(p, pinv, x + y);
         a[1] = reduce(p, pinv, x - y);
         return;
     }
     if k == 3 {
         // Eight points: the top level, then the last two in lanes.
-        level(p, pinv, &tw[3..7], a);
+        level(p, pinv, &tw[3..7], a, false);
         tail8(p, pinv, tw[1], tw[2], a);
         return;
     }
     let h = a.len() / 2;
-    level(p, pinv, &tw[h - 1..2 * h - 1], a);
+    level(p, pinv, &tw[h - 1..2 * h - 1], a, lazy);
     let (lo, hi) = a.split_at_mut(h);
-    forward(p, pinv, tw, lo, k - 1);
-    forward(p, pinv, tw, hi, k - 1);
+    forward(p, pinv, tw, lo, k - 1, !lazy);
+    forward(p, pinv, tw, hi, k - 1, !lazy);
 }
 
 /// Four butterflies of an inverse level at once, in four lanes, on the first four places of `x`,
@@ -833,8 +858,8 @@ pub fn cyclic(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], b: &mut 
           ≡ 2 ^ k * specs.cconv k (specs.residues p a.old) (specs.residues p b.old) j % specs.modulus p
     }
 {
-    forward(p, pinv, tw, a, k);
-    forward(p, pinv, tw, b, k);
+    forward(p, pinv, tw, a, k, false);
+    forward(p, pinv, tw, b, k, false);
     pointwise(p, pinv, a, b);
     backward(p, pinv, tv, a, k, false);
 }
@@ -1080,8 +1105,8 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<u
     b.resize_with_copies(n, 0.0);
     load(p, pinv, ys, &mut b);
     prove! { length a ≡ n × length b ≡ n };
-    forward(p, pinv, &tw[4..], &mut a, k);
-    forward(p, pinv, &tw[4..], &mut b, k);
+    forward(p, pinv, &tw[4..], &mut a, k, false);
+    forward(p, pinv, &tw[4..], &mut b, k, false);
     pointwise(p, pinv, &mut a, &b);
     prove! { length a ≡ n };
     backward(p, pinv, &tv[4..], &mut a, k, false);
@@ -1182,7 +1207,7 @@ pub fn residues_square(i: usize, k: u32, xs: &[u64]) -> Vec<u64>
     a.resize_with_copies(n, 0.0);
     load(p, pinv, xs, &mut a);
     prove! { length a ≡ n };
-    forward(p, pinv, &tw[4..], &mut a, k);
+    forward(p, pinv, &tw[4..], &mut a, k, false);
     pointwise_square(p, pinv, &mut a);
     prove! { length a ≡ n };
     backward(p, pinv, &tv[4..], &mut a, k, false);
