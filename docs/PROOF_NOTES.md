@@ -875,6 +875,17 @@ the Toom-3 notes:
   multiplied by `val p ≥ 0` (`wide ✕ ppos`) in the `lin` list. In a spec, `-` on numerals is not
   in scope at all: write the numeral (`nat 2251799813685246`, `1 // 4503599627370495`).
 
+- **A `bool` argument that picks a branch is cheap to prove.** Lazy sums in `backward` went
+  through a flag, not a second copy of three functions. Each step inside `if lazy { … } else { … }`
+  gets the suffix `-then-lazy` or `-else-lazy` when a name repeats, and after the join the facts
+  are under `known.if-lazy.branch` (`elim … [ inl way ↦ … | inr way ↦ … ]`, `way.lo-is`). A
+  clause that holds in one case only is written `lazy ≡ false → …`, and its answer takes the
+  path as an extra argument. A per-place lemma that is the same in both branches can be stated
+  once, over the stored values `r1 r2`, then used under `rw (way.lo-is, way.hi-is)`.
+- **A helper typed by `f-at-returns-clause-X` takes the `known` of any later clause**, but no
+  answer can reach `known.at-returns-clause-Y` for a clause Y below it. When two clauses share a
+  long proof, type the helper by the earliest of them (`level_back-out`), or repeat it.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

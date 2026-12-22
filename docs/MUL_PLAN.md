@@ -841,6 +841,11 @@ Progress (2026-12-22):
   `|a b| ≤ (2^51 − 2) p` in and `p/2 + |a b|/(2^52 − 1)` out, which a pair of levels with
   unreduced sums needs (`4p` times a twiddle of `p/2` is `2p²`). Lazy sums themselves would save
   about 5%: a `reduce` is 3 of the 12 operations, on about 38% of the levels.
+- Speed, step 13 (2026-12-22): lazy sums in `backward`. Its levels alternate: a lazy one stores
+  `x ± t` unreduced (at most `2p`), the one above reduces, taking inputs up to `2p`. A flag
+  `lazy` passed down (`backward(…, !lazy)` for the halves) keeps one copy of each function. 4096²
+  from 71.4 to 69.9 ns a limb, 152580² from 124.3 to 121.5. The dispatch was not swept again: the
+  transform moved by 2%, less than the spacing of the sweep.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
