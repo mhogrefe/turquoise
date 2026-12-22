@@ -731,8 +731,12 @@ Progress (2026-12-22):
 - The plan changed in one way: the ghost of `forward` is the root `w` itself, with
   `w^(2^(k−1)) ≡ −1`, and the table's level `m` holds the powers of `w^(2^(k−m))`. Halving passes
   `w²` down, so no fact about `(p − 1)/2^m` is needed. The caller proves the root by computation.
-- Next: the inverse (DIT, by the same level lemma read backwards, and the orthogonality sums), the
-  pointwise product, the CRT.
+- The inverse transform is proved against `specs.idft`: `level_back` and `backward`.
+  The convolution theorem is proved against `specs.cconv`: the inverse at `w^(2^k−1)` of a pointwise
+  product of two transforms at `w` is `2^k` times the cyclic convolution. The algebra needed no
+  primality and no inverse of `2^k`.
+- Next: the pointwise product, the twiddle tables and roots for the three primes, the scale by
+  `2^(−k)`, the CRT, then dispatch.
 
 ## Milestones
 

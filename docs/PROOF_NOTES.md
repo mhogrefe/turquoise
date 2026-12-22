@@ -675,6 +675,14 @@ the Toom-3 notes:
   bounds right after the reads closes the kernels' preconditions in one place.
 - `rw` cannot be the value of an untyped `let`, or stand where the goal holds a `_`. Use `subst`
   with an explicit motive, or a typed `let`.
+- For the inverse, prove that one level splits the sum exactly, in ℕ:
+  `idft (k+1) v z j = idft k v² z_lo j + v^j · idft k v² z_hi j`. Then prove periodicity at `v²`
+  separately. Exact identities in ℕ are much easier than congruences; leave `% n` to the end.
+- Orthogonality: `Σ_r u^(br_k r)` is `S_k u · (1 + u^(2^k))` at `k + 1`. By induction on `k` with
+  `w` squared at each step, `S_k(w^m) ≡ 2^k [2^k | m]` needs only `w^(2^(k−1)) ≡ −1`. Splitting `m`
+  by parity (`div-add-mod m 2`) avoids every divisibility lemma but `(2q + c) % 2X = 2(q % X) + c`.
+- Fubini for finite sums (`sum-swap`), `sum-prod` and `sum-mul` are short inductions, and with them
+  the convolution theorem is one chain of five steps.
 
 ## Practice
 

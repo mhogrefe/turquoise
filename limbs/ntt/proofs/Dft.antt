@@ -5,15 +5,15 @@
 -- transforms of the two halves into that of the whole.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from native.Bool use ltb
+from native.Bool use eqb, ltb
 from native.List use get_or
 from native.Nat use
-    mul-mod-mod, mul-one, add-mod, add-mul-mod_self_left, mod-eq_of_lt, add_comm, mod-mod, mod-one, mul-mod, mul_assoc, mul_comm, pow-add, pow-suc, pow-zero
+    mod_self, one-le-pow, div-add-mod, mod-lt, add-mod-mod, mul-mod-mod, mul-one, add-mod, add-mul-mod_self_left, mod-eq_of_lt, add_comm, mod-mod, mod-one, mul-mod, mul_assoc, mul_comm, pow-add, pow-suc, pow-zero
 from std.Bool use cond
 from std.List use List
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 from std.Logic use inl, inr, ◌⊎◌
-from Rattle.limbs_ntt.specs.Dft use br, dft, sum
+from Rattle.limbs_ntt.specs.Dft use br, cconv, dft, idft, sum
 
 -- ---- Powers
 
@@ -246,3 +246,319 @@ half-pow K nz =
 
 pub pow-one : (w : ℕ) → w ^ 1 ≡ w
 pow-one w = pow-suc w 0 ∙ ap (λ x. x * w) (pow-zero w) ∙ omega
+
+-- ---- The inverse, a level at a time
+
+pub sum-mul : (c : ℕ) (f : ℕ → ℕ) (n : ℕ) → sum (λ r. c * f r) n ≡ c * sum f n
+sum-mul c f zero = omega
+sum-mul c f (suc n) = rw (sum-mul c f n) grind
+
+-- Exactly: the inverse of the whole is that of the first half plus v^j times that of the second, at v².
+pub idft-split : (v k : ℕ) (z zlo zhi : List ℕ) (j : ℕ)
+    → ((r : ℕ) → r < 2 ^ k → get_or zlo r 0 ≡ get_or z r 0)
+    → ((r : ℕ) → r < 2 ^ k → get_or zhi r 0 ≡ get_or z (2 ^ k + r) 0)
+    → idft (suc k) v z j ≡ idft k (v * v) zlo j + v ^ j * idft k (v * v) zhi j
+idft-split v k z zlo zhi j los his =
+    let H = 2 ^ k in
+    let F = λ (r : ℕ). get_or z r 0 * v ^ (br (suc k) r * j) in
+    let A = λ (r : ℕ). get_or zlo r 0 * (v * v) ^ (br k r * j) in
+    let B = λ (r : ℕ). get_or zhi r 0 * (v * v) ^ (br k r * j) in
+    let fa : (r : ℕ) → r < H → F r ≡ A r =
+      λ r l.
+        let e : br (suc k) r * j ≡ 2 * (br k r * j) = rw (br-low k r l) grind in
+        rw (los r l, e, pow-mul v 2 (br k r * j), square v) refl in
+    let fb : (r : ℕ) → r < H → F (H + r) ≡ v ^ j * B r =
+      λ r l.
+        let e : br (suc k) (H + r) * j ≡ 2 * (br k r * j) + j = rw (br-high k r l) grind in
+        let pw : v ^ (2 * (br k r * j) + j) ≡ (v * v) ^ (br k r * j) * v ^ j =
+          pow-add v _ j ∙ rw (pow-mul v 2 (br k r * j), square v) refl in
+        rw (his r l, e, pw) grind in
+    let split : idft (suc k) v z j ≡ sum F H + sum (λ r. F (H + r)) H = rw (two-pow-suc k) (sum-split F H H) in
+    split ∙ ap (λ x. x + sum (λ r. F (H + r)) H) (sum-ext F A H fa)
+    ∙ ap (λ x. sum A H + x) (sum-ext (λ r. F (H + r)) (λ r. v ^ j * B r) H fb ∙ sum-mul (v ^ j) B H)
+
+-- The inverse at a root u with u^(2^k) ≡ 1 repeats with period 2^k.
+pub idft-period : (n u k : ℕ) (y : List ℕ) (j : ℕ)
+    → 2 ≤ n → u ^ (2 ^ k) % n ≡ 1 → idft k u y (2 ^ k + j) % n ≡ idft k u y j % n
+idft-period n u k y j two one =
+    let H = 2 ^ k in
+    sum-congr _ _ H n (λ r l.
+      let b = br k r in
+      let e : b * (H + j) ≡ b * j + H * b = grind in
+      let pw : u ^ (b * (H + j)) ≡ u ^ (b * j) * (u ^ H) ^ b = ap (λ x. u ^ x) e ∙ pow-add u _ _ ∙ ap (λ x. u ^ (b * j) * x) (pow-mul u H b) in
+      let ob : (u ^ H) ^ b % n ≡ 1 = sym (pow-mod (u ^ H) b n) ∙ rw (one, one-pow b) (mod-eq_of_lt omega) in
+      rw pw (ap (λ x. x % n) (sym (mul_assoc _ _ _)) ∙ drop_one _ _ n ob))
+
+pub mod-left : (a b n : ℕ) → (a % n + b) % n ≡ (a + b) % n
+mod-left a b n = add-mod (a % n) b n ∙ rw (mod-mod a n) (sym (add-mod a b n))
+
+pub mod-sum : (a b n : ℕ) → (a % n + b % n) % n ≡ (a + b) % n
+mod-sum a b n = sym (add-mod a b n)
+
+pub mod-prod : (a b n : ℕ) → (a % n * (b % n)) % n ≡ (a * b) % n
+mod-prod a b n = sym (mul-mod a b n)
+
+-- The transforms of the two halves and one level of the network make the inverse of the whole.
+pub backward-step : (n v k : ℕ) (z zlo zhi : List ℕ) (lo hi out : ℕ → ℕ)
+    → 2 ≤ n
+    → v ^ (2 ^ k) % n ≡ n - 1
+    → ((r : ℕ) → r < 2 ^ k → get_or zlo r 0 ≡ get_or z r 0)
+    → ((r : ℕ) → r < 2 ^ k → get_or zhi r 0 ≡ get_or z (2 ^ k + r) 0)
+    → ((j : ℕ) → j < 2 ^ k → lo j ≡ idft k (v * v) zlo j % n)
+    → ((j : ℕ) → j < 2 ^ k → hi j ≡ idft k (v * v) zhi j % n)
+    → ((j : ℕ) → j < 2 ^ k → out j ≡ (lo j + hi j * (v ^ j % n) % n) % n)
+    → ((j : ℕ) → j < 2 ^ k → out (2 ^ k + j) ≡ (lo j + (n - hi j * (v ^ j % n) % n)) % n)
+    → (j : ℕ) → j < 2 ^ suc k → out j ≡ idft (suc k) v z j % n
+backward-step n v k z zlo zhi lo hi out two minus zl zh los his outlo outhi j lt =
+    let H = 2 ^ k in
+    let I = λ (x : List ℕ) (i : ℕ). idft k (v * v) x i in
+    let split = λ (i : ℕ). idft-split v k z zlo zhi i zl zh in
+    let cases : (j < H) ⊎ (H ≤ j) = omega in
+    elim cases [
+      inl l ↦
+        let A = I zlo j in
+        let B = I zhi j in
+        let c = v ^ j in
+        let e1 : out j ≡ (A % n + B % n * (c % n) % n) % n = outlo j l ∙ rw (los j l, his j l) refl in
+        let e2 : (A % n + B % n * (c % n) % n) % n ≡ (A + c * B) % n =
+          ap (λ x. (A % n + x) % n) (mod-prod B c n) ∙ mod-sum A (B * c) n ∙ ap (λ x. (A + x) % n) (mul_comm B c) in
+        e1 ∙ e2 ∙ sym (ap (λ x. x % n) (split j))
+    | inr g ↦
+        let j' = j - H in
+        let ej : j ≡ H + j' = omega g in
+        let l : j' < H = omega (lt, two-pow-suc k, g) in
+        let A = I zlo j' in
+        let B = I zhi j' in
+        let c = v ^ j' in
+        let t2 : 2 ≡ 2 * 1 = omega in
+        let cb : (n - 1) * c * B ≡ (n - 1) * (B * c) = grind in
+        let sq : (v * v) ^ H % n ≡ 1 =
+          ap (λ x. x % n) (ap (λ b. b ^ H) (sym (square v)) ∙ sym (pow-mul v 2 H) ∙ ap (λ x. v ^ x) (mul_comm 2 H)
+            ∙ pow-mul v H 2 ∙ ap (λ x. (v ^ H) ^ x) t2)
+          ∙ even_power (v ^ H) 1 n two minus in
+        let pA : I zlo (H + j') % n ≡ A % n = idft-period n (v * v) k zlo j' two sq in
+        let pB : I zhi (H + j') % n ≡ B % n = idft-period n (v * v) k zhi j' two sq in
+        let vH : v ^ (H + j') % n ≡ (n - 1) * c % n =
+          ap (λ x. x % n) (pow-add v H j') ∙ mul-mod (v ^ H) c n ∙ ap (λ x. x * (c % n) % n) minus ∙ mul-mod-mod (n - 1) c n in
+        let bc = B * c in
+        let blt : bc % n < n = mod-lt bc (omega two) in
+        let e1 : out (H + j') ≡ (A % n + (n - B % n * (c % n) % n)) % n = outhi j' l ∙ rw (los j' l, his j' l) refl in
+        let e2 : (A % n + (n - B % n * (c % n) % n)) % n ≡ (A + (n - 1) * bc) % n =
+          ap (λ x. (A % n + (n - x)) % n) (mod-prod B c n)
+          ∙ neg-congr (A % n) (bc % n) n blt
+          ∙ sym (add-mod-mod (A % n) ((n - 1) * (bc % n)) n)
+          ∙ ap (λ x. (A % n + x) % n) (mul-mod-mod (n - 1) bc n)
+          ∙ add-mod-mod (A % n) ((n - 1) * bc) n
+          ∙ mod-left A ((n - 1) * bc) n in
+        let e3 : idft (suc k) v z (H + j') % n ≡ (A + (n - 1) * bc) % n =
+          ap (λ x. x % n) (split (H + j'))
+          ∙ add-mod (I zlo (H + j')) (v ^ (H + j') * I zhi (H + j')) n
+          ∙ ap (λ x. (I zlo (H + j') % n + x) % n) (mul-mod (v ^ (H + j')) (I zhi (H + j')) n)
+          ∙ rw (pA, pB, vH) refl
+          ∙ ap (λ x. (A % n + x) % n) (mod-prod ((n - 1) * c) B n)
+          ∙ mod-sum A ((n - 1) * c * B) n
+          ∙ ap (λ x. (A + x) % n) cb in
+        ap out ej ∙ e1 ∙ e2 ∙ sym e3 ∙ ap (λ x. idft (suc k) v z x % n) (sym ej)
+    ]
+
+pub idft-zero : (v : ℕ) (z : List ℕ) → idft 0 v z 0 ≡ get_or z 0 0
+idft-zero v z =
+    let m : br 0 0 * 0 ≡ 0 = omega in
+    let e : v ^ (br 0 0 * 0) ≡ 1 = ap (λ x. v ^ x) m ∙ pow-zero v in
+    rw (e, mul-one) omega
+
+-- ---- Orthogonality
+
+
+-- Σ_{r < 2^k} u^(br_k r)
+abbrev roots : ℕ → ℕ → ℕ
+roots k u = sum (λ r. u ^ br k r) (2 ^ k)
+
+pub roots-halves : (k u : ℕ) → roots (suc k) u ≡ roots k (u * u) + u * roots k (u * u)
+roots-halves k u =
+    let H = 2 ^ k in
+    let F = λ (r : ℕ). u ^ br (suc k) r in
+    let A = λ (r : ℕ). (u * u) ^ br k r in
+    let fa : (r : ℕ) → r < H → F r ≡ A r =
+      λ r l. rw (br-low k r l, pow-mul u 2 (br k r), square u) refl in
+    let fb : (r : ℕ) → r < H → F (H + r) ≡ u * A r =
+      λ r l.
+        let pw : u ^ (2 * br k r + 1) ≡ u * (u * u) ^ br k r =
+          pow-add u _ 1 ∙ rw (pow-one u, pow-mul u 2 (br k r), square u) (mul_comm _ u) in
+        rw (br-high k r l) pw in
+    rw (two-pow-suc k) (sum-split F H H)
+    ∙ ap (λ x. x + sum (λ r. F (H + r)) H) (sum-ext F A H fa)
+    ∙ ap (λ x. sum A H + x) (sum-ext (λ r. F (H + r)) (λ r. u * A r) H fb ∙ sum-mul u A H)
+
+pub roots-zero : (u : ℕ) → roots 0 u ≡ 1
+roots-zero u =
+    let e : u ^ br 0 0 ≡ 1 = pow-zero u in
+    rw e omega
+
+-- The sum is a product: each level adds a factor 1 + u^(2^k).
+pub roots-step : (k u : ℕ) → roots (suc k) u ≡ roots k u * (1 + u ^ (2 ^ k))
+roots-step zero u =
+    rw (roots-halves 0 u, roots-zero (u * u), roots-zero u, pow-one u) omega
+roots-step (suc k) u =
+    let sq : (u * u) ^ (2 ^ k) ≡ u ^ (2 ^ suc k) = square-pow u k in
+    rw (roots-halves (suc k) u, roots-step k (u * u), sq, roots-halves k u) grind
+
+-- (2q + c) % 2X is 2 (q % X) + c, for c < 2.
+pub double-mod : (q c X : ℕ) → c < 2 → 0 < X → (2 * q + c) % (2 * X) ≡ 2 * (q % X) + c
+double-mod q c X lc lx =
+    let d : X * (q / X) + q % X ≡ q = div-add-mod q X in
+    let lt : q % X < X = mod-lt q lx in
+    let e : 2 * q + c ≡ (2 * (q % X) + c) + 2 * X * (q / X) = grind (d) in
+    ap (λ x. x % (2 * X)) e ∙ add-mul-mod_self_left (2 * (q % X) + c) (2 * X) (q / X) ∙ mod-eq_of_lt omega
+
+-- 2^k if 2^k divides m, else 0.
+abbrev hit : ℕ → ℕ → ℕ
+hit k m = cond (eqb (m % 2 ^ k) 0) (2 ^ k) 0
+
+pub hit-even : (k q : ℕ) → hit (suc k) (2 * q) ≡ hit k q * 2
+hit-even k q =
+    let e : 2 ^ suc k ≡ 2 * 2 ^ k = pow-suc 2 k ∙ omega in
+    let pos : 0 < 2 ^ k = one-le-pow k 2 omega in
+    let d : (2 * q + 0) % (2 * 2 ^ k) ≡ 2 * (q % 2 ^ k) + 0 = double-mod q 0 (2 ^ k) omega pos in
+    let z : 2 * q + 0 ≡ 2 * q = omega in
+    rw (e, ← z, d) grind
+
+pub hit-odd : (k q : ℕ) → hit (suc k) (2 * q + 1) ≡ 0
+hit-odd k q =
+    let e : 2 ^ suc k ≡ 2 * 2 ^ k = pow-suc 2 k ∙ omega in
+    let pos : 0 < 2 ^ k = one-le-pow k 2 omega in
+    let d : (2 * q + 1) % (2 * 2 ^ k) ≡ 2 * (q % 2 ^ k) + 1 = double-mod q 1 (2 ^ k) omega pos in
+    rw (e, d) grind
+
+-- The sum of the powers of w^m over bit-reversed order, for w a 2^k-th root of 1 with
+-- w^(2^(k-1)) ≡ -1: 2^k when 2^k divides m, else 0.
+pub ortho : (k n w m : ℕ) → 2 ≤ n → (1 ≤ k → w ^ (2 ^ (k - 1)) % n ≡ n - 1)
+    → roots k (w ^ m) % n ≡ hit k m % n
+ortho zero n w m two hyp =
+    let z : m % 2 ^ 0 ≡ 0 = mod-one m in
+    rw (roots-zero (w ^ m), z) refl
+ortho (suc k) n w m two hyp =
+    let sk : suc k - 1 ≡ k = omega in
+    let root : w ^ (2 ^ k) % n ≡ n - 1 = rw (← sk) (hyp omega) in
+    let X = (w ^ (2 ^ k)) ^ m in
+    let fx : (w ^ m) ^ (2 ^ k) ≡ X = sym (pow-mul w m (2 ^ k)) ∙ ap (λ x. w ^ x) (mul_comm m (2 ^ k)) ∙ pow-mul w (2 ^ k) m in
+    let R = roots k (w ^ m) in
+    let total : roots (suc k) (w ^ m) % n ≡ R % n * ((1 + X) % n) % n =
+      ap (λ x. x % n) (roots-step k (w ^ m) ∙ ap (λ x. R * (1 + x)) fx) ∙ mul-mod R (1 + X) n in
+    let q = m / 2 in
+    let d : 2 * q + m % 2 ≡ m = div-add-mod m 2 in
+    let two0 : 0 < 2 = omega in
+    let cases : (m % 2 ≡ 0) ⊎ (m % 2 ≡ 1) = omega (mod-lt m two0) in
+    elim cases [
+      inl ev ↦
+        let em : m ≡ 2 * q = omega (d, ev) in
+        let xo : X % n ≡ 1 = rw em (even_power (w ^ (2 ^ k)) q n two root) in
+        let ww : w ^ m ≡ (w * w) ^ q = ap (λ x. w ^ x) em ∙ pow-mul w 2 q ∙ ap (λ b. b ^ q) (square w) in
+        let hyp' : 1 ≤ k → (w * w) ^ (2 ^ (k - 1)) % n ≡ n - 1 =
+          λ l. let s : suc (k - 1) ≡ k = omega l in ap (λ x. x % n) (square-pow w (k - 1) ∙ ap (λ x. w ^ (2 ^ x)) s) ∙ root in
+        let ih : R % n ≡ hit k q % n = ap (λ x. roots k x % n) ww ∙ ortho k n (w * w) q two hyp' in
+        let fac : (1 + X) % n ≡ 2 % n = add-mod 1 X n ∙ rw xo (mod-left 1 1 n) in
+        total ∙ rw (ih, fac) (sym (mul-mod (hit k q) 2 n)) ∙ ap (λ x. x % n) (sym (hit-even k q) ∙ ap (hit (suc k)) (sym em))
+    | inr od ↦
+        let em : m ≡ 2 * q + 1 = omega (d, od) in
+        let xo : X % n ≡ n - 1 = rw em (odd_power (w ^ (2 ^ k)) q n two root) in
+        let nn : 1 + (n - 1) ≡ n = omega two in
+        let fac : (1 + X) % n ≡ 0 = add-mod 1 X n ∙ rw xo (mod-left 1 (n - 1) n ∙ ap (λ x. x % n) nn ∙ mod_self n) in
+        let z0 : R % n * 0 ≡ 0 = omega in
+        total ∙ ap (λ x. R % n * x % n) fac ∙ ap (λ x. x % n) z0 ∙ ap (λ x. x % n) (sym (hit-odd k q) ∙ ap (hit (suc k)) (sym em))
+    ]
+
+-- ---- Sums of sums
+
+pub sum-zero : (n : ℕ) → sum (λ r. 0) n ≡ 0
+sum-zero zero = refl
+sum-zero (suc n) = rw (sum-zero n) omega
+
+pub sum-swap : (f : ℕ → ℕ → ℕ) (n m : ℕ)
+    → sum (λ r. sum (λ i. f r i) m) n ≡ sum (λ i. sum (λ r. f r i) n) m
+sum-swap f zero m = sym (sum-zero m)
+sum-swap f (suc n) m =
+    ap (λ x. x + sum (λ i. f n i) m) (sum-swap f n m)
+    ∙ sym (sum-add (λ i. sum (λ r. f r i) n) (λ i. f n i) m)
+
+pub sum-mul-right : (f : ℕ → ℕ) (c n : ℕ) → sum (λ i. f i * c) n ≡ sum f n * c
+sum-mul-right f c n =
+    sum-ext (λ i. f i * c) (λ i. c * f i) n (λ i l. mul_comm (f i) c) ∙ sum-mul c f n ∙ mul_comm c (sum f n)
+
+pub sum-prod : (f g : ℕ → ℕ) (n m : ℕ) → sum f n * sum g m ≡ sum (λ i. sum (λ l. f i * g l) m) n
+sum-prod f g n m =
+    sym (sum-mul-right f (sum g m) n) ∙ sum-ext _ _ n (λ i l. sym (sum-mul (f i) g m))
+
+-- Shifting by -j: (x + (K - 1) j) % K is 0 just when x % K is j.
+pub shift-eqb : (x j K : ℕ) → j < K → eqb ((x + (K - 1) * j) % K) 0 ≡ eqb (x % K) j
+shift-eqb x j K lt =
+    let y = x % K in
+    let ly : y < K = mod-lt x (omega lt) in
+    let r : (x + (K - 1) * j) % K ≡ (y + (K - j)) % K = sym (neg-congr x j K lt) ∙ sym (mod-left x (K - j) K) in
+    let cases : (j ≤ y) ⊎ (y < j) = omega in
+    elim cases [
+      inl ge ↦
+        let e : y + (K - j) ≡ (y - j) + K * 1 = omega (ge, lt) in
+        let m : (y + (K - j)) % K ≡ y - j = ap (λ z. z % K) e ∙ add-mul-mod_self_left (y - j) K 1 ∙ mod-eq_of_lt (omega (ly, ge)) in
+        rw (r, m) grind
+    | inr l ↦
+        let m : (y + (K - j)) % K ≡ y + (K - j) = mod-eq_of_lt (omega (l, lt)) in
+        rw (r, m) grind
+    ]
+
+-- ---- The convolution theorem
+
+-- The inverse at w^(2^k - 1) of the product of two transforms at w is 2^k times the cyclic convolution.
+pub convolution : (k n w v : ℕ) (a b z : List ℕ) (j : ℕ)
+    → 2 ≤ n
+    → (1 ≤ k → w ^ (2 ^ (k - 1)) % n ≡ n - 1)
+    → v % n ≡ w ^ (2 ^ k - 1) % n
+    → ((r : ℕ) → r < 2 ^ k → get_or z r 0 % n ≡ dft k w a r * dft k w b r % n)
+    → j < 2 ^ k
+    → idft k v z j % n ≡ 2 ^ k * cconv k a b j % n
+convolution k n w v a b z j two root inv zs lt =
+    let K = 2 ^ k in
+    let A = λ (i : ℕ). get_or a i 0 in
+    let B = λ (l : ℕ). get_or b l 0 in
+    let e = λ (i l : ℕ). i + l + (K - 1) * j in
+    let T = λ (r i l : ℕ). A i * B l * (w ^ e i l) ^ br k r in
+    let D = λ (r : ℕ). dft k w a r * dft k w b r * w ^ ((K - 1) * (br k r * j)) in
+    let s1 : idft k v z j % n ≡ sum D K % n =
+      sum-congr _ _ K n (λ r l.
+        let E = br k r * j in
+        let pv : v ^ E % n ≡ w ^ ((K - 1) * E) % n =
+          sym (pow-mod v E n) ∙ ap (λ x. x ^ E % n) inv ∙ pow-mod (w ^ (K - 1)) E n
+          ∙ ap (λ x. x % n) (sym (pow-mul w (K - 1) E)) in
+        mul-mod (get_or z r 0) (v ^ E) n ∙ rw (zs r l, pv) (mod-prod (dft k w a r * dft k w b r) (w ^ ((K - 1) * E)) n)) in
+    let pw : (i l R : ℕ) → (w ^ e i l) ^ R ≡ w ^ (i * R) * w ^ (l * R) * w ^ ((K - 1) * (R * j)) =
+      λ i l R.
+        let ex : e i l * R ≡ i * R + l * R + (K - 1) * (R * j) = grind in
+        sym (pow-mul w (e i l) R) ∙ ap (λ x. w ^ x) ex ∙ pow-add w (i * R + l * R) _
+        ∙ ap (λ x. x * w ^ ((K - 1) * (R * j))) (pow-add w (i * R) (l * R)) in
+    let s2 : (r : ℕ) → r < K → D r ≡ sum (λ i. sum (λ l. T r i l) K) K =
+      λ r lr.
+        let R = br k r in
+        let W = w ^ ((K - 1) * (R * j)) in
+        let P = λ (i l : ℕ). A i * w ^ (i * R) * (B l * w ^ (l * R)) in
+        ap (λ x. x * W) (sum-prod (λ i. A i * w ^ (i * R)) (λ l. B l * w ^ (l * R)) K K)
+        ∙ sym (sum-mul-right (λ i. sum (λ l. P i l) K) W K)
+        ∙ sum-ext _ _ K (λ i li.
+            sym (sum-mul-right (λ l. P i l) W K)
+            ∙ sum-ext _ _ K (λ l ll. rw (pw i l R) grind)) in
+    let s3 : sum (λ r. sum (λ i. sum (λ l. T r i l) K) K) K ≡ sum (λ i. sum (λ l. A i * B l * roots k (w ^ e i l)) K) K =
+      sum-swap (λ r i. sum (λ l. T r i l) K) K K
+      ∙ sum-ext _ _ K (λ i li.
+          sum-swap (λ r l. T r i l) K K
+          ∙ sum-ext _ _ K (λ l ll. sum-mul (A i * B l) (λ r. (w ^ e i l) ^ br k r) K)) in
+    let s4 : sum (λ i. sum (λ l. A i * B l * roots k (w ^ e i l)) K) K % n
+        ≡ sum (λ i. sum (λ l. A i * B l * hit k (e i l)) K) K % n =
+      sum-congr _ _ K n (λ i li.
+        sum-congr _ _ K n (λ l ll.
+          mul-mod (A i * B l) _ n ∙ ap (λ x. (A i * B l) % n * x % n) (ortho k n w (e i l) two root)
+          ∙ sym (mul-mod (A i * B l) _ n))) in
+    let C = λ (i l : ℕ). cond (eqb ((i + l) % K) j) (A i * B l) 0 in
+    let s5 : sum (λ i. sum (λ l. A i * B l * hit k (e i l)) K) K ≡ K * cconv k a b j =
+      sum-ext _ (λ i. K * sum (λ l. C i l) K) K (λ i li.
+        sum-ext _ (λ l. K * C i l) K (λ l ll. rw (shift-eqb (i + l) j K lt) grind) ∙ sum-mul K (C i) K)
+      ∙ sum-mul K (λ i. sum (λ l. C i l) K) K in
+    s1 ∙ ap (λ x. x % n) (sum-ext D _ K s2 ∙ s3) ∙ s4 ∙ ap (λ x. x % n) s5
