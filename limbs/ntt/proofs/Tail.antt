@@ -1,0 +1,321 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last two levels of the network in lanes: which lane of which vector each shuffle picks.
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌, ◌%◌, ◌+◌, ◌-◌, ◌*◌
+use Prim.Native.Nat as N
+from native.List use elements, get_or, length, lengths, take, drop, take-append-drop
+from std.List use List, [], map, ◌++◌, ◌∷◌, append-nil
+from RattleIeee.Float use Float
+from Rattle.limbs_ntt.specs use zero_float, lane
+from Rattle.limbs_ntt.crate.proofs.Lanes use lane-map
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.limbs_ntt.specs use AllSmall, Four, FourBack, Prime, Small, Twiddle, Lanes, ReduceIn, ReduceOut, MulmodIn, MulmodOut, modulus, res, residue
+from Rattle.limbs_ntt.crate.proofs.Kernel use twiddled, twiddled_small, sum_step, sub_step, diff_step, butterfly, butterfly_back
+from Rattle.limbs_ntt.crate.proofs.Lanes use at2, at_splat
+from native.List use replicate
+from std.List use zip_with
+from RattleIeee.Float use canonicalize
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use binary64
+
+-- A lane index below 4 is one of four.
+pub cases4 : (P : ℕ → Type 0) (i : ℕ) → i < 4 → P 0 → P 1 → P 2 → P 3 → P i
+cases4 P zero lt a b c d = a
+cases4 P (suc zero) lt a b c d = b
+cases4 P (suc (suc zero)) lt a b c d = c
+cases4 P (suc (suc (suc zero))) lt a b c d = d
+cases4 P (suc (suc (suc (suc i)))) lt a b c d = absurd (omega lt)
+
+-- The default of an index in range doesn't matter.
+pub default-free : (xs : List Float) (k : ℕ) (D E : Float) → k < length xs → get_or xs k D ≡ get_or xs k E
+default-free [] k D E lt = absurd (omega lt)
+default-free (x ∷ xs) zero D E lt = refl
+default-free (x ∷ xs) (suc k) D E lt = default-free xs k D E (omega lt)
+
+-- A lane of a shuffle of two vectors: the lane of both, one after the other, at its index.
+pub pick : (a b r : List Float) (D : Float) (idx : List ℕ) (i : ℕ)
+    → r ≡ map (λ j. get_or (a ++ b) j D) idx → i < length idx → get_or idx i 0 < length (a ++ b)
+    → lane r i ≡ lane (a ++ b) (get_or idx i 0)
+pick a b r D idx i e li lk =
+    ap (λ v. lane v i) e ∙ lane-map (λ j. get_or (a ++ b) j D) idx i zero_float 0 li
+    ∙ default-free (a ++ b) (get_or idx i 0) D zero_float lk
+
+-- The two halves of eight loaded as vectors of four are the eight.
+pub split8 : (x a b : List Float) → length x ≡ 8 → a ≡ take 4 (take 4 x) → b ≡ take 4 (drop 4 x) → a ++ b ≡ x
+split8 x a b l ea eb =
+    let e1 : take 4 (take 4 x) ≡ take 4 x = grind (elements, lengths, l) in
+    let e2 : take 4 (drop 4 x) ≡ drop 4 x = grind (elements, lengths, l) in
+    ap (λ u. u ++ b) (ea ∙ e1) ∙ ap (λ u. take 4 x ++ u) (eb ∙ e2) ∙ take-append-drop 4 x
+
+-- ---- One lane of a vector butterfly
+
+
+-- What `vreduce` of `x + y` and `vmulmod` of `(x − y)·t` need in lane i, and what they give.
+mod _ (p pinv : Float) (x y ps pis : List Float) (i : ℕ) (lt : i < 4) (P : Prime p pinv)
+    (X : Small p (lane x i)) (Y : Small p (lane y i))
+    (lx : length x ≡ 4) (ly : length y ≡ 4)
+    (eps : ps ≡ replicate 4 p) (epi : pis ≡ replicate 4 pinv) where
+
+  pub sum-in : (add : List Float) → map canonicalize add ≡ zip_with (F.add binary64) x y → length add ≡ 4
+      → ReduceIn (lane ps i) (lane pis i) (lane add i)
+  sum-in add e la =
+      let S = sum_step p pinv (lane x i) (lane y i) P X Y in
+      let ea : lane add i ≡ F.add binary64 (lane x i) (lane y i) = at2 i lt _ _ _ _ e la lx ly S.0 in
+      rw (at_splat i lt _ _ eps, at_splat i lt _ _ epi, ea) (P, S.1, S.2)
+
+  pub sub-in : (sub : List Float) → map canonicalize sub ≡ zip_with (F.sub binary64) x y → length sub ≡ 4
+      → ReduceIn (lane ps i) (lane pis i) (lane sub i)
+  sub-in sub e ls =
+      let S = sub_step p pinv (lane x i) (lane y i) P X Y in
+      let es : lane sub i ≡ F.sub binary64 (lane x i) (lane y i) = at2 i lt _ _ _ _ e ls lx ly S.0 in
+      rw (at_splat i lt _ _ eps, at_splat i lt _ _ epi, es) (P, S.1, S.2)
+
+  pub mul-in : (sub t : List Float) → Twiddle p (lane t i)
+      → map canonicalize sub ≡ zip_with (F.sub binary64) x y → length sub ≡ 4
+      → MulmodIn (lane ps i) (lane pis i) (lane sub i) (lane t i)
+  mul-in sub t T e ls =
+      let D = diff_step p pinv (lane x i) (lane y i) (lane t i) P X Y T in
+      let es : lane sub i ≡ F.sub binary64 (lane x i) (lane y i) = at2 i lt _ _ _ _ e ls lx ly D.0 in
+      rw (at_splat i lt _ _ eps, at_splat i lt _ _ epi, es) (P, (D.1, T.0), D.2)
+
+  -- What `vmulmod` of `y·t` needs in lane i, and what it gives.
+  pub mul-in2 : (t : List Float) → Twiddle p (lane t i) → MulmodIn (lane ps i) (lane pis i) (lane y i) (lane t i)
+  mul-in2 t T =
+      rw (at_splat i lt _ _ eps, at_splat i lt _ _ epi) (P, (Y.0, T.0), twiddled p pinv (lane y i) (lane t i) P Y T)
+
+  pub mul-out : (t m : List Float) → Twiddle p (lane t i)
+      → Lanes (λ j. MulmodOut (lane ps j) (lane y j) (lane t j) (lane m j))
+      → Small p (lane m i) × (res p m i ≡ N.◌%◌ (N.◌*◌ (res p y i) (res p t i)) (modulus p))
+  mul-out t m T M =
+      let O : MulmodOut p (lane y i) (lane t i) (lane m i) = rw (← at_splat i lt _ _ eps) (M i lt) in
+      (twiddled_small p pinv (lane y i) (lane t i) (lane m i) P Y T O.0 O.2, O.1)
+
+  -- A forward butterfly in lane i: the sum reduced, the difference times t.
+  pub lanes-fwd : (add sub t r1 r2 : List Float) → Twiddle p (lane t i)
+      → map canonicalize add ≡ zip_with (F.add binary64) x y → length add ≡ 4
+      → map canonicalize sub ≡ zip_with (F.sub binary64) x y → length sub ≡ 4
+      → Lanes (λ j. ReduceOut (lane ps j) (lane add j) (lane r1 j))
+      → Lanes (λ j. MulmodOut (lane ps j) (lane sub j) (lane t j) (lane r2 j))
+      → Small p (lane r1 i) × Small p (lane r2 i)
+        × (res p r1 i ≡ N.◌%◌ (N.◌+◌ (res p x i) (res p y i)) (modulus p))
+        × (res p r2 i ≡ N.◌%◌ (N.◌*◌ (N.◌%◌ (N.◌+◌ (res p x i) (N.◌-◌ (modulus p) (res p y i))) (modulus p))
+            (res p t i)) (modulus p))
+  lanes-fwd add sub t r1 r2 T ea la es ls R1 R2 =
+      let S = sum_step p pinv (lane x i) (lane y i) P X Y in
+      let D = diff_step p pinv (lane x i) (lane y i) (lane t i) P X Y T in
+      let e1 : lane add i ≡ F.add binary64 (lane x i) (lane y i) = at2 i lt _ _ _ _ ea la lx ly S.0 in
+      let e2 : lane sub i ≡ F.sub binary64 (lane x i) (lane y i) = at2 i lt _ _ _ _ es ls lx ly D.0 in
+      let pe = at_splat i lt _ _ eps in
+      let O1 : ReduceOut p (F.add binary64 (lane x i) (lane y i)) (lane r1 i) = rw (← pe, ← e1) (R1 i lt) in
+      let O2 : MulmodOut p (F.sub binary64 (lane x i) (lane y i)) (lane t i) (lane r2 i) = rw (← pe, ← e2) (R2 i lt) in
+      butterfly p pinv (lane x i) (lane y i) (lane t i) (lane r1 i) (lane r2 i) P X Y T
+        O1.0 O1.1 O1.2 O2.0 O2.1 O2.2
+
+  -- A butterfly with twiddle 1 in lane i: the sum and the difference, both reduced.
+  pub lanes-back : (add sub r1 r2 : List Float)
+      → map canonicalize add ≡ zip_with (F.add binary64) x y → length add ≡ 4
+      → map canonicalize sub ≡ zip_with (F.sub binary64) x y → length sub ≡ 4
+      → Lanes (λ j. ReduceOut (lane ps j) (lane add j) (lane r1 j))
+      → Lanes (λ j. ReduceOut (lane ps j) (lane sub j) (lane r2 j))
+      → Small p (lane r1 i) × Small p (lane r2 i)
+        × (res p r1 i ≡ N.◌%◌ (N.◌+◌ (res p x i) (res p y i)) (modulus p))
+        × (res p r2 i ≡ N.◌%◌ (N.◌+◌ (res p x i) (N.◌-◌ (modulus p) (res p y i))) (modulus p))
+  lanes-back add sub r1 r2 ea la es ls R1 R2 =
+      let S = sum_step p pinv (lane x i) (lane y i) P X Y in
+      let D = sub_step p pinv (lane x i) (lane y i) P X Y in
+      let e1 : lane add i ≡ F.add binary64 (lane x i) (lane y i) = at2 i lt _ _ _ _ ea la lx ly S.0 in
+      let e2 : lane sub i ≡ F.sub binary64 (lane x i) (lane y i) = at2 i lt _ _ _ _ es ls lx ly D.0 in
+      let pe = at_splat i lt _ _ eps in
+      let O1 : ReduceOut p (F.add binary64 (lane x i) (lane y i)) (lane r1 i) = rw (← pe, ← e1) (R1 i lt) in
+      let O2 : ReduceOut p (F.sub binary64 (lane x i) (lane y i)) (lane r2 i) = rw (← pe, ← e2) (R2 i lt) in
+      butterfly_back p pinv (lane x i) (lane y i) (lane r1 i) (lane r2 i) P X Y
+        O1.0 O1.1 O1.2 O2.0 O2.1 O2.2
+
+-- ---- Lanes of shuffles
+
+-- An index list of four below 8 picks below 8.
+pub idx8 : (i0 i1 i2 i3 i : ℕ) → i < 4 → i0 < 8 → i1 < 8 → i2 < 8 → i3 < 8
+    → get_or (i0 ∷ i1 ∷ i2 ∷ i3 ∷ []) i 0 < 8
+idx8 i0 i1 i2 i3 i lt h0 h1 h2 h3 = cases4 (λ j. get_or (i0 ∷ i1 ∷ i2 ∷ i3 ∷ []) j 0 < 8) i lt h0 h1 h2 h3
+
+-- A lane of a shuffle of two vectors of four, whose lanes in turn make x.
+pub pick8 : (x a b r : List Float) (D : Float) (i0 i1 i2 i3 : ℕ)
+    → a ++ b ≡ x → length x ≡ 8 → r ≡ map (λ j. get_or (a ++ b) j D) (i0 ∷ i1 ∷ i2 ∷ i3 ∷ [])
+    → i0 < 8 → i1 < 8 → i2 < 8 → i3 < 8
+    → (i : ℕ) → i < 4 → lane r i ≡ lane x (get_or (i0 ∷ i1 ∷ i2 ∷ i3 ∷ []) i 0)
+pick8 x a b r D i0 i1 i2 i3 ab lx e h0 h1 h2 h3 i lt =
+    let k = get_or (i0 ∷ i1 ∷ i2 ∷ i3 ∷ []) i 0 in
+    let kl : k < length (a ++ b) = rw (ab, lx) (idx8 i0 i1 i2 i3 i lt h0 h1 h2 h3) in
+    let li : i < length (i0 ∷ i1 ∷ i2 ∷ i3 ∷ []) = omega lt in
+    pick a b r D (i0 ∷ i1 ∷ i2 ∷ i3 ∷ []) i e li kl ∙ ap (λ v. lane v k) ab
+
+-- The lanes of a shuffle have the length of its index list.
+pub picked-length : (a b r : List Float) (D : Float) (i0 i1 i2 i3 : ℕ)
+    → r ≡ map (λ j. get_or (a ++ b) j D) (i0 ∷ i1 ∷ i2 ∷ i3 ∷ []) → length r ≡ 4
+picked-length a b r D i0 i1 i2 i3 e = rw e refl
+
+-- A lane index below 8 is one of eight.
+pub cases8 : (P : ℕ → Type 0) (i : ℕ) → i < 8 → P 0 → P 1 → P 2 → P 3 → P 4 → P 5 → P 6 → P 7 → P i
+cases8 P zero lt a b c d e f g h = a
+cases8 P (suc zero) lt a b c d e f g h = b
+cases8 P (suc (suc zero)) lt a b c d e f g h = c
+cases8 P (suc (suc (suc zero))) lt a b c d e f g h = d
+cases8 P (suc (suc (suc (suc zero)))) lt a b c d e f g h = e
+cases8 P (suc (suc (suc (suc (suc zero))))) lt a b c d e f g h = f
+cases8 P (suc (suc (suc (suc (suc (suc zero)))))) lt a b c d e f g h = g
+cases8 P (suc (suc (suc (suc (suc (suc (suc zero))))))) lt a b c d e f g h = h
+cases8 P (suc (suc (suc (suc (suc (suc (suc (suc i)))))))) lt a b c d e f g h = absurd (omega lt)
+
+-- The lanes of two vectors of four, one after the other.
+pub parts8 : (s d : List Float) → length s ≡ 4 → (k : ℕ)
+    → (k < 4 → lane (s ++ d) k ≡ lane s k) × (lane (s ++ d) (4 + k) ≡ lane d k)
+parts8 s d ls k =
+    (λ lt. grind (elements, lengths, ls), grind (elements, lengths, ls))
+
+-- What the two stores of `tail8` leave in x: lane by lane, lanes of g and h.
+pub join8 : (X xn n0 n1 c0 c1 f0 f1 o1 o2 g h : List Float) (D : Float)
+    → xn ≡ n0 ++ n1 → n0 ≡ c0 → n1 ≡ c1
+    → c0 ≡ o1 ++ drop 4 f0 → c1 ≡ o2 ++ drop 4 f1
+    → f0 ≡ take 4 X → f1 ≡ drop 4 X
+    → o1 ≡ map (λ j. get_or (g ++ h) j D) (0 ∷ 4 ∷ 1 ∷ 5 ∷ [])
+    → o2 ≡ map (λ j. get_or (g ++ h) j D) (2 ∷ 6 ∷ 3 ∷ 7 ∷ [])
+    → length X ≡ 8 → length g ≡ 4 → length h ≡ 4
+    → (length xn ≡ 8)
+      × (lane xn 0 ≡ lane g 0) × (lane xn 1 ≡ lane h 0) × (lane xn 2 ≡ lane g 1) × (lane xn 3 ≡ lane h 1)
+      × (lane xn 4 ≡ lane g 2) × (lane xn 5 ≡ lane h 2) × (lane xn 6 ≡ lane g 3) × (lane xn 7 ≡ lane h 3)
+join8 X xn n0 n1 c0 c1 f0 f1 o1 o2 g h D en e0 e1 ec0 ec1 ef0 ef1 eo1 eo2 lX lg lh =
+    let gh = g ++ h in
+    let lgh : length gh ≡ 8 = grind (lengths, lg, lh) in
+    let r0 : drop 4 f0 ≡ [] = rw ef0 (grind (lengths, lX)) in
+    let r1 : drop 4 f1 ≡ [] = rw ef1 (grind (lengths, lX)) in
+    let xs : xn ≡ o1 ++ o2 =
+      en ∙ ap (λ u. u ++ n1) (e0 ∙ ec0 ∙ ap (λ z. o1 ++ z) r0 ∙ append-nil o1)
+      ∙ ap (λ u. o1 ++ u) (e1 ∙ ec1 ∙ ap (λ z. o2 ++ z) r1 ∙ append-nil o2) in
+    let l1 : length o1 ≡ 4 = picked-length g h o1 D 0 4 1 5 eo1 in
+    let l2 : length o2 ≡ 4 = picked-length g h o2 D 2 6 3 7 eo2 in
+    let q1 = pick8 gh g h o1 D 0 4 1 5 refl lgh eo1 omega omega omega omega in
+    let q2 = pick8 gh g h o2 D 2 6 3 7 refl lgh eo2 omega omega omega omega in
+    let P = parts8 g h lg in
+    let lo : (k : ℕ) → k < 4 → lane xn k ≡ lane o1 k =
+      λ k lt. ap (λ v. lane v k) xs ∙ (parts8 o1 o2 l1 k).0 lt in
+    let hi : (k : ℕ) → lane xn (4 + k) ≡ lane o2 k =
+      λ k. ap (λ v. lane v (4 + k)) xs ∙ (parts8 o1 o2 l1 k).1 in
+    (rw xs (grind (lengths, l1, l2)),
+     lo 0 omega ∙ q1 0 omega ∙ (P 0).0 omega,
+     lo 1 omega ∙ q1 1 omega ∙ (P 0).1,
+     lo 2 omega ∙ q1 2 omega ∙ (P 1).0 omega,
+     lo 3 omega ∙ q1 3 omega ∙ (P 1).1,
+     hi 0 ∙ q2 0 omega ∙ (P 2).0 omega,
+     hi 1 ∙ q2 1 omega ∙ (P 2).1,
+     hi 2 ∙ q2 2 omega ∙ (P 3).0 omega,
+     hi 3 ∙ q2 3 omega ∙ (P 3).1)
+
+-- The residue algebra of `tail8`: level h = 2 on lanes (0 2) (1 3) (4 6) (5 7), then h = 1.
+pub tail-four : (n c1 c2 : ℕ) (X O : ℕ → ℕ) (s0 s1 s2 s3 d0 d1 d2 d3 g0 g1 g2 g3 h0 h1 h2 h3 : ℕ)
+    → s0 ≡ (X 0 + X 2) % n → s1 ≡ (X 1 + X 3) % n → s2 ≡ (X 4 + X 6) % n → s3 ≡ (X 5 + X 7) % n
+    → d0 ≡ (X 0 + (n - X 2)) % n * c1 % n → d1 ≡ (X 1 + (n - X 3)) % n * c2 % n
+    → d2 ≡ (X 4 + (n - X 6)) % n * c1 % n → d3 ≡ (X 5 + (n - X 7)) % n * c2 % n
+    → g0 ≡ (s0 + s1) % n → h0 ≡ (s0 + (n - s1)) % n → g1 ≡ (d0 + d1) % n → h1 ≡ (d0 + (n - d1)) % n
+    → g2 ≡ (s2 + s3) % n → h2 ≡ (s2 + (n - s3)) % n → g3 ≡ (d2 + d3) % n → h3 ≡ (d2 + (n - d3)) % n
+    → O 0 ≡ g0 → O 1 ≡ h0 → O 2 ≡ g1 → O 3 ≡ h1 → O 4 ≡ g2 → O 5 ≡ h2 → O 6 ≡ g3 → O 7 ≡ h3
+    → (o : ℕ) → o < 2 → Four n c1 c2 (λ j. X (4 * o + j)) (λ j. O (4 * o + j))
+tail-four n c1 c2 X O s0 s1 s2 s3 d0 d1 d2 d3 g0 g1 g2 g3 h0 h1 h2 h3
+    es0 es1 es2 es3 ed0 ed1 ed2 ed3 eg0 eh0 eg1 eh1 eg2 eh2 eg3 eh3 o0 o1 o2 o3 o4 o5 o6 o7 zero lt =
+    (o0 ∙ eg0 ∙ rw (es0, es1) refl, o1 ∙ eh0 ∙ rw (es0, es1) refl,
+     o2 ∙ eg1 ∙ rw (ed0, ed1) refl, o3 ∙ eh1 ∙ rw (ed0, ed1) refl)
+tail-four n c1 c2 X O s0 s1 s2 s3 d0 d1 d2 d3 g0 g1 g2 g3 h0 h1 h2 h3
+    es0 es1 es2 es3 ed0 ed1 ed2 ed3 eg0 eh0 eg1 eh1 eg2 eh2 eg3 eh3 o0 o1 o2 o3 o4 o5 o6 o7 (suc zero) lt =
+    (o4 ∙ eg2 ∙ rw (es2, es3) refl, o5 ∙ eh2 ∙ rw (es2, es3) refl,
+     o6 ∙ eg3 ∙ rw (ed2, ed3) refl, o7 ∙ eh3 ∙ rw (ed2, ed3) refl)
+tail-four n c1 c2 X O s0 s1 s2 s3 d0 d1 d2 d3 g0 g1 g2 g3 h0 h1 h2 h3
+    es0 es1 es2 es3 ed0 ed1 ed2 ed3 eg0 eh0 eg1 eh1 eg2 eh2 eg3 eh3 o0 o1 o2 o3 o4 o5 o6 o7 (suc (suc o)) lt =
+    absurd (omega lt)
+
+-- `Four` across equal inputs, outputs and twiddles.
+pub four-congr : (n c1 c2 d1 d2 : ℕ) (y z out out' : ℕ → ℕ)
+    → c1 ≡ d1 → c2 ≡ d2 → ((j : ℕ) → j < 4 → y j ≡ z j) → ((j : ℕ) → j < 4 → out j ≡ out' j)
+    → Four n c1 c2 y out → Four n d1 d2 z out'
+four-congr n c1 c2 d1 d2 y z out out' e1 e2 ey eo F =
+    let Y0 = ey 0 omega in let Y1 = ey 1 omega in let Y2 = ey 2 omega in let Y3 = ey 3 omega in
+    (sym (eo 0 omega) ∙ F.0 ∙ rw (Y0, Y1, Y2, Y3) refl,
+     sym (eo 1 omega) ∙ F.1 ∙ rw (Y0, Y1, Y2, Y3) refl,
+     sym (eo 2 omega) ∙ F.2 ∙ rw (Y0, Y1, Y2, Y3, e1, e2) refl,
+     sym (eo 3 omega) ∙ F.3 ∙ rw (Y0, Y1, Y2, Y3, e1, e2) refl)
+
+-- What the two stores of `tail8_back` leave in x: lane by lane, lanes of lo and hi.
+pub join8b : (X xn n0 n1 c0 c1 f0 f1 o1 o2 g h : List Float) (D : Float)
+    → xn ≡ n0 ++ n1 → n0 ≡ c0 → n1 ≡ c1
+    → c0 ≡ o1 ++ drop 4 f0 → c1 ≡ o2 ++ drop 4 f1
+    → f0 ≡ take 4 X → f1 ≡ drop 4 X
+    → o1 ≡ map (λ j. get_or (g ++ h) j D) (0 ∷ 1 ∷ 4 ∷ 5 ∷ [])
+    → o2 ≡ map (λ j. get_or (g ++ h) j D) (2 ∷ 3 ∷ 6 ∷ 7 ∷ [])
+    → length X ≡ 8 → length g ≡ 4 → length h ≡ 4
+    → (length xn ≡ 8)
+      × (lane xn 0 ≡ lane g 0) × (lane xn 1 ≡ lane g 1) × (lane xn 2 ≡ lane h 0) × (lane xn 3 ≡ lane h 1)
+      × (lane xn 4 ≡ lane g 2) × (lane xn 5 ≡ lane g 3) × (lane xn 6 ≡ lane h 2) × (lane xn 7 ≡ lane h 3)
+join8b X xn n0 n1 c0 c1 f0 f1 o1 o2 g h D en e0 e1 ec0 ec1 ef0 ef1 eo1 eo2 lX lg lh =
+    let gh = g ++ h in
+    let lgh : length gh ≡ 8 = grind (lengths, lg, lh) in
+    let r0 : drop 4 f0 ≡ [] = rw ef0 (grind (lengths, lX)) in
+    let r1 : drop 4 f1 ≡ [] = rw ef1 (grind (lengths, lX)) in
+    let xs : xn ≡ o1 ++ o2 =
+      en ∙ ap (λ u. u ++ n1) (e0 ∙ ec0 ∙ ap (λ z. o1 ++ z) r0 ∙ append-nil o1)
+      ∙ ap (λ u. o1 ++ u) (e1 ∙ ec1 ∙ ap (λ z. o2 ++ z) r1 ∙ append-nil o2) in
+    let l1 : length o1 ≡ 4 = picked-length g h o1 D 0 1 4 5 eo1 in
+    let l2 : length o2 ≡ 4 = picked-length g h o2 D 2 3 6 7 eo2 in
+    let q1 = pick8 gh g h o1 D 0 1 4 5 refl lgh eo1 omega omega omega omega in
+    let q2 = pick8 gh g h o2 D 2 3 6 7 refl lgh eo2 omega omega omega omega in
+    let P = parts8 g h lg in
+    let lo : (k : ℕ) → k < 4 → lane xn k ≡ lane o1 k =
+      λ k lt. ap (λ v. lane v k) xs ∙ (parts8 o1 o2 l1 k).0 lt in
+    let hi : (k : ℕ) → lane xn (4 + k) ≡ lane o2 k =
+      λ k. ap (λ v. lane v (4 + k)) xs ∙ (parts8 o1 o2 l1 k).1 in
+    (rw xs (grind (lengths, l1, l2)),
+     lo 0 omega ∙ q1 0 omega ∙ (P 0).0 omega,
+     lo 1 omega ∙ q1 1 omega ∙ (P 1).0 omega,
+     lo 2 omega ∙ q1 2 omega ∙ (P 0).1,
+     lo 3 omega ∙ q1 3 omega ∙ (P 1).1,
+     hi 0 ∙ q2 0 omega ∙ (P 2).0 omega,
+     hi 1 ∙ q2 1 omega ∙ (P 3).0 omega,
+     hi 2 ∙ q2 2 omega ∙ (P 2).1,
+     hi 3 ∙ q2 3 omega ∙ (P 3).1)
+
+-- The residue algebra of `tail8_back`: level h = 1 on lanes (0 1) (2 3) (4 5) (6 7) into g and h,
+-- then h = 2 with the twiddled second of each pair, m = v·t.
+pub tail-four-back : (n c1 c2 : ℕ) (X O : ℕ → ℕ)
+    (g0 g1 g2 g3 h0 h1 h2 h3 m0 m1 m2 m3 l0 l1 l2 l3 k0 k1 k2 k3 : ℕ)
+    → g0 ≡ (X 0 + X 1) % n → g1 ≡ (X 2 + X 3) % n → g2 ≡ (X 4 + X 5) % n → g3 ≡ (X 6 + X 7) % n
+    → h0 ≡ (X 0 + (n - X 1)) % n → h1 ≡ (X 2 + (n - X 3)) % n
+    → h2 ≡ (X 4 + (n - X 5)) % n → h3 ≡ (X 6 + (n - X 7)) % n
+    → m0 ≡ g1 * c1 % n → m1 ≡ h1 * c2 % n → m2 ≡ g3 * c1 % n → m3 ≡ h3 * c2 % n
+    → l0 ≡ (g0 + m0) % n → l1 ≡ (h0 + m1) % n → l2 ≡ (g2 + m2) % n → l3 ≡ (h2 + m3) % n
+    → k0 ≡ (g0 + (n - m0)) % n → k1 ≡ (h0 + (n - m1)) % n → k2 ≡ (g2 + (n - m2)) % n → k3 ≡ (h2 + (n - m3)) % n
+    → O 0 ≡ l0 → O 1 ≡ l1 → O 2 ≡ k0 → O 3 ≡ k1 → O 4 ≡ l2 → O 5 ≡ l3 → O 6 ≡ k2 → O 7 ≡ k3
+    → (o : ℕ) → o < 2 → FourBack n c1 c2 (λ j. X (4 * o + j)) (λ j. O (4 * o + j))
+tail-four-back n c1 c2 X O g0 g1 g2 g3 h0 h1 h2 h3 m0 m1 m2 m3 l0 l1 l2 l3 k0 k1 k2 k3
+    eg0 eg1 eg2 eg3 eh0 eh1 eh2 eh3 em0 em1 em2 em3 el0 el1 el2 el3 ek0 ek1 ek2 ek3
+    o0 o1 o2 o3 o4 o5 o6 o7 zero lt =
+    (o0 ∙ el0 ∙ rw (em0, eg0, eg1) refl, o1 ∙ el1 ∙ rw (em1, eh0, eh1) refl,
+     o2 ∙ ek0 ∙ rw (em0, eg0, eg1) refl, o3 ∙ ek1 ∙ rw (em1, eh0, eh1) refl)
+tail-four-back n c1 c2 X O g0 g1 g2 g3 h0 h1 h2 h3 m0 m1 m2 m3 l0 l1 l2 l3 k0 k1 k2 k3
+    eg0 eg1 eg2 eg3 eh0 eh1 eh2 eh3 em0 em1 em2 em3 el0 el1 el2 el3 ek0 ek1 ek2 ek3
+    o0 o1 o2 o3 o4 o5 o6 o7 (suc zero) lt =
+    (o4 ∙ el2 ∙ rw (em2, eg2, eg3) refl, o5 ∙ el3 ∙ rw (em3, eh2, eh3) refl,
+     o6 ∙ ek2 ∙ rw (em2, eg2, eg3) refl, o7 ∙ ek3 ∙ rw (em3, eh2, eh3) refl)
+tail-four-back n c1 c2 X O g0 g1 g2 g3 h0 h1 h2 h3 m0 m1 m2 m3 l0 l1 l2 l3 k0 k1 k2 k3
+    eg0 eg1 eg2 eg3 eh0 eh1 eh2 eh3 em0 em1 em2 em3 el0 el1 el2 el3 ek0 ek1 ek2 ek3
+    o0 o1 o2 o3 o4 o5 o6 o7 (suc (suc o)) lt =
+    absurd (omega lt)
+
+-- `FourBack` across equal inputs, outputs and twiddles.
+pub four-back-congr : (n c1 c2 d1 d2 : ℕ) (y z out out' : ℕ → ℕ)
+    → c1 ≡ d1 → c2 ≡ d2 → ((j : ℕ) → j < 4 → y j ≡ z j) → ((j : ℕ) → j < 4 → out j ≡ out' j)
+    → FourBack n c1 c2 y out → FourBack n d1 d2 z out'
+four-back-congr n c1 c2 d1 d2 y z out out' e1 e2 ey eo F =
+    let Y0 = ey 0 omega in let Y1 = ey 1 omega in let Y2 = ey 2 omega in let Y3 = ey 3 omega in
+    (sym (eo 0 omega) ∙ F.0 ∙ rw (Y0, Y1, Y2, Y3, e1) refl,
+     sym (eo 1 omega) ∙ F.1 ∙ rw (Y0, Y1, Y2, Y3, e2) refl,
+     sym (eo 2 omega) ∙ F.2 ∙ rw (Y0, Y1, Y2, Y3, e1) refl,
+     sym (eo 3 omega) ∙ F.3 ∙ rw (Y0, Y1, Y2, Y3, e2) refl)

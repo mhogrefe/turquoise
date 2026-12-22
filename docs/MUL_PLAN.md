@@ -762,6 +762,11 @@ Progress (2026-12-22):
   4,096² (it was 12,000), so the dispatch moved to 4,000 limbs (7,500 for squares), at a fill above
   3/4 of the power of two. `benches/ntt` adds exact checks against schoolbook above the threshold:
   0 wrong of 750.
+- Speed, step 3: base cases of eight points in `forward` and `backward`, with the two levels
+  next to the leaves done in lanes across both blocks of four by shuffles (`tail8`,
+  `tail8_back`): 126 → 103 ns a limb at 4096², `residues` at 2^13 from 274 to 214 µs. The
+  transform now wins from about 10,000² at any fill, so `NTT_ANY_FILL` is 20,000 and
+  `NTT_SQUARE_ANY_FILL` 36,000.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even

@@ -752,6 +752,22 @@ the Toom-3 notes:
 - Look for data-dependent branches in hot loops before anything subtler: `to_residue`'s test of
   the sign of a random residue cost 10% of a product. The branch-free form (`x + p`, then one
   conditional subtraction) was proved by one Kernel lemma, `shifted_cast`.
+- **A new call can steal an old answer's name.** Adding a branch that calls `level` before the
+  general case renames the general case's facts and goals with `-2` (`level-2`, `index-2`), and
+  the old answer `forward-level-requires-clause-twiddles` then answers the *new* branch's goal.
+  Here it failed to check; if its type had fitted it would have passed silently. After adding a
+  call, rename the old answers and their `known.` facts together, and read the goal list again.
+- `Simd::shuffle` reaches the proofs as `on_lanes 4 (lanes_shuffle 4 [..] ty) (a, (b, {}))`, not as
+  the library's `Picks` contract. It is all `abbrev`: a lemma whose hypothesis is
+  `r ≡ map (λ j. get_or (a ++ b) j D) [i0, i1, i2, i3]`, with `_` for `D`, takes `known.x.is`
+  directly (`pick`, `pick8` in `proofs/Tail.antt`). `get_or` of a literal list at a literal index,
+  and `length` of a `map` over one, compute by `refl`.
+- Prove lane facts once, at a symbolic lane, from per-vector hypotheses (`sum-in`, `lanes-fwd`,
+  `lanes-back`, `mul-out` in `Tail.antt`), then give the shuffles' concrete indices only where the
+  algebra needs them. The residue algebra itself goes in a lemma over plain naturals
+  (`tail-four`), whose 24 hypotheses the answer fills one lane at a time.
+- `rw e t` rewrites the goal, not `t`: to move a fact `t` along `e`, write `subst (λ K. …) e t`,
+  or `rw (← e) t` under a typed `let`.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

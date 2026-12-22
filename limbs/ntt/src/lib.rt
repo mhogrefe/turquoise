@@ -141,6 +141,41 @@ pub fn level(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
     }
 }
 
+/// The last two levels of the forward network on two blocks of four, `x[0..4]` and `x[4..8]`, in
+/// lanes. Level `h = 2` pairs places 0 and 2, 1 and 3, with twiddles `t1` and `t2`. Level `h = 1`
+/// pairs places 0 and 1, 2 and 3, with twiddle 1. Shuffles line the pairs up across the blocks.
+#[total]
+pub fn tail8(p: f64, pinv: f64, t1: f64, t2: f64, x: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length x.old ≡ 8 }
+    requires twiddles { specs.Twiddle p t1 × specs.Twiddle p t2 }
+    requires small { specs.AllSmall p x.old }
+    ensures length { length x.new ≡ 8 }
+    ensures small { specs.AllSmall p x.new }
+    ensures blocks {
+        (o : ℕ) → o < 2
+        → specs.Four (specs.modulus p) (specs.residue p t1) (specs.residue p t2)
+            (λ j. specs.res p x.old (4 * o + j)) (λ j. specs.res p x.new (4 * o + j))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let (front, back) = x.split_at_mut(4);
+    let a: Simd<f64, 4> = Simd::from_slice(front);
+    let b: Simd<f64, 4> = Simd::from_slice(back);
+    let t: Simd<f64, 4> = Simd::from_array([t1, t2, t1, t2]);
+    let lo = a.shuffle(b, [0, 1, 4, 5]);
+    let hi = a.shuffle(b, [2, 3, 6, 7]);
+    let s = vreduce(ps, pis, lo + hi);
+    let d = vmulmod(ps, pis, lo - hi, t);
+    let e = s.shuffle(d, [0, 4, 2, 6]);
+    let f = s.shuffle(d, [1, 5, 3, 7]);
+    let g = vreduce(ps, pis, e + f);
+    let h = vreduce(ps, pis, e - f);
+    g.shuffle(h, [0, 4, 1, 5]).copy_to_slice(front);
+    g.shuffle(h, [2, 6, 3, 7]).copy_to_slice(back);
+}
+
 /// The transform of `a`, of length `2^k`, at a root `w` of order `2^k` whose powers `tw` holds:
 /// natural order in, bit-reversed order out.
 #[total]
@@ -169,6 +204,12 @@ pub fn forward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32)
         prove! { specs.Small p x × specs.Small p y };
         a[0] = reduce(p, pinv, x + y);
         a[1] = reduce(p, pinv, x - y);
+        return;
+    }
+    if k == 3 {
+        // Eight points: the top level, then the last two in lanes.
+        level(p, pinv, &tw[3..7], a);
+        tail8(p, pinv, tw[1], tw[2], a);
         return;
     }
     let h = a.len() / 2;
@@ -257,6 +298,42 @@ pub fn level_back(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
     }
 }
 
+/// The first two levels of the inverse network on two blocks of four, `x[0..4]` and `x[4..8]`, in
+/// lanes. Level `h = 1` pairs places 0 and 1, 2 and 3, with twiddle 1. Level `h = 2` pairs places
+/// 0 and 2, 1 and 3, with twiddles `t1` and `t2` on the second of each pair.
+#[total]
+pub fn tail8_back(p: f64, pinv: f64, t1: f64, t2: f64, x: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length x.old ≡ 8 }
+    requires twiddles { specs.Twiddle p t1 × specs.Twiddle p t2 }
+    requires small { specs.AllSmall p x.old }
+    ensures length { length x.new ≡ 8 }
+    ensures small { specs.AllSmall p x.new }
+    ensures blocks {
+        (o : ℕ) → o < 2
+        → specs.FourBack (specs.modulus p) (specs.residue p t1) (specs.residue p t2)
+            (λ j. specs.res p x.old (4 * o + j)) (λ j. specs.res p x.new (4 * o + j))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let (front, back) = x.split_at_mut(4);
+    let a: Simd<f64, 4> = Simd::from_slice(front);
+    let b: Simd<f64, 4> = Simd::from_slice(back);
+    let t: Simd<f64, 4> = Simd::from_array([t1, t2, t1, t2]);
+    let e = a.shuffle(b, [0, 2, 4, 6]);
+    let f = a.shuffle(b, [1, 3, 5, 7]);
+    let g = vreduce(ps, pis, e + f);
+    let h = vreduce(ps, pis, e - f);
+    let u = g.shuffle(h, [0, 4, 2, 6]);
+    let v = g.shuffle(h, [1, 5, 3, 7]);
+    let m = vmulmod(ps, pis, v, t);
+    let lo = vreduce(ps, pis, u + m);
+    let hi = vreduce(ps, pis, u - m);
+    lo.shuffle(hi, [0, 1, 4, 5]).copy_to_slice(front);
+    lo.shuffle(hi, [2, 3, 6, 7]).copy_to_slice(back);
+}
+
 /// The inverse transform of `a`, of length `2^k` and in bit-reversed order, at a root `v` of order
 /// `2^k` whose powers `tw` holds: natural order out, times `2^k`.
 #[total]
@@ -285,6 +362,12 @@ pub fn backward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32)
         prove! { specs.Small p x × specs.Small p y };
         a[0] = reduce(p, pinv, x + y);
         a[1] = reduce(p, pinv, x - y);
+        return;
+    }
+    if k == 3 {
+        // Eight points: the first two levels in lanes, then the last.
+        tail8_back(p, pinv, tw[1], tw[2], a);
+        level_back(p, pinv, &tw[3..7], a);
         return;
     }
     let h = a.len() / 2;
