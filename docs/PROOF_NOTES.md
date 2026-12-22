@@ -856,6 +856,15 @@ the Toom-3 notes:
 - A bound that a tactic proves in one place may hide a constant: the CRT needs
   `L (2^64 − 1)^2 < p0p1p2`, true at `L = 3·2^19` and false at `3·2^20`. A planted `k ≤ 20` was
   refused.
+- **Shoup's bound by hand.** Name the two remainders (`w·B = wp·p + e`, `a·wp = q·B + f`),
+  multiply each equation by the other factor with `add-mul`/`mul-add`, line the monomials up with
+  `mul_assoc`/`mul_comm` into one equation `q·p·B + f·p + a·e ≡ a·w·B`, bound `f·p` and `a·e` by
+  `mul-le-mul_right` and `mul-lt-mul_of_pos_right`, and `omega` does the rest, treating `q·p`
+  and `a·w` as unknowns times the literal `B`. A literal `let B = 2^64-as-digits` needs a type
+  (`let B : ℕ = …`).
+- A function whose clause names a constant literal (`crt`, with every modulus and Shoup constant
+  written out) can be proved by the tactic alone, even through a callee: the callee's `requires`
+  (`wp ≡ w * 2 ^ 64 / p`) is closed arithmetic, decided by computation. A wrong digit is refused.
 
 ## Practice
 

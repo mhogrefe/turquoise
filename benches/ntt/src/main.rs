@@ -1,8 +1,9 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Checks `limbs_ntt::mul_ntt` against `limbs_toom::mul` below its dispatch threshold, and
-//! everywhere modulo `2^61 - 1`, and against schoolbook at a few sizes above the threshold, on random limbs, limbs of all ones and
+//! Checks `limbs_ntt::product` (products and squares) against `limbs_toom::mul` and
+//! `limbs_toom::square` where Toom keeps them (`uses_ntt`, `uses_ntt_square`), everywhere modulo
+//! `2^61 - 1`, and against schoolbook at a few sizes, on random limbs, limbs of all ones and
 //! half zeros, at small, odd and large lengths and at unequal lengths, and `limbs_ntt::residues3`
 //! against the direct cyclic convolution for each prime, then times the two. Best
 //! of three, in nanoseconds a limb of the product.
@@ -123,7 +124,8 @@ fn main() {
             checked += 1;
             let square = ntt_square(&xs);
             let expected = (residue(&xs) as u128 * residue(&xs) as u128 % p) as u64;
-            if residue(&square) != expected || square.len() != 2 * n {
+            if residue(&square) != expected || square.len() != 2 * n
+                || (!limbs_toom::uses_ntt_square(n) && square != limbs_toom::square(&xs)) {
                 if wrong < 5 {
                     println!("wrong square at {}, kind {}", n, kind);
                 }

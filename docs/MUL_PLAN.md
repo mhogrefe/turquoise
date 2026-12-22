@@ -824,6 +824,14 @@ Progress (2026-12-22):
     are 16–18% faster: 5120² from 128 to 112 ns a limb, 152580² from 177 to 150. The Toom
     dispatch was retuned by a sweep against Toom alone (`limbs_toom::uses_ntt`, see ALGORITHMS):
     from 2,500 limbs the transform wins at every shape, and from 1,000 in many.
+- Speed, step 11 (2026-12-22): the CRT without 128-bit division. The compiler turned `crt`'s
+  `u128 % Q` into a hardware `divq`, two a coefficient: `recompose` was 20% of the `ntt` bench.
+  `mulmod_shoup` (Shoup's precomputed quotient, proved in `proofs/Shoup.antt`) does the three
+  products modulo a prime, and `u mod p2` is taken as `r0 mod p2 + t1·(p0 mod p2) mod p2`.
+  `recompose` fell to 11%; 4096² from 87 to 75.5 ns a limb, its square from 71 to 59.5. The
+  dispatch was swept again against Toom alone: products now go to the transform from 850 limbs
+  (with `n ≥ 3m`) to 2,500, by shape, and squares from 1,800 (at 7/8 fill) to 4,400
+  (`uses_ntt_square`).
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
