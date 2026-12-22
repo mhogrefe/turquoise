@@ -789,6 +789,10 @@ the Toom-3 notes:
 - `f64 as i64` needs `T (whole x) × FitsIn i64 (to_signed 64 x)` and gives `to_signed 64 x`; a
   following `as u64` needs `FitsUnsigned`, which is the sign and size half of what `f64 as u64`
   needs. A lemma that proves the `u64` cast proves both if it also returns `to_signed 64 x ≡ pos K`.
+- A special case is cheapest to add as an early `return` into a copy of the function: `residues`
+  returns `residues_square(…)` when `square` is set, and every later fact and goal of `residues`
+  keeps its name. The copy's answers come from the original's by renaming, with the fact names
+  that shift (`deref_mut-k`, `deref-k`) read from the first error.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

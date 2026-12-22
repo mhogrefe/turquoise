@@ -777,6 +777,11 @@ Progress (2026-12-22):
   arrays: 95 → 94 ns a limb at 4096², 121 → 114 at 30516², `residues` at 2^13 from 193 to 188 µs.
 - Speed, step 7: `to_residue` casts through `i64`, one conversion instead of an unsigned one that
   x86-64 emulates: 93.6 → 92.1 ns a limb at 4096², `residues` at 2^13 from 188.5 to 183.6 µs.
+- Speed, step 8: squares by one forward transform for each prime (`residues_square`, a `square`
+  flag through `residues`, `mul_ntt` and `product`): 152580² from 200 to 143 ns a limb, 8000²
+  from 100 to 78. The dispatch was retuned against Toom alone, since the transform had become
+  much faster: products from 3,000 limbs at a good fill and 10,240 in all at any fill, squares
+  from 3,200 and 9,728. The bench now checks squares too (1,497 checks).
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even

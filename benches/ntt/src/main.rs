@@ -47,7 +47,21 @@ fn ntt(xs: &[u64], ys: &[u64]) -> Vec<u64> {
         k += 1;
     }
     if k <= 20 && total <= (1usize << k) {
-        limbs_ntt::mul_ntt(xs, ys, k)
+        limbs_ntt::mul_ntt(xs, ys, k, false)
+    } else {
+        Vec::new()
+    }
+}
+
+/// The square by the transform, with one forward transform for each prime.
+fn ntt_square(xs: &[u64]) -> Vec<u64> {
+    let total = xs.len() + xs.len();
+    let mut k: u32 = 0;
+    while k < 20 && (1usize << k) < total {
+        k += 1;
+    }
+    if k <= 20 && total <= (1usize << k) {
+        limbs_ntt::mul_ntt(xs, xs, k, true)
     } else {
         Vec::new()
     }
@@ -62,7 +76,7 @@ fn main() {
         let ys = limbs(&mut state, 4096, 0);
         let mut r = 0;
         while r < 20000 && xs.len() + ys.len() <= 8192 {
-            let v = limbs_ntt::residues(0, 13, &xs, &ys);
+            let v = limbs_ntt::residues(0, 13, &xs, &ys, false);
             checksum = checksum.wrapping_add(v[0]);
             r += 1;
         }
@@ -102,6 +116,15 @@ fn main() {
                 wrong += 1;
             }
             checked += 1;
+            let square = ntt_square(&xs);
+            let expected = (residue(&xs) as u128 * residue(&xs) as u128 % p) as u64;
+            if residue(&square) != expected || square.len() != 2 * n {
+                if wrong < 5 {
+                    println!("wrong square at {}, kind {}", n, kind);
+                }
+                wrong += 1;
+            }
+            checked += 1;
         }
     }
     // Exact checks against schoolbook above the dispatch threshold.
@@ -111,6 +134,16 @@ fn main() {
             let ys = limbs(&mut state, m, (kind + 1) % 3);
             if ntt(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
                 println!("wrong product against schoolbook at {} by {}, kind {}", n, m, kind);
+                wrong += 1;
+            }
+            checked += 1;
+        }
+    }
+    for &n in [4100usize, 6000, 8192].iter() {
+        for kind in 0..3 {
+            let xs = limbs(&mut state, n, kind);
+            if ntt_square(&xs) != limbs_mul::square(&xs) {
+                println!("wrong square against schoolbook at {}, kind {}", n, kind);
                 wrong += 1;
             }
             checked += 1;
@@ -133,7 +166,7 @@ fn main() {
                     } else if k == 1 {
                         limbs_toom::mul(&xs, &ys)
                     } else if k == 2 {
-                        ntt(&xs, &xs)
+                        ntt_square(&xs)
                     } else {
                         limbs_toom::square(&xs)
                     };
@@ -157,7 +190,7 @@ fn main() {
         for _ in 0..5 {
             let start = Instant::now();
             for _ in 0..50 {
-                let r = limbs_ntt::residues(0, 13, &xs, &ys);
+                let r = limbs_ntt::residues(0, 13, &xs, &ys, false);
                 checksum = checksum.wrapping_add(r[0]);
             }
             let ns = start.elapsed().as_nanos() as f64 / 50.0;
