@@ -782,6 +782,10 @@ the Toom-3 notes:
 - Look at the stores a lane function compiles to before trusting a profile: LLVM may split a
   shuffle and store into 16-byte halves, and a 32-byte load of them right after can't be forwarded.
   `perf annotate` puts the cost on the loads' consumers, not on the stores.
+- Where a fast loop reads one array just after storing to another, check how the allocator places
+  them: Rattle's heap gives same-sized large blocks the same offset in a 4 KiB page. Shifting a
+  slice by `&v[4..]` costs only an overflow goal on the larger length; the tactic carries the
+  facts through the sub-slice.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

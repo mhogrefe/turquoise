@@ -773,6 +773,8 @@ Progress (2026-12-22):
   (`v^j = −w^(h−j)`, about 3%) and `pointwise` in lanes (about 2%).
 - Speed, step 5: the eight-point inverse in registers (`back8`), which removes a failed store
   forwarding per block: 98 → 95 ns a limb at 4096², `residues` at 2^13 from 199 to 193 µs.
+- Speed, step 6: the twiddle tables 32 bytes into their blocks, against 4K aliasing with the
+  arrays: 95 → 94 ns a limb at 4096², 121 → 114 at 30516², `residues` at 2^13 from 193 to 188 µs.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
