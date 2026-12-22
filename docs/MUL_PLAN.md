@@ -689,6 +689,42 @@ Next:
    product.
 5. The small-prime transform (milestone 4), which is where the large sizes are decided.
 
+### Proving the small-prime transform: plan (2026-12-22)
+
+The prototype (`benches/mul_proto`, unproved) is the target. It is to be proved in stages, each
+built, tested against the ladder and committed on its own. A new crate `limbs/ntt` holds it.
+
+1. **The algebra, in native ℕ modulo `p`.** No ℤ: a difference `a − b` is `a + (p − 1)·b`, and
+   facts are congruences `x % p ≡ y % p`.
+   - The DFT `â_k = Σ_j a_j ω^(jk)`.
+   - The principal-root sums `Σ_{j<K} ω^(ij) ≡ 0` for `0 < i < K`, from `ω^(K/2) ≡ −1` alone, by
+     halving `K` (Brent–Zimmermann §2.3; Azurite's `Texts/BrentZimmermann/Chapter2`). No
+     primality is needed.
+   - The inverse: `DFT_{ω^(K−1)}(DFT_ω a) ≡ K·a`, and `1/K ≡ p − (p − 1)/K`.
+   - The cyclic convolution theorem.
+   - The radix-2 network by levels, natural order in and bit-reversed out, and its mirror (Azurite's
+     `forwardFFT`, `backwardFFT`, `bitrev`).
+   - The roots: `ω_{2h} = g^((p−1)/2h)`, with `g^((p−1)/2) ≡ −1` checked by computation for each
+     prime.
+2. **The float kernel.** Residues are `f64` holding integers, kept near zero.
+   - `mulmod`: the product `h` and its exact error `l` (`product_exact` in `RattleFloats`), then
+     `q = fl(h·(1/p) + 1.5·2^52) − 1.5·2^52`, a whole number by Sterbenz's lemma, then
+     `fl(h − q·p) + l`. Both of those steps are exact (integers below `2^52`).
+   - The result is `≡ a·b (mod p)`, with a bound in units of `p`. `reduce` is the same.
+   - Scalar first, then the same lemmas a lane at a time for `Simd<f64, 4>`.
+3. **The transform, as simple as is fast enough.**
+   - Power-of-two lengths, radix 2, every sum reduced, the three primes.
+   - The CRT in integers: canonical residues as `u64`, then Garner's method and the recomposition
+     in limb arithmetic.
+   - Dispatch from `limbs_toom::mul` and `square` above a measured threshold.
+4. **The prototype's speed, a proved step at a time.**
+   - Lazy sums.
+   - Radix 4, and the two smallest levels by shuffles.
+   - Lengths `3·2^k` and the Bernstein pieces.
+   - The CRT in lanes, with the scale in Garner's constants.
+   - Chunked unbalanced products.
+   - Squares by one forward transform.
+
 ## Milestones
 
 1. **Prototype ladder (unproved):**

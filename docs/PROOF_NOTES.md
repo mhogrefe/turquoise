@@ -626,6 +626,32 @@ the Toom-3 notes:
   `refl`). The prefix lemma then steps by pairs.
 - `rw e t` rewrites the goal and proves it with `t`; to rewrite a fact, `rw e at t`.
 
+## Floats: the modular kernel
+
+- `RattleFloats.Proofs` has what an error-free float proof needs: `product_exact` (a product and
+  its `fma` error), `mul_add_good`/`sub_good`/`add_good` (finite, and `fl` of the exact value),
+  `fl_error_in_binade` (error at most half a step, so ½ at step 1074), `Multiple_above` (a value
+  from `2^52` up is whole), `fl_of_Multiple` (a whole number below `2^53` is exact),
+  `fl_error_units`, `fl_error_normal`. A whole number is `Multiple binary64 1074 x`; step 1074
+  is 1, and `//_same` proves it.
+- Develop such proofs in a scratch AnTT project that mounts `RattleFloats`, `RattleIeee`,
+  `RattleIntegers`, `RattleSep`, `RattleTriples`, `native`, `reals` and `std`: a check takes
+  seconds, against a minute through Bazel.
+- `lin (f & g & f ✕ g) (reify atom) unfold follows in tt` does most of the arithmetic, and
+  `Ord.mul_sizes` bounds a product of two bounded terms. `lin` reads no `step binary64 k` (rewrite it
+  to `𝟙` first) and cannot substitute inside a product: `rw` the equation, then `ring`.
+- `rw e t` rewrites the goal, not `t`: to move `t`'s type, use `rw (← e) t` or `subst`.
+- In a file that imports `reals.Rational.Rat`'s `+` and `*`, natural sums must be written
+  `N.◌+◌ a b`.
+- A double's integer is `to_signed 63 x`, and `whole_value` reads it from `Int (val x)`.
+  `int : ℤ → ℚ` (`RattleFloats.Proofs.Whole`) is an injective ring map: `int-add`, `int-mul`,
+  `int-neg`, `int-inj`, by way of `eq_of_parts` and the part formulas of `RattleIntegers`.
+- Two predicates are both called `NotNan`. A plain operation's goal is `RattleSep`'s
+  (`T (not (is_nan x))`, proved by `tt` for a finite value), while `mul_add`'s `ensures number`
+  asks for `is_nan x ≡ false` (`refl`).
+- `mul_add` gives its result only through `ensures number`, which needs the operation to be no NaN:
+  prove that from `Good` first, then rewrite.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
