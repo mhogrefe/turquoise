@@ -1,0 +1,349 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The truncated transform (van der Hoeven 2004): the first values of a transform from those of
+-- the halves, and their inverse.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.List use elements, get_or, length, lengths, drop
+from native.Bits use two-pow-pos
+from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
+from native.Nat use zero-mod, div-add-mod, mul_comm, mod-mod, mul-mod, mul-mod_left, pow-add, add-mod, add-mul-mod_self_left, mul-mod-mod, mod-lt,
+    mul_assoc, mul-one, mod-eq_of_lt, pow-suc, pow-zero
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.limbs_ntt.specs.Dft use dft, idft, cconv, br, sum, listed, sums-of, diffs-of
+from Rattle.limbs_ntt.crate.proofs.Dft use level_even, level_odd, neg-congr, convolution, sum-ext, pow-mod, pow-mul,
+    even_power, half-pow, one-pow, listed-at, sum-swap, sum-mul-right, sum-prod, sum-congr, sum-split, sum-zero
+from Rattle.limbs_ntt.crate.proofs.Conv use indicator, cond-zero, cond-mul, conv-linear, conv-high, cconv-congr
+from Rattle.limbs_ntt.specs.Dft use cconvn
+from Rattle.limbs_ntt.crate.proofs.Three use mul-pow
+
+-- A power of two is a multiple of every smaller one.
+pub pow-dvd : (k m : ℕ) → m ≤ k → 2 ^ k % 2 ^ m ≡ 0
+pow-dvd k m le =
+    let e : k ≡ (k - m) + m = omega le in
+    let s : 2 ^ k ≡ 2 ^ (k - m) * 2 ^ m = ap (λ x. 2 ^ x) e ∙ pow-add 2 (k - m) m in
+    ap (λ x. x % 2 ^ m) s ∙ mul-mod_left (2 ^ (k - m)) (2 ^ m)
+
+-- The first m values of the transform of y when only the sums of its halves are kept: the
+-- transform of the sums at w², truncated to m ≤ 2^k.
+pub forward-sums-upto : (n w k : ℕ) (y lo : List ℕ) (out : ℕ → ℕ) (m : ℕ)
+    → 2 ≤ n
+    → w ^ (2 ^ k) % n ≡ n - 1
+    → m ≤ 2 ^ k
+    → ((j : ℕ) → j < 2 ^ k → get_or lo j 0 ≡ (get_or y j 0 + get_or y (2 ^ k + j) 0) % n)
+    → ((r : ℕ) → r < m → out r ≡ dft k (w * w) lo r % n)
+    → (r : ℕ) → r < m → out r ≡ dft (suc k) w y r % n
+forward-sums-upto n w k y lo out m two minus mle los outlo r lt =
+    let sums : (j : ℕ) → j < 2 ^ k → get_or lo j 0 % n ≡ (get_or y j 0 + get_or y (2 ^ k + j) 0) % n =
+      λ j l. rw (los j l) (mod-mod _ n) in
+    outlo r lt ∙ sym (level_even n w k y lo r two minus sums (omega (lt, mle)))
+
+-- forward-step with the high half's transform known only below m ≤ 2^k: the first 2^k + m values.
+pub forward-step-upto : (n w k : ℕ) (y lo hi : List ℕ) (out : ℕ → ℕ) (m : ℕ)
+    → 2 ≤ n
+    → w ^ (2 ^ k) % n ≡ n - 1
+    → m ≤ 2 ^ k
+    → ((j : ℕ) → j < 2 ^ k → get_or y (2 ^ k + j) 0 < n)
+    → ((j : ℕ) → j < 2 ^ k → get_or lo j 0 ≡ (get_or y j 0 + get_or y (2 ^ k + j) 0) % n)
+    → ((j : ℕ) → j < 2 ^ k
+      → get_or hi j 0 ≡ (get_or y j 0 + (n - get_or y (2 ^ k + j) 0)) % n * (w ^ j % n) % n)
+    → ((r : ℕ) → r < 2 ^ k → out r ≡ dft k (w * w) lo r % n)
+    → ((r : ℕ) → r < m → out (2 ^ k + r) ≡ dft k (w * w) hi r % n)
+    → (r : ℕ) → r < 2 ^ k + m → out r ≡ dft (suc k) w y r % n
+forward-step-upto n w k y lo hi out m two minus mle small los his outlo outhi r lt =
+    let H = 2 ^ k in
+    let sums : (j : ℕ) → j < H → get_or lo j 0 % n ≡ (get_or y j 0 + get_or y (H + j) 0) % n =
+      λ j l. rw (los j l) (mod-mod _ n) in
+    let diffs : (j : ℕ) → j < H → get_or hi j 0 % n ≡ (get_or y j 0 + (n - 1) * get_or y (H + j) 0) * w ^ j % n =
+      λ j l.
+        let y0 = get_or y j 0 in
+        let y1 = get_or y (H + j) 0 in
+        rw (his j l) (mod-mod _ n ∙ ap (λ x. x * (w ^ j % n) % n) (neg-congr y0 y1 n (small j l))
+          ∙ sym (mul-mod (y0 + (n - 1) * y1) (w ^ j) n)) in
+    let cases : (r < H) ⊎ (H ≤ r) = omega in
+    elim cases [
+      inl l ↦ outlo r l ∙ sym (level_even n w k y lo r two minus sums l)
+    | inr g ↦
+        let r' = r - H in
+        let er : r ≡ H + r' = omega g in
+        let l : r' < m = omega (lt, g) in
+        ap out er ∙ outhi r' l ∙ sym (level_odd n w k y hi r' two minus diffs (omega (l, mle)))
+        ∙ ap (λ x. dft (suc k) w y x % n) (sym er)
+    ]
+
+-- ---- Congruences modulo q
+
+pub poly-mod : (P Q Y q : ℕ) → P ≡ Q + q * Y → P % q ≡ Q % q
+poly-mod P Q Y q e = ap (λ z. z % q) e ∙ add-mul-mod_self_left Q q Y
+
+pub cong-add : (a a2 b b2 q : ℕ) → a % q ≡ a2 % q → b % q ≡ b2 % q → (a + b) % q ≡ (a2 + b2) % q
+cong-add a a2 b b2 q ea eb =
+    add-mod a b q ∙ ap (λ z. (z + b % q) % q) ea ∙ ap (λ z. (a2 % q + z) % q) eb ∙ sym (add-mod a2 b2 q)
+
+pub cong-mul : (a a2 b b2 q : ℕ) → a % q ≡ a2 % q → b % q ≡ b2 % q → a * b % q ≡ a2 * b2 % q
+cong-mul a a2 b b2 q ea eb =
+    mul-mod a b q ∙ ap (λ z. z * (b % q) % q) ea ∙ ap (λ z. a2 % q * z % q) eb ∙ sym (mul-mod a2 b2 q)
+
+-- q − c, for c below q = m + 1, is m c modulo q.
+minus-is : (a c m : ℕ) → c < suc m → (a + (suc m - c)) % suc m ≡ (a + m * c) % suc m
+minus-is a c m lt =
+    sym (add-mul-mod_self_left (a + (suc m - c)) (suc m) c)
+    ∙ poly-mod (a + (suc m - c) + suc m * c) (a + m * c) 1 (suc m) (omega lt)
+
+-- A residue H (x0 + x1) and its congruence.
+sum-residue : (q H x0 x1 rx : ℕ) → rx ≡ H * ((x0 + x1) % q) % q → rx % q ≡ H * (x0 + x1) % q
+sum-residue q H x0 x1 rx ex = ap (λ z. z % q) ex ∙ mod-mod _ q ∙ mul-mod-mod H (x0 + x1) q
+
+-- fixes' and doubles' sum: with x and y holding H (x0 + x1) and 2H x1, 2x − y holds 2H x0.
+pub fix-lo : (q H x0 x1 rx ry : ℕ) → 2 ≤ q → rx ≡ H * ((x0 + x1) % q) % q → ry ≡ (H + H) * x1 % q
+    → (rx + rx + (q - ry)) % q ≡ (H + H) * x0 % q
+fix-lo zero H x0 x1 rx ry two ex ey = absurd (omega two)
+fix-lo (suc m) H x0 x1 rx ry two ex ey =
+    let q = suc m in
+    let lt : ry < q = rw ey (mod-lt _ (omega)) in
+    let cx = sum-residue q H x0 x1 rx ex in
+    let cy : ry % q ≡ (H + H) * x1 % q = ap (λ z. z % q) ey ∙ mod-mod _ q in
+    minus-is (rx + rx) ry m lt
+    ∙ cong-add (rx + rx) (H * (x0 + x1) + H * (x0 + x1)) (m * ry) (m * ((H + H) * x1)) q
+        (cong-add rx _ rx _ q cx cx) (cong-mul m m ry _ q refl cy)
+    ∙ poly-mod _ ((H + H) * x0) ((H + H) * x1) q omega
+
+-- fixes' difference: with x and y as above, (x − y) w^j holds H (x0 − x1) w^j.
+pub fix-hi : (q H x0 x1 W rx ry rc : ℕ) → 2 ≤ q → rx ≡ H * ((x0 + x1) % q) % q → ry ≡ (H + H) * x1 % q
+    → rc ≡ W % q
+    → (rx + (q - ry)) % q * rc % q ≡ H * ((x0 + (q - 1) * x1) * W % q) % q
+fix-hi zero H x0 x1 W rx ry rc two ex ey ew = absurd (omega two)
+fix-hi (suc m) H x0 x1 W rx ry rc two ex ey ew =
+    let q = suc m in
+    let lt : ry < q = rw ey (mod-lt _ (omega)) in
+    let cx = sum-residue q H x0 x1 rx ex in
+    let cy : ry % q ≡ (H + H) * x1 % q = ap (λ z. z % q) ey ∙ mod-mod _ q in
+    let s : (rx + (q - ry)) % q ≡ (H * (x0 + x1) + m * ((H + H) * x1)) % q =
+      minus-is rx ry m lt ∙ cong-add rx _ (m * ry) _ q cx (cong-mul m m ry _ q refl cy) in
+    let t : (H * (x0 + x1) + m * ((H + H) * x1)) % q ≡ H * (x0 + m * x1) % q =
+      poly-mod _ _ (H * x1) q omega in
+    let e1 : suc m - 1 ≡ m = omega in
+    cong-mul ((rx + (q - ry)) % q) (H * (x0 + m * x1)) rc W q (mod-mod _ q ∙ s ∙ t) (ap (λ z. z % q) ew ∙ mod-mod W q)
+    ∙ ap (λ z. z % q) (mul_assoc H (x0 + m * x1) W) ∙ sym (mul-mod-mod H ((x0 + m * x1) * W) q)
+    ∙ ap (λ c. H * ((x0 + c * x1) * W % q) % q) (sym e1)
+
+-- flies_back's product: y v^j, with y holding H (x0 − x1) w^j and v^j the inverse of w^j.
+fly-t : (m H x0 x1 W V ry rv : ℕ) → ry ≡ H * ((x0 + m * x1) * W % suc m) % suc m → rv ≡ V % suc m
+    → W * V % suc m ≡ 1 → ry * rv % suc m ≡ H * (x0 + m * x1) % suc m
+fly-t m H x0 x1 W V ry rv ey ev inv =
+    let q = suc m in
+    let X = H * (x0 + m * x1) in
+    let cy : ry % q ≡ H * ((x0 + m * x1) * W) % q = ap (λ z. z % q) ey ∙ mod-mod _ q ∙ mul-mod-mod H _ q in
+    let cv : rv % q ≡ V % q = ap (λ z. z % q) ev ∙ mod-mod V q in
+    let re : H * ((x0 + m * x1) * W) * V ≡ X * (W * V) = omega in
+    cong-mul ry _ rv V q cy cv ∙ ap (λ z. z % q) re ∙ mul-mod X (W * V) q ∙ ap (λ z. X % q * z % q) inv
+    ∙ ap (λ z. z % q) (mul-one (X % q)) ∙ mod-mod X q
+
+pub fly-lo : (q H x0 x1 W V rx ry rv : ℕ) → 2 ≤ q → rx ≡ H * ((x0 + x1) % q) % q
+    → ry ≡ H * ((x0 + (q - 1) * x1) * W % q) % q → rv ≡ V % q → W * V % q ≡ 1
+    → (rx + ry * rv % q) % q ≡ (H + H) * x0 % q
+fly-lo zero H x0 x1 W V rx ry rv two ex ey ev inv = absurd (omega two)
+fly-lo (suc m) H x0 x1 W V rx ry rv two ex ey ev inv =
+    let q = suc m in
+    let e1 : suc m - 1 ≡ m = omega in
+    let ey2 : ry ≡ H * ((x0 + m * x1) * W % q) % q = ey ∙ ap (λ c. H * ((x0 + c * x1) * W % q) % q) e1 in
+    let t = fly-t m H x0 x1 W V ry rv ey2 ev inv in
+    cong-add rx _ (ry * rv % q) _ q (sum-residue q H x0 x1 rx ex) (mod-mod _ q ∙ t)
+    ∙ poly-mod _ ((H + H) * x0) (H * x1) q omega
+
+pub fly-hi : (q H x0 x1 W V rx ry rv : ℕ) → 2 ≤ q → rx ≡ H * ((x0 + x1) % q) % q
+    → ry ≡ H * ((x0 + (q - 1) * x1) * W % q) % q → rv ≡ V % q → W * V % q ≡ 1
+    → (rx + (q - ry * rv % q)) % q ≡ (H + H) * x1 % q
+fly-hi zero H x0 x1 W V rx ry rv two ex ey ev inv = absurd (omega two)
+fly-hi (suc zero) H x0 x1 W V rx ry rv two ex ey ev inv = absurd (omega two)
+fly-hi (suc (suc m2)) H x0 x1 W V rx ry rv two ex ey ev inv =
+    let m = suc m2 in
+    let q = suc m in
+    let e1 : suc m - 1 ≡ m = omega in
+    let ey2 : ry ≡ H * ((x0 + m * x1) * W % q) % q = ey ∙ ap (λ c. H * ((x0 + c * x1) * W % q) % q) e1 in
+    let t = fly-t m H x0 x1 W V ry rv ey2 ev inv in
+    let T = ry * rv % q in
+    let lt : T < q = mod-lt _ (omega) in
+    minus-is rx T m lt
+    ∙ cong-add rx _ (m * T) (m * (H * (x0 + m * x1))) q (sum-residue q H x0 x1 rx ex)
+        (cong-mul m m T _ q refl (mod-mod _ q ∙ t))
+    ∙ poly-mod _ ((H + H) * x1) (H * x0 + m2 * (H * x1)) q omega
+
+-- halve: half of 2H x0 + 2H x1 is H (x0 + x1), with s the inverse of 2.
+pub half-sum : (q H x0 x1 rx ry s : ℕ) → rx ≡ (H + H) * x0 % q → ry ≡ (H + H) * x1 % q → s * 2 % q ≡ 1
+    → (rx + ry) % q * s % q ≡ H * ((x0 + x1) % q) % q
+half-sum q H x0 x1 rx ry s ex ey inv =
+    let X = H * (x0 + x1) in
+    let cs : (rx + ry) % q % q ≡ ((H + H) * x0 + (H + H) * x1) % q =
+      mod-mod _ q ∙ cong-add rx _ ry _ q (ap (λ z. z % q) ex ∙ mod-mod _ q) (ap (λ z. z % q) ey ∙ mod-mod _ q) in
+    let re : ((H + H) * x0 + (H + H) * x1) * s ≡ X * (s * 2) = omega in
+    cong-mul ((rx + ry) % q) _ s s q cs refl ∙ ap (λ z. z % q) re ∙ mul-mod X (s * 2) q
+    ∙ ap (λ z. X % q * z % q) inv ∙ ap (λ z. z % q) (mul-one (X % q)) ∙ mod-mod X q
+    ∙ sym (mul-mod-mod H (x0 + x1) q)
+
+-- w^j v^j ≡ 1 when v is the inverse of w, of order 2^K.
+pub order-one : (q w K : ℕ) → 2 ≤ q → 1 ≤ K → w ^ (2 ^ (K - 1)) % q ≡ q - 1 → w ^ (2 ^ K) % q ≡ 1
+order-one q w K two one root =
+    let hp = half-pow K (λ z. absurd (omega (z, one))) in
+    let e : 2 ^ K ≡ 2 ^ (K - 1) * (2 * 1) = omega hp.1 in
+    ap (λ x. w ^ x % q) e ∙ ap (λ y. y % q) (pow-mul w (2 ^ (K - 1)) (2 * 1)) ∙ even_power (w ^ (2 ^ (K - 1))) 1 q two root
+
+pub twiddle-inverse : (q w v K j : ℕ) → 2 ≤ q → 1 ≤ K → w ^ (2 ^ (K - 1)) % q ≡ q - 1
+    → v % q ≡ w ^ (2 ^ K - 1) % q → w ^ j * v ^ j % q ≡ 1
+twiddle-inverse q w v K j two one root inv =
+    let E = 2 ^ K - 1 in
+    let pos : 1 ≤ 2 ^ K = two-pow-pos K in
+    let wv : w * v % q ≡ 1 =
+      cong-mul w w v (w ^ E) q refl inv
+      ∙ ap (λ y. y % q) (mul_comm w (w ^ E) ∙ sym (pow-suc w E) ∙ ap (λ x. w ^ x) (omega pos))
+      ∙ order-one q w K two one root in
+    ap (λ y. y % q) (sym (mul-pow w v j)) ∙ sym (pow-mod (w * v) j q) ∙ ap (λ y. y ^ j % q) wv
+    ∙ ap (λ y. y % q) (one-pow j) ∙ mod-eq_of_lt (omega two)
+
+-- ---- Inversion: the inverse transform of a transform is 2^k times the input.
+
+one-term : (t b j : ℕ) → get_or (1 ∷ []) j 0 * t ^ (j * b) ≡ cond (eqb 0 j) 1 0
+one-term t b zero = grind (elements, pow-zero)
+one-term t b (suc j) = grind (elements)
+
+pub dft-one : (k t r : ℕ) → dft k t (1 ∷ []) r ≡ 1
+dft-one k t r =
+    sum-ext _ _ (2 ^ k) (λ j l. one-term t (br k r) j) ∙ indicator (λ j. 1) 0 (2 ^ k) (two-pow-pos k)
+
+conv-term : (K i : ℕ) (x : List ℕ) (j l : ℕ)
+    → cond (eqb ((i + l) % K) j) (get_or x i 0 * get_or (1 ∷ []) l 0) 0
+      ≡ cond (eqb 0 l) (cond (eqb ((i + 0) % K) j) (get_or x i 0 * 1) 0) 0
+conv-term K i x j zero = grind (elements)
+conv-term K i x j (suc l) = grind (elements, cond-zero)
+
+outer-term : (K i j : ℕ) (x : List ℕ) → i < K
+    → cond (eqb ((i + 0) % K) j) (get_or x i 0 * 1) 0 ≡ cond (eqb j i) (get_or x i 0) 0
+outer-term K i j x lt = grind (mod-eq_of_lt lt, mul-one (get_or x i 0), eqb-eq-true_iff, eqb-eq-false_iff)
+
+pub cconv-one : (k : ℕ) (x : List ℕ) (j : ℕ) → j < 2 ^ k → cconv k x (1 ∷ []) j ≡ get_or x j 0
+cconv-one k x j lt =
+    let K = 2 ^ k in
+    sum-ext _ _ K (λ i li.
+        sum-ext _ _ K (λ l ll. conv-term K i x j l) ∙ indicator _ 0 K (two-pow-pos k) ∙ outer-term K i j x li)
+    ∙ indicator (λ i. get_or x i 0) j K lt
+
+pub inversion : (k n w v : ℕ) (x z : List ℕ) (j : ℕ) → 2 ≤ n → (1 ≤ k → w ^ (2 ^ (k - 1)) % n ≡ n - 1)
+    → v % n ≡ w ^ (2 ^ k - 1) % n → ((r : ℕ) → r < 2 ^ k → get_or z r 0 % n ≡ dft k w x r % n) → j < 2 ^ k
+    → idft k v z j % n ≡ 2 ^ k * get_or x j 0 % n
+inversion k n w v x z j two root inv zs lt =
+    convolution k n w v x (1 ∷ []) z j two root inv
+      (λ r l. zs r l ∙ ap (λ y. y % n) (sym (ap (λ d. dft k w x r * d) (dft-one k w r) ∙ mul-one _))) lt
+    ∙ ap (λ c. 2 ^ k * c % n) (cconv-one k x j lt)
+
+-- ---- The forward convolution theorem
+
+-- w^(x mod K) and w^x agree modulo n when w^K is 1.
+wrap : (n w K R x : ℕ) → 2 ≤ n → w ^ K % n ≡ 1 → w ^ (x % K * R) % n ≡ w ^ (x * R) % n
+wrap n w K R x two one =
+    let d = x / K in
+    let ex : x * R ≡ x % K * R + K * (d * R) =
+      ap (λ y. y * R) (sym (div-add-mod x K)) ∙ omega in
+    let pw : w ^ (x * R) ≡ w ^ (x % K * R) * (w ^ K) ^ (d * R) =
+      ap (λ e. w ^ e) ex ∙ pow-add w (x % K * R) (K * (d * R)) ∙ ap (λ z. w ^ (x % K * R) * z) (pow-mul w K (d * R)) in
+    let po : (w ^ K) ^ (d * R) % n ≡ 1 =
+      sym (pow-mod (w ^ K) (d * R) n) ∙ ap (λ y. y ^ (d * R) % n) one ∙ ap (λ y. y % n) (one-pow (d * R))
+      ∙ mod-eq_of_lt (omega two) in
+    sym (ap (λ y. y % n) pw ∙ mul-mod _ _ n ∙ ap (λ z. w ^ (x % K * R) % n * z % n) po
+      ∙ ap (λ z. z % n) (mul-one _) ∙ mod-mod _ n)
+
+-- The transform of the cyclic convolution is the product of the transforms (w of order 2^k).
+pub forward-convolution : (k n w : ℕ) (a b : List ℕ) (r : ℕ) → 2 ≤ n → w ^ (2 ^ k) % n ≡ 1
+    → dft k w (listed (λ j. cconv k a b j) (2 ^ k)) r % n ≡ dft k w a r * dft k w b r % n
+forward-convolution k n w a b r two one =
+    let K = 2 ^ k in
+    let R = br k r in
+    let A = λ (i : ℕ). get_or a i 0 in
+    let B = λ (l : ℕ). get_or b l 0 in
+    let C = λ (j i l : ℕ). cond (eqb ((i + l) % K) j) (A i * B l) 0 in
+    let s1 : dft k w (listed (λ j. cconv k a b j) K) r ≡ sum (λ j. sum (λ i. sum (λ l. C j i l * w ^ (j * R)) K) K) K =
+      sum-ext _ _ K (λ j lj.
+        ap (λ c. c * w ^ (j * R)) (listed-at _ K j lj)
+        ∙ sym (sum-mul-right (λ i. sum (λ l. C j i l) K) (w ^ (j * R)) K)
+        ∙ sum-ext _ _ K (λ i li. sym (sum-mul-right (λ l. C j i l) (w ^ (j * R)) K))) in
+    let s2 : sum (λ j. sum (λ i. sum (λ l. C j i l * w ^ (j * R)) K) K) K
+        ≡ sum (λ i. sum (λ l. sum (λ j. C j i l * w ^ (j * R)) K) K) K =
+      sum-swap (λ j i. sum (λ l. C j i l * w ^ (j * R)) K) K K
+      ∙ sum-ext _ _ K (λ i li. sum-swap (λ j l. C j i l * w ^ (j * R)) K K) in
+    let s3 : (i l : ℕ) → sum (λ j. C j i l * w ^ (j * R)) K ≡ A i * B l * w ^ ((i + l) % K * R) =
+      λ i l.
+        sum-ext _ _ K (λ j lj. cond-mul (eqb ((i + l) % K) j) (A i * B l) (w ^ (j * R)))
+        ∙ indicator (λ j. A i * B l * w ^ (j * R)) ((i + l) % K) K (mod-lt (i + l) (two-pow-pos k)) in
+    let s4 : sum (λ i. sum (λ l. A i * B l * w ^ ((i + l) % K * R)) K) K % n
+        ≡ sum (λ i. sum (λ l. A i * w ^ (i * R) * (B l * w ^ (l * R))) K) K % n =
+      sum-congr _ _ K n (λ i li.
+        sum-congr _ _ K n (λ l ll.
+          let pe : w ^ ((i + l) * R) ≡ w ^ (i * R) * w ^ (l * R) =
+            ap (λ e. w ^ e) (let m : (i + l) * R ≡ i * R + l * R = omega in m) ∙ pow-add w (i * R) (l * R) in
+          let re : A i * B l * (w ^ (i * R) * w ^ (l * R)) ≡ A i * w ^ (i * R) * (B l * w ^ (l * R)) = omega in
+          cong-mul (A i * B l) (A i * B l) _ _ n refl (wrap n w K R (i + l) two one)
+          ∙ ap (λ z. A i * B l * z % n) pe ∙ ap (λ z. z % n) re)) in
+    let s5 : sum (λ i. sum (λ l. A i * w ^ (i * R) * (B l * w ^ (l * R))) K) K ≡ dft k w a r * dft k w b r =
+      sym (sum-prod (λ i. A i * w ^ (i * R)) (λ l. B l * w ^ (l * R)) K K) in
+    ap (λ z. z % n) (s1 ∙ s2 ∙ sum-ext _ _ K (λ i li. sum-ext _ _ K (λ l ll. s3 i l))) ∙ s4 ∙ ap (λ z. z % n) s5
+
+-- ---- Truncated convolutions
+
+-- A sum whose terms past T are zero.
+pub sum-grow : (f : ℕ → ℕ) (T K : ℕ) → T ≤ K → ((i : ℕ) → T ≤ i → i < K → f i ≡ 0) → sum f T ≡ sum f K
+sum-grow f T K le z =
+    let e : K ≡ T + (K - T) = omega le in
+    let tail : sum (λ i. f (T + i)) (K - T) ≡ 0 =
+      sum-ext _ (λ i. 0) (K - T) (λ i li. z (T + i) omega (omega (li, le))) ∙ sum-zero (K - T) in
+    let plus : sum f T + 0 ≡ sum f T = omega in
+    sym (ap (sum f) e ∙ sum-split f T (K - T) ∙ ap (λ c. sum f T + c) tail ∙ plus)
+
+get-beyond : (xs : List ℕ) (i : ℕ) → length xs ≤ i → get_or xs i 0 ≡ 0
+get-beyond xs i le = grind (elements, lengths)
+
+cond-prod-zero : (c : Bool) (x y : ℕ) → (x ≡ 0) ⊎ (y ≡ 0) → cond c (x * y) 0 ≡ 0
+cond-prod-zero c x y h =
+    let z : x * y ≡ 0 = elim h [ inl e ↦ rw e omega | inr e ↦ rw e omega ] in
+    ap (λ m. cond c m 0) z ∙ cond-zero c
+
+-- The cyclic convolution over T ≤ K points, when the product fits in T, is the one over K points.
+pub cconvn-grow : (T K : ℕ) (xs ys : List ℕ) (j : ℕ) → length xs + length ys ≤ T → T ≤ K
+    → cconvn T xs ys j ≡ cconvn K xs ys j
+cconvn-grow T K xs ys j le tk =
+    let f = λ (i l : ℕ). cond (eqb (i + l) j) (get_or xs i 0 * get_or ys l 0) 0 in
+    let inner : (i : ℕ) → sum (λ l. f i l) T ≡ sum (λ l. f i l) K =
+      λ i. sum-grow (λ l. f i l) T K tk (λ l g lk.
+        cond-prod-zero (eqb (i + l) j) _ _ (inr (get-beyond ys l (omega (le, g))))) in
+    let outer : sum (λ i. sum (λ l. f i l) K) T ≡ sum (λ i. sum (λ l. f i l) K) K =
+      sum-grow _ T K tk (λ i g ik.
+        sum-ext _ (λ l. 0) K (λ l ll. cond-prod-zero (eqb (i + l) j) _ _ (inl (get-beyond xs i (omega (le, g)))))
+        ∙ sum-zero K) in
+    conv-linear T xs ys j le ∙ sum-ext _ _ T (λ i li. inner i) ∙ outer ∙ sym (conv-linear K xs ys j (omega (le, tk)))
+
+-- The truncated transforms' product: below t, the transform of the convolution of a and b.
+pub trunc-values : (n k w t : ℕ) (a b : List ℕ) (P A B : ℕ → ℕ) → 2 ≤ n → w ^ (2 ^ k) % n ≡ 1
+    → ((r : ℕ) → r < t → A r ≡ dft k w a r % n) → ((r : ℕ) → r < t → B r ≡ dft k w b r % n)
+    → ((r : ℕ) → r < t → P r ≡ A r * B r % n)
+    → (r : ℕ) → r < t → P r ≡ dft k w (listed (λ j. cconv k a b j) (2 ^ k)) r % n
+trunc-values n k w t a b P A B two one fa fb fp r lt =
+    fp r lt ∙ ap (λ z. z * B r % n) (fa r lt) ∙ ap (λ z. dft k w a r % n * z % n) (fb r lt)
+    ∙ sym (mul-mod (dft k w a r) (dft k w b r) n) ∙ sym (forward-convolution k n w a b r two one)
+
+-- Past t the convolution is zero modulo n, when a and b are xs and ys modulo n and their product
+-- fits in t.
+pub trunc-tail : (n k t : ℕ) (a b xs ys : List ℕ) (j : ℕ)
+    → ((i : ℕ) → i < 2 ^ k → get_or a i 0 % n ≡ get_or xs i 0 % n)
+    → ((i : ℕ) → i < 2 ^ k → get_or b i 0 % n ≡ get_or ys i 0 % n)
+    → length xs + length ys ≤ t → t ≤ 2 ^ k → t ≤ j → j < 2 ^ k
+    → 0 ≡ 2 ^ k * get_or (listed (λ j2. cconv k a b j2) (2 ^ k)) j 0 % n
+trunc-tail n k t a b xs ys j ha hb le tk tj jk =
+    let m0 : 2 ^ k * 0 ≡ 0 = omega in
+    let c : cconv k a b j % n ≡ 0 =
+      cconv-congr k n a xs b ys j ha hb ∙ ap (λ z. z % n) (conv-high (2 ^ k) xs ys j (omega (le, tk)) (omega (le, tj)))
+      ∙ zero-mod n in
+    sym (ap (λ c2. 2 ^ k * c2 % n) (listed-at _ (2 ^ k) j jk) ∙ sym (mul-mod-mod (2 ^ k) (cconv k a b j) n)
+      ∙ ap (λ z. 2 ^ k * z % n) c ∙ ap (λ z. z % n) m0 ∙ zero-mod n)

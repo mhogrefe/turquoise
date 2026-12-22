@@ -75,6 +75,42 @@ fn ntt_square(xs: &[u64]) -> Vec<u64> {
     }
 }
 
+/// The smallest `k` from 4 with `2^k` at least `total`, up to 20.
+fn points(total: usize) -> u32 {
+    let mut k = 4;
+    while k < 20 && (1usize << k) < total {
+        k += 1;
+    }
+    k
+}
+
+/// The product by transforms of `2^k` points truncated to the smallest multiple of 16 that covers
+/// it.
+fn ntt_t(xs: &[u64], ys: &[u64], k: u32) -> Vec<u64> {
+    let total = xs.len() + ys.len();
+    if total == 0 || total > 1048576 || k > 20 {
+        return Vec::new();
+    }
+    let t = (total + 15) / 16 * 16;
+    if (1usize << k) < t {
+        return Vec::new();
+    }
+    limbs_ntt::mul_ntt_t(xs, ys, k, t, false)
+}
+
+/// The square by truncated transforms.
+fn ntt_t_square(xs: &[u64], k: u32) -> Vec<u64> {
+    let total = xs.len() + xs.len();
+    if total == 0 || total > 1048576 || k > 20 {
+        return Vec::new();
+    }
+    let t = (total + 15) / 16 * 16;
+    if (1usize << k) < t {
+        return Vec::new();
+    }
+    limbs_ntt::mul_ntt_t(xs, xs, k, t, true)
+}
+
 /// `limbs_ntt::residues` for prime 0 at `2^k` points, both operands loaded first.
 fn res(k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64> {
     if k > 20 || xs.len() > (1usize << k) || ys.len() > (1usize << k) {
@@ -287,5 +323,43 @@ fn main() {
         }
     }
     println!("residues3 at 3·2^12: {:.0} ns; residues at 2^14: {:.0} ns", best[0], best[1]);
+    // Truncated transforms against the current dispatch.
+    let mut twrong = 0;
+    println!("{:>7} {:>9} {:>9} {:>9} {:>9}", "n", "product", "trunc", "square", "trunc sq");
+    for &n in [1100usize, 1600, 2050, 2600, 3100, 3600, 4100, 5000, 6200, 7200, 8200, 10000, 12300, 14400, 16400,
+        20000, 24600, 28800, 32800, 50000, 65600, 100000, 131200].iter() {
+        let xs = limbs(&mut state, n, 0);
+        let ys = limbs(&mut state, n, 0);
+        let k = points(2 * n);
+        if ntt_t(&xs, &ys, k) != ntt(&xs, &ys) || ntt_t_square(&xs, k) != ntt_square(&xs) {
+            twrong += 1;
+        }
+        let rounds = core::cmp::max(1, (1usize << 24) / (n * 64));
+        let mut best = [f64::MAX, f64::MAX, f64::MAX, f64::MAX];
+        for _ in 0..3 {
+            for c in 0..4 {
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    let p = if c == 0 {
+                        ntt(&xs, &ys)
+                    } else if c == 1 {
+                        ntt_t(&xs, &ys, k)
+                    } else if c == 2 {
+                        ntt_square(&xs)
+                    } else {
+                        ntt_t_square(&xs, k)
+                    };
+                    checksum = checksum.wrapping_add(p[0]);
+                }
+                let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+                if ns < best[c] {
+                    best[c] = ns;
+                }
+            }
+        }
+        println!("{:>7} {:>9.2} {:>9.2} {:>9.2} {:>9.2}", n, best[0] / (2 * n) as f64, best[1] / (2 * n) as f64,
+            best[2] / (2 * n) as f64, best[3] / (2 * n) as f64);
+    }
+    println!("truncated: {} wrong", twrong);
     println!("checksum {}", checksum);
 }

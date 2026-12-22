@@ -758,6 +758,340 @@ pub fn backward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, lazy: bool
     level_back4(p, pinv, &tw[h - 1..2 * h - 1], &tw[q - 1..2 * q - 1], a, lazy);
 }
 
+// ---- The truncated transform (van der Hoeven, "The truncated Fourier transform and
+// applications", 2004): of a transform of 2^k points, only the first n values in bit-reversed
+// order, for n a multiple of 16; its inverse recovers n points from them.
+
+/// `x_i ← x_i + y_i`, reduced, on the first four places, in lanes.
+#[total]
+pub fn add4(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length x.old × 4 ≤ length y.now }
+    requires inputs { specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.now i)) }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.new i)
+            × (specs.res p x.new i ≡ (specs.res p x.old i + specs.res p y.now i) % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    let b: Simd<f64, 4> = Simd::from_slice(y);
+    vreduce(ps, pis, a + b).copy_to_slice(x);
+}
+
+/// With `a = x_i` and `t = y_i`: `x_i, y_i ← 2a − t, (a − t) w_i`, on the first four places, in
+/// lanes. In `tinv`, `a` is `h a_j` and `t` is `2^k x_(h+j)`: this makes `2^k x_j` and `h b_j`.
+#[total]
+pub fn fix4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length w.now × 4 ≤ length x.old × 4 ≤ length y.old }
+    requires inputs {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.old i)
+            × specs.Twiddle p (specs.lane w.now i))
+    }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old × drop 4 y.new ≡ drop 4 y.old }
+    ensures length { length x.new ≡ length x.old × length y.new ≡ length y.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.new i) × specs.Small p (specs.lane y.new i)
+            × (specs.res p x.new i
+              ≡ (specs.res p x.old i + specs.res p x.old i + (specs.modulus p - specs.res p y.old i)) % specs.modulus p)
+            × (specs.res p y.new i
+              ≡ (specs.res p x.old i + (specs.modulus p - specs.res p y.old i)) % specs.modulus p
+                * specs.res p w.now i % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    let t: Simd<f64, 4> = Simd::from_slice(y);
+    let c: Simd<f64, 4> = Simd::from_slice(w);
+    let d = a - t;
+    vmulmod(ps, pis, d, c).copy_to_slice(y);
+    vreduce(ps, pis, d + a).copy_to_slice(x);
+}
+
+/// `x_i ← (x_i + y_i) s`, on the first four places, in lanes.
+#[total]
+pub fn half4(p: f64, pinv: f64, s: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length x.old × 4 ≤ length y.now }
+    requires inputs {
+        specs.Twiddle p s × specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.now i))
+    }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.new i)
+            × (specs.res p x.new i
+              ≡ (specs.res p x.old i + specs.res p y.now i) % specs.modulus p * specs.residue p s % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let ss: Simd<f64, 4> = Simd::splat(s);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    let b: Simd<f64, 4> = Simd::from_slice(y);
+    vmulmod(ps, pis, a + b, ss).copy_to_slice(x);
+}
+
+/// `x_i ← 2 x_i − y_i`, reduced, on the first four places, in lanes.
+#[total]
+pub fn double4(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length x.old × 4 ≤ length y.now }
+    requires inputs { specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.now i)) }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.new i)
+            × (specs.res p x.new i
+              ≡ (specs.res p x.old i + specs.res p x.old i + (specs.modulus p - specs.res p y.now i)) % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    let b: Simd<f64, 4> = Simd::from_slice(y);
+    vreduce(ps, pis, a + a - b).copy_to_slice(x);
+}
+
+/// `add4` over the whole of `x`.
+#[total]
+pub fn adds(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { length y.now ≡ length x.old × length x.old % 4 ≡ 0 }
+    requires small { specs.AllSmall p x.old × specs.AllSmall p y.now }
+    ensures length { length x.new ≡ length x.old }
+    ensures small { specs.AllSmall p x.new }
+    ensures sums {
+        (j : ℕ) → j < length x.old
+        → specs.res p x.new j ≡ (specs.res p x.old j + specs.res p y.now j) % specs.modulus p
+    }
+{
+    let n = x.len();
+    let mut j = 0;
+    'adds: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        let (_, ys) = y.split_at(j);
+        add4(p, pinv, xs, ys);
+        j += 4;
+    }
+}
+
+/// `fix4` over the whole of `x` and `y`, at twiddles `w`.
+#[total]
+pub fn fixes(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length y.old ≡ length x.old × length x.old ≤ length w.now × length x.old % 4 ≡ 0 }
+    requires small { specs.AllSmall p x.old × specs.AllSmall p y.old }
+    requires twiddles { (j : ℕ) → j < length x.old → specs.Twiddle p (specs.lane w.now j) }
+    ensures length { length x.new ≡ length x.old × length y.new ≡ length y.old }
+    ensures small { specs.AllSmall p x.new × specs.AllSmall p y.new }
+    ensures fixed {
+        (j : ℕ) → j < length x.old
+        → (specs.res p x.new j
+            ≡ (specs.res p x.old j + specs.res p x.old j + (specs.modulus p - specs.res p y.old j)) % specs.modulus p)
+          × (specs.res p y.new j
+            ≡ (specs.res p x.old j + (specs.modulus p - specs.res p y.old j)) % specs.modulus p
+              * specs.res p w.now j % specs.modulus p)
+    }
+{
+    let n = x.len();
+    let mut j = 0;
+    'fixes: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        let (_, ys) = y.split_at_mut(j);
+        let (_, ws) = w.split_at(j);
+        fix4(p, pinv, ws, xs, ys);
+        j += 4;
+    }
+}
+
+/// `half4` over the whole of `x`.
+#[total]
+pub fn halve(p: f64, pinv: f64, s: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { length y.now ≡ length x.old × length x.old % 4 ≡ 0 }
+    requires small { specs.Twiddle p s × specs.AllSmall p x.old × specs.AllSmall p y.now }
+    ensures length { length x.new ≡ length x.old }
+    ensures small { specs.AllSmall p x.new }
+    ensures halved {
+        (j : ℕ) → j < length x.old
+        → specs.res p x.new j
+          ≡ (specs.res p x.old j + specs.res p y.now j) % specs.modulus p * specs.residue p s % specs.modulus p
+    }
+{
+    let n = x.len();
+    let mut j = 0;
+    'halves: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        let (_, ys) = y.split_at(j);
+        half4(p, pinv, s, xs, ys);
+        j += 4;
+    }
+}
+
+/// `double4` over the whole of `x`.
+#[total]
+pub fn doubles(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { length y.now ≡ length x.old × length x.old % 4 ≡ 0 }
+    requires small { specs.AllSmall p x.old × specs.AllSmall p y.now }
+    ensures length { length x.new ≡ length x.old }
+    ensures small { specs.AllSmall p x.new }
+    ensures doubled {
+        (j : ℕ) → j < length x.old
+        → specs.res p x.new j
+          ≡ (specs.res p x.old j + specs.res p x.old j + (specs.modulus p - specs.res p y.now j)) % specs.modulus p
+    }
+{
+    let n = x.len();
+    let mut j = 0;
+    'doubles: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        let (_, ys) = y.split_at(j);
+        double4(p, pinv, xs, ys);
+        j += 4;
+    }
+}
+
+/// `butterflies_back4`, reducing, over the whole of `x` and `y`, at twiddles `w`: one inverse level
+/// on a prefix of each half.
+#[total]
+pub fn flies_back(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length y.old ≡ length x.old × length x.old ≤ length w.now × length x.old % 4 ≡ 0 }
+    requires small { specs.AllSmall p x.old × specs.AllSmall p y.old }
+    requires twiddles { (j : ℕ) → j < length x.old → specs.Twiddle p (specs.lane w.now j) }
+    ensures length { length x.new ≡ length x.old × length y.new ≡ length y.old }
+    ensures small { specs.AllSmall p x.new × specs.AllSmall p y.new }
+    ensures flown {
+        (j : ℕ) → j < length x.old
+        → (specs.res p x.new j
+            ≡ (specs.res p x.old j + specs.res p y.old j * specs.res p w.now j % specs.modulus p) % specs.modulus p)
+          × (specs.res p y.new j
+            ≡ (specs.res p x.old j + (specs.modulus p - specs.res p y.old j * specs.res p w.now j % specs.modulus p))
+              % specs.modulus p)
+    }
+{
+    let n = x.len();
+    let mut j = 0;
+    'flies: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        let (_, ys) = y.split_at_mut(j);
+        let (_, ws) = w.split_at(j);
+        butterflies_back4(p, pinv, ws, xs, ys, false);
+        j += 4;
+    }
+}
+
+/// The first `n` values, in bit-reversed order, of the transform of `a` at `w` of order `2^k`,
+/// for `n` a multiple of 16 (so that every prefix below is whole lanes). With `h = 2^(k−1)`: if
+/// `n ≤ h` only the sums of the halves count, and their transform at `w²` truncated to `n` gives
+/// the values; otherwise one level, the whole transform of the low half and the high half's
+/// truncated to `n − h`. The places from `n` are left small but otherwise as they fall.
+#[total]
+pub fn tfwd(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, n: usize)
+    ghost w: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires length { length a.old ≡ 2 ^ k }
+    requires table { 2 ^ k ≤ length tw.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k }
+    requires small { specs.AllSmall p a.old }
+    requires points { n ≤ 2 ^ k × n % 16 ≡ 0 }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures transform {
+        (r : ℕ) → r < n
+        → specs.res p a.new r ≡ specs.dft k w (specs.residues p a.old) r % specs.modulus p
+    }
+{
+    if n == 0 {
+        return;
+    }
+    let h = a.len() / 2;
+    if n == a.len() {
+        forward(p, pinv, tw, a, k, false);
+        return;
+    }
+    if n <= h {
+        let (lo, hi) = a.split_at_mut(h);
+        adds(p, pinv, lo, hi);
+        tfwd(p, pinv, tw, lo, k - 1, n);
+        return;
+    }
+    level(p, pinv, &tw[h - 1..2 * h - 1], a, false);
+    let (lo, hi) = a.split_at_mut(h);
+    forward(p, pinv, tw, lo, k - 1, false);
+    tfwd(p, pinv, tw, hi, k - 1, n - h);
+}
+
+/// Undoes `tfwd`. Given in each place `r` below `n` the transform of `x` at `w` (bit-reversed
+/// order), and in each place `j` from `n` the number `2^k x_j`, it leaves `2^k x_j` in the places
+/// below `n`. With `h = 2^(k−1)`, `a_j = x_j + x_(h+j)` and `b_j = (x_j − x_(h+j)) w^j`, whose
+/// transforms at `w²` are the low and high halves. If `n ≥ h`, the low half is all of `a`'s
+/// transform, and `backward` gives `h a_j`; with the known `2^k x_(h+j)` for `j ≥ n − h`, `fixes`
+/// makes `2^k x_j` and the tail `h b_j`; the high half then gives `h b_j` below `n − h`, and one
+/// inverse level `h a_j ± h b_j w^−j = 2^k x_j, 2^k x_(h+j)`. If `n < h`, the tail of `a` scaled by
+/// `h` is half the sum of the known places; the low half gives `h a_j` below `n`, and
+/// `2^k x_j = 2 h a_j − 2^k x_(h+j)`.
+#[total]
+pub fn tinv(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], k: u32, n: usize)
+    ghost w: { ℕ }
+    ghost v: { ℕ }
+    ghost x: { List ℕ }
+    requires { specs.Prime p pinv }
+    requires odd { (specs.modulus p - 1) % 2 ≡ 0 }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires inverse { v % specs.modulus p ≡ w ^ (2 ^ k - 1) % specs.modulus p }
+    requires length { length a.old ≡ 2 ^ k }
+    requires table { 2 ^ k ≤ length tw.now + 1 × 2 ^ k ≤ length tv.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k × specs.Twiddles p v tv.now k }
+    requires small { specs.AllSmall p a.old }
+    requires points { n ≤ 2 ^ k × n % 16 ≡ 0 }
+    requires values { (r : ℕ) → r < n → specs.res p a.old r ≡ specs.dft k w x r % specs.modulus p }
+    requires tail {
+        (j : ℕ) → n ≤ j → j < 2 ^ k → specs.res p a.old j ≡ 2 ^ k * get_or x j 0 % specs.modulus p
+    }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures inverse { (j : ℕ) → j < n → specs.res p a.new j ≡ 2 ^ k * get_or x j 0 % specs.modulus p }
+{
+    if n == 0 {
+        return;
+    }
+    let h = a.len() / 2;
+    if n == a.len() {
+        backward(p, pinv, tv, a, k, false);
+        return;
+    }
+    let (lo, hi) = a.split_at_mut(h);
+    if n >= h {
+        let e = n - h;
+        backward(p, pinv, tv, lo, k - 1, false);
+        let (_, lt) = lo.split_at_mut(e);
+        let (_, ht) = hi.split_at_mut(e);
+        fixes(p, pinv, &tw[h - 1 + e..2 * h - 1], lt, ht);
+        tinv(p, pinv, tw, tv, hi, k - 1, e);
+        let (lh, _) = lo.split_at_mut(e);
+        let (hh, _) = hi.split_at_mut(e);
+        flies_back(p, pinv, &tv[h - 1..h - 1 + e], lh, hh);
+        return;
+    }
+    let s = center(p, inverse_power(p, 1));
+    let (_, lt) = lo.split_at_mut(n);
+    let (_, ht) = hi.split_at_mut(n);
+    halve(p, pinv, s, lt, ht);
+    tinv(p, pinv, tw, tv, lo, k - 1, n);
+    let (lh, _) = lo.split_at_mut(n);
+    let (hh, _) = hi.split_at_mut(n);
+    doubles(p, pinv, lh, hh);
+}
+
 /// `x_r ← x_r y_r`, modulo `p`.
 #[total]
 pub fn pointwise(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
@@ -1990,6 +2324,106 @@ pub fn mul_ntt(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
     recompose(xs, ys, &mut r0, &mut r1, &mut r2)
 }
 
+/// `x_j ← 0` for `j` from `t`.
+#[total]
+pub fn zero_from(x: &mut [f64], t: usize)
+    requires { t ≤ length x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures front { (r : ℕ) → r < t → specs.lane x.new r ≡ specs.lane x.old r }
+    ensures zero { (r : ℕ) → t ≤ r → specs.lane x.new r ≡ specs.zero_float }
+{
+    let n = x.len();
+    let mut j = t;
+    while j < n {
+        x[j] = 0.0;
+        j += 1;
+    }
+}
+
+/// The first `t` values of the cyclic convolution of `xs` and `ys` over `2^k` points modulo prime
+/// `i`, by transforms truncated to `t` points (van der Hoeven 2004): `t` covers the product, so these
+/// are all its coefficients, and the transforms cost about `t/2^k` of full ones. A square
+/// (`square`) transforms `a` alone, and `b` is not read.
+#[total]
+pub fn residues_t(i: usize, k: u32, t: usize, xs: &[u64], ys: &[u64], a: Vec<f64>, b: Vec<f64>, square: bool) -> Vec<f64>
+    requires { i < 3 }
+    requires size { k ≤ 20 }
+    requires points { length xs.now + length ys.now ≤ t × t ≤ 2 ^ k × t % 16 ≡ 0 × 1 ≤ t }
+    requires same { square ≡ true → ys.now ≡ xs.now }
+    requires loaded {
+        length a ≡ 2 ^ k × specs.Loaded (specs.q i) xs.now a
+        × (square ≡ false → length b ≡ 2 ^ k × specs.Loaded (specs.q i) ys.now b)
+    }
+    ensures length { length result ≡ t }
+    ensures residues {
+        (j : ℕ) → j < t
+        → specs.Flight (specs.q i) (specs.lane result j)
+          × (specs.held (specs.q i) (specs.lane result j) ≡ specs.cconvn t xs.now ys.now j % specs.q i)
+    }
+{
+    let (p, pinv, w, v) = roots(i, k);
+    let n = 1usize << k;
+    prove! { n ≡ 2 ^ k × 1 ≤ n };
+    let mut tw: Vec<f64> = Vec::new();
+    tw.resize_with_copies(n + 3, 0.0);
+    table(p, pinv, w, &mut tw[4..], k);
+    let mut tv: Vec<f64> = Vec::new();
+    tv.resize_with_copies(n + 3, 0.0);
+    table_inverse(p, &tw[4..], &mut tv[4..], k);
+    let mut a = a;
+    prove! { length a ≡ n };
+    tfwd(p, pinv, &tw[4..], &mut a, k, t);
+    if square {
+        let (ah, _) = a.split_at_mut(t);
+        pointwise_square(p, pinv, ah);
+    } else {
+        let mut b = b;
+        tfwd(p, pinv, &tw[4..], &mut b, k, t);
+        let (ah, _) = a.split_at_mut(t);
+        let (bh, _) = b.split_at(t);
+        pointwise(p, pinv, ah, bh);
+    }
+    // The transform's tail: the convolution is zero there.
+    zero_from(&mut a, t);
+    tinv(p, pinv, &tw[4..], &tv[4..], &mut a, k, t);
+    prove! { length a ≡ n };
+    // The scale by 2^-k.
+    let s = inverse_power(p, k);
+    let mut out: Vec<f64> = Vec::new();
+    let mut j = 0;
+    while j < t {
+        out.push(mulmod(p, pinv, a[j], s));
+        j += 1;
+    }
+    out
+}
+
+/// The product of `xs` and `ys` by transforms of `2^k` points truncated to `t`, a multiple of 16
+/// that covers the product.
+#[total]
+pub fn mul_ntt_t(xs: &[u64], ys: &[u64], k: u32, t: usize, square: bool) -> Vec<u64>
+    requires size { k ≤ 20 }
+    requires same { square ≡ true → ys.now ≡ xs.now }
+    requires points { length xs.now + length ys.now ≤ t × t ≤ 2 ^ k × t % 16 ≡ 0 × 1 ≤ t }
+    ensures { value result ≡ value xs.now * value ys.now }
+    ensures length { length result ≡ length xs.now + length ys.now }
+{
+    let n = 1usize << k;
+    prove! { n ≡ 2 ^ k };
+    let (a0, a1, a2) = loaded(xs, n);
+    if square {
+        let mut r0 = residues_t(0, k, t, xs, xs, a0, Vec::new(), true);
+        let mut r1 = residues_t(1, k, t, xs, xs, a1, Vec::new(), true);
+        let mut r2 = residues_t(2, k, t, xs, xs, a2, Vec::new(), true);
+        return recompose(xs, xs, &mut r0, &mut r1, &mut r2);
+    }
+    let (b0, b1, b2) = loaded(ys, n);
+    let mut r0 = residues_t(0, k, t, xs, ys, a0, b0, false);
+    let mut r1 = residues_t(1, k, t, xs, ys, a1, b1, false);
+    let mut r2 = residues_t(2, k, t, xs, ys, a2, b2, false);
+    recompose(xs, ys, &mut r0, &mut r1, &mut r2)
+}
+
 /// The product of `xs` and `ys`, by cyclic convolutions of `3·2^k` points modulo three primes.
 #[total]
 pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
@@ -2016,8 +2450,9 @@ pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
     recompose(xs, ys, &mut r0, &mut r1, &mut r2)
 }
 
-/// `mul_ntt` at the smallest `k` from 2 that leaves no wraparound, or `mul_ntt3` when `3·2^(k−2)`
-/// points suffice, from 12.
+/// `mul_ntt_t`: transforms of `2^k` points truncated to `t`, the product's length rounded up to a
+/// multiple of 16, at the smallest `k` from 4 with `t ≤ 2^k`. Truncation is faster than `mul_ntt`
+/// and `mul_ntt3` at every length measured, also those that fill `3·2^k` points.
 #[total]
 pub fn product(xs: &[u64], ys: &[u64], square: bool) -> Vec<u64>
     requires { length xs.now + length ys.now ≤ 2 ^ 20 }
@@ -2026,14 +2461,13 @@ pub fn product(xs: &[u64], ys: &[u64], square: bool) -> Vec<u64>
     ensures length { length result ≡ length xs.now + length ys.now }
 {
     let total = xs.len() + ys.len();
-    // At least 4 points: Garner's step works four at a time.
-    let mut k: u32 = 2;
-    while (1usize << k) < total {
+    let mut t = (total + 15) / 16 * 16;
+    if t == 0 {
+        t = 16;
+    }
+    let mut k: u32 = 4;
+    while (1usize << k) < t {
         k += 1;
     }
-    // A product that fits in 3/4 of the power of two takes transforms of 3·2^(k−2) points instead.
-    if k >= 4 && total <= (3usize << (k - 2)) {
-        return mul_ntt3(xs, ys, k - 2, square);
-    }
-    mul_ntt(xs, ys, k, square)
+    mul_ntt_t(xs, ys, k, t, square)
 }

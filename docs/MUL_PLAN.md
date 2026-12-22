@@ -904,7 +904,19 @@ Progress (2026-12-22):
   square fills at least 5/8 and two tiers remain, from 700 limbs at 3/4 and from 1,100 at any
   fill (from 850 and 2,150 before). Squares of 1,100 to 2,150 limbs that Toom kept are now 10–20%
   faster (1200 57.7 to 50.1 ns a limb, 2050 73.4 to 59.7).
-- Next, stage 4 above, a proved step at a time: fused base cases of 16 and 32 points; shared
+- Speed, step 20 (2026-12-22): the truncated transform (van der Hoeven 2004). `tfwd` computes
+  the first `t` places of a `2^k`-point transform, and `tinv` recovers the first `t` values from
+  them and the rest of `2^k x`; `residues_t` runs both at `t`, the product's length rounded up
+  to 16, with the tail of the pointwise product set to zero (the convolution is zero there), and
+  `product` always calls `mul_ntt_t`. Proved through the forward convolution theorem and
+  `cconvn-grow`; `tinv` takes 31 answers, written by a script. Faster than `mul_ntt` and
+  `mul_ntt3` at every length measured, 4–26% (squares 1100 52.4 to 41.6 ns a limb, 2050 57.9 to
+  44.9, 131200 88.4 to 76.0), also at lengths that fill `3·2^k`. Toom's dispatch was retuned
+  (products from 500 limbs a side at any fill, unbalanced from 400, squares from 600), and
+  `eighths` counts the fill against `2^k` alone. Malachite still leads just above a power of
+  two (squares 1100 41.7 against 36.4) and on products at 152580.
+- Next, stage 4 above, a proved step at a time: radix 4 in `tfwd` and `tinv`'s truncated
+  levels; fused base cases of 16 and 32 points; shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 

@@ -975,6 +975,24 @@ the Toom-3 notes:
   never took `3·2^k`).
 - **A recursive function is never inlined,** so a base case reached by recursion costs a call.
   `eight` is the 8-point base as its own function, which LLVM inlines into `forward`.
+- **A truncated transform's inverse keeps a ghost list, not a polynomial.** `tinv`'s ghost `x`
+  is the list whose transform the first `n` places hold; the two branches recurse with
+  `sums-of` (the halves added, for `n < h`) and `diffs-of` (the halves subtracted and twisted,
+  for `n ≥ h`), both `listed` over `2^(k−1)` places, and the lemmas about one place (`fix-lo`,
+  `fix-hi`, `fly-lo`, `fly-hi`, `half-sum`) are plain ℕ modulo `q`. 31 answers for `tinv`
+  alone; a script wrote them from five blocks of text, as for the radix-4 steps.
+- **A fact needed in the tail of a list can be stated past its end.** `zero_from` first ensured
+  `lane x r ≡ 0` for `t ≤ r < length x`, which made the caller's tail goal need the length of a
+  list built in both arms of an `if`. Without the upper bound (past the end, `lane` is
+  `zero_float` anyway) the goal needed no split on the branch.
+- **An `if` whose arms both write a vector costs a split in every later goal that reads it.**
+  `residues_t`'s `square` arms are joined by one helper, `arm-out`, that takes plain lists and
+  equations; each goal that reads the joined vector does `elim known.if-square.branch` and calls
+  it twice. Goals before the join (`pointwise-requires…`) see one arm's facts directly.
+- **Read the column of a refusal in a tuple of tactic calls.** `product`'s points answer was four
+  `omega`s; the refusal at column 37 was the fourth (`1 ≤ t`), not the third, and its
+  counterexample was a real bug: at `total = 0` the rounded length `t` is 0, so `product` now
+  takes 16 points there.
 
 ## Practice
 
