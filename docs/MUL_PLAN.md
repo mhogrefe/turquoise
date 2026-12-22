@@ -798,10 +798,17 @@ Progress (2026-12-22):
   - Step 1, done: the math (`proofs/Three.antt`, `specs.Dft.cconvn`). `fold3`: the convolution
     of the folds at `j` is `ζ^(mj) Σ_u ω^(mu) d_(j+uN)`; `unfold3`: the inverse by
     `1 + ω + ω² ≡ 0`. Positive coefficients throughout, so no subtraction modulo `n`.
-  - Step 2: constants `ζ`, `ζ⁻¹`, `ω`, `ω²` per prime (a `ζ` with `ζ^3 ≡ wr i` was found, so
-    `ζ_k^3` is the root that `roots` gives, though nothing needs it), checked by computation;
-    `roots3`.
-  - Step 3: `split3` and `join3` (fold and twist, untwist and recombine), and `residues3`.
+  - Step 2, done: `cube(i)` gives constants `ζ`, `ζ⁻¹`, `ω`, `ω²` for prime `i`, with `ζ` of
+    order `3·2^20`, proved (`specs.Cube`) by computation in `proofs/Primes.antt`: `ζ^(2^20) ≡ ω`
+    by 20 squarings, `ζζ⁻¹ ≡ 1`, `ω² ≡ ω·ω`, `ω³ ≡ 1`, `1 + ω + ω² ≡ 0`. `roots3(i, k)` squares
+    `ζ` and `ζ⁻¹` `20 − k` times. `inverse_power3`: the inverse of `3·2^k`, by the kernel's
+    `inverse_spec`, now stated for any divisor `A` of `p − 1` (`inverse_power_spec` is its case
+    `A = 2^k`).
+  - Step 3, in part: `split3` and `join3`, in place over `3N` lanes, proved place by place
+    (`specs.Split3`, `specs.Join3`), with the twist factors from tables `zt`, `z2t` (`ζ^j`,
+    `ζ^(2j)`) and their inverses. Helpers `add3` (two `reduce`s) and `comb`
+    (`x0 + c1 x1 + c2 x2`: two `mulmod`s and `add3`). Next: the twist tables, and `residues3`,
+    proved `≡ cconvn (3·2^k) xs ys j (mod q i)` by `fold3` and `unfold3`.
   - Step 4: `mul_ntt` and `product` at `3·2^k`, dispatch, benches.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths

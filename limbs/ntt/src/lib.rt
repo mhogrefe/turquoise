@@ -588,6 +588,19 @@ const PINV2: f64 = 1.0984235528658541e-15;
 const W2: f64 = -289596277754852.0;
 const V2: f64 = 106765363993547.0;
 
+const Z0: f64 = -338038937972263.0;
+const ZI0: f64 = 336826298601535.0;
+const O0: f64 = 514832353531798.0;
+const OO0: f64 = -514832353531799.0;
+const Z1: f64 = -200644869663497.0;
+const ZI1: f64 = -323598717915618.0;
+const O1: f64 = 251951029723554.0;
+const OO1: f64 = -251951029723555.0;
+const Z2: f64 = -308325540261166.0;
+const ZI2: f64 = -261726469990754.0;
+const O2: f64 = -161455867811830.0;
+const OO2: f64 = 161455867811829.0;
+
 /// Prime `i` (`63·2^44 + 1`, `75·2^43 + 1`, `207·2^42 + 1`), `1/p` rounded, a root `w` of order
 /// `2^20` and its inverse `v`, each a whole number at most `p/2` in size.
 #[total]
@@ -648,6 +661,39 @@ pub fn roots(i: usize, k: u32) -> (f64, f64, f64, f64)
     let (p, pinv, w, v) = prime(i);
     let m = ORDER_LOG - k;
     (p, pinv, square(p, pinv, w, m), square(p, pinv, v, m))
+}
+
+/// For prime `i`: `z` of order `3·2^20` (with `z^3` the root that `prime` gives), its inverse, the
+/// cube root of unity `o = z^(2^20)` and `o^2`, each a whole number at most `p/2` in size.
+#[total]
+pub fn cube(p: f64, i: usize) -> (f64, f64, f64, f64)
+    requires { i < 3 }
+    requires modulus { specs.modulus p ≡ specs.q i }
+    requires value { specs.Modulus p }
+    ensures { specs.Cube p 20 result.0 result.1 result.2 result.3 }
+{
+    if i == 0 {
+        (Z0, ZI0, O0, OO0)
+    } else if i == 1 {
+        (Z1, ZI1, O1, OO1)
+    } else {
+        (Z2, ZI2, O2, OO2)
+    }
+}
+
+/// For prime `i`: `z` of order `3·2^k`, its inverse, `o = z^(2^k)` and `o^2`, for transforms of
+/// `3·2^k` points.
+#[total]
+pub fn roots3(p: f64, pinv: f64, i: usize, k: u32) -> (f64, f64, f64, f64)
+    requires { specs.Prime p pinv }
+    requires prime { i < 3 }
+    requires modulus { specs.modulus p ≡ specs.q i }
+    requires size { k ≤ 20 }
+    ensures { specs.Cube p k result.0 result.1 result.2 result.3 }
+{
+    let (z, zi, o, o2) = cube(p, i);
+    let m = ORDER_LOG - k;
+    (square(p, pinv, z, m), square(p, pinv, zi, m), o, o2)
 }
 
 /// The residue that `x` holds, as an integer below `p`.
@@ -740,6 +786,125 @@ pub fn inverse_power(p: f64, k: u32) -> f64
 {
     let m = ((p as u64 - 1) >> k) as f64;
     -m
+}
+
+/// `−(p − 1)/(3·2^k)`: the inverse of `3·2^k` modulo `p`, when `3·2^k` divides `p − 1`.
+#[total]
+pub fn inverse_power3(p: f64, k: u32) -> f64
+    requires { specs.Modulus p }
+    requires size { k ≤ 20 }
+    requires divides { (specs.modulus p - 1) % (3 * 2 ^ k) ≡ 0 }
+    ensures small { specs.Small p result }
+    ensures inverse { specs.residue p result * (3 * 2 ^ k) % specs.modulus p ≡ 1 }
+{
+    let m = ((p as u64 - 1) / (3 << k)) as f64;
+    -m
+}
+
+/// `x + y + z` modulo `p`, at most `p` in size.
+#[total]
+pub fn add3(p: f64, pinv: f64, x: f64, y: f64, z: f64) -> f64
+    requires { specs.Prime p pinv }
+    requires small { specs.Small p x × specs.Small p y × specs.Small p z }
+    ensures small { specs.Small p result }
+    ensures residue {
+        specs.residue p result ≡ (specs.residue p x + specs.residue p y + specs.residue p z) % specs.modulus p
+    }
+{
+    let s = reduce(p, pinv, x + y);
+    reduce(p, pinv, s + z)
+}
+
+/// `x0 + c1 x1 + c2 x2` modulo `p`, at most `p` in size.
+#[total]
+pub fn comb(p: f64, pinv: f64, x0: f64, x1: f64, x2: f64, c1: f64, c2: f64) -> f64
+    requires { specs.Prime p pinv }
+    requires small { specs.Small p x0 × specs.Small p x1 × specs.Small p x2 }
+    requires twiddles { specs.Twiddle p c1 × specs.Twiddle p c2 }
+    ensures small { specs.Small p result }
+    ensures residue {
+        specs.residue p result
+          ≡ (specs.residue p x0 + specs.residue p x1 * specs.residue p c1 % specs.modulus p
+            + specs.residue p x2 * specs.residue p c2 % specs.modulus p) % specs.modulus p
+    }
+{
+    let y1 = mulmod(p, pinv, x1, c1);
+    let y2 = mulmod(p, pinv, x2, c2);
+    prove! { specs.Small p y1 × specs.Small p y2 };
+    add3(p, pinv, x0, y1, y2)
+}
+
+/// The first step of a transform of `3N` points, in place: with `x_t = a[tN + j]`,
+/// `a[j], a[N + j], a[2N + j] ← x_0 + x_1 + x_2, (x_0 + o x_1 + o² x_2) z^j, (x_0 + o² x_1 + o x_2) z^(2j)`,
+/// the twists `z^j` and `z^(2j)` read from `zt` and `z2t`.
+#[total]
+pub fn split3(p: f64, pinv: f64, o: f64, o2: f64, zt: &[f64], z2t: &[f64], a: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length a.old ≡ 3 * length zt.now × length z2t.now ≡ length zt.now }
+    requires twiddles {
+        specs.Twiddle p o × specs.Twiddle p o2
+        × ((j : ℕ) → j < length zt.now → specs.Twiddle p (specs.lane zt.now j) × specs.Twiddle p (specs.lane z2t.now j))
+    }
+    requires small { specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures folds {
+        (j : ℕ) → j < length zt.now
+        → specs.Split3 p o o2 zt.now z2t.now a.old (length zt.now) j
+            (specs.lane a.new j) (specs.lane a.new (length zt.now + j)) (specs.lane a.new (2 * length zt.now + j))
+    }
+{
+    let n = zt.len();
+    let mut j = 0;
+    while j < n {
+        let x0 = a[j];
+        let x1 = a[n + j];
+        let x2 = a[2 * n + j];
+        prove! { specs.Small p x0 × specs.Small p x1 × specs.Small p x2 };
+        a[j] = add3(p, pinv, x0, x1, x2);
+        let y1 = comb(p, pinv, x0, x1, x2, o, o2);
+        a[n + j] = mulmod(p, pinv, y1, zt[j]);
+        let y2 = comb(p, pinv, x0, x1, x2, o2, o);
+        a[2 * n + j] = mulmod(p, pinv, y2, z2t[j]);
+        j += 1;
+    }
+}
+
+/// The last step of a transform of `3N` points, in place: with `y_0 = a[j]`,
+/// `y_1 = a[N + j] zi^j`, `y_2 = a[2N + j] zi^(2j)`,
+/// `a[j], a[N + j], a[2N + j] ← y_0 + y_1 + y_2, y_0 + o² y_1 + o y_2, y_0 + o y_1 + o² y_2`.
+#[total]
+pub fn join3(p: f64, pinv: f64, o: f64, o2: f64, zit: &[f64], zi2t: &[f64], a: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length a.old ≡ 3 * length zit.now × length zi2t.now ≡ length zit.now }
+    requires twiddles {
+        specs.Twiddle p o × specs.Twiddle p o2
+        × ((j : ℕ) → j < length zit.now → specs.Twiddle p (specs.lane zit.now j) × specs.Twiddle p (specs.lane zi2t.now j))
+    }
+    requires small { specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures joins {
+        (j : ℕ) → j < length zit.now
+        → specs.Join3 p o o2 zit.now zi2t.now a.old (length zit.now) j
+            (specs.lane a.new j) (specs.lane a.new (length zit.now + j)) (specs.lane a.new (2 * length zit.now + j))
+    }
+{
+    let n = zit.len();
+    let mut j = 0;
+    while j < n {
+        let y0 = a[j];
+        let x1 = a[n + j];
+        let x2 = a[2 * n + j];
+        prove! { specs.Small p y0 × specs.Small p x1 × specs.Small p x2 };
+        let y1 = mulmod(p, pinv, x1, zit[j]);
+        let y2 = mulmod(p, pinv, x2, zi2t[j]);
+        prove! { specs.Small p y1 × specs.Small p y2 };
+        a[j] = add3(p, pinv, y0, y1, y2);
+        a[n + j] = comb(p, pinv, y0, y1, y2, o2, o);
+        a[2 * n + j] = comb(p, pinv, y0, y1, y2, o, o2);
+        j += 1;
+    }
 }
 
 const Q0: u64 = 1108307720798209;

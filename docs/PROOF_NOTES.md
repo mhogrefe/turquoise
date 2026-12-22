@@ -819,6 +819,19 @@ the Toom-3 notes:
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file
   to see that it is checked at all.
+- **A binder named `N` hides the module alias `N.`**: in a spec with a parameter `N`,
+  `N.◌+◌` reads as a field of that number ("`.◌+◌` projects from a record"). Name the length `K`.
+- AnTT has no type ascription `(e : T)`: write `let x : T = e in …`.
+- **State a loop invariant over the loop's own `now.n`**, not `length now.zt.now`, with
+  `now.n ≡ length now.zt.now` as one more conjunct. The goal of each step is then in `n`, as the
+  code's indices are, with no conversion between the two; the tactic did the conversion at the
+  return by itself (`split3`, `join3`).
+- A helper typed by `f-at-STEP` can be called only from goals at or after that step: the goal of
+  `mulmod`'s requires can't reach `at-mulmod-requires-clause-whole` of its own call. Write such a
+  fact as a lemma over plain values (`twiddle-get`, `small-get`) and pass it the fields.
+- **A scripted edit that fails part way may have written some files already.** A Python script
+  that changed `Invariants.antt` and then stopped on a missing anchor left the invariant new and
+  the answer old. Keep each long insertion in a file of its own and apply it in a second step.
 
 ## Practice
 
