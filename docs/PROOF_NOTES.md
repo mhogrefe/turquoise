@@ -774,6 +774,14 @@ the Toom-3 notes:
 - Search-and-replace of a fact name across `Lib.antt` hits other functions' answers with the same
   field name (`requires.twiddle` in both `to_residue` and `powers`): replace inside one function's
   answers only.
+- A code path in lanes with a list-based proof moves into registers cheaply when the stored lists
+  become virtual ones: the proof of `back8` uses `c ++ d`, the two vectors it no longer stores,
+  where `tail8_back` used the array, and every lemma about the array applies unchanged. Writing the
+  answers from staged preludes (each goal takes the lets up to its own step) gave ten goals that
+  passed on the first run.
+- Look at the stores a lane function compiles to before trusting a profile: LLVM may split a
+  shuffle and store into 16-byte halves, and a 32-byte load of them right after can't be forwarded.
+  `perf annotate` puts the cost on the loads' consumers, not on the stores.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

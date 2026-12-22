@@ -771,6 +771,8 @@ Progress (2026-12-22):
   2^-k fused into the output loop with no `finish` pass: 103 → 98 ns a limb at 4096², `residues`
   at 2^13 from 214 to 199 µs. Left out for now: the inverse table by negation
   (`v^j = −w^(h−j)`, about 3%) and `pointwise` in lanes (about 2%).
+- Speed, step 5: the eight-point inverse in registers (`back8`), which removes a failed store
+  forwarding per block: 98 → 95 ns a limb at 4096², `residues` at 2^13 from 199 to 193 µs.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even

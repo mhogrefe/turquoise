@@ -57,6 +57,18 @@ fn main() {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut checksum: u64 = 0;
     let mut wrong = 0;
+    if std::env::var("PROF").is_ok() {
+        let xs = limbs(&mut state, 4096, 0);
+        let ys = limbs(&mut state, 4096, 0);
+        let mut r = 0;
+        while r < 20000 && xs.len() + ys.len() <= 8192 {
+            let v = limbs_ntt::residues(0, 13, &xs, &ys);
+            checksum = checksum.wrapping_add(v[0]);
+            r += 1;
+        }
+        println!("{}", checksum);
+        return;
+    }
     let mut checked = 0;
     let mut sizes: Vec<(usize, usize)> = Vec::new();
     for n in 0..70 {

@@ -298,21 +298,24 @@ pub fn level_back(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
     }
 }
 
-/// The first two levels of the inverse network on two blocks of four, `x[0..4]` and `x[4..8]`, in
-/// lanes. Level `h = 1` pairs places 0 and 1, 2 and 3, with twiddle 1. Level `h = 2` pairs places
-/// 0 and 2, 1 and 3, with twiddles `t1` and `t2` on the second of each pair.
+/// The inverse transform of eight points, all three levels in lanes. Level `h = 1` pairs places 0
+/// and 1, 2 and 3 of each block of four, with twiddle 1; level `h = 2` pairs places 0 and 2, 1 and
+/// 3, with twiddles `tw[1]` and `tw[2]`; level `h = 4` pairs the two blocks, with `tw[3..7]`. The
+/// values stay in registers between levels: a store of the second level read back at once by the
+/// third costs a failed store forwarding, since the shuffled stores are narrower than the loads.
 #[total]
-pub fn tail8_back(p: f64, pinv: f64, t1: f64, t2: f64, x: &mut [f64])
+pub fn back8(p: f64, pinv: f64, tw: &[f64], x: &mut [f64])
+    ghost v: { ℕ }
     requires { specs.Prime p pinv }
+    requires root { v ^ 4 % specs.modulus p ≡ specs.modulus p - 1 }
     requires length { length x.old ≡ 8 }
-    requires twiddles { specs.Twiddle p t1 × specs.Twiddle p t2 }
+    requires table { 8 ≤ length tw.now + 1 }
+    requires twiddles { specs.Twiddles p v tw.now 3 }
     requires small { specs.AllSmall p x.old }
     ensures length { length x.new ≡ 8 }
     ensures small { specs.AllSmall p x.new }
-    ensures blocks {
-        (o : ℕ) → o < 2
-        → specs.FourBack (specs.modulus p) (specs.residue p t1) (specs.residue p t2)
-            (λ j. specs.res p x.old (4 * o + j)) (λ j. specs.res p x.new (4 * o + j))
+    ensures transform {
+        (j : ℕ) → j < 8 → specs.res p x.new j ≡ specs.idft 3 v (specs.residues p x.old) j % specs.modulus p
     }
 {
     let ps: Simd<f64, 4> = Simd::splat(p);
@@ -320,7 +323,10 @@ pub fn tail8_back(p: f64, pinv: f64, t1: f64, t2: f64, x: &mut [f64])
     let (front, back) = x.split_at_mut(4);
     let a: Simd<f64, 4> = Simd::from_slice(front);
     let b: Simd<f64, 4> = Simd::from_slice(back);
+    let t1 = tw[1];
+    let t2 = tw[2];
     let t: Simd<f64, 4> = Simd::from_array([t1, t2, t1, t2]);
+    let w: Simd<f64, 4> = Simd::from_slice(&tw[3..7]);
     let e = a.shuffle(b, [0, 2, 4, 6]);
     let f = a.shuffle(b, [1, 3, 5, 7]);
     let g = vreduce(ps, pis, e + f);
@@ -330,8 +336,11 @@ pub fn tail8_back(p: f64, pinv: f64, t1: f64, t2: f64, x: &mut [f64])
     let m = vmulmod(ps, pis, v, t);
     let lo = vreduce(ps, pis, u + m);
     let hi = vreduce(ps, pis, u - m);
-    lo.shuffle(hi, [0, 1, 4, 5]).copy_to_slice(front);
-    lo.shuffle(hi, [2, 3, 6, 7]).copy_to_slice(back);
+    let c = lo.shuffle(hi, [0, 1, 4, 5]);
+    let d = lo.shuffle(hi, [2, 3, 6, 7]);
+    let n = vmulmod(ps, pis, d, w);
+    vreduce(ps, pis, c + n).copy_to_slice(front);
+    vreduce(ps, pis, c - n).copy_to_slice(back);
 }
 
 /// The inverse transform of `a`, of length `2^k` and in bit-reversed order, at a root `v` of order
@@ -365,9 +374,8 @@ pub fn backward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32)
         return;
     }
     if k == 3 {
-        // Eight points: the first two levels in lanes, then the last.
-        tail8_back(p, pinv, tw[1], tw[2], a);
-        level_back(p, pinv, &tw[3..7], a);
+        // Eight points, all in lanes.
+        back8(p, pinv, tw, a);
         return;
     }
     let h = a.len() / 2;
