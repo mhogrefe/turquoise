@@ -786,6 +786,9 @@ the Toom-3 notes:
   them: Rattle's heap gives same-sized large blocks the same offset in a 4 KiB page. Shifting a
   slice by `&v[4..]` costs only an overflow goal on the larger length; the tactic carries the
   facts through the sub-slice.
+- `f64 as i64` needs `T (whole x) × FitsIn i64 (to_signed 64 x)` and gives `to_signed 64 x`; a
+  following `as u64` needs `FitsUnsigned`, which is the sign and size half of what `f64 as u64`
+  needs. A lemma that proves the `u64` cast proves both if it also returns `to_signed 64 x ≡ pos K`.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

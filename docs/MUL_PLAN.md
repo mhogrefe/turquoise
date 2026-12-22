@@ -775,6 +775,8 @@ Progress (2026-12-22):
   forwarding per block: 98 → 95 ns a limb at 4096², `residues` at 2^13 from 199 to 193 µs.
 - Speed, step 6: the twiddle tables 32 bytes into their blocks, against 4K aliasing with the
   arrays: 95 → 94 ns a limb at 4096², 121 → 114 at 30516², `residues` at 2^13 from 193 to 188 µs.
+- Speed, step 7: `to_residue` casts through `i64`, one conversion instead of an unsigned one that
+  x86-64 emulates: 93.6 → 92.1 ns a limb at 4096², `residues` at 2^13 from 188.5 to 183.6 µs.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
