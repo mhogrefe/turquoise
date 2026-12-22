@@ -832,6 +832,15 @@ Progress (2026-12-22):
   dispatch was swept again against Toom alone: products now go to the transform from 850 limbs
   (with `n ≥ 3m`) to 2,500, by shape, and squares from 1,800 (at 7/8 fill) to 4,400
   (`uses_ntt_square`).
+- Speed, step 12 (2026-12-22): `mulmod` and `reduce` as `fma(q, −p, h)` instead of
+  `fma(−q, p, h)`. Rattle's float negation is a bit operation LLVM does not fold into an FMA;
+  `−p` is loop-invariant and hoisted. 14 to 12 vector operations a four-lane butterfly; 4096² from
+  75.5 to 71 ns a limb, 38145² from 125 to 111, `residues` at `2^13` from 172 to 158 µs. The
+  dispatch was swept again (products from 850 to 2,500 limbs by shape, squares from 1,000 to
+  4,200 by fill). Also, ahead of lazy sums: `mulmod`'s proved bounds relaxed to
+  `|a b| ≤ (2^51 − 2) p` in and `p/2 + |a b|/(2^52 − 1)` out, which a pair of levels with
+  unreduced sums needs (`4p` times a twiddle of `p/2` is `2p²`). Lazy sums themselves would save
+  about 5%: a `reduce` is 3 of the 12 operations, on about 38% of the levels.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.

@@ -865,6 +865,15 @@ the Toom-3 notes:
 - A function whose clause names a constant literal (`crt`, with every modulus and Shoup constant
   written out) can be proved by the tactic alone, even through a callee: the callee's `requires`
   (`wp ≡ w * 2 ^ 64 / p`) is closed arithmetic, decided by computation. A wrong digit is refused.
+- **Read the assembly of a proved kernel.** Rattle's `-x` on floats (and on `Simd` lanes) became
+  an integer operation on the bits, which LLVM did not fold into the FMA beside it. Moving the
+  negation onto a loop-invariant operand (`q.mul_add(-p, x)`) saved an operation per call, and
+  the proof change was only the order of the FMA's operands (`Good-neg p` for `Good-neg q`).
+- **`lin` reads `nat (2 ^ 50)` as an unknown.** After `ProductFits` changed from
+  `nat (2 ^ 50) * val p` to a numeral times `val p`, proofs that had matched the old text needed
+  the link between the two: `let wide : nat (2 ^ 50) ≤ nat 2251799813685246 = QL.nat_mono _ _ omega`,
+  multiplied by `val p ≥ 0` (`wide ✕ ppos`) in the `lin` list. In a spec, `-` on numerals is not
+  in scope at all: write the numeral (`nat 2251799813685246`, `1 // 4503599627370495`).
 
 ## Practice
 
