@@ -739,7 +739,12 @@ Progress (2026-12-22):
   `table`). A table's spec is in terms of the residue of its root, so no ghost is needed there.
 - The roots are proved (`prime`, `square`, `roots`): for `k ≤ 20`, `roots(i, k)` gives prime `i`,
   `1/p`, a root of order `2^k` and its inverse. The constants' facts are checked by computation.
-- Next: the scale by `2^(−k)`, the CRT, then dispatch.
+- Limbs into residues (`limb`, `load`), the scale by `2^(−k)` (`inverse_power`, `finish`) and
+  residues back into integers (`to_residue`) are proved.
+- Next: the CRT by Garner's method in `u128`, proved by uniqueness in mixed radix (so no
+  coprimality theory is needed, only `p0⁻¹ mod p1` and `(p0 p1)⁻¹ mod p2` checked by computation);
+  then `Σ_j cconv_j 2^(64j) = value xs · value ys` when the padding leaves no wraparound, the
+  bound `cconv_j < p0 p1 p2`, recomposition into limbs, and dispatch.
 
 ## Milestones
 

@@ -6,6 +6,7 @@
 
 #![targets("x86_64-linux")]
 
+ghost { from native.List use get_or };
 use core::simd::{Simd, StdFloat};
 
 
@@ -347,4 +348,85 @@ pub fn roots(i: usize, k: u32) -> (f64, f64, f64, f64)
     let (p, pinv, w, v) = prime(i);
     let m = ORDER_LOG - k;
     (p, pinv, square(p, pinv, w, m), square(p, pinv, v, m))
+}
+
+/// The residue that `x` holds, as an integer below `p`.
+#[total]
+pub fn to_residue(p: f64, x: f64) -> u64
+    requires { specs.Modulus p }
+    requires twiddle { specs.Twiddle p x }
+    ensures { result ≡ specs.residue p x }
+{
+    if x > 0.0 {
+        x as u64
+    } else if x < 0.0 {
+        (x + p) as u64
+    } else {
+        0
+    }
+}
+
+/// `x` modulo `p`, at most `p` in size, from its halves: `hi·2^32 + lo`.
+#[total]
+pub fn limb(p: f64, pinv: f64, x: u64) -> f64
+    requires { specs.Prime p pinv }
+    requires large { 2 ^ 33 ≤ specs.modulus p }
+    ensures small { specs.Small p result }
+    ensures residue { specs.residue p result ≡ x % specs.modulus p }
+{
+    let hi = (x >> 32) as f64;
+    let lo = (x % 4294967296) as f64;
+    reduce(p, pinv, mulmod(p, pinv, hi, 4294967296.0) + lo)
+}
+
+/// `out_j = xs_j mod p` below the length of `xs`, and 0 above it.
+#[total]
+pub fn load(p: f64, pinv: f64, xs: &[u64], out: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires large { 2 ^ 33 ≤ specs.modulus p }
+    requires length { length xs.now ≤ length out.old }
+    ensures length { length out.new ≡ length out.old }
+    ensures small { specs.AllSmall p out.new }
+    ensures residues {
+        (j : ℕ) → j < length out.old → specs.res p out.new j ≡ get_or xs.now j 0 % specs.modulus p
+    }
+{
+    let mut j = 0;
+    while j < out.len() {
+        out[j] = if j < xs.len() { limb(p, pinv, xs[j]) } else { 0.0 };
+        j += 1;
+    }
+}
+
+/// `−(p − 1)/2^k`: the inverse of `2^k` modulo `p`, when `2^k` divides `p − 1`.
+#[total]
+pub fn inverse_power(p: f64, k: u32) -> f64
+    requires { specs.Modulus p }
+    requires size { k ≤ 20 }
+    requires divides { (specs.modulus p - 1) % 2 ^ k ≡ 0 }
+    ensures small { specs.Small p result }
+    ensures inverse { specs.residue p result * 2 ^ k % specs.modulus p ≡ 1 }
+{
+    let m = ((p as u64 - 1) >> k) as f64;
+    -m
+}
+
+/// `x_r ← x_r s`, modulo `p`, each at most `p/2` in size.
+#[total]
+pub fn finish(p: f64, pinv: f64, x: &mut [f64], s: f64)
+    requires { specs.Prime p pinv }
+    requires small { specs.AllSmall p x.old × specs.Small p s }
+    ensures length { length x.new ≡ length x.old }
+    ensures product {
+        (r : ℕ) → r < length x.old
+        → specs.Twiddle p (specs.lane x.new r)
+          × (specs.res p x.new r ≡ specs.res p x.old r * specs.residue p s % specs.modulus p)
+    }
+{
+    let mut r = 0;
+    while r < x.len() {
+        let a = x[r];
+        x[r] = center(p, mulmod(p, pinv, a, s));
+        r += 1;
+    }
 }

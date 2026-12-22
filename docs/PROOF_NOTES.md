@@ -710,6 +710,19 @@ the Toom-3 notes:
 - `omega` treats a product of two variables as an atom. For a polynomial identity, split by clauses
   into `suc d` and `suc u`, expand each product with `suc-mul`, `mul-suc` and `add-mul` as named
   steps, then give them all to `omega`.
+- Casts in Rattle are exact unless written otherwise: `x as u32` on a `u64` has the goal
+  `x < 2^32`, so write `x % 4294967296` for the low half. `f64 as u64` needs
+  `T (whole binary64 x)` and the range, and `whole` excludes `−0`, which a residue may be: test
+  `x > 0.0` and `x < 0.0` and give zero a branch of its own. `cast_positive` in
+  `proofs/Kernel.antt` proves `whole` for a positive whole double, after `whole_value`.
+- `u64 as f64` is `of_int binary64 (pos k)`, and `of_int_exact` gives its value for `k ≤ 2^53`.
+- Goals with no step between them share a record named after the first of them, which may be one
+  the tactic proved: `at-mulmod-requires-clause-unnamed-1`, `at-not_nan_add-result`. An unknown
+  field's error lists the names to use.
+- A variable named after a constructor (`pos`) is read as a pattern, and a local named like a
+  module alias (`C`) hides the alias. Both give confusing errors.
+- On ℚ, `lin` can't step from `a < b` to `a + 1 ≤ b` for whole numbers. For naturals, get
+  `¬ (n ≤ K)` from `nat_mono` and let `omega` finish.
 
 ## Practice
 
