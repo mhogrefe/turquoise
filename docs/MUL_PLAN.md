@@ -767,6 +767,10 @@ Progress (2026-12-22):
   `tail8_back`): 126 → 103 ns a limb at 4096², `residues` at 2^13 from 274 to 214 µs. The
   transform now wins from about 10,000² at any fill, so `NTT_ANY_FILL` is 20,000 and
   `NTT_SQUARE_ANY_FILL` 36,000.
+- Speed, step 4: the twiddle tables from the top level's powers alone (`evens`), and the scale by
+  2^-k fused into the output loop with no `finish` pass: 103 → 98 ns a limb at 4096², `residues`
+  at 2^13 from 214 to 199 µs. Left out for now: the inverse table by negation
+  (`v^j = −w^(h−j)`, about 3%) and `pointwise` in lanes (about 2%).
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even

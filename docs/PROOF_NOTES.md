@@ -768,6 +768,12 @@ the Toom-3 notes:
   (`tail-four`), whose 24 hypotheses the answer fills one lane at a time.
 - `rw e t` rewrites the goal, not `t`: to move a fact `t` along `e`, write `subst (λ K. …) e t`,
   or `rw (← e) t` under a typed `let`.
+- A function with a ghost that no loop needs still needs a `given` record in `Invariants.antt`
+  when it calls one with a ghost: `table` has none of its own, but supplies `evens-ghosts`. The
+  record takes the ghosts as an argument: `abbrev pub evens {𝓁} : (g : _) → evens-given {𝓁, _} g`.
+- Search-and-replace of a fact name across `Lib.antt` hits other functions' answers with the same
+  field name (`requires.twiddle` in both `to_residue` and `powers`): replace inside one function's
+  answers only.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file
