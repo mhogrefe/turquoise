@@ -816,10 +816,16 @@ Progress (2026-12-22):
     `k ≤ 6`. One prime at `3·2^12` points: 300 µs, against 351 µs for `residues` at `2^14`
     (15% less; the transforms alone would give 25%: the scalar `split3`/`join3` passes and the four
     twist tables built per call take the rest).
-  - Step 4: `mul_ntt` and `product` at `3·2^k`, dispatch, benches.
+  - Step 4, done: `recompose` (the CRT and carry loop that was `mul_ntt`'s), proved for a
+    convolution of any length `L ≤ 3·2^19` through a ghost `len`, after `proofs/Conv.antt`'s
+    lemmas were restated for `cconvn K` (none used that `K` is a power of two). `mul_ntt` and
+    `mul_ntt3` are now three `residues` or `residues3` calls and `recompose`. `product` takes
+    `3·2^(k−2)` points when they hold a product (not a square). Products just past a power of two
+    are 16–18% faster: 5120² from 128 to 112 ns a limb, 152580² from 177 to 150. The Toom
+    dispatch was retuned by a sweep against Toom alone (`limbs_toom::uses_ntt`, see ALGORITHMS):
+    from 2,500 limbs the transform wins at every shape, and from 1,000 in many.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
-  kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
-  `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+  kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones

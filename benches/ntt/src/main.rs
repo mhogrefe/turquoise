@@ -53,15 +53,11 @@ fn cyclic(xs: &[u64], ys: &[u64], len: usize, q: u64) -> Vec<u64> {
     out
 }
 
-/// The product by the transform, at the smallest length that leaves no wraparound.
+/// The product by the transform, at the smallest length that leaves no wraparound (`2^k` or
+/// `3·2^k`).
 fn ntt(xs: &[u64], ys: &[u64]) -> Vec<u64> {
-    let total = xs.len() + ys.len();
-    let mut k: u32 = 0;
-    while k < 20 && (1usize << k) < total {
-        k += 1;
-    }
-    if k <= 20 && total <= (1usize << k) {
-        limbs_ntt::mul_ntt(xs, ys, k, false)
+    if xs.len() + ys.len() <= 1048576 {
+        limbs_ntt::product(xs, ys, false)
     } else {
         Vec::new()
     }
@@ -69,13 +65,8 @@ fn ntt(xs: &[u64], ys: &[u64]) -> Vec<u64> {
 
 /// The square by the transform, with one forward transform for each prime.
 fn ntt_square(xs: &[u64]) -> Vec<u64> {
-    let total = xs.len() + xs.len();
-    let mut k: u32 = 0;
-    while k < 20 && (1usize << k) < total {
-        k += 1;
-    }
-    if k <= 20 && total <= (1usize << k) {
-        limbs_ntt::mul_ntt(xs, xs, k, true)
+    if xs.len() + xs.len() <= 1048576 {
+        limbs_ntt::product(xs, xs, true)
     } else {
         Vec::new()
     }
@@ -119,10 +110,10 @@ fn main() {
             let product = ntt(&xs, &ys);
             let p: u128 = (1u128 << 61) - 1;
             let expected = (residue(&xs) as u128 * residue(&ys) as u128 % p) as u64;
-            // Below the dispatch threshold Toom is an independent product; above it, only the
-            // residue modulo 2^61 - 1 is.
+            // Where Toom keeps the product it is an independent check; elsewhere only the residue
+            // modulo 2^61 - 1 is.
             let differs = residue(&product) != expected || product.len() != n + m
-                || (core::cmp::min(n, m) < limbs_toom::NTT_THRESHOLD && product != limbs_toom::mul(&xs, &ys));
+                || (!limbs_toom::uses_ntt(core::cmp::max(n, m), core::cmp::min(n, m)) && product != limbs_toom::mul(&xs, &ys));
             if differs {
                 if wrong < 5 {
                     println!("wrong product at {} by {}, kind {}", n, m, kind);

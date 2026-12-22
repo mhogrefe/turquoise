@@ -845,6 +845,17 @@ the Toom-3 notes:
 - **A scripted edit that fails part way may have written some files already.** A Python script
   that changed `Invariants.antt` and then stopped on a missing anchor left the invariant new and
   the answer old. Keep each long insertion in a file of its own and apply it in a second step.
+- **Generalize a lemma's length before copying a proof.** `Conv.antt`'s lemmas were stated for
+  `cconv k` and `2 ^ k` but never used that the length is a power of two; restating them for
+  `cconvn K` (with `0 < K` where `2 ^ k` gave it free) took minutes, and one loop (`recompose`,
+  with a ghost `len`) then served both `2^k` and `3·2^k`. A caller fills the ghost in
+  `Invariants.antt` (`recompose-ghosts = λ now. record { len = 2 ^ now.k }`).
+- A slice read `r0[j]` gives facts named after the slice (`known.element-r0`); the same read
+  through a `Vec` went through a `deref` and was named `element-value`. Moving a loop from
+  `Vec`s to slices renames its facts.
+- A bound that a tactic proves in one place may hide a constant: the CRT needs
+  `L (2^64 − 1)^2 < p0p1p2`, true at `L = 3·2^19` and false at `3·2^20`. A planted `k ≤ 20` was
+  refused.
 
 ## Practice
 

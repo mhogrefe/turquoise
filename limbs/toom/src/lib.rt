@@ -34,13 +34,60 @@ pub const TOOM4_THRESHOLD: usize = 600;
 /// From this many limbs, squaring uses Toom-4 (`toom4_step` with `square`); at least 64.
 pub const TOOM4_SQUARE_THRESHOLD: usize = 1000;
 
-/// Products whose shorter operand has at least this many limbs may use the small-prime
-/// transform (`limbs_ntt::product`).
-pub const NTT_THRESHOLD: usize = 3000;
+/// Products whose shorter operand has at least this many limbs use the small-prime transform
+/// (`limbs_ntt::product`), whatever their shape.
+pub const NTT_THRESHOLD: usize = 2500;
 
-/// From this many limbs in all, a product uses the transform however much of its power of two it
-/// leaves empty.
-pub const NTT_ANY_FILL: usize = 10240;
+/// Unbalanced products (the longer at least 9/8 of the shorter) whose shorter operand has at
+/// least this many limbs use the transform when they fill at least 3/4 of its length.
+pub const NTT_FILLED_THRESHOLD: usize = 1000;
+
+/// Products whose longer operand is at least three times the shorter, of at least this many
+/// limbs, use the transform at any fill.
+pub const NTT_LONG_THRESHOLD: usize = 1250;
+
+/// Balanced products of at least this many limbs a side use the transform when they fill at least
+/// 7/8 of its length. Toom is at its best on balanced operands, so the bar is higher.
+pub const NTT_BALANCED_THRESHOLD: usize = 1800;
+
+/// How many eighths of the transform's length `total` limbs fill, rounded down: the length is the
+/// smallest `2^k` or `3·2^(k−2)` that holds them, as `limbs_ntt::product` picks it.
+#[total]
+fn eighths(total: usize) -> usize
+    requires size { 1 ≤ total × total ≤ 1048576 }
+{
+    let mut k: u32 = 0;
+    while (1usize << k) < total {
+        k += 1;
+    }
+    if k >= 2 && total <= (3usize << (k - 2)) {
+        8 * total / (3usize << (k - 2))
+    } else {
+        8 * total / (1usize << k)
+    }
+}
+
+/// Whether `limbs_toom::mul` multiplies `n` limbs by `m` limbs (`n ≥ m`) by the transform.
+#[total]
+pub fn uses_ntt(n: usize, m: usize) -> bool
+    ensures fits { result ≡ true → n + m ≤ 2 ^ 20 }
+{
+    if m > n || n > 1048576 || m < NTT_FILLED_THRESHOLD || n + m > 1048576 {
+        return false;
+    }
+    if m >= NTT_THRESHOLD {
+        return true;
+    }
+    if m >= NTT_LONG_THRESHOLD && n >= 3 * m {
+        return true;
+    }
+    let fill = eighths(n + m);
+    if 8 * n >= 9 * m {
+        fill >= 6
+    } else {
+        m >= NTT_BALANCED_THRESHOLD && fill >= 7
+    }
+}
 
 /// Squares of at least this many limbs may use the transform.
 pub const NTT_SQUARE_THRESHOLD: usize = 3200;
@@ -1054,7 +1101,7 @@ pub fn mul(xs: &[u64], ys: &[u64]) -> Vec<u64>
     if m < KARATSUBA_THRESHOLD {
         return limbs_mul::mul(xs, ys);
     }
-    if m >= NTT_THRESHOLD && n + m <= 1048576 && (n + m >= NTT_ANY_FILL || fills(n + m)) {
+    if uses_ntt(n, m) {
         return limbs_ntt::product(xs, ys, false);
     }
     let mut out: Vec<u64> = Vec::new();
