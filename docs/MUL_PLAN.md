@@ -900,6 +900,10 @@ Progress (2026-12-22):
   squares at `3·2^k` sizes 18–25% faster (10000² 65.7 to 52.7 ns a limb, 38145² 81.6 to 60.8,
   152580² 92.5 to 76.1). Malachite still leads on products at 5120 and 152580 limbs and on
   squares at 5120, 12500 and 19531.
+  The square dispatch was then retuned: `eighths` counts a square's fill at `3·2^k` too, so a
+  square fills at least 5/8 and two tiers remain, from 700 limbs at 3/4 and from 1,100 at any
+  fill (from 850 and 2,150 before). Squares of 1,100 to 2,150 limbs that Toom kept are now 10–20%
+  faster (1200 57.7 to 50.1 ns a limb, 2050 73.4 to 59.7).
 - Next, stage 4 above, a proved step at a time: fused base cases of 16 and 32 points; shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
