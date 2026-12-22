@@ -799,54 +799,96 @@ pub fn limb(p: f64, pinv: f64, x: u64) -> f64
     reduce(p, pinv, mulmod(p, pinv, hi, 4294967296.0) + lo)
 }
 
-/// `limb` of the first four limbs of `xs`, in lanes, into the first four places of `out`.
+/// The first four limbs of `xs` modulo each prime, in lanes, into the first four places of `o0`,
+/// `o1`, `o2`: the halves are cast once, then `hi·2^32 mod p + lo` for each prime. Left
+/// unreduced: at most p/2 + 2^33 in size, which is below p.
 #[total]
-pub fn limbs4(p: f64, pinv: f64, xs: &[u64], out: &mut [f64])
-    requires { specs.Prime p pinv }
-    requires large { 2 ^ 33 ≤ specs.modulus p }
-    requires length { 4 ≤ length xs.now × 4 ≤ length out.old }
-    ensures rest { drop 4 out.new ≡ drop 4 out.old }
-    ensures length { length out.new ≡ length out.old }
+pub fn limbs4_3(xs: &[u64], o0: &mut [f64], o1: &mut [f64], o2: &mut [f64])
+    requires length { 4 ≤ length xs.now × 4 ≤ length o0.old × 4 ≤ length o1.old × 4 ≤ length o2.old }
+    ensures rest { drop 4 o0.new ≡ drop 4 o0.old × drop 4 o1.new ≡ drop 4 o1.old × drop 4 o2.new ≡ drop 4 o2.old }
+    ensures length {
+        length o0.new ≡ length o0.old × length o1.new ≡ length o1.old × length o2.new ≡ length o2.old
+    }
     ensures lanes {
-        specs.Lanes (λ i. specs.Small p (specs.lane out.new i)
-            × (specs.res p out.new i ≡ get_or xs.now i 0 % specs.modulus p))
+        specs.Lanes (λ i. specs.Entry specs.q0 (get_or xs.now i 0) (specs.lane o0.new i)
+            × specs.Entry specs.q1 (get_or xs.now i 0) (specs.lane o1.new i)
+            × specs.Entry specs.q2 (get_or xs.now i 0) (specs.lane o2.new i))
     }
 {
-    let ps: Simd<f64, 4> = Simd::splat(p);
-    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let (p0, pinv0, _, _) = prime(0);
+    let (p1, pinv1, _, _) = prime(1);
+    let (p2, pinv2, _, _) = prime(2);
     let v: Simd<u64, 4> = Simd::from_slice(xs);
     let hi: Simd<u32, 4> = (v >> Simd::splat(32)).cast();
     let lo: Simd<u32, 4> = v.cast();
     let h: Simd<f64, 4> = hi.cast();
     let l: Simd<f64, 4> = lo.cast();
-    let t = vmulmod(ps, pis, h, Simd::splat(4294967296.0));
-    vreduce(ps, pis, t + l).copy_to_slice(out);
+    let t: Simd<f64, 4> = Simd::splat(4294967296.0);
+    (vmulmod(Simd::splat(p0), Simd::splat(pinv0), h, t) + l).copy_to_slice(o0);
+    (vmulmod(Simd::splat(p1), Simd::splat(pinv1), h, t) + l).copy_to_slice(o1);
+    (vmulmod(Simd::splat(p2), Simd::splat(pinv2), h, t) + l).copy_to_slice(o2);
 }
 
-/// `out_j = xs_j mod p` below the length of `xs`, and 0 above it.
+/// `a_i[j] = xs_j mod q_i` for each prime `i` and each `j` below the length of `xs`; the places
+/// above are left as they are. Each limb is split into doubles once, for all three primes.
 #[total]
-pub fn load(p: f64, pinv: f64, xs: &[u64], out: &mut [f64])
-    requires { specs.Prime p pinv }
-    requires large { 2 ^ 33 ≤ specs.modulus p }
-    requires length { length xs.now ≤ length out.old }
-    ensures length { length out.new ≡ length out.old }
-    ensures small { specs.AllSmall p out.new }
-    ensures residues {
-        (j : ℕ) → j < length out.old → specs.res p out.new j ≡ get_or xs.now j 0 % specs.modulus p
+pub fn load3(xs: &[u64], a0: &mut [f64], a1: &mut [f64], a2: &mut [f64])
+    requires length { length xs.now ≤ length a0.old × length a1.old ≡ length a0.old × length a2.old ≡ length a0.old }
+    ensures length {
+        length a0.new ≡ length a0.old × length a1.new ≡ length a0.old × length a2.new ≡ length a0.old
+    }
+    ensures loaded {
+        (j : ℕ) → j < length xs.now
+        → specs.Entry specs.q0 (get_or xs.now j 0) (specs.lane a0.new j)
+          × specs.Entry specs.q1 (get_or xs.now j 0) (specs.lane a1.new j)
+          × specs.Entry specs.q2 (get_or xs.now j 0) (specs.lane a2.new j)
+    }
+    ensures rest {
+        (j : ℕ) → length xs.now ≤ j
+        → specs.lane a0.new j ≡ specs.lane a0.old j × specs.lane a1.new j ≡ specs.lane a1.old j
+          × specs.lane a2.new j ≡ specs.lane a2.old j
     }
 {
+    let (p0, pinv0, _, _) = prime(0);
+    let (p1, pinv1, _, _) = prime(1);
+    let (p2, pinv2, _, _) = prime(2);
+    let n = xs.len();
     let mut j = 0;
     // Four limbs at a time in lanes, then the rest one at a time.
-    'lanes: while j + 4 <= xs.len() {
-        let (_, o) = out.split_at_mut(j);
+    'lanes: while j + 4 <= n {
+        let (_, o0) = a0.split_at_mut(j);
+        let (_, o1) = a1.split_at_mut(j);
+        let (_, o2) = a2.split_at_mut(j);
         let (_, x) = xs.split_at(j);
-        limbs4(p, pinv, x, o);
+        limbs4_3(x, o0, o1, o2);
         j += 4;
     }
-    while j < out.len() {
-        out[j] = if j < xs.len() { limb(p, pinv, xs[j]) } else { 0.0 };
+    while j < n {
+        a0[j] = limb(p0, pinv0, xs[j]);
+        a1[j] = limb(p1, pinv1, xs[j]);
+        a2[j] = limb(p2, pinv2, xs[j]);
         j += 1;
     }
+}
+
+/// `xs` modulo each prime, in three arrays of `n` doubles, zero above the length of `xs`.
+#[total]
+pub fn loaded(xs: &[u64], n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>)
+    requires { length xs.now ≤ n }
+    ensures length { length result.0 ≡ n × length result.1 ≡ n × length result.2 ≡ n }
+    ensures loaded {
+        specs.Loaded specs.q0 xs.now result.0 × specs.Loaded specs.q1 xs.now result.1
+        × specs.Loaded specs.q2 xs.now result.2
+    }
+{
+    let mut a0: Vec<f64> = Vec::new();
+    a0.resize_with_copies(n, 0.0);
+    let mut a1: Vec<f64> = Vec::new();
+    a1.resize_with_copies(n, 0.0);
+    let mut a2: Vec<f64> = Vec::new();
+    a2.resize_with_copies(n, 0.0);
+    load3(xs, &mut a0, &mut a1, &mut a2);
+    (a0, a1, a2)
 }
 
 /// `−(p − 1)/2^k`: the inverse of `2^k` modulo `p`, when `2^k` divides `p − 1`.
@@ -1170,13 +1212,14 @@ pub fn digits(x0: &mut [f64], x1: &mut [f64], x2: &mut [f64])
 }
 
 /// The cyclic convolution of `xs` and `ys` over `2^k` points, modulo prime `i`, as whole doubles
-/// below the prime in size.
+/// below the prime in size, from `xs` and `ys` loaded for the prime (`a`, `b`).
 #[total]
-pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<f64>
+pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], a: Vec<f64>, b: Vec<f64>) -> Vec<f64>
     requires { i < 3 }
     requires size { k ≤ 20 }
-    requires length { length xs.now ≤ 2 ^ k × length ys.now ≤ 2 ^ k }
-    requires same { square ≡ true → ys.now ≡ xs.now }
+    requires loaded {
+        length a ≡ 2 ^ k × length b ≡ 2 ^ k × specs.Loaded (specs.q i) xs.now a × specs.Loaded (specs.q i) ys.now b
+    }
     ensures length { length result ≡ 2 ^ k }
     ensures residues {
         (j : ℕ) → j < 2 ^ k
@@ -1184,9 +1227,6 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<f
           × (specs.held (specs.q i) (specs.lane result j) ≡ specs.cconv k xs.now ys.now j % specs.q i)
     }
 {
-    if square {
-        return residues_square(i, k, xs);
-    }
     let (p, pinv, w, v) = roots(i, k);
     let n = 1usize << k;
     prove! { n ≡ 2 ^ k × 1 ≤ n };
@@ -1199,12 +1239,8 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<f
     let mut tv: Vec<f64> = Vec::new();
     tv.resize_with_copies(n + 3, 0.0);
     table_inverse(p, &tw[4..], &mut tv[4..], k);
-    let mut a: Vec<f64> = Vec::new();
-    a.resize_with_copies(n, 0.0);
-    load(p, pinv, xs, &mut a);
-    let mut b: Vec<f64> = Vec::new();
-    b.resize_with_copies(n, 0.0);
-    load(p, pinv, ys, &mut b);
+    let mut a = a;
+    let mut b = b;
     prove! { length a ≡ n × length b ≡ n };
     forward(p, pinv, &tw[4..], &mut a, k, false);
     forward(p, pinv, &tw[4..], &mut b, k, false);
@@ -1226,10 +1262,13 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<f
 /// thirds (`split3`), convolve the thirds by transforms of `2^k` points (`cyclic3`), recombine
 /// (`join3`), and scale by `(3·2^k)^-1`.
 #[total]
-pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64>
+pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64], a: Vec<f64>, b: Vec<f64>) -> Vec<f64>
     requires { i < 3 }
     requires size { k ≤ 20 }
-    requires length { length xs.now ≤ 3 * 2 ^ k × length ys.now ≤ 3 * 2 ^ k }
+    requires loaded {
+        length a ≡ 3 * 2 ^ k × length b ≡ 3 * 2 ^ k
+        × specs.Loaded (specs.q i) xs.now a × specs.Loaded (specs.q i) ys.now b
+    }
     ensures length { length result ≡ 3 * 2 ^ k }
     ensures residues {
         (j : ℕ) → j < 3 * 2 ^ k
@@ -1263,12 +1302,8 @@ pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64>
     let mut zi2t: Vec<f64> = Vec::new();
     zi2t.resize_with_copies(n, 0.0);
     powers(p, pinv, zi2, &mut zi2t);
-    let mut a: Vec<f64> = Vec::new();
-    a.resize_with_copies(n3, 0.0);
-    load(p, pinv, xs, &mut a);
-    let mut b: Vec<f64> = Vec::new();
-    b.resize_with_copies(n3, 0.0);
-    load(p, pinv, ys, &mut b);
+    let mut a = a;
+    let mut b = b;
     split3(p, pinv, o, o2, &zt, &z2t, &mut a);
     split3(p, pinv, o, o2, &zt, &z2t, &mut b);
     cyclic3(p, pinv, &tw[4..], &tv[4..], &mut a, &mut b, k, n);
@@ -1283,12 +1318,12 @@ pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64>
     out
 }
 
-/// `residues` of a square: one load and one forward transform.
+/// `residues` of a square: one forward transform.
 #[total]
-pub fn residues_square(i: usize, k: u32, xs: &[u64]) -> Vec<f64>
+pub fn residues_square(i: usize, k: u32, xs: &[u64], a: Vec<f64>) -> Vec<f64>
     requires { i < 3 }
     requires size { k ≤ 20 }
-    requires length { length xs.now ≤ 2 ^ k }
+    requires loaded { length a ≡ 2 ^ k × specs.Loaded (specs.q i) xs.now a }
     ensures length { length result ≡ 2 ^ k }
     ensures residues {
         (j : ℕ) → j < 2 ^ k
@@ -1308,9 +1343,7 @@ pub fn residues_square(i: usize, k: u32, xs: &[u64]) -> Vec<f64>
     let mut tv: Vec<f64> = Vec::new();
     tv.resize_with_copies(n + 3, 0.0);
     table_inverse(p, &tw[4..], &mut tv[4..], k);
-    let mut a: Vec<f64> = Vec::new();
-    a.resize_with_copies(n, 0.0);
-    load(p, pinv, xs, &mut a);
+    let mut a = a;
     prove! { length a ≡ n };
     forward(p, pinv, &tw[4..], &mut a, k, false);
     pointwise_square(p, pinv, &mut a);
@@ -1379,9 +1412,19 @@ pub fn mul_ntt(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
     ensures { value result ≡ value xs.now * value ys.now }
     ensures length { length result ≡ length xs.now + length ys.now }
 {
-    let mut r0 = residues(0, k, xs, ys, square);
-    let mut r1 = residues(1, k, xs, ys, square);
-    let mut r2 = residues(2, k, xs, ys, square);
+    let n = 1usize << k;
+    prove! { n ≡ 2 ^ k };
+    let (a0, a1, a2) = loaded(xs, n);
+    if square {
+        let mut r0 = residues_square(0, k, xs, a0);
+        let mut r1 = residues_square(1, k, xs, a1);
+        let mut r2 = residues_square(2, k, xs, a2);
+        return recompose(xs, xs, &mut r0, &mut r1, &mut r2);
+    }
+    let (b0, b1, b2) = loaded(ys, n);
+    let mut r0 = residues(0, k, xs, ys, a0, b0);
+    let mut r1 = residues(1, k, xs, ys, a1, b1);
+    let mut r2 = residues(2, k, xs, ys, a2, b2);
     recompose(xs, ys, &mut r0, &mut r1, &mut r2)
 }
 
@@ -1393,9 +1436,14 @@ pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32) -> Vec<u64>
     ensures { value result ≡ value xs.now * value ys.now }
     ensures length { length result ≡ length xs.now + length ys.now }
 {
-    let mut r0 = residues3(0, k, xs, ys);
-    let mut r1 = residues3(1, k, xs, ys);
-    let mut r2 = residues3(2, k, xs, ys);
+    let n = 1usize << k;
+    prove! { n ≡ 2 ^ k };
+    let n3 = 3 * n;
+    let (a0, a1, a2) = loaded(xs, n3);
+    let (b0, b1, b2) = loaded(ys, n3);
+    let mut r0 = residues3(0, k, xs, ys, a0, b0);
+    let mut r1 = residues3(1, k, xs, ys, a1, b1);
+    let mut r2 = residues3(2, k, xs, ys, a2, b2);
     recompose(xs, ys, &mut r0, &mut r1, &mut r2)
 }
 

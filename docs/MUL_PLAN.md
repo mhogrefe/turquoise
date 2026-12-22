@@ -873,7 +873,14 @@ Progress (2026-12-22):
   65% of 4096² (`backward` 28, `level` 20, `forward` 17), `load` 13%, `recompose` 7.4%,
   `residues`' own loops 7%, the tables 6.7%; at 38145², transforms 59%, `residues3` 12%, `load`
   8%, `split3` 6.8%, `recompose` 6.5%, tables 4.3%.
-- Next, stage 4 above, a proved step at a time: `load` once for the three primes; no allocation per call
+- Speed, step 17 (2026-12-22): each operand loaded once for the three primes. `loaded` fills
+  three arrays (`load3`: `limbs4_3` casts the halves of four limbs once, then `mulmod(hi, 2^32) +
+  lo` for each prime, without `reduce`, since the sum is already below `p`), and `residues`,
+  `residues_square` and `residues3` take the arrays (`Loaded`) instead of the limbs. `load` and
+  `limbs4` are gone. Products 4–9% faster to 38145² (1024² 51.3 to 46.5 ns a limb, 4096² 59.7 to
+  54.9, 38145² 95.3 to 91.5), under 1% from 76290²; squares 4–6% everywhere (152580² 111.8 to
+  105).
+- Next, stage 4 above, a proved step at a time: no allocation per call
   and shared tables; the lane kernels in the transform; `finish` folded into `pointwise`; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 

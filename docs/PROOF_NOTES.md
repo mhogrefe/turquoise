@@ -937,6 +937,19 @@ the Toom-3 notes:
   was built with: `deref` gives a slice that the prover does not tie to that number. Pass an index
   instead of a closure, and test `xs.len() + ys.len()` itself.
 
+- **Taking a call out renumbers the steps after it.** With `load` gone from `residues`, every
+  `deref_mut-N` after it moved down two, and the answers named the wrong steps. A map from old to
+  new numbers, applied by a script to that function's section only, fixed them at once; the
+  refusals list the fields that do exist.
+- **A `Vec` can be passed by value and rebound:** `let mut a = a;`, then `&mut a`. In clauses
+  the argument is `a` itself (`known.args.a` in answers), a `List Float`.
+- **`rw (← e) h` fails where an abbreviation has already computed.** Bringing `MulmodOut a h c t`
+  to `MulmodOut p h T t` by `rw (← ea, ← ec)` found no `T` to rewrite: `residue p T` had computed
+  to `2^32 % …`. `subst₂ (λ A C. MulmodOut A h C t) ea ec R` works.
+- **A harness without `#![targets("x86_64-linux")]` must hold for any word size,** so it cannot
+  show `1 << k ≡ 2^k`. With the line, `grind` did it from `known.wide_words`; `omega` did not read
+  through the call's `ensures` to the shift.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

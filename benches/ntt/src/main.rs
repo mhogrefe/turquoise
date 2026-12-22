@@ -8,6 +8,8 @@
 //! against the direct cyclic convolution for each prime, then times the two. Best
 //! of three, in nanoseconds a limb of the product.
 
+#![targets("x86_64-linux")]
+
 use std::time::Instant;
 
 fn next(state: &mut u64) -> u64 {
@@ -73,6 +75,32 @@ fn ntt_square(xs: &[u64]) -> Vec<u64> {
     }
 }
 
+/// `limbs_ntt::residues` for prime 0 at `2^k` points, both operands loaded first.
+fn res(k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64> {
+    if k > 20 || xs.len() > (1usize << k) || ys.len() > (1usize << k) {
+        return Vec::new();
+    }
+    let (a, _, _) = limbs_ntt::loaded(xs, 1usize << k);
+    let (b, _, _) = limbs_ntt::loaded(ys, 1usize << k);
+    limbs_ntt::residues(0, k, xs, ys, a, b)
+}
+
+/// `limbs_ntt::residues3` for prime `i` at `3·2^k` points, both operands loaded first.
+fn res3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64> {
+    if k > 19 || xs.len() > (3usize << k) || ys.len() > (3usize << k) {
+        return Vec::new();
+    }
+    let (a0, a1, a2) = limbs_ntt::loaded(xs, 3usize << k);
+    let (b0, b1, b2) = limbs_ntt::loaded(ys, 3usize << k);
+    if i == 0 {
+        limbs_ntt::residues3(0, k, xs, ys, a0, b0)
+    } else if i == 1 {
+        limbs_ntt::residues3(1, k, xs, ys, a1, b1)
+    } else {
+        limbs_ntt::residues3(2, k, xs, ys, a2, b2)
+    }
+}
+
 /// Residues held in doubles below p in size, as integers below p.
 fn ints(v: &[f64], p: u64) -> Vec<u64> {
     let mut out = Vec::new();
@@ -92,7 +120,7 @@ fn main() {
         let ys = limbs(&mut state, 4096, 0);
         let mut r = 0;
         while r < 20000 && xs.len() + ys.len() <= 8192 {
-            let v = limbs_ntt::residues(0, 13, &xs, &ys, false);
+            let v = res(13, &xs, &ys);
             checksum = checksum.wrapping_add(v[0] as i64 as u64);
             r += 1;
         }
@@ -176,7 +204,7 @@ fn main() {
                 let ys = limbs(&mut state, m, (kind + 1) % 3);
                 for i in 0..3 {
                     let fits = xs.len() <= (3usize << k) && ys.len() <= (3usize << k);
-                    if !fits || ints(&limbs_ntt::residues3(i, k, &xs, &ys), primes[i]) != cyclic(&xs, &ys, len, primes[i]) {
+                    if !fits || ints(&res3(i, k, &xs, &ys), primes[i]) != cyclic(&xs, &ys, len, primes[i]) {
                         if wrong < 5 {
                             println!("wrong residues3 at k {}, {} by {}, prime {}", k, n, m, i);
                         }
@@ -228,7 +256,7 @@ fn main() {
         for _ in 0..5 {
             let start = Instant::now();
             for _ in 0..50 {
-                let r = limbs_ntt::residues(0, 13, &xs, &ys, false);
+                let r = res(13, &xs, &ys);
                 checksum = checksum.wrapping_add(r[0] as i64 as u64);
             }
             let ns = start.elapsed().as_nanos() as f64 / 50.0;
@@ -249,7 +277,7 @@ fn main() {
         for t in 0..2 {
             let start = Instant::now();
             for _ in 0..30 {
-                let r = if t == 0 { limbs_ntt::residues3(0, 12, &xs, &ys) } else { limbs_ntt::residues(0, 14, &xs, &ys, false) };
+                let r = if t == 0 { res3(0, 12, &xs, &ys) } else { res(14, &xs, &ys) };
                 checksum = checksum.wrapping_add(r[0] as i64 as u64);
             }
             let ns = start.elapsed().as_nanos() as f64 / 30.0;
