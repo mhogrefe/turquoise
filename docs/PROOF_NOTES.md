@@ -692,6 +692,24 @@ the Toom-3 notes:
 - Goals with no step between them share one fact record, named after the first, such as
   `known.at-mulmod-x-requires-clause-unnamed-1`. A helper over that record type serves all of them.
 - A `while j < out.len()` loop's test is `j < len.result`; `omega` needs `len.ensures.value` too.
+- Facts about constant doubles go by computation:
+  - `Good c` is `(tt, tt)` under `unfolding F.fits`, and `val c ≡ int (value c)` is `refl` under
+    `unfolding val int`.
+  - A bound such as `abs (val c) ≤ 1 // 2 * val p` is `tt` under
+    `unfolding val abs Q.◌≤◌ Q.◌*◌ Q.leb Q.max Q.neg ◌//◌`.
+  - `val pinv ≡ fl binary64 (1 // n)` doesn't compute, since `fl` goes through a quotient. Instead
+    prove `round_rat binary64 (1 // n) ≡ pinv` by `refl` under `unfolding round_rat ◌//◌`, then
+    use `val-round_rat`.
+- Never let the checker compare a power with a large closed exponent, such as `a ^ (2 ^ 19) % n`
+  with `a` and `n` closed: it would compute it. State the lemma over variables (`roots-of` in
+  `proofs/Primes.antt`), and feed it small facts proved by `refl`, such as the result of 19
+  squarings modulo `n` (`sq`, which is `unfoldable pub` so that another module can compute it).
+- A `pub` lemma in any file under `proofs/` whose name is a function's counts as that function's
+  answer: the Dft lemma `square` broke when a function `square` was added. It is now `pow-two`.
+- A tuple result's type `TupleOf [A, B, C, D]` is `A × B × C × D`. Write that in a `λ` for `subst`.
+- `omega` treats a product of two variables as an atom. For a polynomial identity, split by clauses
+  into `suc d` and `suc u`, expand each product with `suc-mul`, `mul-suc` and `add-mul` as named
+  steps, then give them all to `omega`.
 
 ## Practice
 

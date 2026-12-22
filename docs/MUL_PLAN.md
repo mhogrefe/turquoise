@@ -737,8 +737,9 @@ Progress (2026-12-22):
   primality and no inverse of `2^k`.
 - The pointwise product and the twiddle tables are proved (`pointwise`, `center`, `powers`,
   `table`). A table's spec is in terms of the residue of its root, so no ghost is needed there.
-- Next: the roots for the three primes (each `g^((p−1)/2^k)`, proved a root of `−1` by
-  computation), the scale by `2^(−k)`, the CRT, then dispatch.
+- The roots are proved (`prime`, `square`, `roots`): for `k ≤ 20`, `roots(i, k)` gives prime `i`,
+  `1/p`, a root of order `2^k` and its inverse. The constants' facts are checked by computation.
+- Next: the scale by `2^(−k)`, the CRT, then dispatch.
 
 ## Milestones
 
