@@ -949,6 +949,22 @@ the Toom-3 notes:
 - **A harness without `#![targets("x86_64-linux")]` must hold for any word size,** so it cannot
   show `1 << k ≡ 2^k`. With the line, `grind` did it from `known.wide_words`; `omega` did not read
   through the call's `ensures` to the shift.
+- **Adding an `if` renames the steps around it.** A new `if k < 5 { … return; }` gave the steps
+  inside names such as `level-then-k-lt5` and `forward-then-k-lt5`, while the first call of the
+  same function after it took the plain name; the next ones took `-2`, `-3`. A branch put first
+  renumbered every later step. Putting the new code *after* a shared step (the 16-point case
+  inside the radix-4 path, after its `level4`) kept the existing names. Renaming answers with a
+  script over one function's section is quick; the refusals list the fields that exist.
+- **A known record has its own type at each goal,** with no subtyping between them, so a helper
+  that takes `known` serves one goal only. Helpers that take plain lists and equations, or the
+  generated `f-at-GOAL` type (with `ghosts` first where the function has them), serve many.
+- **A `pub` lemma named like a crate function is taken as that function's answer.** A list
+  builder called `table` clashed with `limbs_ntt::table`; it is `listed` now.
+- **Two levels at once are three uses of the one-level lemma.** `forward-step2` builds the two
+  middle lists with `listed f m` (`listed-at` reads them back), and `backward-step2` writes the
+  middle level as `halves m f g`, a function that branches at `m`; neither needed new algebra.
+- **A recursive function is never inlined,** so a base case reached by recursion costs a call.
+  `eight` is the 8-point base as its own function, which LLVM inlines into `forward`.
 
 ## Practice
 

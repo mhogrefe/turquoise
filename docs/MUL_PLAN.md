@@ -880,8 +880,19 @@ Progress (2026-12-22):
   `limbs4` are gone. Products 4–9% faster to 38145² (1024² 51.3 to 46.5 ns a limb, 4096² 59.7 to
   54.9, 38145² 95.3 to 91.5), under 1% from 76290²; squares 4–6% everywhere (152580² 111.8 to
   105).
-- Next, stage 4 above, a proved step at a time: no allocation per call
-  and shared tables; the lane kernels in the transform; `finish` folded into `pointwise`; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+- Speed, step 18 (2026-12-22): radix 4 in both transforms, from 32 points. `level4` and
+  `level_back4` do two levels in one pass over the four quarters (`quad4`, `quad_back4`: four
+  butterflies on four lanes each, the first pair lazy and the second reducing), and the
+  recursion goes to the quarters at `w⁴`. Sixteen points in `forward` are `level4` and two
+  `tail8`s; eight points are `eight`, which is not recursive, so LLVM inlines it. Proved by the
+  two-level lemmas `forward-step2` and `backward-step2`. Products 2–11% faster than step 17
+  (4096² 54.9 to 49.9 ns a limb, 6400² 72.5 to 64.5, 152580² 111.5 to 101.9), squares 2–12%.
+  Allocation was measured first and left alone: system time is under 1% of a product even at
+  152580², and the allocator 1–1.5% of the profile. A Rust prototype puts the next gain at the
+  base cases: fused blocks of 16 and 32 points with no call per 8 points, up to 15% more of a
+  transform.
+- Next, stage 4 above, a proved step at a time: fused base cases of 16 and 32 points; shared
+  tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones

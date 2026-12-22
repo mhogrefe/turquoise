@@ -125,6 +125,131 @@ pub fn butterflies4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64], 
     vmulmod(ps, pis, a - b, t).copy_to_slice(y);
 }
 
+/// A butterfly in four lanes: `x + y` and `(x − y) w`, the sum reduced unless `lazy`.
+#[total]
+pub fn butterfly4(p: f64, pinv: f64, x: Simd<f64, 4>, y: Simd<f64, 4>, w: Simd<f64, 4>, lazy: bool)
+    -> (Simd<f64, 4>, Simd<f64, 4>)
+    requires { specs.Prime p pinv }
+    requires inputs {
+        specs.Lanes (λ i. specs.Wide p (specs.lane x i) × specs.Wide p (specs.lane y i)
+            × specs.Twiddle p (specs.lane w i)
+            × (lazy ≡ true → specs.Small p (specs.lane x i) × specs.Small p (specs.lane y i)))
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Fly lazy p (specs.lane x i) (specs.lane y i) (specs.lane w i)
+            (specs.lane result.0 i) (specs.lane result.1 i))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let s = x + y;
+    let d = vmulmod(ps, pis, x - y, w);
+    if lazy {
+        return (s, d);
+    }
+    (vreduce(ps, pis, s), d)
+}
+
+/// Two levels at once (radix 4) in four lanes, on the first four places of the quarters `x0` to
+/// `x3` of a block: the first level pairs `x0` with `x2` and `x1` with `x3`, at twiddles `ta` and
+/// `tb`, its sums reduced unless `lazy`; the second pairs the results, at twiddle `tc`, reduced.
+#[total]
+pub fn quad4(
+    p: f64, pinv: f64, ta: &[f64], tb: &[f64], tc: &[f64],
+    x0: &mut [f64], x1: &mut [f64], x2: &mut [f64], x3: &mut [f64], lazy: bool,
+)
+    requires { specs.Prime p pinv }
+    requires length {
+        4 ≤ length ta.now × 4 ≤ length tb.now × 4 ≤ length tc.now
+        × 4 ≤ length x0.old × 4 ≤ length x1.old × 4 ≤ length x2.old × 4 ≤ length x3.old
+    }
+    requires inputs {
+        specs.Lanes (λ i. specs.Wide p (specs.lane x0.old i) × specs.Wide p (specs.lane x1.old i)
+            × specs.Wide p (specs.lane x2.old i) × specs.Wide p (specs.lane x3.old i)
+            × specs.Twiddle p (specs.lane ta.now i) × specs.Twiddle p (specs.lane tb.now i)
+            × specs.Twiddle p (specs.lane tc.now i)
+            × (lazy ≡ true → specs.Small p (specs.lane x0.old i) × specs.Small p (specs.lane x1.old i)
+                × specs.Small p (specs.lane x2.old i) × specs.Small p (specs.lane x3.old i)))
+    }
+    ensures rest {
+        drop 4 x0.new ≡ drop 4 x0.old × drop 4 x1.new ≡ drop 4 x1.old
+        × drop 4 x2.new ≡ drop 4 x2.old × drop 4 x3.new ≡ drop 4 x3.old
+    }
+    ensures length {
+        length x0.new ≡ length x0.old × length x1.new ≡ length x1.old
+        × length x2.new ≡ length x2.old × length x3.new ≡ length x3.old
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.new i) × specs.Small p (specs.lane x1.new i)
+            × specs.Small p (specs.lane x2.new i) × specs.Small p (specs.lane x3.new i)
+            × specs.Radix4 (specs.modulus p) (specs.res p x0.old i) (specs.res p x1.old i)
+                (specs.res p x2.old i) (specs.res p x3.old i)
+                (specs.res p ta.now i) (specs.res p tb.now i) (specs.res p tc.now i)
+                (specs.res p x0.new i) (specs.res p x1.new i) (specs.res p x2.new i) (specs.res p x3.new i))
+    }
+{
+    let a: Simd<f64, 4> = Simd::from_slice(x0);
+    let b: Simd<f64, 4> = Simd::from_slice(x1);
+    let c: Simd<f64, 4> = Simd::from_slice(x2);
+    let d: Simd<f64, 4> = Simd::from_slice(x3);
+    let va: Simd<f64, 4> = Simd::from_slice(ta);
+    let vb: Simd<f64, 4> = Simd::from_slice(tb);
+    let vc: Simd<f64, 4> = Simd::from_slice(tc);
+    let (u0, u2) = butterfly4(p, pinv, a, c, va, lazy);
+    let (u1, u3) = butterfly4(p, pinv, b, d, vb, lazy);
+    let (o0, o1) = butterfly4(p, pinv, u0, u1, vc, false);
+    let (o2, o3) = butterfly4(p, pinv, u2, u3, vc, false);
+    o0.copy_to_slice(x0);
+    o1.copy_to_slice(x1);
+    o2.copy_to_slice(x2);
+    o3.copy_to_slice(x3);
+}
+
+/// Two levels of the network at once (radix 4) on a block of `4q`, `q` a multiple of 4: the level
+/// of half `2q` at twiddles `t1`, its sums reduced unless `lazy`, then that of half `q` on each
+/// half at twiddles `t2`, reduced. Reducing, it takes inputs up to 2p in size; lazy, up to p.
+#[total]
+pub fn level4(p: f64, pinv: f64, t1: &[f64], t2: &[f64], a: &mut [f64], lazy: bool)
+    requires { specs.Prime p pinv }
+    requires length {
+        length t1.now ≡ 2 * length t2.now × length a.old ≡ 4 * length t2.now × length t2.now % 4 ≡ 0
+    }
+    requires twiddles {
+        ((j : ℕ) → j < length t1.now → specs.Twiddle p (specs.lane t1.now j))
+        × ((j : ℕ) → j < length t2.now → specs.Twiddle p (specs.lane t2.now j))
+    }
+    requires wide { specs.AllWide p a.old }
+    requires small { lazy ≡ true → specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures quads {
+        (j : ℕ) → j < length t2.now
+        → specs.Radix4 (specs.modulus p) (specs.res p a.old j) (specs.res p a.old (length t2.now + j))
+            (specs.res p a.old (2 * length t2.now + j)) (specs.res p a.old (2 * length t2.now + (length t2.now + j)))
+            (specs.res p t1.now j) (specs.res p t1.now (length t2.now + j)) (specs.res p t2.now j)
+            (specs.res p a.new j) (specs.res p a.new (length t2.now + j))
+            (specs.res p a.new (2 * length t2.now + j)) (specs.res p a.new (2 * length t2.now + (length t2.now + j)))
+    }
+{
+    let q = t2.len();
+    let (lo, hi) = a.split_at_mut(2 * q);
+    let (a0, a1) = lo.split_at_mut(q);
+    let (a2, a3) = hi.split_at_mut(q);
+    let (ta, tb) = t1.split_at(q);
+    let mut j = 0;
+    'quads: while j < q {
+        let (_, x0) = a0.split_at_mut(j);
+        let (_, x1) = a1.split_at_mut(j);
+        let (_, x2) = a2.split_at_mut(j);
+        let (_, x3) = a3.split_at_mut(j);
+        let (_, sa) = ta.split_at(j);
+        let (_, sb) = tb.split_at(j);
+        let (_, sc) = t2.split_at(j);
+        quad4(p, pinv, sa, sb, sc, x0, x1, x2, x3, lazy);
+        j += 4;
+    }
+}
+
 /// One level of the network on a block of `2h`: `x_j, x_(h+j) ← x_j + x_(h+j), (x_j − x_(h+j)) w_j`,
 /// the sums reduced unless `lazy`. Reducing, it takes inputs up to 2p in size; lazy, inputs up to
 /// p, and it leaves sums up to 2p.
@@ -212,6 +337,27 @@ pub fn tail8(p: f64, pinv: f64, t1: f64, t2: f64, x: &mut [f64])
     g.shuffle(h, [2, 6, 3, 7]).copy_to_slice(back);
 }
 
+/// The transform of eight points at a root `w` of order 8 whose powers `tw` holds: the top level,
+/// then the last two in lanes. Not recursive, so that it can be inlined into `forward`.
+#[total]
+pub fn eight(p: f64, pinv: f64, tw: &[f64], a: &mut [f64])
+    ghost w: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { w ^ (2 ^ 2) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires length { length a.old ≡ 8 }
+    requires table { 8 ≤ length tw.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now 3 }
+    requires wide { specs.AllWide p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures transform {
+        (r : ℕ) → r < 8 → specs.res p a.new r ≡ specs.dft 3 w (specs.residues p a.old) r % specs.modulus p
+    }
+{
+    level(p, pinv, &tw[3..7], a, false);
+    tail8(p, pinv, tw[1], tw[2], a);
+}
+
 /// The transform of `a`, of length `2^k`, at a root `w` of order `2^k` whose powers `tw` holds:
 /// natural order in, bit-reversed order out. Its levels alternate: a lazy one leaves its sums
 /// unreduced (at most 2p in size), and the one below reduces them. The top level is lazy when
@@ -250,16 +396,36 @@ pub fn forward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, lazy: bool)
         return;
     }
     if k == 3 {
-        // Eight points: the top level, then the last two in lanes.
-        level(p, pinv, &tw[3..7], a, false);
-        tail8(p, pinv, tw[1], tw[2], a);
+        eight(p, pinv, tw, a);
         return;
     }
+    if k < 4 {
+        // Four points: one level, then the halves.
+        let h = a.len() / 2;
+        level(p, pinv, &tw[h - 1..2 * h - 1], a, lazy);
+        let (lo, hi) = a.split_at_mut(h);
+        forward(p, pinv, tw, lo, k - 1, !lazy);
+        forward(p, pinv, tw, hi, k - 1, !lazy);
+        return;
+    }
+    // Two levels at once (radix 4), then the quarters, whose inputs `level4` leaves small.
     let h = a.len() / 2;
-    level(p, pinv, &tw[h - 1..2 * h - 1], a, lazy);
+    let q = h / 2;
+    level4(p, pinv, &tw[h - 1..2 * h - 1], &tw[q - 1..2 * q - 1], a, lazy);
+    if k == 4 {
+        // Sixteen points: the last two levels on each half in lanes.
+        let (s0, s1) = a.split_at_mut(8);
+        tail8(p, pinv, tw[1], tw[2], s0);
+        tail8(p, pinv, tw[1], tw[2], s1);
+        return;
+    }
     let (lo, hi) = a.split_at_mut(h);
-    forward(p, pinv, tw, lo, k - 1, !lazy);
-    forward(p, pinv, tw, hi, k - 1, !lazy);
+    let (x0, x1) = lo.split_at_mut(q);
+    let (x2, x3) = hi.split_at_mut(q);
+    forward(p, pinv, tw, x0, k - 2, true);
+    forward(p, pinv, tw, x1, k - 2, true);
+    forward(p, pinv, tw, x2, k - 2, true);
+    forward(p, pinv, tw, x3, k - 2, true);
 }
 
 /// Four butterflies of an inverse level at once, in four lanes, on the first four places of `x`,
@@ -299,6 +465,130 @@ pub fn butterflies_back4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f
     } else {
         vreduce(ps, pis, s).copy_to_slice(x);
         vreduce(ps, pis, d).copy_to_slice(y);
+    }
+}
+
+/// An inverse butterfly in four lanes: with `t = y w`, `x + t` and `x − t`, reduced unless `lazy`.
+#[total]
+pub fn fly_back4(p: f64, pinv: f64, x: Simd<f64, 4>, y: Simd<f64, 4>, w: Simd<f64, 4>, lazy: bool)
+    -> (Simd<f64, 4>, Simd<f64, 4>)
+    requires { specs.Prime p pinv }
+    requires inputs {
+        specs.Lanes (λ i. specs.Wide p (specs.lane x i) × specs.Wide p (specs.lane y i)
+            × specs.Twiddle p (specs.lane w i) × (lazy ≡ true → specs.Small p (specs.lane x i)))
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.FlyBack lazy p (specs.lane x i) (specs.lane y i) (specs.lane w i)
+            (specs.lane result.0 i) (specs.lane result.1 i))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let t = vmulmod(ps, pis, y, w);
+    let s = x + t;
+    let d = x - t;
+    if lazy {
+        return (s, d);
+    }
+    (vreduce(ps, pis, s), vreduce(ps, pis, d))
+}
+
+/// Two inverse levels at once (radix 4) in four lanes, on the first four places of the quarters
+/// `x0` to `x3` of a block: the first pairs `x0` with `x1` and `x2` with `x3` at twiddle `tc`,
+/// reduced only if `lazy` is set, so that the second, which pairs the results at twiddles `ta` and
+/// `tb` and is reduced unless `lazy`, gets what it takes.
+#[total]
+pub fn quad_back4(
+    p: f64, pinv: f64, ta: &[f64], tb: &[f64], tc: &[f64],
+    x0: &mut [f64], x1: &mut [f64], x2: &mut [f64], x3: &mut [f64], lazy: bool,
+)
+    requires { specs.Prime p pinv }
+    requires length {
+        4 ≤ length ta.now × 4 ≤ length tb.now × 4 ≤ length tc.now
+        × 4 ≤ length x0.old × 4 ≤ length x1.old × 4 ≤ length x2.old × 4 ≤ length x3.old
+    }
+    requires inputs {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.old i) × specs.Small p (specs.lane x1.old i)
+            × specs.Small p (specs.lane x2.old i) × specs.Small p (specs.lane x3.old i)
+            × specs.Twiddle p (specs.lane ta.now i) × specs.Twiddle p (specs.lane tb.now i)
+            × specs.Twiddle p (specs.lane tc.now i))
+    }
+    ensures rest {
+        drop 4 x0.new ≡ drop 4 x0.old × drop 4 x1.new ≡ drop 4 x1.old
+        × drop 4 x2.new ≡ drop 4 x2.old × drop 4 x3.new ≡ drop 4 x3.old
+    }
+    ensures length {
+        length x0.new ≡ length x0.old × length x1.new ≡ length x1.old
+        × length x2.new ≡ length x2.old × length x3.new ≡ length x3.old
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Out lazy p (specs.lane x0.new i) × specs.Out lazy p (specs.lane x1.new i)
+            × specs.Out lazy p (specs.lane x2.new i) × specs.Out lazy p (specs.lane x3.new i)
+            × specs.RadixBack4 (specs.modulus p) (specs.res p x0.old i) (specs.res p x1.old i)
+                (specs.res p x2.old i) (specs.res p x3.old i)
+                (specs.res p ta.now i) (specs.res p tb.now i) (specs.res p tc.now i)
+                (specs.res p x0.new i) (specs.res p x1.new i) (specs.res p x2.new i) (specs.res p x3.new i))
+    }
+{
+    let a: Simd<f64, 4> = Simd::from_slice(x0);
+    let b: Simd<f64, 4> = Simd::from_slice(x1);
+    let c: Simd<f64, 4> = Simd::from_slice(x2);
+    let d: Simd<f64, 4> = Simd::from_slice(x3);
+    let va: Simd<f64, 4> = Simd::from_slice(ta);
+    let vb: Simd<f64, 4> = Simd::from_slice(tb);
+    let vc: Simd<f64, 4> = Simd::from_slice(tc);
+    let (u0, u1) = fly_back4(p, pinv, a, b, vc, !lazy);
+    let (u2, u3) = fly_back4(p, pinv, c, d, vc, !lazy);
+    let (o0, o2) = fly_back4(p, pinv, u0, u2, va, lazy);
+    let (o1, o3) = fly_back4(p, pinv, u1, u3, vb, lazy);
+    o0.copy_to_slice(x0);
+    o1.copy_to_slice(x1);
+    o2.copy_to_slice(x2);
+    o3.copy_to_slice(x3);
+}
+
+/// Two levels of the inverse network at once (radix 4) on a block of `4q`, `q` a multiple of 4,
+/// from inputs at most p in size: that of half `q` on each half at twiddles `t2`, then that of half
+/// `2q` at twiddles `t1`, its outputs reduced unless `lazy`.
+#[total]
+pub fn level_back4(p: f64, pinv: f64, t1: &[f64], t2: &[f64], a: &mut [f64], lazy: bool)
+    requires { specs.Prime p pinv }
+    requires length {
+        length t1.now ≡ 2 * length t2.now × length a.old ≡ 4 * length t2.now × length t2.now % 4 ≡ 0
+    }
+    requires twiddles {
+        ((j : ℕ) → j < length t1.now → specs.Twiddle p (specs.lane t1.now j))
+        × ((j : ℕ) → j < length t2.now → specs.Twiddle p (specs.lane t2.now j))
+    }
+    requires small { specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures wide { specs.AllWide p a.new }
+    ensures small { lazy ≡ false → specs.AllSmall p a.new }
+    ensures quads {
+        (j : ℕ) → j < length t2.now
+        → specs.RadixBack4 (specs.modulus p) (specs.res p a.old j) (specs.res p a.old (length t2.now + j))
+            (specs.res p a.old (2 * length t2.now + j)) (specs.res p a.old (2 * length t2.now + (length t2.now + j)))
+            (specs.res p t1.now j) (specs.res p t1.now (length t2.now + j)) (specs.res p t2.now j)
+            (specs.res p a.new j) (specs.res p a.new (length t2.now + j))
+            (specs.res p a.new (2 * length t2.now + j)) (specs.res p a.new (2 * length t2.now + (length t2.now + j)))
+    }
+{
+    let q = t2.len();
+    let (lo, hi) = a.split_at_mut(2 * q);
+    let (a0, a1) = lo.split_at_mut(q);
+    let (a2, a3) = hi.split_at_mut(q);
+    let (ta, tb) = t1.split_at(q);
+    let mut j = 0;
+    'quads: while j < q {
+        let (_, x0) = a0.split_at_mut(j);
+        let (_, x1) = a1.split_at_mut(j);
+        let (_, x2) = a2.split_at_mut(j);
+        let (_, x3) = a3.split_at_mut(j);
+        let (_, sa) = ta.split_at(j);
+        let (_, sb) = tb.split_at(j);
+        let (_, sc) = t2.split_at(j);
+        quad_back4(p, pinv, sa, sb, sc, x0, x1, x2, x3, lazy);
+        j += 4;
     }
 }
 
@@ -442,13 +732,30 @@ pub fn backward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, lazy: bool
         back8(p, pinv, tw, a);
         return;
     }
+    if k < 5 {
+        // Four or sixteen points: the halves, then one level.
+        let h = a.len() / 2;
+        {
+            let (lo, hi) = a.split_at_mut(h);
+            backward(p, pinv, tw, lo, k - 1, !lazy);
+            backward(p, pinv, tw, hi, k - 1, !lazy);
+        }
+        level_back(p, pinv, &tw[h - 1..2 * h - 1], a, lazy);
+        return;
+    }
+    // The quarters, reduced, then two levels at once (radix 4).
     let h = a.len() / 2;
+    let q = h / 2;
     {
         let (lo, hi) = a.split_at_mut(h);
-        backward(p, pinv, tw, lo, k - 1, !lazy);
-        backward(p, pinv, tw, hi, k - 1, !lazy);
+        let (x0, x1) = lo.split_at_mut(q);
+        let (x2, x3) = hi.split_at_mut(q);
+        backward(p, pinv, tw, x0, k - 2, false);
+        backward(p, pinv, tw, x1, k - 2, false);
+        backward(p, pinv, tw, x2, k - 2, false);
+        backward(p, pinv, tw, x3, k - 2, false);
     }
-    level_back(p, pinv, &tw[h - 1..2 * h - 1], a, lazy);
+    level_back4(p, pinv, &tw[h - 1..2 * h - 1], &tw[q - 1..2 * q - 1], a, lazy);
 }
 
 /// `x_r ← x_r y_r`, modulo `p`.
