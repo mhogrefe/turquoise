@@ -1,0 +1,129 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Checks `limbs_ntt::mul_ntt` against `limbs_toom::mul` below its dispatch threshold, and
+//! everywhere modulo `2^61 - 1`, on random limbs, limbs of all ones and
+//! half zeros, at small, odd and large lengths and at unequal lengths, then times the two. Best
+//! of three, in nanoseconds a limb of the product.
+
+use std::time::Instant;
+
+fn next(state: &mut u64) -> u64 {
+    // xorshift64
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn limbs(state: &mut u64, n: usize, kind: usize) -> Vec<u64> {
+    let mut xs: Vec<u64> = Vec::with_capacity(n);
+    for i in 0..n {
+        xs.push(if kind == 0 { next(state) } else if kind == 2 && i < n / 2 { 0 } else { u64::MAX });
+    }
+    xs
+}
+
+/// The value modulo the prime `2^61 - 1`, by Horner's rule from the top limb.
+fn residue(xs: &[u64]) -> u64 {
+    let p: u128 = (1u128 << 61) - 1;
+    let mut r: u128 = 0;
+    let mut i = xs.len();
+    while i > 0 {
+        i -= 1;
+        // r * 2^64 + x, reduced: 2^64 = 8 (mod p)
+        r = (r * 8 + (xs[i] as u128) % p) % p;
+    }
+    r as u64
+}
+
+/// The product by the transform, at the smallest length that leaves no wraparound.
+fn ntt(xs: &[u64], ys: &[u64]) -> Vec<u64> {
+    let total = xs.len() + ys.len();
+    let mut k: u32 = 0;
+    while k < 20 && (1usize << k) < total {
+        k += 1;
+    }
+    if k <= 20 && total <= (1usize << k) {
+        limbs_ntt::mul_ntt(xs, ys, k)
+    } else {
+        Vec::new()
+    }
+}
+
+fn main() {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut checksum: u64 = 0;
+    let mut wrong = 0;
+    let mut checked = 0;
+    let mut sizes: Vec<(usize, usize)> = Vec::new();
+    for n in 0..70 {
+        sizes.push((n, n));
+        sizes.push((n, 3));
+        sizes.push((1, n));
+    }
+    let mut n = 70;
+    while n < 70000 {
+        sizes.push((n, n));
+        sizes.push((n, n / 3 + 1));
+        n = n * 3 / 2 + 1;
+    }
+    sizes.push((262144, 262144));
+    sizes.push((524287, 524289));
+    for &(n, m) in sizes.iter() {
+        for kind in 0..3 {
+            let xs = limbs(&mut state, n, kind);
+            let ys = limbs(&mut state, m, (kind + 1) % 3);
+            let product = ntt(&xs, &ys);
+            let p: u128 = (1u128 << 61) - 1;
+            let expected = (residue(&xs) as u128 * residue(&ys) as u128 % p) as u64;
+            // Below the dispatch threshold Toom is an independent product; above it, only the
+            // residue modulo 2^61 - 1 is.
+            let differs = residue(&product) != expected || product.len() != n + m
+                || (core::cmp::min(n, m) < limbs_toom::NTT_THRESHOLD && product != limbs_toom::mul(&xs, &ys));
+            if differs {
+                if wrong < 5 {
+                    println!("wrong product at {} by {}, kind {}", n, m, kind);
+                }
+                wrong += 1;
+            }
+            checked += 1;
+        }
+    }
+    println!("{} wrong of {}", wrong, checked);
+    println!("{:>7} {:>9} {:>9} {:>9} {:>9}", "n", "ntt", "toom", "ntt sq", "toom sq");
+    let mut n = 1024;
+    while n <= 262144 {
+        let xs = limbs(&mut state, n, 0);
+        let ys = limbs(&mut state, n, 0);
+        let rounds = core::cmp::max(1, (1usize << 24) / (n * 64));
+        let mut best = [f64::MAX, f64::MAX, f64::MAX, f64::MAX];
+        for _ in 0..3 {
+            for k in 0..4 {
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    let p = if k == 0 {
+                        ntt(&xs, &ys)
+                    } else if k == 1 {
+                        limbs_toom::mul(&xs, &ys)
+                    } else if k == 2 {
+                        ntt(&xs, &xs)
+                    } else {
+                        limbs_toom::square(&xs)
+                    };
+                    checksum = checksum.wrapping_add(p[0]);
+                }
+                let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+                if ns < best[k] {
+                    best[k] = ns;
+                }
+            }
+        }
+        println!("{:>7} {:>9.2} {:>9.2} {:>9.2} {:>9.2}", n, best[0] / (2 * n) as f64, best[1] / (2 * n) as f64,
+            best[2] / (2 * n) as f64, best[3] / (2 * n) as f64);
+        n = if n < 4096 { n * 2 } else if n < 32768 { n + n / 4 } else { n * 2 };
+    }
+    println!("checksum {}", checksum);
+}

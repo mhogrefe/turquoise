@@ -741,10 +741,22 @@ Progress (2026-12-22):
   `1/p`, a root of order `2^k` and its inverse. The constants' facts are checked by computation.
 - Limbs into residues (`limb`, `load`), the scale by `2^(−k)` (`inverse_power`, `finish`) and
   residues back into integers (`to_residue`) are proved.
-- Next: the CRT by Garner's method in `u128`, proved by uniqueness in mixed radix (so no
-  coprimality theory is needed, only `p0⁻¹ mod p1` and `(p0 p1)⁻¹ mod p2` checked by computation);
-  then `Σ_j cconv_j 2^(64j) = value xs · value ys` when the padding leaves no wraparound, the
-  bound `cconv_j < p0 p1 p2`, recomposition into limbs, and dispatch.
+- The CRT is proved (`crt`, Garner's method in `u128`) by the default tactic alone, since every
+  modulus is a literal: no coprimality theory was needed.
+- The product is proved (`residues`, `mul_ntt`, `product`), with `proofs/Conv.antt`:
+  `Σ_j cconv_j 2^(64j) = value xs · value ys` when `len xs + len ys ≤ 2^k`, coefficients zero from
+  `len xs + len ys − 1`, each at most `2^k (2^64 − 1)^2 < p0 p1 p2`, and the carry left at the end
+  zero.
+- Dispatch: `limbs_toom::mul` and `square` call `limbs_ntt::product` from 12,000 and 24,000 limbs,
+  when the total nearly fills its power of two or is large (see ALGORITHMS). Checked by
+  `benches/ntt` against Toom below the threshold and modulo `2^61 − 1` everywhere, up to
+  524,287 × 524,289 limbs: 0 wrong of 738.
+- Speed now: about 200 ns a limb of the product against the prototype's 45, so the transform wins
+  over Toom only from about 12,000 limbs (the prototype: about 1,000).
+- Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
+  kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
+  `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+  when its pieces would fit); squares by one forward transform.
 
 ## Milestones
 

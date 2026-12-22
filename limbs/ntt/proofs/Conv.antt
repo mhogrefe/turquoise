@@ -1,0 +1,323 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From the cyclic convolution of the limbs to the product of the numbers: with enough padding
+-- there is no wraparound, so the coefficients weighted by 2^(64 j) add up to the product, and
+-- each coefficient is at most 2^k (2^64 - 1)^2.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_ntt.specs.Dft use cconv, sum
+from Rattle.limbs_ntt.crate.proofs.Dft use half-pow, odd_power, pow-mod, pow-mul, sum-congr, sum-ext, sum-mul, sum-mul-right, sum-prod, sum-split, sum-swap, sum-zero
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limb-lt, value-lt, weight-suc
+from native.Bool use eqb
+from native.List use get_or, get_or-eq_default, length
+from native.Nat use mul-add, mul-suc, mul-lt-mul_of_pos_right, mul-le-mul_left, div-add-mod, mod-mul-mod, mul-mod, mul-mod_right, one-mul, mod-eq_of_lt, mul-le-mul, mul-one, mul-zero, mul_assoc, mul_comm, pow-add, suc-mul, zero-mul
+use native.Nat as NatL
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The weight of limb i.
+abbrev pub W : ℕ → ℕ
+W i = 2 ^ (64 * i)
+
+pub cond-mul : (c : Bool) (x y : ℕ) → cond c x 0 * y ≡ cond c (x * y) 0
+cond-mul true x y = refl
+cond-mul false x y = omega
+
+-- Only the term at x is left of a sum over an indicator.
+pub indicator : (f : ℕ → ℕ) (x K : ℕ) → x < K → sum (λ j. cond (eqb x j) (f j) 0) K ≡ f x
+indicator f x zero l = absurd (omega l)
+indicator f x (suc K) l =
+    let cases : (x < K) ⊎ (x ≡ K) = omega l in
+    elim cases [
+      inl lt ↦
+        let off : cond (eqb x K) (f K) 0 ≡ 0 = grind lt in
+        ap (λ y. sum (λ j. cond (eqb x j) (f j) 0) K + y) off ∙ omega (indicator f x K lt)
+    | inr e ↦
+        let zeros : sum (λ j. cond (eqb x j) (f j) 0) K ≡ 0 =
+          sum-ext _ (λ j. 0) K (λ j lj. grind (e, lj)) ∙ sum-zero K in
+        let on : cond (eqb x K) (f K) 0 ≡ f x = grind e in
+        ap (λ y. y + cond (eqb x K) (f K) 0) zeros ∙ omega on
+    ]
+
+-- The value as a weighted sum of its limbs.
+pub value-sum : (xs : List ℕ) → value xs ≡ sum (λ i. get_or xs i 0 * W i) (length xs)
+value-sum [] = refl
+value-sum (x ∷ r) =
+    let n = length r in
+    let f = λ (i : ℕ). get_or (x ∷ r) i 0 * W i in
+    let len : length (x ∷ r) ≡ 1 + n = omega in
+    let head : sum f 1 ≡ x = omega (mul-one x) in
+    let tail : sum (λ j. f (1 + j)) n ≡ 2 ^ 64 * value r =
+      sum-ext (λ j. f (1 + j)) (λ j. 2 ^ 64 * (get_or r j 0 * W j)) n
+        (λ j lj.
+          let s : 1 + j ≡ suc j = omega in
+          ap f s ∙ ap (λ w. get_or r j 0 * w) (weight-suc j)
+          ∙ sym (mul_assoc (get_or r j 0) (2 ^ 64) (W j)) ∙ ap (λ z. z * W j) (mul_comm (get_or r j 0) (2 ^ 64))
+          ∙ mul_assoc (2 ^ 64) (get_or r j 0) (W j))
+      ∙ sum-mul (2 ^ 64) (λ j. get_or r j 0 * W j) n ∙ ap (λ v. 2 ^ 64 * v) (sym (value-sum r)) in
+    sym (ap (sum f) len ∙ sum-split f 1 n ∙ ap (λ y. y + sum (λ j. f (1 + j)) n) head ∙ ap (λ y. x + y) tail)
+
+-- ... and over any longer range, whose terms past the end are zero.
+pub value-sum-to : (xs : List ℕ) (K : ℕ) → length xs ≤ K → value xs ≡ sum (λ i. get_or xs i 0 * W i) K
+value-sum-to xs K le =
+    let n = length xs in
+    let f = λ (i : ℕ). get_or xs i 0 * W i in
+    let e : n + (K - n) ≡ K = omega le in
+    let zeros : sum (λ j. f (n + j)) (K - n) ≡ 0 =
+      sum-ext _ (λ j. 0) (K - n) (λ j lj. let le2 : n ≤ n + j = omega in ap (λ y. y * W (n + j)) (get_or-eq_default xs 0 le2) ∙ omega)
+      ∙ sum-zero (K - n) in
+    value-sum xs ∙ omega (sum-split f n (K - n), zeros) ∙ ap (sum f) e
+
+pub rearrange : (a x b y : ℕ) → a * x * (b * y) ≡ a * b * (x * y)
+rearrange a x b y =
+    mul_assoc a x (b * y) ∙ ap (λ z. a * z) (sym (mul_assoc x b y) ∙ ap (λ z. z * y) (mul_comm x b) ∙ mul_assoc b x y)
+    ∙ sym (mul_assoc a b (x * y))
+
+pub weight-add : (i l : ℕ) → W (i + l) ≡ W i * W l
+weight-add i l =
+    let e : 64 * (i + l) ≡ 64 * i + 64 * l = omega in
+    ap (λ x. 2 ^ x) e ∙ pow-add 2 (64 * i) (64 * l)
+
+-- The product as a double sum.
+pub product-sum : (xs ys : List ℕ) (K : ℕ) → length xs ≤ K → length ys ≤ K
+    → value xs * value ys ≡ sum (λ i. sum (λ l. get_or xs i 0 * get_or ys l 0 * W (i + l)) K) K
+product-sum xs ys K lx ly =
+    ap (λ v. v * value ys) (value-sum-to xs K lx) ∙ ap (λ v. sum (λ i. get_or xs i 0 * W i) K * v) (value-sum-to ys K ly)
+    ∙ sum-prod (λ i. get_or xs i 0 * W i) (λ l. get_or ys l 0 * W l) K K
+    ∙ sum-ext _ _ K (λ i li. sum-ext _ _ K (λ l ll.
+        rearrange (get_or xs i 0) (W i) (get_or ys l 0) (W l) ∙ ap (λ w. get_or xs i 0 * get_or ys l 0 * w) (sym (weight-add i l))))
+
+-- A term of the convolution is unchanged by dropping the wraparound: it is zero unless both limbs
+-- are in range, and then i + l is below K.
+pub no-wrap : (xs ys : List ℕ) (K i l : ℕ) → length xs + length ys ≤ K
+    → get_or xs i 0 * get_or ys l 0 * W ((i + l) % K) ≡ get_or xs i 0 * get_or ys l 0 * W (i + l)
+no-wrap xs ys K i l le =
+    let ci : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim ci [
+      inl il ↦
+        let cl : (l < length ys) ⊎ (length ys ≤ l) = omega in
+        elim cl [
+          inl ll ↦ ap (λ e. get_or xs i 0 * get_or ys l 0 * W e) (mod-eq_of_lt (omega (il, ll, le)))
+        | inr gl ↦
+            let z : get_or ys l 0 ≡ 0 = get_or-eq_default ys 0 gl in
+            rw z (omega (mul-zero (get_or xs i 0)))
+        ]
+    | inr gi ↦
+        let z : get_or xs i 0 ≡ 0 = get_or-eq_default xs 0 gi in
+        rw z omega
+    ]
+
+-- The convolution's coefficients, weighted by 2^(64 j), add up to the product.
+pub conv-value : (k : ℕ) (xs ys : List ℕ) → length xs + length ys ≤ 2 ^ k
+    → sum (λ j. cconv k xs ys j * W j) (2 ^ k) ≡ value xs * value ys
+conv-value k xs ys le =
+    let K = 2 ^ k in
+    let positive : 0 < K = NatL.one-le-pow k 2 omega in
+    let T = λ (j i l : ℕ). cond (eqb ((i + l) % K) j) (get_or xs i 0 * get_or ys l 0 * W j) 0 in
+    let stepA : sum (λ j. cconv k xs ys j * W j) K ≡ sum (λ j. sum (λ i. sum (λ l. T j i l) K) K) K =
+      sum-ext _ _ K (λ j lj.
+        sym (sum-mul-right (λ i. sum (λ l. cond (eqb ((i + l) % K) j) (get_or xs i 0 * get_or ys l 0) 0) K) (W j) K)
+        ∙ sum-ext _ _ K (λ i li.
+            sym (sum-mul-right (λ l. cond (eqb ((i + l) % K) j) (get_or xs i 0 * get_or ys l 0) 0) (W j) K)
+            ∙ sum-ext _ _ K (λ l ll. cond-mul (eqb ((i + l) % K) j) (get_or xs i 0 * get_or ys l 0) (W j)))) in
+    let stepB : sum (λ j. sum (λ i. sum (λ l. T j i l) K) K) K ≡ sum (λ i. sum (λ l. sum (λ j. T j i l) K) K) K =
+      sum-swap (λ j i. sum (λ l. T j i l) K) K K
+      ∙ sum-ext _ _ K (λ i li. sum-swap (λ j l. T j i l) K K) in
+    let stepC : sum (λ i. sum (λ l. sum (λ j. T j i l) K) K) K
+        ≡ sum (λ i. sum (λ l. get_or xs i 0 * get_or ys l 0 * W (i + l)) K) K =
+      sum-ext _ _ K (λ i li. sum-ext _ _ K (λ l ll.
+        indicator (λ j. get_or xs i 0 * get_or ys l 0 * W j) ((i + l) % K) K (NatL.mod-lt (i + l) positive)
+        ∙ no-wrap xs ys K i l le)) in
+    stepA ∙ stepB ∙ stepC ∙ sym (product-sum xs ys K (omega le) (omega le))
+
+pub cond-zero : (c : Bool) → cond {A = ℕ} c 0 0 ≡ 0
+cond-zero true = refl
+cond-zero false = refl
+
+-- A term of the convolution with the wraparound dropped from its test.
+pub no-wrap-test : (xs ys : List ℕ) (K i l j : ℕ) → length xs + length ys ≤ K
+    → cond (eqb ((i + l) % K) j) (get_or xs i 0 * get_or ys l 0) 0 ≡ cond (eqb (i + l) j) (get_or xs i 0 * get_or ys l 0) 0
+no-wrap-test xs ys K i l j le =
+    let ci : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim ci [
+      inl il ↦
+        let cl : (l < length ys) ⊎ (length ys ≤ l) = omega in
+        elim cl [
+          inl ll ↦ ap (λ e. cond (eqb e j) (get_or xs i 0 * get_or ys l 0) 0) (mod-eq_of_lt (omega (il, ll, le)))
+        | inr gl ↦
+            let z : get_or xs i 0 * get_or ys l 0 ≡ 0 = ap (λ y. get_or xs i 0 * y) (get_or-eq_default ys 0 gl) ∙ mul-zero _ in
+            rw z (cond-zero _ ∙ sym (cond-zero _))
+        ]
+    | inr gi ↦
+        let z : get_or xs i 0 * get_or ys l 0 ≡ 0 = ap (λ y. y * get_or ys l 0) (get_or-eq_default xs 0 gi) ∙ zero-mul _ in
+        rw z (cond-zero _ ∙ sym (cond-zero _))
+    ]
+
+-- The convolution without wraparound.
+pub conv-linear : (k : ℕ) (xs ys : List ℕ) (j : ℕ) → length xs + length ys ≤ 2 ^ k
+    → cconv k xs ys j ≡ sum (λ i. sum (λ l. cond (eqb (i + l) j) (get_or xs i 0 * get_or ys l 0) 0) (2 ^ k)) (2 ^ k)
+conv-linear k xs ys j le =
+    sum-ext _ _ (2 ^ k) (λ i li. sum-ext _ _ (2 ^ k) (λ l ll. no-wrap-test xs ys (2 ^ k) i l j le))
+
+-- Coefficients past the top are zero.
+pub conv-high : (k : ℕ) (xs ys : List ℕ) (j : ℕ) → length xs + length ys ≤ 2 ^ k → length xs + length ys ≤ j + 1
+    → cconv k xs ys j ≡ 0
+conv-high k xs ys j le high =
+    conv-linear k xs ys j le
+    ∙ sum-ext _ (λ i. 0) (2 ^ k) (λ i li.
+        sum-ext _ (λ l. 0) (2 ^ k) (λ l ll.
+          let ci : (i < length xs) ⊎ (length xs ≤ i) = omega in
+          elim ci [
+            inl il ↦
+              let cl : (l < length ys) ⊎ (length ys ≤ l) = omega in
+              elim cl [
+                inl lb ↦
+                  let off : eqb (i + l) j ≡ false = grind (il, lb, high) in
+                  ap (λ c. cond c (get_or xs i 0 * get_or ys l 0) 0) off
+              | inr gl ↦
+                  ap (λ y. cond (eqb (i + l) j) y 0) (ap (λ y. get_or xs i 0 * y) (get_or-eq_default ys 0 gl) ∙ mul-zero _)
+                  ∙ cond-zero _
+              ]
+          | inr gi ↦
+              ap (λ y. cond (eqb (i + l) j) y 0) (ap (λ y. y * get_or ys l 0) (get_or-eq_default xs 0 gi) ∙ zero-mul _)
+              ∙ cond-zero _
+          ])
+        ∙ sum-zero (2 ^ k))
+    ∙ sum-zero (2 ^ k)
+
+pub sum-le : (f : ℕ → ℕ) (c n : ℕ) → ((i : ℕ) → i < n → f i ≤ c) → sum f n ≤ n * c
+sum-le f c zero h = omega
+sum-le f c (suc n) h = omega (sum-le f c n (λ i l. h i omega), h n omega, suc-mul n c)
+
+-- Each coefficient is at most 2^k (2^64 - 1)^2.
+pub conv-bound : (k : ℕ) (xs ys : List ℕ) (j : ℕ) → AreLimbs xs → AreLimbs ys → length xs + length ys ≤ 2 ^ k
+    → j < 2 ^ k → cconv k xs ys j ≤ 2 ^ k * ((2 ^ 64 - 1) * (2 ^ 64 - 1))
+conv-bound k xs ys j X Y le lt =
+    let K = 2 ^ k in
+    let M = (2 ^ 64 - 1) * (2 ^ 64 - 1) in
+    let row : (i : ℕ) → i < K → sum (λ l. cond (eqb (i + l) j) (get_or xs i 0 * get_or ys l 0) 0) K ≤ M =
+      λ i li.
+        let ai : get_or xs i 0 ≤ 2 ^ 64 - 1 = omega (limb-lt xs i X) in
+        let ci : (i ≤ j) ⊎ (j < i) = omega in
+        elim ci [
+          inl ij ↦
+            let e : sum (λ l. cond (eqb (i + l) j) (get_or xs i 0 * get_or ys l 0) 0) K
+                ≡ sum (λ l. cond (eqb (j - i) l) (get_or xs i 0 * get_or ys l 0) 0) K =
+              sum-ext _ _ K (λ l ll.
+                let t : eqb (i + l) j ≡ eqb (j - i) l = grind ij in
+                ap (λ c. cond c (get_or xs i 0 * get_or ys l 0) 0) t) in
+            let bi : get_or ys (j - i) 0 ≤ 2 ^ 64 - 1 = omega (limb-lt ys (j - i) Y) in
+            rw (e, indicator (λ l. get_or xs i 0 * get_or ys l 0) (j - i) K (omega (lt, ij)))
+              (mul-le-mul ai bi)
+        | inr ji ↦
+            let z : sum (λ l. cond (eqb (i + l) j) (get_or xs i 0 * get_or ys l 0) 0) K ≡ 0 =
+              sum-ext _ (λ l. 0) K (λ l ll.
+                let off : eqb (i + l) j ≡ false = grind ji in
+                ap (λ c. cond c (get_or xs i 0 * get_or ys l 0) 0) off)
+              ∙ sum-zero K in
+            rw z omega
+        ] in
+    rw (conv-linear k xs ys j le) (sum-le _ M K row)
+
+-- ---- Congruences for the pipeline
+
+pub cond-congr : (c : Bool) (x y n : ℕ) → x % n ≡ y % n → cond c x 0 % n ≡ cond c y 0 % n
+cond-congr true x y n h = h
+cond-congr false x y n h = refl
+
+-- The convolution of lists that agree modulo n, below 2^k, agrees modulo n.
+pub cconv-congr : (k n : ℕ) (a a' b b' : List ℕ) (j : ℕ)
+    → ((i : ℕ) → i < 2 ^ k → get_or a i 0 % n ≡ get_or a' i 0 % n)
+    → ((i : ℕ) → i < 2 ^ k → get_or b i 0 % n ≡ get_or b' i 0 % n)
+    → cconv k a b j % n ≡ cconv k a' b' j % n
+cconv-congr k n a a' b b' j ha hb =
+    sum-congr _ _ (2 ^ k) n (λ i li.
+      sum-congr _ _ (2 ^ k) n (λ l ll.
+        cond-congr (eqb ((i + l) % 2 ^ k) j) _ _ n
+          (mul-mod (get_or a i 0) (get_or b l 0) n ∙ ap (λ x. x * (get_or b l 0 % n) % n) (ha i li)
+           ∙ ap (λ x. get_or a' i 0 % n * x % n) (hb l ll) ∙ sym (mul-mod (get_or a' i 0) (get_or b' l 0) n))))
+
+-- Multiplying by the inverse of c cancels c.
+pub scale-cancel : (A c x s n : ℕ) → A % n ≡ c * x % n → s * c % n ≡ 1 → A % n * s % n ≡ x % n
+scale-cancel A c x s n h sc =
+    ap (λ y. y * s % n) h ∙ mod-mul-mod (c * x) s n ∙ ap (λ y. y % n) (mul_comm (c * x) s ∙ sym (mul_assoc s c x))
+    ∙ sym (mod-mul-mod (s * c) x n) ∙ ap (λ y. y * x % n) sc ∙ ap (λ y. y % n) (one-mul x)
+
+-- The inverse of a root of order 2^K is also a square root of -1 at 2^(K-1).
+pub inverse-root : (x v n K : ℕ) → 2 ≤ n → 1 ≤ K → x ^ (2 ^ (K - 1)) % n ≡ n - 1 → v % n ≡ x ^ (2 ^ K - 1) % n
+    → v ^ (2 ^ (K - 1)) % n ≡ n - 1
+inverse-root x v n K two one root inv =
+    let E = 2 ^ (K - 1) in
+    let odd : 2 ^ K - 1 ≡ 2 * (E - 1) + 1 = omega (half-pow K (λ z. absurd (omega (z, one)))).1 in
+    sym (pow-mod v E n) ∙ ap (λ y. y ^ E % n) inv ∙ pow-mod (x ^ (2 ^ K - 1)) E n
+    ∙ ap (λ y. y % n) (sym (pow-mul x (2 ^ K - 1) E) ∙ ap (λ e. x ^ e) (mul_comm (2 ^ K - 1) E) ∙ pow-mul x E (2 ^ K - 1))
+    ∙ ap (λ e. (x ^ E) ^ e % n) odd ∙ odd_power (x ^ E) (E - 1) n two root
+
+-- 2^k divides what 2^20 divides.
+pub divides-pow : (x k : ℕ) → x % 2 ^ 20 ≡ 0 → k ≤ 20 → x % 2 ^ k ≡ 0
+divides-pow x k h le =
+    let s : 20 ≡ k + (20 - k) = omega le in
+    let e : 2 ^ 20 ≡ 2 ^ k * 2 ^ (20 - k) = ap (λ y. 2 ^ y) s ∙ pow-add 2 k (20 - k) in
+    let x1 : x ≡ 2 ^ 20 * (x / 2 ^ 20) = omega (div-add-mod x (2 ^ 20), h) in
+    ap (λ y. y % 2 ^ k) (x1 ∙ ap (λ y. y * (x / 2 ^ 20)) e ∙ mul_assoc (2 ^ k) (2 ^ (20 - k)) (x / 2 ^ 20))
+    ∙ mul-mod_right (2 ^ k) _
+
+-- ---- Recomposition
+
+pub limbs-push : (xs : List ℕ) (x : ℕ) → AreLimbs xs → x < 2 ^ 64 → AreLimbs (xs ++ [ x ])
+limbs-push [] x _ l = (l, tt)
+limbs-push (y ∷ r) x h l = (h.0, limbs-push r x h.1 l)
+
+-- One step of the carry: limb j is the low word of carry plus coefficient, and the rest is carried.
+pub carry-inner : (lo hi d0 d1 d2 c : ℕ) → d0 + 2 ^ 64 * d1 + 2 ^ 128 * d2 ≡ c
+    → (lo + d0) % 2 ^ 64 + 2 ^ 64 * ((hi + d1 + (lo + d0) / 2 ^ 64) % 2 ^ 64 + 2 ^ 64 * (d2 + (hi + d1 + (lo + d0) / 2 ^ 64) / 2 ^ 64))
+      ≡ lo + 2 ^ 64 * hi + c
+carry-inner lo hi d0 d1 d2 c e = omega e
+
+pub carry-step : (V w x y z c : ℕ) → x + 2 ^ 64 * y ≡ z + c
+    → V + w * x + w * 2 ^ 64 * y ≡ V + w * z + w * c
+carry-step V w x y z c e =
+    let a : w * 2 ^ 64 * y ≡ w * (2 ^ 64 * y) = mul_assoc w (2 ^ 64) y in
+    let b : w * x + w * (2 ^ 64 * y) ≡ w * (x + 2 ^ 64 * y) = sym (mul-add w x (2 ^ 64 * y)) in
+    let d : w * (z + c) ≡ w * z + w * c = mul-add w z c in
+    omega (a, b ∙ ap (λ t. w * t) e ∙ d)
+
+-- The coefficients up to the top give the product.
+pub conv-prefix : (k : ℕ) (xs ys : List ℕ) → length xs + length ys ≤ 2 ^ k
+    → sum (λ j. cconv k xs ys j * W j) (length xs + length ys) ≡ value xs * value ys
+conv-prefix k xs ys le =
+    let T = length xs + length ys in
+    let f = λ (j : ℕ). cconv k xs ys j * W j in
+    let e : T + (2 ^ k - T) ≡ 2 ^ k = omega le in
+    let zeros : sum (λ j. f (T + j)) (2 ^ k - T) ≡ 0 =
+      sum-ext _ (λ j. 0) (2 ^ k - T) (λ j lj.
+        let h : T ≤ T + j + 1 = omega in
+        ap (λ c. c * W (T + j)) (conv-high k xs ys (T + j) le h) ∙ zero-mul _)
+      ∙ sum-zero (2 ^ k - T) in
+    let split : sum f (2 ^ k) ≡ sum f T + 0 = ap (sum f) (sym e) ∙ sum-split f T (2 ^ k - T) ∙ ap (λ y. sum f T + y) zeros in
+    omega (split, conv-value k xs ys le)
+
+pub product-lt : (xs ys : List ℕ) → AreLimbs xs → AreLimbs ys → value xs * value ys < W (length xs + length ys)
+product-lt xs ys X Y =
+    let a : value xs < W (length xs) = value-lt xs X in
+    let b : value ys < W (length ys) = value-lt ys Y in
+    let w : W (length xs + length ys) ≡ W (length xs) * W (length ys) = weight-add (length xs) (length ys) in
+    let cases : (value ys ≡ 0) ⊎ (0 < value ys) = omega in
+    elim cases [
+      inl z ↦
+        let pos : 0 < W (length xs + length ys) = NatL.one-le-pow (64 * (length xs + length ys)) 2 omega in
+        rw z (rw (mul-zero (value xs)) pos)
+    | inr p ↦
+        let s : value xs * value ys < W (length xs) * value ys = mul-lt-mul_of_pos_right a p in
+        let t : W (length xs) * value ys ≤ W (length xs) * W (length ys) = mul-le-mul_left (W (length xs)) (omega b) in
+        omega (s, t, w)
+    ]
+
+-- Once the limbs and the product are both below 2^(64 T), the carry left is zero.
+pub carry-done : (V R P T : ℕ) → V + W T * R ≡ P → P < W T → V ≡ P
+carry-done V zero P T e lt = omega (e, mul-zero (W T))
+carry-done V (suc R) P T e lt = absurd (omega (e, lt, mul-suc (W T) R))

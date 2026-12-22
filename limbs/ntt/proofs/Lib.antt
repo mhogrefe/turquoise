@@ -9,6 +9,7 @@ pub mod Dft
 pub mod Lanes
 pub mod Level
 pub mod Primes
+pub mod Conv
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.limbs_ntt.crate.needs use
@@ -51,7 +52,22 @@ from Rattle.limbs_ntt.crate.needs use
     inverse_power-cast-m-goal, inverse_power-overflow_sub-m-goal, inverse_power-returns-clause-small-goal,
     inverse_power-returns-clause-inverse-goal, finish-at-mulmod-requires-clause-unnamed-1,
     finish-mulmod-requires-clause-whole-goal, finish-mulmod-requires-clause-small-goal,
-    finish-center-x-requires-clause-small-goal, finish-loop-r-preserved-goal
+    finish-center-x-requires-clause-small-goal, finish-loop-r-preserved-goal, residues-prove-goal, residues-loop-j-init-goal, residues-to_residue-requires-clause-twiddle-goal, residues-loop-j-preserved-goal, mul_ntt-crt-d0-requires-goal, mul_ntt-cast-hi-2-goal,
+    mul_ntt-loop-j-preserved-goal, mul_ntt-returns-goal, residues-backward-requires-clause-root-goal,
+    residues-inverse_power-s-requires-clause-divides-goal
+from Rattle.limbs_ntt.crate.proofs.Conv use inverse-root, divides-pow, scale-cancel, cconv-congr, conv-bound, conv-prefix,
+    carry-inner, carry-step, carry-done, limbs-push, product-lt
+from Rattle.limbs_ntt.specs use q0, q1, q2
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-append, weight-suc
+from Rattle.limbs_ntt.specs.Dft use sum
+from Rattle.limbs_ntt.crate.proofs.Dft use convolution
+from Rattle.limbs_ntt.specs use cconv
+from std.List use List, [], ◌∷◌
+from native.List use get_elem?, elements
+from RattleGenerated.Prelude use Some
+from Rattle.limbs_ntt.specs use q, root_of, inverse_of
+from native.Bits use two-pow-le-two-pow
 use RattleIeee.Convert as C
 use RattleFloats.Ieee as F
 from RattleIntegers.Integer use pos
@@ -81,7 +97,7 @@ from RattleIeee.Float use Float, binary64, fin
 from RattleIntegers.Integer use pos
 from RattleSep.Proofs.Ieee.Class use NotNan
 from std.Bool use false, true
-from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, subst, subst₂, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto)
 
@@ -1359,3 +1375,338 @@ finish-loop-r-preserved known =
               known.center-x.ensures.residue ∙ known.mulmod.ensures.residue ∙ rw ex std.Path.refl)
         ],
       λ i ge. lane-set-other x i r v (omega (ge, er)) ∙ inv.3 i (omega (ge, er)))
+
+-- ---- residues
+
+-- 1 << k is 2^k, which is at least 1.
+pub shift-one : (k n : ℕ) {A : ℕ} → k ≤ 20 → A ≡ 2 ^ 64 → n ≡ (1 * (2 ^ k)) % A → (n ≡ 2 ^ k) × (1 ≤ n)
+shift-one k n {A} size space is =
+    let le : 2 ^ k ≤ 2 ^ 20 = two-pow-le-two-pow k 20 size in
+    let one : 1 ≤ 2 ^ k = NatL.one-le-pow k 2 omega in
+    let lt : 1 * 2 ^ k < 2 ^ 64 = omega le in
+    let e : n ≡ 2 ^ k = is ∙ ap (λ m. (1 * 2 ^ k) % m) space ∙ NatL.mod-eq_of_lt lt ∙ omega in
+    (e, omega (e, one))
+
+pub residues-prove {𝓁} : residues-prove-goal {𝓁}
+residues-prove known =
+    shift-one known.args.k known.n.result known.requires.size known.wide_words.address_space known.n.is
+
+pub residues-backward-requires-clause-root {𝓁} : residues-backward-requires-clause-root-goal {𝓁}
+residues-backward-requires-clause-root known one =
+    let E = known.roots-p.ensures in
+    let p = known.roots-p.result.0 in
+    let N = modulus p in
+    let two : 2 ≤ N = E.prime.2 in
+    let rw2 = E.residues.0 in
+    let rv2 = E.residues.1 in
+    inverse-root (root_of known.args.i known.args.k) (inverse_of known.args.i known.args.k) N known.args.k two one
+      (subst (λ x. x ^ (2 ^ (known.args.k - 1)) % N ≡ N - 1) rw2 (E.root one))
+      (subst₂ (λ x y. y % N ≡ x ^ (2 ^ known.args.k - 1) % N) rw2 rv2 E.inverse)
+
+pub residues-inverse_power-s-requires-clause-divides {𝓁} : residues-inverse_power-s-requires-clause-divides-goal {𝓁}
+residues-inverse_power-s-requires-clause-divides known =
+    let i = known.args.i in
+    let cases : (i ≡ 0) ⊎ ((i ≡ 1) ⊎ (i ≡ 2)) = omega known.requires.unnamed-1 in
+    let top : (q i - 1) % 2 ^ 20 ≡ 0 =
+      elim cases [
+        inl e ↦ rw e std.Path.refl
+      | inr c ↦ elim c [ inl e ↦ rw e std.Path.refl | inr e ↦ rw e std.Path.refl ]
+      ] in
+    rw known.roots-p.ensures.modulus (divides-pow (q i - 1) known.args.k top known.requires.size)
+
+-- The steps of `residues`, chained: load, two forward transforms, the pointwise product, the
+-- backward transform and the scale by 2^-k give the convolution modulo the prime.
+pub pipeline : (p s : Float) (k w v : ℕ) (xs ys : List ℕ) (A1 B1 A2 B2 A3 A4 A5 : List Float)
+    → 2 ≤ modulus p
+    → (1 ≤ k → w ^ (2 ^ (k - 1)) % modulus p ≡ modulus p - 1)
+    → v % modulus p ≡ w ^ (2 ^ k - 1) % modulus p
+    → length A1 ≡ 2 ^ k → length B1 ≡ 2 ^ k → length A3 ≡ 2 ^ k
+    → ((j : ℕ) → j < 2 ^ k → res p A1 j ≡ get_or xs j 0 % modulus p)
+    → ((j : ℕ) → j < 2 ^ k → res p B1 j ≡ get_or ys j 0 % modulus p)
+    → ((r : ℕ) → r < 2 ^ k → res p A2 r ≡ dft k w (residues p A1) r % modulus p)
+    → ((r : ℕ) → r < 2 ^ k → res p B2 r ≡ dft k w (residues p B1) r % modulus p)
+    → ((r : ℕ) → r < 2 ^ k → res p A3 r ≡ res p A2 r * res p B2 r % modulus p)
+    → ((j : ℕ) → j < 2 ^ k → res p A4 j ≡ idft k v (residues p A3) j % modulus p)
+    → ((r : ℕ) → r < 2 ^ k → res p A5 r ≡ res p A4 r * residue p s % modulus p)
+    → residue p s * 2 ^ k % modulus p ≡ 1
+    → (r : ℕ) → r < 2 ^ k → res p A5 r ≡ cconv k xs ys r % modulus p
+pipeline p s k w v xs ys A1 B1 A2 B2 A3 A4 A5 two root inv lA lB l3 hA hB fA fB pw bk scaled sc r lt =
+    let N = modulus p in
+    let a = residues p A1 in
+    let b = residues p B1 in
+    let z : (j : ℕ) → j < 2 ^ k → get_or (residues p A3) j 0 % N ≡ dft k w a j * dft k w b j % N =
+      λ j lj.
+        let m : res p A3 j % N ≡ res p A3 j = NatL.mod-eq_of_lt (residue-lt p (lane A3 j) two) in
+        ap (λ x. x % N) (residues-at p A3 j (omega (l3, lj))) ∙ m ∙ pw j lj
+        ∙ ap (λ x. x * res p B2 j % N) (fA j lj) ∙ ap (λ x. dft k w a j % N * x % N) (fB j lj)
+        ∙ mod-mul-mod (dft k w a j) (dft k w b j % N) N ∙ mul-mod-mod (dft k w a j) (dft k w b j) N in
+    let conv : idft k v (residues p A3) r % N ≡ 2 ^ k * cconv k a b r % N =
+      convolution k N w v a b (residues p A3) r two root inv z lt in
+    let ca : (i : ℕ) → i < 2 ^ k → get_or a i 0 % N ≡ get_or xs i 0 % N =
+      λ i li. ap (λ x. x % N) (residues-at p A1 i (omega (lA, li)) ∙ hA i li) ∙ NatL.mod-mod (get_or xs i 0) N in
+    let cb : (i : ℕ) → i < 2 ^ k → get_or b i 0 % N ≡ get_or ys i 0 % N =
+      λ i li. ap (λ x. x % N) (residues-at p B1 i (omega (lB, li)) ∙ hB i li) ∙ NatL.mod-mod (get_or ys i 0) N in
+    scaled r lt ∙ ap (λ x. x * residue p s % N) (bk r lt)
+    ∙ scale-cancel (idft k v (residues p A3) r) (2 ^ k) (cconv k a b r) (residue p s) N conv sc
+    ∙ cconv-congr k N a xs b ys r ca cb
+
+pub residues-loop-j-init {𝓁} : residues-loop-j-init-goal {𝓁}
+residues-loop-j-init known =
+    let p = known.roots-p.result.0 in
+    let k = known.args.k in
+    let i = known.args.i in
+    let E = known.roots-p.ensures in
+    let N = modulus p in
+    let two : 2 ≤ N = E.prime.2 in
+    let w = root_of i k in
+    let v = inverse_of i k in
+    let root : 1 ≤ k → w ^ (2 ^ (k - 1)) % N ≡ N - 1 =
+      λ one. subst (λ x. x ^ (2 ^ (k - 1)) % N ≡ N - 1) E.residues.0 (E.root one) in
+    let inv : v % N ≡ w ^ (2 ^ k - 1) % N =
+      subst₂ (λ x y. y % N ≡ x ^ (2 ^ k - 1) % N) E.residues.0 E.residues.1 E.inverse in
+    let nk : known.n.result ≡ 2 ^ k = known.prove.0 in
+    let D3 = known.deref_mut-3 in
+    let D4 = known.deref_mut-4 in
+    let D5 = known.deref_mut-5 in
+    let D6 = known.deref_mut-6 in
+    let D7 = known.deref_mut-7 in
+    let D8 = known.deref_mut-8 in
+    let D9 = known.deref_mut-9 in
+    let A1 = known.borrow-deref_mut-3.new in
+    let B1 = known.borrow-deref_mut-4.new in
+    let A2 = known.borrow-deref_mut-5.new in
+    let B2 = known.borrow-deref_mut-6.new in
+    let A3 = known.borrow-deref_mut-7.new in
+    let A4 = known.borrow-deref_mut-8.new in
+    let A5 = known.borrow-deref_mut-9.new in
+    let lA : length A1 ≡ 2 ^ k = known.prove-2.0 ∙ nk in
+    let lB : length B1 ≡ 2 ^ k = known.prove-2.1 ∙ nk in
+    let l3 : length A3 ≡ 2 ^ k = known.prove-3 ∙ nk in
+    let lD3 : length D3.result.old ≡ 2 ^ k = sym (known.load.ensures.length) ∙ ap length D3.ensures.after ∙ lA in
+    let lD4 : length D4.result.old ≡ 2 ^ k = sym (known.load-2.ensures.length) ∙ ap length D4.ensures.after ∙ lB in
+    let lD7 : length D7.result.old ≡ 2 ^ k = sym (known.pointwise.ensures.length) ∙ ap length D7.ensures.after ∙ l3 in
+    let lD9 : length D9.result.old ≡ 2 ^ k =
+      ap length (D9.ensures.before ∙ sym D8.ensures.after) ∙ known.backward.ensures.length
+      ∙ ap length D8.ensures.before ∙ l3 in
+    let hA : (j : ℕ) → j < 2 ^ k → res p A1 j ≡ get_or known.args.xs.now j 0 % N =
+      λ j lj. subst (λ L. res p L j ≡ get_or known.args.xs.now j 0 % N) D3.ensures.after
+        (known.load.ensures.residues j (omega (lD3, lj))) in
+    let hB : (j : ℕ) → j < 2 ^ k → res p B1 j ≡ get_or known.args.ys.now j 0 % N =
+      λ j lj. subst (λ L. res p L j ≡ get_or known.args.ys.now j 0 % N) D4.ensures.after
+        (known.load-2.ensures.residues j (omega (lD4, lj))) in
+    let fA : (r : ℕ) → r < 2 ^ k → res p A2 r ≡ dft k w (residues p A1) r % N =
+      λ r lr. subst₂ (λ L M. res p L r ≡ dft k w (residues p M) r % N) D5.ensures.after D5.ensures.before
+        (known.forward.ensures.transform r lr) in
+    let fB : (r : ℕ) → r < 2 ^ k → res p B2 r ≡ dft k w (residues p B1) r % N =
+      λ r lr. subst₂ (λ L M. res p L r ≡ dft k w (residues p M) r % N) D6.ensures.after D6.ensures.before
+        (known.forward-2.ensures.transform r lr) in
+    let pw : (r : ℕ) → r < 2 ^ k → res p A3 r ≡ res p A2 r * res p B2 r % N =
+      λ r lr. subst₂ (λ L M. res p L r ≡ res p M r * res p B2 r % N) D7.ensures.after D7.ensures.before
+        (subst (λ Y. res p D7.result.new r ≡ res p D7.result.old r * res p Y r % N) known.deref-3.ensures.value
+          (known.pointwise.ensures.product r (omega (lD7, lr)))) in
+    let bk : (j : ℕ) → j < 2 ^ k → res p A4 j ≡ idft k v (residues p A3) j % N =
+      λ j lj. subst₂ (λ L M. res p L j ≡ idft k v (residues p M) j % N) D8.ensures.after D8.ensures.before
+        (known.backward.ensures.transform j lj) in
+    let scaled : (r : ℕ) → r < 2 ^ k → Twiddle p (lane A5 r) × (res p A5 r ≡ res p A4 r * residue p known.inverse_power-s.result % N) =
+      λ r lr. subst₂ (λ L M. Twiddle p (lane L r) × (res p L r ≡ res p M r * residue p known.inverse_power-s.result % N))
+        D9.ensures.after D9.ensures.before (known.finish.ensures.product r (omega (lD9, lr))) in
+    let sc : residue p known.inverse_power-s.result * 2 ^ k % N ≡ 1 = known.inverse_power-s.ensures.inverse in
+    let lanes : (r : ℕ) → r < known.n.result
+        → Twiddle p (lane A5 r) × (residue p (lane A5 r) ≡ cconv k known.args.xs.now known.args.ys.now r % q i) =
+      λ r lr.
+        let lt : r < 2 ^ k = omega (nk, lr) in
+        ((scaled r lt).0,
+         pipeline p known.inverse_power-s.result k w v known.args.xs.now known.args.ys.now A1 B1 A2 B2 A3 A4 A5
+           two root inv lA lB l3 hA hB fA fB pw bk (λ r2 l2. (scaled r2 l2).1) sc r lt
+         ∙ ap (λ m. cconv k known.args.xs.now known.args.ys.now r % m) E.modulus) in
+    let lA5 : length A5 ≡ known.n.result = sym (ap length D9.ensures.after) ∙ known.finish.ensures.length ∙ lD9 ∙ sym nk in
+    let empty : known.new-out.result ≡ [] = known.new-out.ensures.value in
+    (modulus-of p known.roots-p.result.1 E.prime, nk, lA5, lanes, ap length empty, omega,
+     λ r lr. absurd (omega lr))
+
+-- The lane that the loop of `residues` reads.
+pub residues-element : (A A' : List Float) (j : ℕ) (x : Float) → A' ≡ A → get_elem? A' j ≡ Some x → lane A j ≡ x
+residues-element A A' j x e g = lane-of-get A j x (subst (λ L. get_elem? L j ≡ Some x) e g)
+
+pub residues-to_residue-requires-clause-twiddle {𝓁} : residues-to_residue-requires-clause-twiddle-goal {𝓁}
+residues-to_residue-requires-clause-twiddle known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let e : lane known.borrow-deref_mut-9.new j ≡ known.element-value.value =
+      residues-element known.borrow-deref_mut-9.new known.deref-5.result.now j known.element-value.value
+        known.deref-5.ensures.value known.element-value.is in
+    subst (λ x. Twiddle known.roots-p.result.0 x) e (inv.3 j known.loop-j-test.is).0
+
+pub residues-loop-j-preserved {𝓁} : residues-loop-j-preserved-goal {𝓁}
+residues-loop-j-preserved known =
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let out = known.loop-j.out in
+    let x = known.to_residue.result in
+    let p = known.roots-p.result.0 in
+    let C = λ (r : ℕ). cconv known.args.k known.args.xs.now known.args.ys.now r % q known.args.i in
+    let e : lane known.borrow-deref_mut-9.new j ≡ known.element-value.value =
+      residues-element known.borrow-deref_mut-9.new known.deref-5.result.now j known.element-value.value
+        known.deref-5.ensures.value known.element-value.is in
+    let xv : x ≡ C j =
+      known.to_residue.ensures.value ∙ ap (residue p) (sym e) ∙ (inv.3 j known.loop-j-test.is).1 in
+    let pushed : known.borrow-push.new ≡ out ++ [ x ] = known.push.ensures.value in
+    let lj : length out ≡ j = inv.4 in
+    let len : length known.borrow-push.new ≡ known.j.result = grind (pushed, lj, known.j.is, lengths) in
+    let entries : (r : ℕ) → r < known.j.result → get_or known.borrow-push.new r 0 ≡ C r =
+      λ r lr.
+        let cases : (r < j) ⊎ (r ≡ j) = omega (lr, known.j.is) in
+        elim cases [
+          inl lt ↦
+            let g : get_or (out ++ [ x ]) r 0 ≡ get_or out r 0 = grind (lj, lt, elements, lengths) in
+            ap (λ L. get_or L r 0) pushed ∙ g ∙ inv.6 r lt
+        | inr eq ↦
+            let g : get_or (out ++ [ x ]) r 0 ≡ x = grind (lj, eq, elements, lengths) in
+            ap (λ L. get_or L r 0) pushed ∙ g ∙ xv ∙ ap C (sym eq)
+        ] in
+    (inv.0, inv.1, inv.2, inv.3, len, omega (known.j.is, known.loop-j-test.is), entries)
+
+-- ---- mul_ntt
+
+-- What the three residues of a coefficient tell crt, and what crt's answer is.
+pub coefficient : (k : ℕ) (xs ys : List ℕ) (j : ℕ) (R0 R1 R2 : List ℕ) (v0 v1 v2 : ℕ)
+    → AreLimbs xs → AreLimbs ys → k ≤ 20 → length xs + length ys ≤ 2 ^ k → j < length xs + length ys
+    → ((r : ℕ) → r < 2 ^ k → get_or R0 r 0 ≡ cconv k xs ys r % q 0)
+    → ((r : ℕ) → r < 2 ^ k → get_or R1 r 0 ≡ cconv k xs ys r % q 1)
+    → ((r : ℕ) → r < 2 ^ k → get_or R2 r 0 ≡ cconv k xs ys r % q 2)
+    → get_or R0 j 0 ≡ v0 → get_or R1 j 0 ≡ v1 → get_or R2 j 0 ≡ v2
+    → (v0 < q0) × (v1 < q1) × (v2 < q2) × (cconv k xs ys j < q0 * q1 * q2)
+      × (cconv k xs ys j % q0 ≡ v0) × (cconv k xs ys j % q1 ≡ v1) × (cconv k xs ys j % q2 ≡ v2)
+coefficient k xs ys j R0 R1 R2 v0 v1 v2 X Y size le lt h0 h1 h2 e0 e1 e2 =
+    let c = cconv k xs ys j in
+    let jk : j < 2 ^ k = omega (lt, le) in
+    let m0 : c % q0 ≡ v0 = sym (h0 j jk) ∙ e0 in
+    let m1 : c % q1 ≡ v1 = sym (h1 j jk) ∙ e1 in
+    let m2 : c % q2 ≡ v2 = sym (h2 j jk) ∙ e2 in
+    let M = (2 ^ 64 - 1) * (2 ^ 64 - 1) in
+    let bound : c ≤ 2 ^ k * M = conv-bound k xs ys j X Y le jk in
+    let pk : 2 ^ k * M ≤ 2 ^ 20 * M = NatL.mul-le-mul_right M (two-pow-le-two-pow k 20 size) in
+    let big : 2 ^ 20 * M < q0 * q1 * q2 = omega in
+    (rw (← m0) (NatL.mod-lt c omega), rw (← m1) (NatL.mod-lt c omega), rw (← m2) (NatL.mod-lt c omega),
+     omega (bound, pk, big), m0, m1, m2)
+
+
+pub element-at : (R D : List ℕ) (j v : ℕ) → D ≡ R → get_elem? D j ≡ Some v → get_or R j 0 ≡ v
+element-at R D j v e g = nat-of-get R j v (subst (λ L. get_elem? L j ≡ Some v) e g)
+
+pub mul_ntt-crt-d0-requires {𝓁} : mul_ntt-crt-d0-requires-goal {𝓁}
+mul_ntt-crt-d0-requires known =
+    let k = known.args.k in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let j = known.loop-j.j in
+    let lt : j < length xs + length ys =
+      omega (known.loop-j-test.is, known.total.is, known.len.ensures.value, known.len-2.ensures.value) in
+    let co = coefficient k xs ys j known.residues-r0.result known.residues-r1.result known.residues-r2.result
+      known.element-value.value known.element-value-2.value known.element-value-3.value
+      (limbs-of-items xs known.ranges.xs-items) (limbs-of-items ys known.ranges.ys-items)
+      known.requires.size known.requires.length lt
+      known.residues-r0.ensures.residues known.residues-r1.ensures.residues known.residues-r2.ensures.residues
+      (element-at known.residues-r0.result known.deref.result.now j known.element-value.value
+        known.deref.ensures.value known.element-value.is)
+      (element-at known.residues-r1.result known.deref-2.result.now j known.element-value-2.value
+        known.deref-2.ensures.value known.element-value-2.is)
+      (element-at known.residues-r2.result known.deref-3.result.now j known.element-value-3.value
+        known.deref-3.ensures.value known.element-value-3.is) in
+    (co.0, co.1, co.2)
+
+pub mul_ntt-cast-hi-2 {𝓁} : mul_ntt-cast-hi-2-goal {𝓁}
+mul_ntt-cast-hi-2 known =
+    let k = known.args.k in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let j = known.loop-j.j in
+    let lt : j < length xs + length ys =
+      omega (known.loop-j-test.is, known.total.is, known.len.ensures.value, known.len-2.ensures.value) in
+    let co = coefficient k xs ys j known.residues-r0.result known.residues-r1.result known.residues-r2.result
+      known.element-value.value known.element-value-2.value known.element-value-3.value
+      (limbs-of-items xs known.ranges.xs-items) (limbs-of-items ys known.ranges.ys-items)
+      known.requires.size known.requires.length lt
+      known.residues-r0.ensures.residues known.residues-r1.ensures.residues known.residues-r2.ensures.residues
+      (element-at known.residues-r0.result known.deref.result.now j known.element-value.value
+        known.deref.ensures.value known.element-value.is)
+      (element-at known.residues-r1.result known.deref-2.result.now j known.element-value-2.value
+        known.deref-2.ensures.value known.element-value-2.is)
+      (element-at known.residues-r2.result known.deref-3.result.now j known.element-value-3.value
+        known.deref-3.ensures.value known.element-value-3.is) in
+    let d = known.crt-d0.result in
+    let dc : d.0 + 2 ^ 64 * d.1 + 2 ^ 128 * d.2 ≡ cconv k xs ys j = known.crt-d0.ensures.value (cconv k xs ys j) co.3 co.4 co.5 co.6 in
+    let inv = known.loop-j.invariant in
+    omega (dc, co.3, inv.3, known.s0.is, known.s1.is, known.crt-d0.range-field-1, known.ranges-loop-j.lo)
+
+pub mul_ntt-loop-j-preserved {𝓁} : mul_ntt-loop-j-preserved-goal {𝓁}
+mul_ntt-loop-j-preserved known =
+    let k = known.args.k in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let j = known.loop-j.j in
+    let lt : j < length xs + length ys =
+      omega (known.loop-j-test.is, known.total.is, known.len.ensures.value, known.len-2.ensures.value) in
+    let co = coefficient k xs ys j known.residues-r0.result known.residues-r1.result known.residues-r2.result
+      known.element-value.value known.element-value-2.value known.element-value-3.value
+      (limbs-of-items xs known.ranges.xs-items) (limbs-of-items ys known.ranges.ys-items)
+      known.requires.size known.requires.length lt
+      known.residues-r0.ensures.residues known.residues-r1.ensures.residues known.residues-r2.ensures.residues
+      (element-at known.residues-r0.result known.deref.result.now j known.element-value.value
+        known.deref.ensures.value known.element-value.is)
+      (element-at known.residues-r1.result known.deref-2.result.now j known.element-value-2.value
+        known.deref-2.ensures.value known.element-value-2.is)
+      (element-at known.residues-r2.result known.deref-3.result.now j known.element-value-3.value
+        known.deref-3.ensures.value known.element-value-3.is) in
+    let d = known.crt-d0.result in
+    let c = cconv k xs ys j in
+    let dc : d.0 + 2 ^ 64 * d.1 + 2 ^ 128 * d.2 ≡ c = known.crt-d0.ensures.value c co.3 co.4 co.5 co.6 in
+    let inv = known.loop-j.invariant in
+    let out = known.loop-j.out in
+    let lo = known.loop-j.lo in
+    let hi = known.loop-j.hi in
+    let s0 = known.s0.result in
+    let s1 = known.s1.result in
+    let X = s0 % 18446744073709551616 in
+    let Y = s1 % 18446744073709551616 + 2 ^ 64 * (d.2 + s1 / 2 ^ 64) in
+    let w = 2 ^ (64 * j) in
+    let V = value out in
+    let pushed : known.borrow-push.new ≡ out ++ [ X ] = known.push.ensures.value in
+    let lj : length out ≡ j = inv.0 in
+    let one : value [ X ] ≡ X = omega in
+    let e1 : value known.borrow-push.new ≡ V + w * X =
+      ap value pushed ∙ value-append out [ X ] ∙ ap (λ n. V + 2 ^ (64 * n) * value [ X ]) lj ∙ ap (λ y. V + w * y) one in
+    let sj : known.j.result ≡ suc j = known.j.is ∙ omega in
+    let e2 : 2 ^ (64 * known.j.result) * Y ≡ w * 2 ^ 64 * Y =
+      ap (λ n. 2 ^ (64 * n) * Y) sj ∙ ap (λ t. t * Y) (weight-suc j ∙ mul_comm (2 ^ 64) w) in
+    let inner : X + 2 ^ 64 * Y ≡ (lo + 2 ^ 64 * hi) + c =
+      omega (carry-inner lo hi d.0 d.1 d.2 c dc, known.s0.is, known.s1.is) in
+    let e3 : V + w * X + w * 2 ^ 64 * Y ≡ V + w * (lo + 2 ^ 64 * hi) + w * c = carry-step V w X Y (lo + 2 ^ 64 * hi) c inner in
+    let f = λ (i : ℕ). cconv k xs ys i * 2 ^ (64 * i) in
+    let e4 : sum f known.j.result ≡ sum f j + c * w = ap (sum f) sj in
+    let e5 : w * c ≡ c * w = mul_comm w c in
+    let total : value known.borrow-push.new + 2 ^ (64 * known.j.result) * Y ≡ sum f known.j.result =
+      omega (e1, e2, e3, inv.4, e4, e5) in
+    let len : length known.borrow-push.new ≡ known.j.result = grind (pushed, lj, known.j.is, lengths) in
+    let hi2 : d.2 < 2 ^ 21 = omega (dc, co.3) in
+    (len, omega (known.j.is, known.loop-j-test.is), subst AreLimbs (sym pushed) (limbs-push out X inv.2 omega),
+     omega (hi2, inv.3, known.s0.is, known.s1.is, known.crt-d0.range-field-1, known.ranges-loop-j.lo, known.crt-d0.range-field-0),
+     total)
+
+pub mul_ntt-returns {𝓁} : mul_ntt-returns-goal {𝓁}
+mul_ntt-returns known =
+    let k = known.args.k in
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let inv = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let T = length xs + length ys in
+    let jt : j ≡ T = omega (inv.1, known.loop-j-test.is, known.total.is, known.len.ensures.value, known.len-2.ensures.value) in
+    let X = limbs-of-items xs known.ranges.xs-items in
+    let Y = limbs-of-items ys known.ranges.ys-items in
+    let e : value known.loop-j.out + 2 ^ (64 * T) * (known.loop-j.lo + 2 ^ 64 * known.loop-j.hi) ≡ value xs * value ys =
+      subst (λ n. value known.loop-j.out + 2 ^ (64 * n) * (known.loop-j.lo + 2 ^ 64 * known.loop-j.hi)
+                ≡ sum (λ i. cconv k xs ys i * 2 ^ (64 * i)) n) jt inv.4
+      ∙ conv-prefix k xs ys known.requires.length in
+    carry-done (value known.loop-j.out) (known.loop-j.lo + 2 ^ 64 * known.loop-j.hi) (value xs * value ys) T e
+      (product-lt xs ys X Y)

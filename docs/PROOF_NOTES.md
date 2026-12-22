@@ -723,6 +723,23 @@ the Toom-3 notes:
   module alias (`C`) hides the alias. Both give confusing errors.
 - On ℚ, `lin` can't step from `a < b` to `a + 1 ≤ b` for whole numbers. For naturals, get
   `¬ (n ≤ K)` from `nat_mono` and let `omega` finish.
+- A callee's ghost may depend only on the caller's plain parameters, not on values computed in
+  the body. `residues` passes `forward` the residue of a root it computes; the spec names that
+  residue as a function of the parameters (`root_of i k`), and `roots` ensures that its result's
+  residue equals it.
+- A `Vec` mutated through several calls goes through one `deref_mut` per call. Each says
+  `result.old ≡ self.old` (`before`) and `result.new ≡ self.new` (`after`), and each step's `old`
+  is the previous borrow's `new`, so a fact moves along the chain by `subst`. Lengths along the
+  chain are easier: a `prove! { length a ≡ n }` after the calls is proved by the tactic and cited
+  as `known.prove-2`.
+- Arithmetic with literal moduli is linear: `crt` (Garner's method with three 50-bit primes, in
+  `u128`) proved with no answers. A planted wrong inverse was refused.
+- `fin` is a constructor (of `Float`), so it can't name a variable. `^` associates to the right:
+  write `(x ^ E) ^ e`.
+- **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
+  been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
+  `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file
+  to see that it is checked at all.
 
 ## Practice
 
