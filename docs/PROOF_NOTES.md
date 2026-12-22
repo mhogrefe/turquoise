@@ -808,6 +808,13 @@ the Toom-3 notes:
 - Rattle's lane casts go a lane at a time, and LLVM vectorises them unevenly: four `i32` lanes to
   doubles become one `vcvtdq2pd`, but four `u32` lanes become two magic-number conversions and two
   scalar `vcvtsi2sd`. Check the assembly of a small Rust model before relying on a cast.
+- Long equational chains over nested sums (`sum-ext`, `sum-mul`, `sum-swap`, `sum-blocks`) check
+  on the first run more often than not, but the checker can't infer the summand `_` of
+  `sum-mul c _ n` or `sum-ext _ _ n` under two or more binders: write the functions out. Name the
+  summands once with a `let F = λ (i l t s : ℕ). …` and use `F i l t s` everywhere.
+- When a new proof file passes on the first run, plant a well-typed false lemma
+  (`bad : (x : ℕ) → x ≡ x + 1`, `bad x = refl`) to check that the file is checked at all. A
+  numeral-only statement such as `1 ≡ 2` fails to parse, which proves less.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

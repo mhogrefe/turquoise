@@ -1,0 +1,340 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A cyclic convolution of length 3N from three of length N. With z a root of order 3N, o = z^N
+-- a cube root of unity, and for m < 3 the folds
+--   A_m[i] = z^(m i) (a_i + o^m a_(i+N) + o^(2m) a_(i+2N)),
+-- the convolution of A_m and B_m at j is z^(m j) (d_j + o^m d_(j+N) + o^(2m) d_(j+2N)), where
+-- d is the convolution of a and b of length 3N. Here z and o stand for z^m and o^m.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from native.List use get_or
+from native.Nat use
+    add-mul, mul-add, add-mul-mod_self_left, add-mul-mod_self_right, mod-add-div', mod-add-div, mod-eq_of_lt, mod-lt,
+    add-mod-mod, mul-div_cancel, mul-mod, mod-mul-mod, mul-mod-mod, mul_assoc, mul_comm, mul_left_comm, pow-add, pow-zero, one-mul, mul-one
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from Rattle.limbs_ntt.specs.Dft use cconvn, sum
+from Rattle.limbs_ntt.crate.proofs.Conv use indicator, cond-congr, cond-mul
+from Rattle.limbs_ntt.crate.proofs.Dft use sum-mul-right, pow-one, pow-two, sum-prod, pow-mod, pow-mul, sum-congr, sum-ext, sum-mul, sum-split, sum-swap, sum-zero
+use native.Nat as NatL
+
+-- ---- Sums
+
+pub cond-sum : (c : Bool) (f : ℕ → ℕ) (m : ℕ) → cond c (sum f m) 0 ≡ sum (λ x. cond c (f x) 0) m
+cond-sum true f m = refl
+cond-sum false f m = sym (sum-zero m)
+
+pub mul-cond : (c : Bool) (y x : ℕ) → y * cond c x 0 ≡ cond c (y * x) 0
+mul-cond true y x = refl
+mul-cond false y x = omega
+
+-- A sum over c N places as c blocks of N.
+pub sum-blocks : (h : ℕ → ℕ) (c N : ℕ) → sum h (c * N) ≡ sum (λ t. sum (λ i. h (i + t * N)) N) c
+sum-blocks h zero N = let e : zero * N ≡ 0 = omega in ap (sum h) e
+sum-blocks h (suc c) N =
+    let e : suc c * N ≡ c * N + N = grind in
+    ap (sum h) e ∙ sum-split h (c * N) N
+    ∙ ap (λ y. y + sum (λ j. h (c * N + j)) N) (sum-blocks h c N)
+    ∙ ap (λ y. sum (λ t. sum (λ i. h (i + t * N)) N) c + y) (sum-ext _ _ N (λ i l. ap h (NatL.add_comm (c * N) i)))
+
+-- ---- Places modulo 3N
+
+pub mod3 : (j q N : ℕ) → j < N → (j + q * N) % (3 * N) ≡ j + q % 3 * N
+mod3 j q N lt =
+    let r = q % 3 in
+    let d = q / 3 in
+    let qs : r + 3 * d ≡ q = mod-add-div q 3 in
+    let e : j + q * N ≡ j + r * N + 3 * N * d =
+      ap (λ y. j + y * N) (sym qs) ∙ ap (λ y. j + y) (add-mul r (3 * d) N)
+      ∙ ap (λ y. j + (r * N + y)) (mul_assoc 3 d N ∙ ap (λ y. 3 * y) (mul_comm d N) ∙ sym (mul_assoc 3 N d))
+      ∙ sym (NatL.add_assoc j (r * N) (3 * N * d)) in
+    let rl : r < 3 = mod-lt q omega in
+    let small : j + r * N < 3 * N =
+      let cases : (r ≡ 0) ⊎ ((r ≡ 1) ⊎ (r ≡ 2)) = omega rl in
+      elim cases [
+        inl e0 ↦ rw e0 omega
+      | inr c ↦ elim c [ inl e1 ↦ rw e1 omega | inr e2 ↦ rw e2 omega ]
+      ] in
+    ap (λ y. y % (3 * N)) e ∙ add-mul-mod_self_left (j + r * N) (3 * N) d ∙ mod-eq_of_lt small
+
+pub eqb-shift : (j r u N : ℕ) → 1 ≤ N → eqb (j + r * N) (j + u * N) ≡ eqb r u
+eqb-shift j r u N one =
+    let cases : (r ≡ u) ⊎ (r ≡ u → ⊥) = omega in
+    elim cases [
+      inl e ↦ rw e (grind)
+    | inr ne ↦
+        let f : (j + r * N ≡ j + u * N) → ⊥ = λ h.
+          ne (sym (mul-div_cancel r (omega one)) ∙ ap (λ y. y / N) (omega h) ∙ mul-div_cancel u (omega one)) in
+        (eqb-eq-false_iff (j + r * N) (j + u * N)).1 f ∙ sym ((eqb-eq-false_iff r u).1 ne)
+    ]
+
+pub eqb-apart : (a b q u N : ℕ) → a < N → b < N → (a ≡ b → ⊥) → eqb (a + q * N) (b + u * N) ≡ false
+eqb-apart a b q u N la lb ne =
+    (eqb-eq-false_iff (a + q * N) (b + u * N)).1 (λ h.
+      ne (sym (mod-eq_of_lt la) ∙ sym (add-mul-mod_self_right a q N) ∙ ap (λ y. y % N) h
+        ∙ add-mul-mod_self_right b u N ∙ mod-eq_of_lt lb))
+
+-- ---- Powers of a cube root of unity
+
+pub pow3 : (o q n : ℕ) → o ^ 3 % n ≡ 1 % n → o ^ q % n ≡ o ^ (q % 3) % n
+pow3 o q n cube =
+    let r = q % 3 in
+    let d = q / 3 in
+    let qs : r + 3 * d ≡ q = mod-add-div q 3 in
+    let ones : (o ^ 3) ^ d % n ≡ 1 % n =
+      sym (pow-mod (o ^ 3) d n) ∙ ap (λ y. y ^ d % n) cube ∙ pow-mod 1 d n ∙ ap (λ y. y % n) (one-pow d) in
+    ap (λ e. o ^ e % n) (sym qs) ∙ ap (λ y. y % n) (pow-add o r (3 * d) ∙ ap (λ y. o ^ r * y) (pow-mul o 3 d))
+    ∙ sym (mul-mod-mod (o ^ r) ((o ^ 3) ^ d) n) ∙ ap (λ y. o ^ r * y % n) ones ∙ mul-mod-mod (o ^ r) 1 n
+    ∙ ap (λ y. y % n) (mul-one (o ^ r))
+  where
+    one-pow : (e : ℕ) → 1 ^ e ≡ 1
+    one-pow zero = refl
+    one-pow (suc e) = rw (NatL.pow-suc 1 e, one-pow e) refl
+
+-- ---- Congruences of products
+
+pub mul-congr-l : (a a' b n : ℕ) → a % n ≡ a' % n → a * b % n ≡ a' * b % n
+mul-congr-l a a' b n h = sym (mod-mul-mod a b n) ∙ ap (λ y. y * b % n) h ∙ mod-mul-mod a' b n
+
+pub mul-congr-r : (a b b' n : ℕ) → b % n ≡ b' % n → a * b % n ≡ a * b' % n
+mul-congr-r a b b' n h = sym (mul-mod-mod a b n) ∙ ap (λ y. a * y % n) h ∙ mul-mod-mod a b' n
+
+-- ---- One term
+
+-- The term of places i + tN and l + sN in the folded convolution at j, against the three terms
+-- of the long convolution at j, j + N, j + 2N that it falls in.
+pub term : (n z o j N i l t s x : ℕ) → 1 ≤ N → j < N → t < 3 → s < 3
+    → z ^ N % n ≡ o % n → o ^ 3 % n ≡ 1 % n
+    → cond (eqb ((i + l) % N) j) (z ^ i * z ^ l * (o ^ t * o ^ s) * x) 0 % n
+      ≡ z ^ j * sum (λ u. o ^ u * cond (eqb ((i + t * N + (l + s * N)) % (3 * N)) (j + u * N)) x 0) 3 % n
+term n z o j N i l t s x one lt lt3 ls3 root cube =
+    let S = i + l in
+    let r0 = S % N in
+    let w = S / N in
+    let q = t + s + w in
+    let eS : r0 + w * N ≡ S = mod-add-div' S N in
+    let eq : q * N ≡ t * N + s * N + w * N = add-mul (t + s) w N ∙ ap (λ y. y + w * N) (add-mul t s N) in
+    let eX : i + t * N + (l + s * N) ≡ r0 + q * N = omega (eS, eq) in
+    let r0l : r0 < N = mod-lt S (omega one) in
+    let Xm : (i + t * N + (l + s * N)) % (3 * N) ≡ r0 + q % 3 * N = ap (λ y. y % (3 * N)) eX ∙ mod3 r0 q N r0l in
+    let F = λ (u : ℕ). o ^ u * cond (eqb ((i + t * N + (l + s * N)) % (3 * N)) (j + u * N)) x 0 in
+    let cases : (r0 ≡ j) ⊎ (r0 ≡ j → ⊥) = omega in
+    elim cases [
+      inr ne ↦
+        let off : eqb r0 j ≡ false = (eqb-eq-false_iff r0 j).1 ne in
+        let zeros : sum F 3 ≡ 0 =
+          sum-ext F (λ u. 0) 3 (λ u lu.
+            ap (λ y. o ^ u * cond (eqb y (j + u * N)) x 0) Xm
+            ∙ ap (λ c. o ^ u * cond c x 0) (eqb-apart r0 j (q % 3) u N r0l lt ne) ∙ omega)
+          ∙ sum-zero 3 in
+        rw (off, zeros) (ap (λ y. y % n) (omega))
+    | inl e ↦
+        let on : eqb r0 j ≡ true = (eqb-eq-true_iff r0 j).1 e in
+        let r = q % 3 in
+        let rl : r < 3 = mod-lt q omega in
+        let pick : sum F 3 ≡ o ^ r * x =
+          sum-ext F (λ u. cond (eqb r u) (o ^ u * x) 0) 3 (λ u lu.
+            ap (λ y. o ^ u * cond (eqb y (j + u * N)) x 0) (Xm ∙ ap (λ y. y + r * N) e)
+            ∙ ap (λ c. o ^ u * cond c x 0) (eqb-shift j r u N one) ∙ mul-cond (eqb r u) (o ^ u) x)
+          ∙ indicator (λ u. o ^ u * x) r 3 rl in
+        let ez : z ^ i * z ^ l ≡ z ^ j * (z ^ N) ^ w =
+          sym (pow-add z i l) ∙ ap (λ y. z ^ y) (sym eS) ∙ pow-add z r0 (w * N)
+          ∙ ap (λ y. z ^ y * z ^ (w * N)) e ∙ ap (λ y. z ^ j * z ^ y) (mul_comm w N) ∙ ap (λ y. z ^ j * y) (pow-mul z N w) in
+        let eo : o ^ t * o ^ s ≡ o ^ (t + s) = sym (pow-add o t s) in
+        let zw : (z ^ N) ^ w % n ≡ o ^ w % n =
+          sym (pow-mod (z ^ N) w n) ∙ ap (λ y. y ^ w % n) root ∙ pow-mod o w n in
+        let Zw = (z ^ N) ^ w in
+        let Ot = o ^ (t + s) in
+        let shape : z ^ i * z ^ l * (o ^ t * o ^ s) * x ≡ z ^ j * (Zw * Ot * x) =
+          ap (λ y. y * (o ^ t * o ^ s) * x) ez ∙ ap (λ y. z ^ j * Zw * y * x) eo
+          ∙ ap (λ y. y * x) (mul_assoc (z ^ j) Zw Ot) ∙ mul_assoc (z ^ j) (Zw * Ot) x in
+        let inner : Zw * Ot * x % n ≡ o ^ r * x % n =
+          mul-congr-l (Zw * Ot) (o ^ w * Ot) x n (mul-congr-l Zw (o ^ w) Ot n zw)
+          ∙ ap (λ y. y * x % n) (sym (pow-add o w (t + s)) ∙ ap (λ y. o ^ y) (omega))
+          ∙ mul-congr-l (o ^ q) (o ^ r) x n (pow3 o q n cube) in
+        rw (on, pick) (ap (λ y. y % n) shape ∙ mul-congr-r (z ^ j) (Zw * Ot * x) (o ^ r * x) n inner)
+    ]
+
+-- ---- The whole
+
+rearrange2 : (zi zl Z ft gs : ℕ) → zi * Z * (zl * gs) ≡ zi * zl * (Z * gs)
+rearrange2 zi zl Z ft gs =
+    mul_assoc zi Z (zl * gs) ∙ ap (λ y. zi * y) (mul_left_comm Z zl gs) ∙ sym (mul_assoc zi zl (Z * gs))
+
+rearrange4 : (Z ot os ft gs : ℕ) → Z * (ot * ft * (os * gs)) ≡ Z * (ot * os) * (ft * gs)
+rearrange4 Z ot os ft gs =
+    let e : ot * ft * (os * gs) ≡ ot * os * (ft * gs) =
+      mul_assoc ot ft (os * gs) ∙ ap (λ y. ot * y) (mul_left_comm ft os gs) ∙ sym (mul_assoc ot os (ft * gs)) in
+    ap (λ y. Z * y) e ∙ sym (mul_assoc Z (ot * os) (ft * gs))
+
+-- The product of two folds, term by term.
+pub fold-product : (z o i l : ℕ) (c : Bool) (f g : ℕ → ℕ)
+    → cond c (z ^ i * sum (λ t. o ^ t * f t) 3 * (z ^ l * sum (λ s. o ^ s * g s) 3)) 0
+      ≡ sum (λ t. sum (λ s. cond c (z ^ i * z ^ l * (o ^ t * o ^ s) * (f t * g s)) 0) 3) 3
+fold-product z o i l c f g =
+    let Z = z ^ i * z ^ l in
+    let St = sum (λ t. o ^ t * f t) 3 in
+    let Ss = sum (λ s. o ^ s * g s) 3 in
+    let e : z ^ i * St * (z ^ l * Ss) ≡ sum (λ t. sum (λ s. Z * (o ^ t * o ^ s) * (f t * g s)) 3) 3 =
+      mul_assoc (z ^ i) St (z ^ l * Ss) ∙ ap (λ y. z ^ i * y) (mul_left_comm St (z ^ l) Ss)
+      ∙ sym (mul_assoc (z ^ i) (z ^ l) (St * Ss))
+      ∙ ap (λ y. Z * y) (sum-prod (λ t. o ^ t * f t) (λ s. o ^ s * g s) 3 3)
+      ∙ sym (sum-mul Z (λ t. sum (λ s. o ^ t * f t * (o ^ s * g s)) 3) 3)
+      ∙ sum-ext _ _ 3 (λ t lt.
+          sym (sum-mul Z (λ s. o ^ t * f t * (o ^ s * g s)) 3)
+          ∙ sum-ext _ _ 3 (λ s ls. rearrange4 Z (o ^ t) (o ^ s) (f t) (g s))) in
+    let P = λ (t s : ℕ). Z * (o ^ t * o ^ s) * (f t * g s) in
+    ap (λ y. cond c y 0) e ∙ cond-sum c (λ t. sum (λ s. P t s) 3) 3
+    ∙ sum-ext (λ t. cond c (sum (λ s. P t s) 3) 0) (λ t. sum (λ s. cond c (P t s) 0) 3) 3
+        (λ t lt. cond-sum c (λ s. P t s) 3)
+
+-- The convolution of the folds at j < N, against the long one at j, j + N, j + 2N.
+pub fold3 : (n z o N j : ℕ) (a b A B : List ℕ) → 1 ≤ N → j < N
+    → z ^ N % n ≡ o % n → o ^ 3 % n ≡ 1 % n
+    → ((i : ℕ) → i < N → get_or A i 0 % n ≡ z ^ i * sum (λ t. o ^ t * get_or a (i + t * N) 0) 3 % n)
+    → ((i : ℕ) → i < N → get_or B i 0 % n ≡ z ^ i * sum (λ t. o ^ t * get_or b (i + t * N) 0) 3 % n)
+    → cconvn N A B j % n ≡ z ^ j * sum (λ u. o ^ u * cconvn (3 * N) a b (j + u * N)) 3 % n
+fold3 n z o N j a b A B one lt root cube hA hB =
+    let fa = λ (I : ℕ). get_or a I 0 in
+    let fb = λ (L : ℕ). get_or b L 0 in
+    let FA = λ (i : ℕ). z ^ i * sum (λ t. o ^ t * fa (i + t * N)) 3 in
+    let FB = λ (l : ℕ). z ^ l * sum (λ s. o ^ s * fb (l + s * N)) 3 in
+    let T = λ (i l t s : ℕ). cond (eqb ((i + l) % N) j) (z ^ i * z ^ l * (o ^ t * o ^ s) * (fa (i + t * N) * fb (l + s * N))) 0 in
+    let G = λ (i l t s u : ℕ).
+      o ^ u * cond (eqb ((i + t * N + (l + s * N)) % (3 * N)) (j + u * N)) (fa (i + t * N) * fb (l + s * N)) 0 in
+    -- the folds in place of A and B
+    let step1 : cconvn N A B j % n ≡ sum (λ i. sum (λ l. cond (eqb ((i + l) % N) j) (FA i * FB l) 0) N) N % n =
+      sum-congr _ _ N n (λ i li. sum-congr _ _ N n (λ l ll.
+        cond-congr (eqb ((i + l) % N) j) _ _ n
+          (mul-mod (get_or A i 0) (get_or B l 0) n ∙ ap (λ y. y * (get_or B l 0 % n) % n) (hA i li)
+            ∙ ap (λ y. FA i % n * y % n) (hB l ll) ∙ sym (mul-mod (FA i) (FB l) n)))) in
+    -- each product of folds as nine terms
+    let step2 : sum (λ i. sum (λ l. cond (eqb ((i + l) % N) j) (FA i * FB l) 0) N) N
+        ≡ sum (λ i. sum (λ l. sum (λ t. sum (λ s. T i l t s) 3) 3) N) N =
+      sum-ext _ _ N (λ i li. sum-ext _ _ N (λ l ll.
+        fold-product z o i l (eqb ((i + l) % N) j) (λ t. fa (i + t * N)) (λ s. fb (l + s * N)))) in
+    -- the long convolution in blocks of N
+    let D = λ (u : ℕ). cconvn (3 * N) a b (j + u * N) in
+    let H = λ (u I L : ℕ). o ^ u * cond (eqb ((I + L) % (3 * N)) (j + u * N)) (fa I * fb L) 0 in
+    let step3 : sum (λ u. o ^ u * D u) 3 ≡ sum (λ i. sum (λ l. sum (λ t. sum (λ s. sum (λ u. G i l t s u) 3) 3) 3) N) N =
+      sum-ext _ (λ u. sum (λ I. sum (λ L. H u I L) (3 * N)) (3 * N)) 3 (λ u lu.
+        sym (sum-mul (o ^ u) _ (3 * N)) ∙ sum-ext _ _ (3 * N) (λ I lI.
+          sym (sum-mul (o ^ u) _ (3 * N)) ∙ sum-ext _ _ (3 * N) (λ L lL. mul-cond _ (o ^ u) (fa I * fb L))
+          ∙ sum-ext _ _ (3 * N) (λ L lL. sym (mul-cond _ (o ^ u) (fa I * fb L)))))
+      ∙ sum-swap (λ u I. sum (λ L. H u I L) (3 * N)) 3 (3 * N)
+      ∙ sum-ext _ _ (3 * N) (λ I lI. sum-swap (λ u L. H u I L) 3 (3 * N))
+      ∙ sum-blocks (λ I. sum (λ L. sum (λ u. H u I L) 3) (3 * N)) 3 N
+      ∙ sum-ext _ _ 3 (λ t lt. sum-ext _ _ N (λ i li. sum-blocks (λ L. sum (λ u. H u (i + t * N) L) 3) 3 N))
+      ∙ sum-swap (λ t i. sum (λ s. sum (λ l. sum (λ u. H u (i + t * N) (l + s * N)) 3) N) 3) 3 N
+      ∙ sum-ext _ _ N (λ i li.
+          sum-ext _ _ 3 (λ t lt. sum-swap (λ s l. sum (λ u. H u (i + t * N) (l + s * N)) 3) 3 N)
+          ∙ sum-swap (λ t l. sum (λ s. sum (λ u. H u (i + t * N) (l + s * N)) 3) 3) 3 N) in
+    let step4 : z ^ j * sum (λ i. sum (λ l. sum (λ t. sum (λ s. sum (λ u. G i l t s u) 3) 3) 3) N) N
+        ≡ sum (λ i. sum (λ l. sum (λ t. sum (λ s. z ^ j * sum (λ u. G i l t s u) 3) 3) 3) N) N =
+      let Q = λ (i l t s : ℕ). sum (λ u. G i l t s u) 3 in
+      let zj = z ^ j in
+      sym (sum-mul zj (λ i. sum (λ l. sum (λ t. sum (λ s. Q i l t s) 3) 3) N) N)
+      ∙ sum-ext (λ i. zj * sum (λ l. sum (λ t. sum (λ s. Q i l t s) 3) 3) N)
+          (λ i. sum (λ l. sum (λ t. sum (λ s. zj * Q i l t s) 3) 3) N) N (λ i li.
+        sym (sum-mul zj (λ l. sum (λ t. sum (λ s. Q i l t s) 3) 3) N)
+        ∙ sum-ext (λ l. zj * sum (λ t. sum (λ s. Q i l t s) 3) 3)
+            (λ l. sum (λ t. sum (λ s. zj * Q i l t s) 3) 3) N (λ l ll.
+          sym (sum-mul zj (λ t. sum (λ s. Q i l t s) 3) 3)
+          ∙ sum-ext (λ t. zj * sum (λ s. Q i l t s) 3) (λ t. sum (λ s. zj * Q i l t s) 3) 3 (λ t l3.
+              sym (sum-mul zj (λ s. Q i l t s) 3)))) in
+    let terms : sum (λ i. sum (λ l. sum (λ t. sum (λ s. T i l t s) 3) 3) N) N % n
+        ≡ sum (λ i. sum (λ l. sum (λ t. sum (λ s. z ^ j * sum (λ u. G i l t s u) 3) 3) 3) N) N % n =
+      sum-congr _ _ N n (λ i li. sum-congr _ _ N n (λ l ll. sum-congr _ _ 3 n (λ t lt3. sum-congr _ _ 3 n (λ s ls.
+        term n z o j N i l t s (fa (i + t * N) * fb (l + s * N)) one lt lt3 ls root cube)))) in
+    step1 ∙ ap (λ y. y % n) step2 ∙ terms ∙ ap (λ y. y % n) (sym step4) ∙ ap (λ y. z ^ j * y % n) (sym step3)
+
+-- ---- Back from the three
+
+pub sum3 : (f : ℕ → ℕ) → sum f 3 ≡ f 0 + f 1 + f 2
+sum3 f = let e : sum f 3 ≡ 0 + f 0 + f 1 + f 2 = refl in e ∙ omega
+
+-- 1 + x + x² modulo n depends on x modulo n.
+quad-congr : (x y n : ℕ) → x % n ≡ y % n → (1 + x + x * x) % n ≡ (1 + y + y * y) % n
+quad-congr x y n h =
+    let sq : x * x % n ≡ y * y % n = mul-congr-l x y x n h ∙ mul-congr-r y x y n h in
+    NatL.add-mod (1 + x) (x * x) n ∙ ap (λ z. (z + x * x % n) % n) (NatL.add-mod 1 x n)
+    ∙ ap (λ z. ((1 % n + z) % n + x * x % n) % n) h ∙ ap (λ z. ((1 % n + y % n) % n + z) % n) sq
+    ∙ ap (λ z. (z + y * y % n) % n) (sym (NatL.add-mod 1 y n)) ∙ sym (NatL.add-mod (1 + y) (y * y) n)
+
+pub add-congr-r : (c b b' n : ℕ) → b % n ≡ b' % n → (c + b) % n ≡ (c + b') % n
+add-congr-r c b b' n h = sym (add-mod-mod c b n) ∙ ap (λ y. (c + y) % n) h ∙ add-mod-mod c b' n
+
+-- Σ_{m < 3} o^(m e) is 3 when 3 divides e, else 0, modulo n.
+pub geo3 : (n o e : ℕ) → o ^ 3 % n ≡ 1 % n → (1 + o + o * o) % n ≡ 0
+    → sum (λ m. o ^ (m * e)) 3 % n ≡ cond (eqb (e % 3) 0) 3 0 % n
+geo3 n o e cube zero3 =
+    let x = o ^ e in
+    let e0 : o ^ (0 * e) ≡ 1 = ap (λ y. o ^ y) (omega) ∙ pow-zero o in
+    let e1 : o ^ (1 * e) ≡ x = ap (λ y. o ^ y) (omega) in
+    let e2 : o ^ (2 * e) ≡ x * x = ap (λ y. o ^ y) (omega) ∙ pow-add o e e in
+    let form : sum (λ m. o ^ (m * e)) 3 ≡ 1 + x + x * x = sum3 (λ m. o ^ (m * e)) ∙ rw (e0, e1, e2) refl in
+    let r = e % 3 in
+    let rl : r < 3 = mod-lt e omega in
+    let xr : x % n ≡ o ^ r % n = pow3 o e n cube in
+    let cases : (r ≡ 0) ⊎ ((r ≡ 1) ⊎ (r ≡ 2)) = omega rl in
+    ap (λ y. y % n) form ∙ quad-congr x (o ^ r) n xr ∙
+    elim cases [
+      inl c0 ↦
+        let ev : eqb r 0 ≡ true = (eqb-eq-true_iff r 0).1 c0 in
+        ap (λ y. (1 + y + y * y) % n) (ap (λ y. o ^ y) c0 ∙ pow-zero o) ∙ rw ev refl
+    | inr c ↦
+        let ev : eqb r 0 ≡ false = (eqb-eq-false_iff r 0).1 (λ h. elim c [ inl c1 ↦ absurd (omega (h, c1)) | inr c2 ↦ absurd (omega (h, c2)) ]) in
+        let goal0 : (1 + o ^ r + o ^ r * o ^ r) % n ≡ 0 =
+          elim c [
+            inl c1 ↦
+              ap (λ y. (1 + y + y * y) % n) (ap (λ y. o ^ y) c1 ∙ pow-one o) ∙ zero3
+          | inr c2 ↦
+              let o4 : o * o * (o * o) % n ≡ o % n =
+                ap (λ y. y % n) (ap (λ y. y * y) (sym (pow-two o)) ∙ sym (pow-two (o ^ 2)) ∙ sym (pow-mul o 2 2)
+                  ∙ pow-add o 3 1)
+                ∙ mul-congr-l (o ^ 3) 1 (o ^ 1) n cube ∙ ap (λ y. y % n) (one-mul (o ^ 1) ∙ pow-one o) in
+              ap (λ y. (1 + y + y * y) % n) (ap (λ y. o ^ y) c2 ∙ pow-two o)
+              ∙ add-congr-r (1 + o * o) (o * o * (o * o)) o n o4 ∙ ap (λ y. y % n) (omega) ∙ zero3
+          ] in
+        goal0 ∙ rw ev (sym (NatL.zero-mod n))
+    ]
+
+-- (2t + u) % 3 is 0 just when u is t, for t, u < 3.
+eqb-third : (t u : ℕ) → t < 3 → u < 3 → eqb ((2 * t + u) % 3) 0 ≡ eqb t u
+eqb-third t u lt lu =
+    let ct : (t ≡ 0) ⊎ ((t ≡ 1) ⊎ (t ≡ 2)) = omega lt in
+    let cu : (u ≡ 0) ⊎ ((u ≡ 1) ⊎ (u ≡ 2)) = omega lu in
+    elim ct [
+      inl a ↦ elim cu [ inl b ↦ rw (a, b) refl | inr c ↦ elim c [ inl b ↦ rw (a, b) refl | inr b ↦ rw (a, b) refl ] ]
+    | inr d ↦ elim d [
+        inl a ↦ elim cu [ inl b ↦ rw (a, b) refl | inr c ↦ elim c [ inl b ↦ rw (a, b) refl | inr b ↦ rw (a, b) refl ] ]
+      | inr a ↦ elim cu [ inl b ↦ rw (a, b) refl | inr c ↦ elim c [ inl b ↦ rw (a, b) refl | inr b ↦ rw (a, b) refl ] ]
+      ]
+    ]
+
+-- With Y_m ≡ Σ_u o^(m u) D_u, the sum Σ_m o^(2 t m) Y_m is 3 D_t: o^2 is the inverse of o.
+pub unfold3 : (n o t : ℕ) (Y D : ℕ → ℕ) → t < 3 → o ^ 3 % n ≡ 1 % n → (1 + o + o * o) % n ≡ 0
+    → ((m : ℕ) → m < 3 → Y m % n ≡ sum (λ u. o ^ (m * u) * D u) 3 % n)
+    → sum (λ m. o ^ (2 * t * m) * Y m) 3 % n ≡ 3 * D t % n
+unfold3 n o t Y D lt cube zero3 hY =
+    let E = λ (m u : ℕ). o ^ (m * (2 * t + u)) * D u in
+    let s1 : sum (λ m. o ^ (2 * t * m) * Y m) 3 % n ≡ sum (λ m. o ^ (2 * t * m) * sum (λ u. o ^ (m * u) * D u) 3) 3 % n =
+      sum-congr _ _ 3 n (λ m lm. mul-congr-r (o ^ (2 * t * m)) (Y m) _ n (hY m lm)) in
+    let s2 : sum (λ m. o ^ (2 * t * m) * sum (λ u. o ^ (m * u) * D u) 3) 3 ≡ sum (λ m. sum (λ u. E m u) 3) 3 =
+      sum-ext _ _ 3 (λ m lm.
+        sym (sum-mul (o ^ (2 * t * m)) (λ u. o ^ (m * u) * D u) 3)
+        ∙ sum-ext _ _ 3 (λ u lu.
+            sym (mul_assoc (o ^ (2 * t * m)) (o ^ (m * u)) (D u)) ∙ ap (λ y. y * D u) (sym (pow-add o (2 * t * m) (m * u)))
+            ∙ ap (λ y. o ^ y * D u) (ap (λ y. y + m * u) (mul_comm (2 * t) m) ∙ sym (mul-add m (2 * t) u)))) in
+    let s3 : sum (λ m. sum (λ u. E m u) 3) 3 ≡ sum (λ u. sum (λ m. o ^ (m * (2 * t + u))) 3 * D u) 3 =
+      sum-swap E 3 3 ∙ sum-ext _ _ 3 (λ u lu. sum-mul-right (λ m. o ^ (m * (2 * t + u))) (D u) 3) in
+    let s4 : sum (λ u. sum (λ m. o ^ (m * (2 * t + u))) 3 * D u) 3 % n
+        ≡ sum (λ u. cond (eqb ((2 * t + u) % 3) 0) 3 0 * D u) 3 % n =
+      sum-congr _ _ 3 n (λ u lu. mul-congr-l _ _ (D u) n (geo3 n o (2 * t + u) cube zero3)) in
+    let s5 : sum (λ u. cond (eqb ((2 * t + u) % 3) 0) 3 0 * D u) 3 ≡ sum (λ u. cond (eqb t u) (3 * D u) 0) 3 =
+      sum-ext _ _ 3 (λ u lu. ap (λ c. cond c 3 0 * D u) (eqb-third t u lt lu) ∙ cond-mul (eqb t u) 3 (D u)) in
+    s1 ∙ ap (λ y. y % n) (s2 ∙ s3) ∙ s4 ∙ ap (λ y. y % n) (s5 ∙ indicator (λ u. 3 * D u) t 3 lt)

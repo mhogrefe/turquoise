@@ -788,6 +788,21 @@ Progress (2026-12-22):
   `v^j ≡ −w^(n/2 − j)`, so no products for it. `residues` at `2^13` from 178.5 to 170.5 µs.
   Tried and dropped: `load` in three 22-bit pieces cast from `i32` lanes (one `vcvtdq2pd`
   each): `load` 16% faster in a model, about 1% of `residues`, not worth a new kernel proof.
+- Transforms of `3·2^k` points (started 2026-12-22), for products just past a power of two,
+  which cost up to 1.5 times one just below it. All three primes have `3 | p − 1`. The design:
+  with `N = 2^k`, `ζ` a root of order `3N` and `ω = ζ^N`, fold each operand into three of
+  length `N`, `A_m[j] = ζ^(mj)(a_j + ω^m a_(j+N) + ω^(2m) a_(j+2N))`, run the existing `forward`,
+  `pointwise` and `backward` on each third, then untwist by `ζ^(−mj)` and recombine with
+  `Σ_m ω^(2tm) Y_m ≡ 3N d_(j+tN)`. Nothing ties `ζ` to the root of the transforms: each third is
+  an ordinary cyclic convolution of length `N`.
+  - Step 1, done: the math (`proofs/Three.antt`, `specs.Dft.cconvn`). `fold3`: the convolution
+    of the folds at `j` is `ζ^(mj) Σ_u ω^(mu) d_(j+uN)`; `unfold3`: the inverse by
+    `1 + ω + ω² ≡ 0`. Positive coefficients throughout, so no subtraction modulo `n`.
+  - Step 2: constants `ζ`, `ζ⁻¹`, `ω`, `ω²` per prime (a `ζ` with `ζ^3 ≡ wr i` was found, so
+    `ζ_k^3` is the root that `roots` gives, though nothing needs it), checked by computation;
+    `roots3`.
+  - Step 3: `split3` and `join3` (fold and twist, untwist and recombine), and `residues3`.
+  - Step 4: `mul_ntt` and `product` at `3·2^k`, dispatch, benches.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
