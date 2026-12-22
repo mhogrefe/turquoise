@@ -801,6 +801,13 @@ the Toom-3 notes:
   `f64` is `of_int binary64 (pos x)`), so the scalar lemmas apply lane by lane. `grind` does not look
   into `zip_with` against a `replicate` (a splat); a three-clause induction does it
   (`Load.zip-replicate`).
+- `bazel run //…:NAME.dev -- --only zzz`, a filter that names no function, stops before the
+  proofs are checked and says nothing about them. Name a real function.
+- Changing an argument from `&mut tw[4..]` to `&tw[4..]` turns a `deref_mut` step into a `deref`,
+  and every later `deref-N` of the caller moves up by one.
+- Rattle's lane casts go a lane at a time, and LLVM vectorises them unevenly: four `i32` lanes to
+  doubles become one `vcvtdq2pd`, but four `u32` lanes become two magic-number conversions and two
+  scalar `vcvtsi2sd`. Check the assembly of a small Rust model before relying on a cast.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file

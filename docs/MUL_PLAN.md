@@ -784,6 +784,10 @@ Progress (2026-12-22):
   from 3,200 and 9,728. The bench now checks squares too (1,497 checks).
 - Speed, step 9: `load` four limbs at a time in lanes (`limbs4`): `residues` at `2^13` from 182
   to 178.5 µs, 152580² from 197 to 184 ns a limb.
+- Speed, step 10: the inverse twiddle table by negation (`table_inverse`, `negated`):
+  `v^j ≡ −w^(n/2 − j)`, so no products for it. `residues` at `2^13` from 178.5 to 170.5 µs.
+  Tried and dropped: `load` in three 22-bit pieces cast from `i32` lanes (one `vcvtdq2pd`
+  each): `load` 16% faster in a model, about 1% of `residues`, not worth a new kernel proof.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
