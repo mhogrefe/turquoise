@@ -963,6 +963,16 @@ the Toom-3 notes:
 - **Two levels at once are three uses of the one-level lemma.** `forward-step2` builds the two
   middle lists with `listed f m` (`listed-at` reads them back), and `backward-step2` writes the
   middle level as `halves m f g`, a function that branches at `m`; neither needed new algebra.
+- **A square path is the product's proof with the operand passed twice.** `residues3_square`'s
+  loop answer is `residues3`'s with `xs xs`, `loadA loadA`, `foldA foldA` and each third's facts
+  repeated; a script made it from the product's text, and only step numbers needed fixing by
+  hand (one `split3` fewer shifts every later `deref` and `deref_mut`).
+- **A clause the tactic had proved can stop being proved when a `requires` changes shape.**
+  Making `residues3`'s `size` a pair (`2 ≤ k × k ≤ 20`) left `cyclic3`'s `twiddles` clause
+  open; it needed the same hand answer as `inverses`.
+- **Before vectorising a loop, look at its machine code.** The scalar `split3` was already
+  near memory speed, so lanes gained 1–2%; the profile's real lead was a missing case (squares
+  never took `3·2^k`).
 - **A recursive function is never inlined,** so a base case reached by recursion costs a call.
   `eight` is the 8-point base as its own function, which LLVM inlines into `forward`.
 

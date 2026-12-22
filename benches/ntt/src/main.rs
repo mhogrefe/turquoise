@@ -87,7 +87,7 @@ fn res(k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64> {
 
 /// `limbs_ntt::residues3` for prime `i` at `3·2^k` points, both operands loaded first.
 fn res3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64> {
-    if k > 19 || xs.len() > (3usize << k) || ys.len() > (3usize << k) {
+    if k < 2 || k > 19 || xs.len() > (3usize << k) || ys.len() > (3usize << k) {
         return Vec::new();
     }
     let (a0, a1, a2) = limbs_ntt::loaded(xs, 3usize << k);
@@ -194,9 +194,9 @@ fn main() {
             checked += 1;
         }
     }
-    // Convolutions of 3·2^k points against the direct sum, for each prime.
+    // Convolutions of 3·2^k points against the direct sum, for each prime (from k = 2, as products use).
     let primes = [1108307720798209u64, 659706976665601, 910395627798529];
-    for k in 0..7u32 {
+    for k in 2..7u32 {
         let len = 3usize << k;
         for &(n, m) in [(len, len), (len / 2 + 1, len), (1, len), (len - 1, 2)].iter() {
             for kind in 0..3 {

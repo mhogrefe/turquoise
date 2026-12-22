@@ -1239,6 +1239,32 @@ pub fn cyclic(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], b: &mut 
     backward(p, pinv, tv, a, k, false);
 }
 
+/// The cyclic convolution of `a` with itself over `2^k` points, times `2^k`: one forward
+/// transform, the pointwise square and a backward transform.
+#[total]
+pub fn cyclic_square(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], k: u32)
+    ghost w: { ℕ }
+    ghost v: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires inverse { v % specs.modulus p ≡ w ^ (2 ^ k - 1) % specs.modulus p }
+    requires length { length a.old ≡ 2 ^ k }
+    requires table { 2 ^ k ≤ length tw.now + 1 × 2 ^ k ≤ length tv.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k × specs.Twiddles p v tv.now k }
+    requires small { specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures convolution {
+        (j : ℕ) → j < 2 ^ k
+        → specs.res p a.new j
+          ≡ 2 ^ k * specs.cconv k (specs.residues p a.old) (specs.residues p a.old) j % specs.modulus p
+    }
+{
+    forward(p, pinv, tw, a, k, false);
+    pointwise_square(p, pinv, a);
+    backward(p, pinv, tv, a, k, false);
+}
+
 /// `cyclic` on each third of `a` and `b`, of `n = 2^k` points each.
 #[total]
 pub fn cyclic3(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], b: &mut [f64], k: u32, n: usize)
@@ -1274,6 +1300,41 @@ pub fn cyclic3(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], b: &mut
     cyclic(p, pinv, tw, tv, a0, b0, k);
     cyclic(p, pinv, tw, tv, a1, b1, k);
     cyclic(p, pinv, tw, tv, a2, b2, k);
+}
+
+/// `cyclic_square` on each third of `a`, of `n = 2^k` points each.
+#[total]
+pub fn cyclic3_square(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], k: u32, n: usize)
+    ghost w: { ℕ }
+    ghost v: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires inverse { v % specs.modulus p ≡ w ^ (2 ^ k - 1) % specs.modulus p }
+    requires points { n ≡ 2 ^ k }
+    requires length { length a.old ≡ 3 * n }
+    requires table { n ≤ length tw.now + 1 × n ≤ length tv.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k }
+    requires inverses { specs.Twiddles p v tv.now k }
+    requires small { specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures convolutions {
+        (j : ℕ) → j < n
+        → (specs.res p a.new j
+            ≡ n * specs.cconv k (specs.residues p (take n a.old)) (specs.residues p (take n a.old)) j % specs.modulus p)
+          × (specs.res p a.new (n + j)
+            ≡ n * specs.cconv k (specs.residues p (take n (drop n a.old))) (specs.residues p (take n (drop n a.old))) j
+              % specs.modulus p)
+          × (specs.res p a.new (2 * n + j)
+            ≡ n * specs.cconv k (specs.residues p (drop n (drop n a.old))) (specs.residues p (drop n (drop n a.old))) j
+              % specs.modulus p)
+    }
+{
+    let (a0, ar) = a.split_at_mut(n);
+    let (a1, a2) = ar.split_at_mut(n);
+    cyclic_square(p, pinv, tw, tv, a0, k);
+    cyclic_square(p, pinv, tw, tv, a1, k);
+    cyclic_square(p, pinv, tw, tv, a2, k);
 }
 
 /// `−(p − 1)/(3·2^k)`: the inverse of `3·2^k` modulo `p`, when `3·2^k` divides `p − 1`.
@@ -1322,13 +1383,152 @@ pub fn comb(p: f64, pinv: f64, x0: f64, x1: f64, x2: f64, c1: f64, c2: f64) -> f
     add3(p, pinv, x0, y1, y2)
 }
 
+/// `add3` in each of four lanes.
+#[total]
+pub fn vadd3(p: f64, pinv: f64, x: Simd<f64, 4>, y: Simd<f64, 4>, z: Simd<f64, 4>) -> Simd<f64, 4>
+    requires { specs.Prime p pinv }
+    requires small {
+        specs.Lanes (λ i. specs.Small p (specs.lane x i) × specs.Small p (specs.lane y i) × specs.Small p (specs.lane z i))
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane result i)
+            × (specs.residue p (specs.lane result i)
+              ≡ (specs.residue p (specs.lane x i) + specs.residue p (specs.lane y i) + specs.residue p (specs.lane z i))
+                % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let s = vreduce(ps, pis, x + y);
+    vreduce(ps, pis, s + z)
+}
+
+/// `comb` in each of four lanes.
+#[total]
+pub fn vcomb(
+    p: f64, pinv: f64, x0: Simd<f64, 4>, x1: Simd<f64, 4>, x2: Simd<f64, 4>, c1: Simd<f64, 4>, c2: Simd<f64, 4>,
+) -> Simd<f64, 4>
+    requires { specs.Prime p pinv }
+    requires inputs {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0 i) × specs.Small p (specs.lane x1 i) × specs.Small p (specs.lane x2 i)
+            × specs.Twiddle p (specs.lane c1 i) × specs.Twiddle p (specs.lane c2 i))
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane result i)
+            × (specs.residue p (specs.lane result i)
+              ≡ (specs.residue p (specs.lane x0 i)
+                + specs.residue p (specs.lane x1 i) * specs.residue p (specs.lane c1 i) % specs.modulus p
+                + specs.residue p (specs.lane x2 i) * specs.residue p (specs.lane c2 i) % specs.modulus p) % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let y1 = vmulmod(ps, pis, x1, c1);
+    let y2 = vmulmod(ps, pis, x2, c2);
+    vadd3(p, pinv, x0, y1, y2)
+}
+
+/// `split3`'s step on the first four places of the thirds `x0`, `x1`, `x2`, with twists `t1`, `t2`.
+#[total]
+pub fn fold4(p: f64, pinv: f64, o: f64, o2: f64, t1: &[f64], t2: &[f64], x0: &mut [f64], x1: &mut [f64], x2: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length {
+        4 ≤ length t1.now × 4 ≤ length t2.now × 4 ≤ length x0.old × 4 ≤ length x1.old × 4 ≤ length x2.old
+    }
+    requires twiddles {
+        specs.Twiddle p o × specs.Twiddle p o2
+        × specs.Lanes (λ i. specs.Twiddle p (specs.lane t1.now i) × specs.Twiddle p (specs.lane t2.now i))
+    }
+    requires small {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.old i) × specs.Small p (specs.lane x1.old i)
+            × specs.Small p (specs.lane x2.old i))
+    }
+    ensures rest { drop 4 x0.new ≡ drop 4 x0.old × drop 4 x1.new ≡ drop 4 x1.old × drop 4 x2.new ≡ drop 4 x2.old }
+    ensures length {
+        length x0.new ≡ length x0.old × length x1.new ≡ length x1.old × length x2.new ≡ length x2.old
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.new i) × specs.Small p (specs.lane x1.new i)
+            × specs.Small p (specs.lane x2.new i)
+            × specs.Fold3 p o o2 (specs.res p x0.old i) (specs.res p x1.old i) (specs.res p x2.old i)
+                (specs.res p t1.now i) (specs.res p t2.now i)
+                (specs.lane x0.new i) (specs.lane x1.new i) (specs.lane x2.new i))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let so: Simd<f64, 4> = Simd::splat(o);
+    let so2: Simd<f64, 4> = Simd::splat(o2);
+    let a: Simd<f64, 4> = Simd::from_slice(x0);
+    let b: Simd<f64, 4> = Simd::from_slice(x1);
+    let c: Simd<f64, 4> = Simd::from_slice(x2);
+    let u: Simd<f64, 4> = Simd::from_slice(t1);
+    let v: Simd<f64, 4> = Simd::from_slice(t2);
+    let v0 = vadd3(p, pinv, a, b, c);
+    let w1 = vcomb(p, pinv, a, b, c, so, so2);
+    let w2 = vcomb(p, pinv, a, b, c, so2, so);
+    let v1 = vmulmod(ps, pis, w1, u);
+    let v2 = vmulmod(ps, pis, w2, v);
+    v0.copy_to_slice(x0);
+    v1.copy_to_slice(x1);
+    v2.copy_to_slice(x2);
+}
+
+/// `join3`'s step on the first four places of the thirds `x0`, `x1`, `x2`, with untwists `t1`, `t2`.
+#[total]
+pub fn unfold4(p: f64, pinv: f64, o: f64, o2: f64, t1: &[f64], t2: &[f64], x0: &mut [f64], x1: &mut [f64], x2: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length {
+        4 ≤ length t1.now × 4 ≤ length t2.now × 4 ≤ length x0.old × 4 ≤ length x1.old × 4 ≤ length x2.old
+    }
+    requires twiddles {
+        specs.Twiddle p o × specs.Twiddle p o2
+        × specs.Lanes (λ i. specs.Twiddle p (specs.lane t1.now i) × specs.Twiddle p (specs.lane t2.now i))
+    }
+    requires small {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.old i) × specs.Small p (specs.lane x1.old i)
+            × specs.Small p (specs.lane x2.old i))
+    }
+    ensures rest { drop 4 x0.new ≡ drop 4 x0.old × drop 4 x1.new ≡ drop 4 x1.old × drop 4 x2.new ≡ drop 4 x2.old }
+    ensures length {
+        length x0.new ≡ length x0.old × length x1.new ≡ length x1.old × length x2.new ≡ length x2.old
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.new i) × specs.Small p (specs.lane x1.new i)
+            × specs.Small p (specs.lane x2.new i)
+            × specs.Unfold3 p o o2 (specs.res p x0.old i) (specs.res p x1.old i) (specs.res p x2.old i)
+                (specs.res p t1.now i) (specs.res p t2.now i)
+                (specs.lane x0.new i) (specs.lane x1.new i) (specs.lane x2.new i))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let so: Simd<f64, 4> = Simd::splat(o);
+    let so2: Simd<f64, 4> = Simd::splat(o2);
+    let a: Simd<f64, 4> = Simd::from_slice(x0);
+    let b: Simd<f64, 4> = Simd::from_slice(x1);
+    let c: Simd<f64, 4> = Simd::from_slice(x2);
+    let u: Simd<f64, 4> = Simd::from_slice(t1);
+    let v: Simd<f64, 4> = Simd::from_slice(t2);
+    let y1 = vmulmod(ps, pis, b, u);
+    let y2 = vmulmod(ps, pis, c, v);
+    let v0 = vadd3(p, pinv, a, y1, y2);
+    let v1 = vcomb(p, pinv, a, y1, y2, so2, so);
+    let v2 = vcomb(p, pinv, a, y1, y2, so, so2);
+    v0.copy_to_slice(x0);
+    v1.copy_to_slice(x1);
+    v2.copy_to_slice(x2);
+}
+
 /// The first step of a transform of `3N` points, in place: with `x_t = a[tN + j]`,
 /// `a[j], a[N + j], a[2N + j] ← x_0 + x_1 + x_2, (x_0 + o x_1 + o² x_2) z^j, (x_0 + o² x_1 + o x_2) z^(2j)`,
 /// the twists `z^j` and `z^(2j)` read from `zt` and `z2t`.
 #[total]
 pub fn split3(p: f64, pinv: f64, o: f64, o2: f64, zt: &[f64], z2t: &[f64], a: &mut [f64])
     requires { specs.Prime p pinv }
-    requires length { length a.old ≡ 3 * length zt.now × length z2t.now ≡ length zt.now }
+    requires length {
+        length a.old ≡ 3 * length zt.now × length z2t.now ≡ length zt.now × length zt.now % 4 ≡ 0
+    }
     requires twiddles {
         specs.Twiddle p o × specs.Twiddle p o2
         × ((j : ℕ) → j < length zt.now → specs.Twiddle p (specs.lane zt.now j) × specs.Twiddle p (specs.lane z2t.now j))
@@ -1343,18 +1543,17 @@ pub fn split3(p: f64, pinv: f64, o: f64, o2: f64, zt: &[f64], z2t: &[f64], a: &m
     }
 {
     let n = zt.len();
+    let (a0, ar) = a.split_at_mut(n);
+    let (a1, a2) = ar.split_at_mut(n);
     let mut j = 0;
-    while j < n {
-        let x0 = a[j];
-        let x1 = a[n + j];
-        let x2 = a[2 * n + j];
-        prove! { specs.Small p x0 × specs.Small p x1 × specs.Small p x2 };
-        a[j] = add3(p, pinv, x0, x1, x2);
-        let y1 = comb(p, pinv, x0, x1, x2, o, o2);
-        a[n + j] = mulmod(p, pinv, y1, zt[j]);
-        let y2 = comb(p, pinv, x0, x1, x2, o2, o);
-        a[2 * n + j] = mulmod(p, pinv, y2, z2t[j]);
-        j += 1;
+    'folds: while j < n {
+        let (_, x0) = a0.split_at_mut(j);
+        let (_, x1) = a1.split_at_mut(j);
+        let (_, x2) = a2.split_at_mut(j);
+        let (_, s1) = zt.split_at(j);
+        let (_, s2) = z2t.split_at(j);
+        fold4(p, pinv, o, o2, s1, s2, x0, x1, x2);
+        j += 4;
     }
 }
 
@@ -1364,7 +1563,9 @@ pub fn split3(p: f64, pinv: f64, o: f64, o2: f64, zt: &[f64], z2t: &[f64], a: &m
 #[total]
 pub fn join3(p: f64, pinv: f64, o: f64, o2: f64, zit: &[f64], zi2t: &[f64], a: &mut [f64])
     requires { specs.Prime p pinv }
-    requires length { length a.old ≡ 3 * length zit.now × length zi2t.now ≡ length zit.now }
+    requires length {
+        length a.old ≡ 3 * length zit.now × length zi2t.now ≡ length zit.now × length zit.now % 4 ≡ 0
+    }
     requires twiddles {
         specs.Twiddle p o × specs.Twiddle p o2
         × ((j : ℕ) → j < length zit.now → specs.Twiddle p (specs.lane zit.now j) × specs.Twiddle p (specs.lane zi2t.now j))
@@ -1379,19 +1580,17 @@ pub fn join3(p: f64, pinv: f64, o: f64, o2: f64, zit: &[f64], zi2t: &[f64], a: &
     }
 {
     let n = zit.len();
+    let (a0, ar) = a.split_at_mut(n);
+    let (a1, a2) = ar.split_at_mut(n);
     let mut j = 0;
-    while j < n {
-        let y0 = a[j];
-        let x1 = a[n + j];
-        let x2 = a[2 * n + j];
-        prove! { specs.Small p y0 × specs.Small p x1 × specs.Small p x2 };
-        let y1 = mulmod(p, pinv, x1, zit[j]);
-        let y2 = mulmod(p, pinv, x2, zi2t[j]);
-        prove! { specs.Small p y1 × specs.Small p y2 };
-        a[j] = add3(p, pinv, y0, y1, y2);
-        a[n + j] = comb(p, pinv, y0, y1, y2, o2, o);
-        a[2 * n + j] = comb(p, pinv, y0, y1, y2, o, o2);
-        j += 1;
+    'joins: while j < n {
+        let (_, x0) = a0.split_at_mut(j);
+        let (_, x1) = a1.split_at_mut(j);
+        let (_, x2) = a2.split_at_mut(j);
+        let (_, s1) = zit.split_at(j);
+        let (_, s2) = zi2t.split_at(j);
+        unfold4(p, pinv, o, o2, s1, s2, x0, x1, x2);
+        j += 4;
     }
 }
 
@@ -1571,7 +1770,7 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], a: Vec<f64>, b: Vec<f6
 #[total]
 pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64], a: Vec<f64>, b: Vec<f64>) -> Vec<f64>
     requires { i < 3 }
-    requires size { k ≤ 20 }
+    requires size { 2 ≤ k × k ≤ 20 }
     requires loaded {
         length a ≡ 3 * 2 ^ k × length b ≡ 3 * 2 ^ k
         × specs.Loaded (specs.q i) xs.now a × specs.Loaded (specs.q i) ys.now b
@@ -1587,6 +1786,7 @@ pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64], a: Vec<f64>, b: Vec<f
     let (z, zi, o, o2) = roots3(p, pinv, i, k);
     let n = 1usize << k;
     prove! { n ≡ 2 ^ k × 1 ≤ n };
+    prove! { n % 4 ≡ 0 };
     let n3 = 3 * n;
     let mut tw: Vec<f64> = Vec::new();
     tw.resize_with_copies(n + 3, 0.0);
@@ -1614,6 +1814,61 @@ pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64], a: Vec<f64>, b: Vec<f
     split3(p, pinv, o, o2, &zt, &z2t, &mut a);
     split3(p, pinv, o, o2, &zt, &z2t, &mut b);
     cyclic3(p, pinv, &tw[4..], &tv[4..], &mut a, &mut b, k, n);
+    join3(p, pinv, o, o2, &zit, &zi2t, &mut a);
+    let s = inverse_power3(p, k);
+    let mut out: Vec<f64> = Vec::new();
+    let mut j = 0;
+    while j < n3 {
+        out.push(mulmod(p, pinv, a[j], s));
+        j += 1;
+    }
+    out
+}
+
+/// The cyclic convolution of `xs` with itself over `3·2^k` points modulo prime `i`: `residues3`
+/// with one operand, so one `split3`, and `cyclic3_square` with one forward transform a third.
+#[total]
+pub fn residues3_square(i: usize, k: u32, xs: &[u64], a: Vec<f64>) -> Vec<f64>
+    requires { i < 3 }
+    requires size { 2 ≤ k × k ≤ 20 }
+    requires loaded { length a ≡ 3 * 2 ^ k × specs.Loaded (specs.q i) xs.now a }
+    ensures length { length result ≡ 3 * 2 ^ k }
+    ensures residues {
+        (j : ℕ) → j < 3 * 2 ^ k
+        → specs.Flight (specs.q i) (specs.lane result j)
+          × (specs.held (specs.q i) (specs.lane result j) ≡ specs.cconvn (3 * 2 ^ k) xs.now xs.now j % specs.q i)
+    }
+{
+    let (p, pinv, w, v) = roots(i, k);
+    let (z, zi, o, o2) = roots3(p, pinv, i, k);
+    let n = 1usize << k;
+    prove! { n ≡ 2 ^ k × 1 ≤ n };
+    prove! { n % 4 ≡ 0 };
+    let n3 = 3 * n;
+    let mut tw: Vec<f64> = Vec::new();
+    tw.resize_with_copies(n + 3, 0.0);
+    table(p, pinv, w, &mut tw[4..], k);
+    let mut tv: Vec<f64> = Vec::new();
+    tv.resize_with_copies(n + 3, 0.0);
+    table_inverse(p, &tw[4..], &mut tv[4..], k);
+    // The twists: z^j, z^(2j) and their inverses.
+    let z2 = square(p, pinv, z, 1);
+    let zi2 = square(p, pinv, zi, 1);
+    let mut zt: Vec<f64> = Vec::new();
+    zt.resize_with_copies(n, 0.0);
+    powers(p, pinv, z, &mut zt);
+    let mut z2t: Vec<f64> = Vec::new();
+    z2t.resize_with_copies(n, 0.0);
+    powers(p, pinv, z2, &mut z2t);
+    let mut zit: Vec<f64> = Vec::new();
+    zit.resize_with_copies(n, 0.0);
+    powers(p, pinv, zi, &mut zit);
+    let mut zi2t: Vec<f64> = Vec::new();
+    zi2t.resize_with_copies(n, 0.0);
+    powers(p, pinv, zi2, &mut zi2t);
+    let mut a = a;
+    split3(p, pinv, o, o2, &zt, &z2t, &mut a);
+    cyclic3_square(p, pinv, &tw[4..], &tv[4..], &mut a, k, n);
     join3(p, pinv, o, o2, &zit, &zi2t, &mut a);
     let s = inverse_power3(p, k);
     let mut out: Vec<f64> = Vec::new();
@@ -1737,8 +1992,9 @@ pub fn mul_ntt(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
 
 /// The product of `xs` and `ys`, by cyclic convolutions of `3·2^k` points modulo three primes.
 #[total]
-pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32) -> Vec<u64>
+pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
     requires size { 2 ≤ k × k ≤ 19 }
+    requires same { square ≡ true → ys.now ≡ xs.now }
     requires length { length xs.now + length ys.now ≤ 3 * 2 ^ k }
     ensures { value result ≡ value xs.now * value ys.now }
     ensures length { length result ≡ length xs.now + length ys.now }
@@ -1747,6 +2003,12 @@ pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32) -> Vec<u64>
     prove! { n ≡ 2 ^ k };
     let n3 = 3 * n;
     let (a0, a1, a2) = loaded(xs, n3);
+    if square {
+        let mut r0 = residues3_square(0, k, xs, a0);
+        let mut r1 = residues3_square(1, k, xs, a1);
+        let mut r2 = residues3_square(2, k, xs, a2);
+        return recompose(xs, xs, &mut r0, &mut r1, &mut r2);
+    }
     let (b0, b1, b2) = loaded(ys, n3);
     let mut r0 = residues3(0, k, xs, ys, a0, b0);
     let mut r1 = residues3(1, k, xs, ys, a1, b1);
@@ -1769,10 +2031,9 @@ pub fn product(xs: &[u64], ys: &[u64], square: bool) -> Vec<u64>
     while (1usize << k) < total {
         k += 1;
     }
-    // A product that fits in 3/4 of the power of two takes three transforms of 3·2^(k−2) points
-    // instead. A square keeps the power of two: there it needs two transforms, not three.
-    if !square && k >= 4 && total <= (3usize << (k - 2)) {
-        return mul_ntt3(xs, ys, k - 2);
+    // A product that fits in 3/4 of the power of two takes transforms of 3·2^(k−2) points instead.
+    if k >= 4 && total <= (3usize << (k - 2)) {
+        return mul_ntt3(xs, ys, k - 2, square);
     }
     mul_ntt(xs, ys, k, square)
 }

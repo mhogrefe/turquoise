@@ -891,6 +891,15 @@ Progress (2026-12-22):
   152580², and the allocator 1–1.5% of the profile. A Rust prototype puts the next gain at the
   base cases: fused blocks of 16 and 32 points with no call per 8 points, up to 15% more of a
   transform.
+- Speed, step 19 (2026-12-22): `split3` and `join3` in lanes, and squares at `3·2^k`. `fold4`
+  and `unfold4` do four places of each third (`vadd3`, `vcomb`), and the loops step by 4, so
+  `residues3` now requires `2 ≤ k` (`mul_ntt3` already did) and `split3`/`join3` a length that is
+  a multiple of 4. That gained only 0–2.5%: the scalar loops were near memory speed. The profile
+  then showed the real cost: squares never used `3·2^k`. `residues3_square` (one `split3`,
+  `cyclic3_square` with one forward transform a third) and a `square` flag on `mul_ntt3` made
+  squares at `3·2^k` sizes 18–25% faster (10000² 65.7 to 52.7 ns a limb, 38145² 81.6 to 60.8,
+  152580² 92.5 to 76.1). Malachite still leads on products at 5120 and 152580 limbs and on
+  squares at 5120, 12500 and 19531.
 - Next, stage 4 above, a proved step at a time: fused base cases of 16 and 32 points; shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
