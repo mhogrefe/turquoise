@@ -850,6 +850,10 @@ Progress (2026-12-22):
   its sums unreduced, the level below reduces, taking inputs up to `2p`: its differences reach
   `4p`, and `4p · p/2` fits `mulmod`. 4096² from 69.9 to 68.7 ns a limb, 152580² from 121.5 to
   119.7, `residues` at `2^13` from 158.9 to 155.7 µs.
+- Speed, step 15 (2026-12-22): `powers` in lanes, `u^j = u^(j−32)·u^32` four at a time, with
+  `vcenter` (comparisons and `select` instead of branches). 4096² from 68.7 to 67.6 ns a limb,
+  38145² from 107.7 to 101.3, 152580² from 119.7 to 114. `pointwise` in lanes was tried and
+  measured no faster; it was not kept.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.

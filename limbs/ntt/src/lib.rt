@@ -8,7 +8,8 @@
 
 ghost { from native.List use get_or };
 ghost { from Rattle.limbs_value.specs.Value use value };
-use core::simd::{Simd, StdFloat};
+use core::simd::cmp::SimdPartialOrd;
+use core::simd::{Select, Simd, StdFloat};
 
 
 /// `1.5 · 2^52`: adding it to a value below `2^51` in size rounds that value to a whole number.
@@ -71,6 +72,21 @@ pub fn vreduce(p: Simd<f64, 4>, pinv: Simd<f64, 4>, x: Simd<f64, 4>) -> Simd<f64
     let r = Simd::splat(ROUNDER);
     let q = x.mul_add(pinv, r) - r;
     q.mul_add(-p, x)
+}
+
+/// `center` in each of four lanes: one comparison each way and a choice, with no branch.
+#[total]
+pub fn vcenter(p: Simd<f64, 4>, x: Simd<f64, 4>) -> Simd<f64, 4>
+    requires { specs.Lanes (λ i. specs.Modulus (specs.lane p i) × specs.Small (specs.lane p i) (specs.lane x i)) }
+    ensures {
+        specs.Lanes (λ i. specs.Twiddle (specs.lane p i) (specs.lane result i)
+            × (specs.residue (specs.lane p i) (specs.lane result i) ≡ specs.residue (specs.lane p i) (specs.lane x i)))
+    }
+{
+    let d = x + x;
+    let above = d.simd_gt(p);
+    let below = d.simd_lt(-p);
+    above.select(x - p, below.select(x + p, x))
 }
 
 /// Four butterflies of a level at once, in four lanes, on the first four places of `x`, `y` and
@@ -495,7 +511,28 @@ pub fn center(p: f64, x: f64) -> f64
     }
 }
 
-/// `out_j ← u^j`, modulo `p`, by eight independent chains of products.
+/// `y_i ← center(x_i t)` modulo `p` on the first four places of `x` and `y`, in four lanes.
+#[total]
+pub fn times4(p: f64, pinv: f64, t: f64, x: &[f64], y: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires twiddle { specs.Twiddle p t }
+    requires length { 4 ≤ length x.now × 4 ≤ length y.old }
+    requires inputs { specs.Lanes (λ i. specs.Twiddle p (specs.lane x.now i)) }
+    ensures rest { drop 4 y.new ≡ drop 4 y.old }
+    ensures length { length y.new ≡ length y.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Twiddle p (specs.lane y.new i)
+            × (specs.res p y.new i ≡ specs.res p x.now i * specs.residue p t % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let ts: Simd<f64, 4> = Simd::splat(t);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    vcenter(ps, vmulmod(ps, pis, a, ts)).copy_to_slice(y);
+}
+
+/// `out_j ← u^j`, modulo `p`, by sixteen independent chains of products, four at a time in lanes.
 #[total]
 pub fn powers(p: f64, pinv: f64, u: f64, out: &mut [f64])
     requires { specs.Prime p pinv }
@@ -506,18 +543,23 @@ pub fn powers(p: f64, pinv: f64, u: f64, out: &mut [f64])
         → specs.Twiddle p (specs.lane out.new j) × (specs.res p out.new j ≡ specs.residue p u ^ j % specs.modulus p)
     }
 {
-    // The first eight powers one after another, which leaves t = u^8; then eight chains at once,
-    // each power from the one eight before it.
+    // The first sixteen powers one after another, which leaves t = u^16; then each power from the
+    // one sixteen before it, four at a time in lanes: four chains of vectors in flight at once.
     let n = out.len();
     let mut t = 1.0;
     let mut j = 0;
-    while j < n && j < 8 {
+    while j < n && j < 32 {
         out[j] = t;
         t = center(p, mulmod(p, pinv, t, u));
         j += 1;
     }
+    'quads: while j + 4 <= n {
+        let (front, rest) = out.split_at_mut(j);
+        times4(p, pinv, t, &front[j - 32..j - 28], rest);
+        j += 4;
+    }
     'chains: while j < n {
-        out[j] = center(p, mulmod(p, pinv, out[j - 8], t));
+        out[j] = center(p, mulmod(p, pinv, out[j - 32], t));
         j += 1;
     }
 }

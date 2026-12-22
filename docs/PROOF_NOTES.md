@@ -897,6 +897,17 @@ the Toom-3 notes:
   callers, which only knew `AllSmall`, each had a new goal; `all-small-wide` in
   `default_tactic` closed them all.
 
+- **Lanes can lose to scalar code on a recurrence.** `powers` in lanes with `u^j = u^(j−8) u^8`
+  was slower than the scalar loop: two vectors in flight against eight scalar chains, and a
+  `mulmod` is a long chain of FMAs. A longer stride (32) keeps eight vectors in flight. Measure
+  each step: `pointwise` in lanes measured no faster at all.
+- **Branch-free choices in lanes:** `use core::simd::cmp::SimdPartialOrd;` and
+  `use core::simd::Select;`, then `d.simd_gt(p)` and `mask.select(a, b)`. In a proof, the mask's
+  lane is `get_or (bools m) i false` (`bools` from `Rattle.core.specs.Numbers.Simd`), which
+  `get_or-zip_with` turns into `F.lt` of the lanes, and `get_or-select_lanes` (both from
+  `RattleTypes.Slice.Masks`) turns a selected lane into `cond`. A lemma by clauses on the two
+  booleans (`center-pick`) then reuses the scalar proof.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
