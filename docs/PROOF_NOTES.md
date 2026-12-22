@@ -932,6 +932,11 @@ the Toom-3 notes:
   of four: three dependent `vmulmod`s are about 100 cycles, and per four coefficients they did not
   overlap the carry chain. Prototype the shapes before proving one.
 
+- **A bench is proved code too.** A closure passed to a timing function had open goals (the
+  callee's `requires`), as did `product(&xs, &ys)` after `n + n ≤ 2^20` on the length a `Vec`
+  was built with: `deref` gives a slice that the prover does not tie to that number. Pass an index
+  instead of a closure, and test `xs.len() + ys.len()` itself.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

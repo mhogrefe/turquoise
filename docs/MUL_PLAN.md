@@ -864,7 +864,16 @@ Progress (2026-12-22):
   multiple of 4; `mul_ntt` and `mul_ntt3` require `2 ≤ k`. Products 3–14% faster (1024² 59.3 to
   51.2 ns a limb, 4096² 67.5 to 59.7, 38145² 102.5 to 94.3, 152580² 116.3 to 112.3), squares
   7–18%. The Toom dispatch was not swept again, though the gain is largest near its thresholds.
-- Next, stage 4 above, a proved step at a time: sweep the dispatch again; no allocation per call
+- Dispatch (2026-12-22), swept again after step 16 against Toom alone: products go to the
+  transform from 500 limbs (unbalanced, 7/8 full) to 1,150 (nearly balanced, any fill), squares
+  from 850 (3/4 full) to 2,150 (any fill); before, products from 850 to 2,500 and squares from
+  1,000 to 4,200. The rule `n ≥ 2m` gave way to fill: 1400×700 at 5/8 fill still loses. Gains
+  where the dispatch moved: 1500² from 83 to 58.5 ns a limb, 2300² 99 to 76, squares of 3000
+  limbs 89 to 54. A profile after it (perf, products): the three transforms of each prime are
+  65% of 4096² (`backward` 28, `level` 20, `forward` 17), `load` 13%, `recompose` 7.4%,
+  `residues`' own loops 7%, the tables 6.7%; at 38145², transforms 59%, `residues3` 12%, `load`
+  8%, `split3` 6.8%, `recompose` 6.5%, tables 4.3%.
+- Next, stage 4 above, a proved step at a time: `load` once for the three primes; no allocation per call
   and shared tables; the lane kernels in the transform; `finish` folded into `pointwise`; radix 4; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
