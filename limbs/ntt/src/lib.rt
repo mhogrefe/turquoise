@@ -71,6 +71,35 @@ pub fn vreduce(p: Simd<f64, 4>, pinv: Simd<f64, 4>, x: Simd<f64, 4>) -> Simd<f64
     (-q).mul_add(p, x)
 }
 
+/// Four butterflies of a level at once, in four lanes, on the first four places of `x`, `y` and
+/// `w`: `x_i, y_i ← x_i + y_i, (x_i − y_i) w_i`.
+#[total]
+pub fn butterflies4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length w.now × 4 ≤ length x.old × 4 ≤ length y.old }
+    requires inputs {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.old i)
+            × specs.Twiddle p (specs.lane w.now i))
+    }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old × drop 4 y.new ≡ drop 4 y.old }
+    ensures length { length x.new ≡ length x.old × length y.new ≡ length y.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.new i) × specs.Small p (specs.lane y.new i)
+            × (specs.res p x.new i ≡ (specs.res p x.old i + specs.res p y.old i) % specs.modulus p)
+            × (specs.res p y.new i
+              ≡ (specs.res p x.old i + (specs.modulus p - specs.res p y.old i)) % specs.modulus p
+                * specs.res p w.now i % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    let b: Simd<f64, 4> = Simd::from_slice(y);
+    let t: Simd<f64, 4> = Simd::from_slice(w);
+    vreduce(ps, pis, a + b).copy_to_slice(x);
+    vmulmod(ps, pis, a - b, t).copy_to_slice(y);
+}
+
 /// One level of the network on a block of `2h`: `x_j, x_(h+j) ← x_j + x_(h+j), (x_j − x_(h+j)) w_j`.
 #[total]
 pub fn level(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
@@ -94,6 +123,14 @@ pub fn level(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
     let h = w.len();
     let (lo, hi) = a.split_at_mut(h);
     let mut j = 0;
+    // Four butterflies at a time in lanes, then any left one at a time.
+    'lanes: while j + 4 <= h {
+        let (_, xs) = lo.split_at_mut(j);
+        let (_, ys) = hi.split_at_mut(j);
+        let (_, ts) = w.split_at(j);
+        butterflies4(p, pinv, ts, xs, ys);
+        j += 4;
+    }
     while j < h {
         let x = lo[j];
         let y = hi[j];
@@ -132,6 +169,38 @@ pub fn forward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32)
     forward(p, pinv, tw, hi, k - 1);
 }
 
+/// Four butterflies of an inverse level at once, in four lanes, on the first four places of `x`,
+/// `y` and `w`: with `t_i = y_i w_i`, `x_i, y_i ← x_i + t_i, x_i − t_i`.
+#[total]
+pub fn butterflies_back4(p: f64, pinv: f64, w: &[f64], x: &mut [f64], y: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length w.now × 4 ≤ length x.old × 4 ≤ length y.old }
+    requires inputs {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.old i)
+            × specs.Twiddle p (specs.lane w.now i))
+    }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old × drop 4 y.new ≡ drop 4 y.old }
+    ensures length { length x.new ≡ length x.old × length y.new ≡ length y.old }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x.new i) × specs.Small p (specs.lane y.new i)
+            × (specs.res p x.new i
+              ≡ (specs.res p x.old i + specs.res p y.old i * specs.res p w.now i % specs.modulus p) % specs.modulus p)
+            × (specs.res p y.new i
+              ≡ (specs.res p x.old i
+                + (specs.modulus p - specs.res p y.old i * specs.res p w.now i % specs.modulus p))
+                % specs.modulus p))
+    }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    let b: Simd<f64, 4> = Simd::from_slice(y);
+    let c: Simd<f64, 4> = Simd::from_slice(w);
+    let t = vmulmod(ps, pis, b, c);
+    vreduce(ps, pis, a + t).copy_to_slice(x);
+    vreduce(ps, pis, a - t).copy_to_slice(y);
+}
+
 /// One level of the inverse network on a block of `2h`: with `t = x_(h+j) w_j`,
 /// `x_j, x_(h+j) ← x_j + t, x_j − t`.
 #[total]
@@ -159,6 +228,14 @@ pub fn level_back(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
     let h = w.len();
     let (lo, hi) = a.split_at_mut(h);
     let mut j = 0;
+    // Four butterflies at a time in lanes, then any left one at a time.
+    'lanes: while j + 4 <= h {
+        let (_, xs) = lo.split_at_mut(j);
+        let (_, ys) = hi.split_at_mut(j);
+        let (_, ts) = w.split_at(j);
+        butterflies_back4(p, pinv, ts, xs, ys);
+        j += 4;
+    }
     while j < h {
         let x = lo[j];
         let y = hi[j];
@@ -241,7 +318,7 @@ pub fn center(p: f64, x: f64) -> f64
     }
 }
 
-/// `out_j ← u^j`, modulo `p`.
+/// `out_j ← u^j`, modulo `p`, by eight independent chains of products.
 #[total]
 pub fn powers(p: f64, pinv: f64, u: f64, out: &mut [f64])
     requires { specs.Prime p pinv }
@@ -252,11 +329,18 @@ pub fn powers(p: f64, pinv: f64, u: f64, out: &mut [f64])
         → specs.Twiddle p (specs.lane out.new j) × (specs.res p out.new j ≡ specs.residue p u ^ j % specs.modulus p)
     }
 {
+    // The first eight powers one after another, which leaves t = u^8; then eight chains at once,
+    // each power from the one eight before it.
+    let n = out.len();
     let mut t = 1.0;
     let mut j = 0;
-    while j < out.len() {
+    while j < n && j < 8 {
         out[j] = t;
         t = center(p, mulmod(p, pinv, t, u));
+        j += 1;
+    }
+    'chains: while j < n {
+        out[j] = center(p, mulmod(p, pinv, out[j - 8], t));
         j += 1;
     }
 }

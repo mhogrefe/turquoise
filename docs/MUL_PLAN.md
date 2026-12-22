@@ -753,6 +753,10 @@ Progress (2026-12-22):
   524,287 × 524,289 limbs: 0 wrong of 738.
 - Speed now: about 200 ns a limb of the product against the prototype's 45, so the transform wins
   over Toom only from about 12,000 limbs (the prototype: about 1,000).
+- Speed, step 1: `powers` in eight chains (190 → 160 ns a limb at 4096²), then the levels in
+  four lanes (`butterflies4`, `butterflies_back4`; 160 → 157). Profile after: the levels 48% of the
+  transform's time (stores dominate), `residues`' own passes 19%, the CRT 11% (no division calls:
+  the `u128` remainders by constants compile to products), the recursion 13%, `powers` 7%.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths
   `3·2^k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even

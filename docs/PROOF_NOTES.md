@@ -736,6 +736,17 @@ the Toom-3 notes:
   `u128`) proved with no answers. A planted wrong inverse was refused.
 - `fin` is a constructor (of `Float`), so it can't name a variable. `^` associates to the right:
   write `(x ^ E) ^ e`.
+- A loop that works on four places at a time takes `split_at_mut(j)` of each half and a call on
+  the rest. The result is `take j lo ++ X`; `splice-front`, `splice-mid` and `splice-keep` in
+  `proofs/Level.antt` move a lane across it, and the callee's `drop 4 x.new ≡ drop 4 x.old` gives
+  the places past the four. The lane loop and the scalar loop after it share one invariant, so the
+  scalar loop's init is the lane loop's invariant itself.
+- A `Simd` value is the list of its lanes: `from_slice` gives `take 4 slice`, `copy_to_slice`
+  gives `self ++ drop 4 slice`, and `at1`, `at2`, `at3`, `at_splat` (`proofs/Lanes.antt`) give one
+  lane of an operation's result.
+- A planted bug that changes which steps a function has (an operation removed, or its operands
+  swapped) is refused by the answers' names before any arithmetic is checked. That only shows
+  the answers are tied to the code; plant bugs that keep every step and change a value.
 - **An edit that didn't apply checks nothing.** A scripted insertion before an anchor that had
   been renamed left out a lemma, and `.dev` passed, since nothing used it yet. Check with
   `grep -c` that new text is there, and plant a false lemma (`1 ≡ 2` by `refl`) in a new file
