@@ -725,6 +725,15 @@ built, tested against the ladder and committed on its own. A new crate `limbs/nt
    - Chunked unbalanced products.
    - Squares by one forward transform.
 
+Progress (2026-12-22):
+- The kernels are proved: `mulmod`, `reduce`, and `vmulmod`, `vreduce` a lane at a time.
+- The forward transform is proved, against `specs.dft`: `level`, `forward` and `proofs/Dft.antt`.
+- The plan changed in one way: the ghost of `forward` is the root `w` itself, with
+  `w^(2^(k−1)) ≡ −1`, and the table's level `m` holds the powers of `w^(2^(k−m))`. Halving passes
+  `w²` down, so no fact about `(p − 1)/2^m` is needed. The caller proves the root by computation.
+- Next: the inverse (DIT, by the same level lemma read backwards, and the orthogonality sums), the
+  pointwise product, the CRT.
+
 ## Milestones
 
 1. **Prototype ladder (unproved):**

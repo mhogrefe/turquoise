@@ -6,6 +6,8 @@
 
 #![targets("x86_64-linux")]
 
+use core::simd::{Simd, StdFloat};
+
 
 /// `1.5 · 2^52`: adding it to a value below `2^51` in size rounds that value to a whole number.
 pub const ROUNDER: f64 = 6755399441055744.0;
@@ -39,4 +41,91 @@ pub fn reduce(p: f64, pinv: f64, x: f64) -> f64
 {
     let q = x.mul_add(pinv, ROUNDER) - ROUNDER;
     (-q).mul_add(p, x)
+}
+
+/// `mulmod` in each of four lanes.
+#[total]
+pub fn vmulmod(p: Simd<f64, 4>, pinv: Simd<f64, 4>, a: Simd<f64, 4>, b: Simd<f64, 4>) -> Simd<f64, 4>
+    requires {
+        specs.Lanes (λ i. specs.MulmodIn (specs.lane p i) (specs.lane pinv i) (specs.lane a i) (specs.lane b i))
+    }
+    ensures { specs.Lanes (λ i. specs.MulmodOut (specs.lane p i) (specs.lane a i) (specs.lane b i) (specs.lane result i)) }
+{
+    let r = Simd::splat(ROUNDER);
+    let h = a * b;
+    let l = a.mul_add(b, -h);
+    let q = h.mul_add(pinv, r) - r;
+    (-q).mul_add(p, h) + l
+}
+
+/// `reduce` in each of four lanes.
+#[total]
+pub fn vreduce(p: Simd<f64, 4>, pinv: Simd<f64, 4>, x: Simd<f64, 4>) -> Simd<f64, 4>
+    requires { specs.Lanes (λ i. specs.ReduceIn (specs.lane p i) (specs.lane pinv i) (specs.lane x i)) }
+    ensures { specs.Lanes (λ i. specs.ReduceOut (specs.lane p i) (specs.lane x i) (specs.lane result i)) }
+{
+    let r = Simd::splat(ROUNDER);
+    let q = x.mul_add(pinv, r) - r;
+    (-q).mul_add(p, x)
+}
+
+/// One level of the network on a block of `2h`: `x_j, x_(h+j) ← x_j + x_(h+j), (x_j − x_(h+j)) w_j`.
+#[total]
+pub fn level(p: f64, pinv: f64, w: &[f64], a: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length a.old ≡ 2 * length w.now }
+    requires twiddles { (j : ℕ) → j < length w.now → specs.Twiddle p (specs.lane w.now j) }
+    requires small { specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures sums {
+        (j : ℕ) → j < length w.now
+        → specs.res p a.new j ≡ (specs.res p a.old j + specs.res p a.old (length w.now + j)) % specs.modulus p
+    }
+    ensures differences {
+        (j : ℕ) → j < length w.now
+        → specs.res p a.new (length w.now + j)
+          ≡ (specs.res p a.old j + (specs.modulus p - specs.res p a.old (length w.now + j))) % specs.modulus p
+            * specs.res p w.now j % specs.modulus p
+    }
+{
+    let h = w.len();
+    let (lo, hi) = a.split_at_mut(h);
+    let mut j = 0;
+    while j < h {
+        let x = lo[j];
+        let y = hi[j];
+        prove! { specs.Small p x × specs.Small p y × specs.Twiddle p (specs.lane w.now j) };
+        lo[j] = reduce(p, pinv, x + y);
+        hi[j] = mulmod(p, pinv, x - y, w[j]);
+        j += 1;
+    }
+}
+
+/// The transform of `a`, of length `2^k`, at a root `w` of order `2^k` whose powers `tw` holds:
+/// natural order in, bit-reversed order out.
+#[total]
+pub fn forward(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32)
+    ghost w: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires length { length a.old ≡ 2 ^ k }
+    requires table { 2 ^ k ≤ length tw.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k }
+    requires small { specs.AllSmall p a.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures transform {
+        (r : ℕ) → r < 2 ^ k
+        → specs.res p a.new r ≡ specs.dft k w (specs.residues p a.old) r % specs.modulus p
+    }
+{
+    if k == 0 {
+        return;
+    }
+    let h = a.len() / 2;
+    level(p, pinv, &tw[h - 1..2 * h - 1], a);
+    let (lo, hi) = a.split_at_mut(h);
+    forward(p, pinv, tw, lo, k - 1);
+    forward(p, pinv, tw, hi, k - 1);
 }

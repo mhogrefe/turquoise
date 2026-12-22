@@ -1,0 +1,248 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The transform modulo n on natural numbers: one level of the network, and how it joins the
+-- transforms of the two halves into that of the whole.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use ltb
+from native.List use get_or
+from native.Nat use
+    mul-mod-mod, mul-one, add-mod, add-mul-mod_self_left, mod-eq_of_lt, add_comm, mod-mod, mod-one, mul-mod, mul_assoc, mul_comm, pow-add, pow-suc, pow-zero
+from std.Bool use cond
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.limbs_ntt.specs.Dft use br, dft, sum
+
+-- ---- Powers
+
+pub pow-mul : (a m n : ℕ) → a ^ (m * n) ≡ (a ^ m) ^ n
+pow-mul a m zero =
+    let e : m * zero ≡ zero = omega in
+    ap (λ x. a ^ x) e ∙ pow-zero a ∙ sym (pow-zero (a ^ m))
+pow-mul a m (suc n) =
+    let e : m * suc n ≡ m * n + m = grind in
+    ap (λ x. a ^ x) e ∙ pow-add a (m * n) m
+    ∙ ap (λ x. x * a ^ m) (pow-mul a m n) ∙ sym (pow-suc (a ^ m) n)
+
+pub pow-mod : (a n p : ℕ) → (a % p) ^ n % p ≡ a ^ n % p
+pow-mod a zero p = rw (pow-zero, pow-zero) refl
+pow-mod a (suc n) p =
+    rw (pow-suc (a % p) n, pow-suc a n, mul-mod ((a % p) ^ n) (a % p) p, mul-mod (a ^ n) a p, pow-mod a n p,
+      mod-mod a p) refl
+
+-- ---- Sums
+
+pub sum-ext : (f g : ℕ → ℕ) (n : ℕ) → ((j : ℕ) → j < n → f j ≡ g j) → sum f n ≡ sum g n
+sum-ext f g zero h = refl
+sum-ext f g (suc n) h = rw (sum-ext f g n (λ j l. h j omega), h n omega) refl
+
+pub sum-congr : (f g : ℕ → ℕ) (n p : ℕ) → ((j : ℕ) → j < n → f j % p ≡ g j % p) → sum f n % p ≡ sum g n % p
+sum-congr f g zero p h = refl
+sum-congr f g (suc n) p h =
+    rw (add-mod (sum f n) (f n) p, add-mod (sum g n) (g n) p, sum-congr f g n p (λ j l. h j omega), h n omega) refl
+
+pub sum-add : (f g : ℕ → ℕ) (n : ℕ) → sum (λ j. f j + g j) n ≡ sum f n + sum g n
+sum-add f g zero = refl
+sum-add f g (suc n) = rw (sum-add f g n) omega
+
+pub sum-split : (f : ℕ → ℕ) (m n : ℕ) → sum f (m + n) ≡ sum f m + sum (λ j. f (m + j)) n
+sum-split f m zero = let e : m + zero ≡ m = omega in rw e omega
+sum-split f m (suc n) =
+    let e : m + suc n ≡ suc (m + n) = omega in
+    rw (e, sum-split f m n) omega
+
+-- ---- Minus one
+
+pub minus_square : (p : ℕ) → 2 ≤ p → (p - 1) * (p - 1) % p ≡ 1
+minus_square p two =
+    let e : (p - 1) * (p - 1) ≡ 1 + p * (p - 2) = grind in
+    rw (e, add-mul-mod_self_left 1 p (p - 2)) (mod-eq_of_lt omega)
+
+pub one-pow : (e : ℕ) → 1 ^ e ≡ 1
+one-pow zero = pow-zero 1
+one-pow (suc e) = pow-suc 1 e ∙ rw (one-pow e) refl
+
+pub square : (x : ℕ) → x ^ 2 ≡ x * x
+square x = pow-suc x 1 ∙ ap (λ y. y * x) (pow-suc x 0 ∙ ap (λ y. y * x) (pow-zero x) ∙ omega)
+
+-- An even power of something that is -1 is 1.
+pub even_power : (x e p : ℕ) → 2 ≤ p → x % p ≡ p - 1 → x ^ (2 * e) % p ≡ 1
+even_power x e p two m =
+    let s : x ^ 2 % p ≡ 1 = rw (square x, mul-mod x x p, m) (minus_square p two) in
+    ap (λ y. y % p) (pow-mul x 2 e) ∙ sym (pow-mod (x ^ 2) e p) ∙ rw (s, one-pow e) (mod-eq_of_lt omega)
+
+pub drop_one : (a x p : ℕ) → x % p ≡ 1 → a * x % p ≡ a % p
+drop_one a x p h = mul-mod a x p ∙ rw (h, mul-one) (mod-mod a p)
+
+pub br-low : (k r : ℕ) → r < 2 ^ k → br (suc k) r ≡ 2 * br k r
+unfolding br
+br-low k r h = grind
+
+pub br-high : (k r : ℕ) → r < 2 ^ k → br (suc k) (2 ^ k + r) ≡ 2 * br k r + 1
+unfolding br
+br-high k r h =
+    let e : 2 ^ k + r - 2 ^ k ≡ r = omega in
+    grind
+
+pub two-pow-suc : (k : ℕ) → 2 ^ suc k ≡ 2 ^ k + 2 ^ k
+two-pow-suc k = pow-suc 2 k ∙ omega
+
+-- The first half of a level: at places below 2^k, the sums y_j + y_(H+j) at w².
+pub level_even : (p w k : ℕ) (y lo : List ℕ) (r : ℕ)
+    → 2 ≤ p
+    → w ^ (2 ^ k) % p ≡ p - 1
+    → ((j : ℕ) → j < 2 ^ k → get_or lo j 0 % p ≡ (get_or y j 0 + get_or y (2 ^ k + j) 0) % p)
+    → r < 2 ^ k
+    → dft (suc k) w y r % p ≡ dft k (w * w) lo r % p
+unfolding dft
+level_even p w k y lo r two minus sums below =
+    let H = 2 ^ k in
+    let e = br k r in
+    let A = λ (j : ℕ). get_or y j 0 * w ^ (j * (2 * e)) in
+    let B = λ (j : ℕ). get_or y (H + j) 0 * w ^ ((H + j) * (2 * e)) in
+    let split : sum (λ j. get_or y j 0 * w ^ (j * br (suc k) r)) (2 ^ suc k) ≡ sum A H + sum B H =
+      rw (br-low k r below, two-pow-suc k) (sum-split A H H) in
+    let term : (j : ℕ) → j < H → (A j + B j) % p ≡ get_or lo j 0 * (w * w) ^ (j * e) % p =
+      λ j l.
+        let y0 = get_or y j 0 in
+        let y1 = get_or y (H + j) 0 in
+        let W = w ^ (j * (2 * e)) in
+        let X = (w ^ H) ^ (2 * e) in
+        let ee : (H + j) * (2 * e) ≡ j * (2 * e) + H * (2 * e) = grind in
+        let ex : w ^ ((H + j) * (2 * e)) ≡ W * X =
+          ap (λ z. w ^ z) ee ∙ pow-add w _ _ ∙ ap (λ z. W * z) (pow-mul w H (2 * e)) in
+        let xo : X % p ≡ 1 = even_power (w ^ H) e p two minus in
+        let bterm : y1 * (W * X) % p ≡ y1 * W % p =
+          ap (λ z. z % p) (sym (mul_assoc y1 W X)) ∙ drop_one (y1 * W) X p xo in
+        let e2 : 2 * (j * e) ≡ j * (2 * e) = grind in
+        let ww : (w * w) ^ (j * e) ≡ W =
+          ap (λ b. b ^ (j * e)) (sym (square w)) ∙ sym (pow-mul w 2 (j * e)) ∙ ap (λ z. w ^ z) e2 in
+        let dist : y0 * W + y1 * W ≡ (y0 + y1) * W = grind in
+        rw (ex, ww)
+          (add-mod (y0 * W) (y1 * (W * X)) p ∙ ap (λ z. (y0 * W % p + z) % p) bterm
+            ∙ sym (add-mod (y0 * W) (y1 * W) p) ∙ ap (λ z. z % p) dist ∙ mul-mod (y0 + y1) W p
+            ∙ ap (λ z. z * (W % p) % p) (sym (sums j l)) ∙ sym (mul-mod (get_or lo j 0) W p)) in
+    rw (split, ← sum-add A B H) (sum-congr _ _ H p term)
+
+-- An odd power of something that is -1 is -1.
+pub odd_power : (x e p : ℕ) → 2 ≤ p → x % p ≡ p - 1 → x ^ (2 * e + 1) % p ≡ p - 1
+odd_power x e p two m =
+    let s : 2 * e + 1 ≡ suc (2 * e) = omega in
+    let one_times : 1 * (p - 1) ≡ p - 1 = omega in
+    ap (λ z. x ^ z % p) s ∙ ap (λ z. z % p) (pow-suc x (2 * e)) ∙ mul-mod (x ^ (2 * e)) x p
+    ∙ rw (even_power x e p two m, m, one_times) (mod-eq_of_lt omega)
+
+-- The second half of a level: at places 2^k + r, the differences (y_j - y_(H+j)) w^j at w².
+pub level_odd : (p w k : ℕ) (y hi : List ℕ) (r : ℕ)
+    → 2 ≤ p
+    → w ^ (2 ^ k) % p ≡ p - 1
+    → ((j : ℕ) → j < 2 ^ k → get_or hi j 0 % p ≡ (get_or y j 0 + (p - 1) * get_or y (2 ^ k + j) 0) * w ^ j % p)
+    → r < 2 ^ k
+    → dft (suc k) w y (2 ^ k + r) % p ≡ dft k (w * w) hi r % p
+level_odd p w k y hi r two minus diffs below =
+    let H = 2 ^ k in
+    let e = br k r in
+    let A = λ (j : ℕ). get_or y j 0 * w ^ (j * (2 * e + 1)) in
+    let B = λ (j : ℕ). get_or y (H + j) 0 * w ^ ((H + j) * (2 * e + 1)) in
+    let split : sum (λ j. get_or y j 0 * w ^ (j * br (suc k) (H + r))) (2 ^ suc k) ≡ sum A H + sum B H =
+      rw (br-high k r below, two-pow-suc k) (sum-split A H H) in
+    let term : (j : ℕ) → j < H → (A j + B j) % p ≡ get_or hi j 0 * (w * w) ^ (j * e) % p =
+      λ j l.
+        let y0 = get_or y j 0 in
+        let y1 = get_or y (H + j) 0 in
+        let W = w ^ (j * (2 * e + 1)) in
+        let X = (w ^ H) ^ (2 * e + 1) in
+        let ee : (H + j) * (2 * e + 1) ≡ j * (2 * e + 1) + H * (2 * e + 1) = grind in
+        let ex : w ^ ((H + j) * (2 * e + 1)) ≡ W * X =
+          ap (λ z. w ^ z) ee ∙ pow-add w _ _ ∙ ap (λ z. W * z) (pow-mul w H (2 * e + 1)) in
+        let xo : X % p ≡ p - 1 = odd_power (w ^ H) e p two minus in
+        let swap : y1 * (W % p * (p - 1)) ≡ (p - 1) * y1 * (W % p) = grind in
+        let bterm : y1 * (W * X) % p ≡ (p - 1) * y1 * W % p =
+          mul-mod y1 (W * X) p
+          ∙ ap (λ z. y1 % p * z % p) (mul-mod W X p ∙ ap (λ z. W % p * z % p) xo)
+          ∙ sym (mul-mod y1 (W % p * (p - 1)) p)
+          ∙ ap (λ z. z % p) swap
+          ∙ mul-mod-mod ((p - 1) * y1) W p in
+        let e2 : j + 2 * (j * e) ≡ j * (2 * e + 1) = grind in
+        let ww : w ^ j * (w * w) ^ (j * e) ≡ W =
+          ap (λ b. w ^ j * b ^ (j * e)) (sym (square w)) ∙ ap (λ z. w ^ j * z) (sym (pow-mul w 2 (j * e)))
+          ∙ sym (pow-add w j (2 * (j * e))) ∙ ap (λ z. w ^ z) e2 in
+        let dist : y0 * W + (p - 1) * y1 * W ≡ (y0 + (p - 1) * y1) * W = grind in
+        let lhs : (A j + B j) % p ≡ (y0 + (p - 1) * y1) * W % p =
+          rw ex (add-mod (y0 * W) (y1 * (W * X)) p ∙ ap (λ z. (y0 * W % p + z) % p) bterm
+            ∙ sym (add-mod (y0 * W) ((p - 1) * y1 * W) p) ∙ ap (λ z. z % p) dist) in
+        let rhs : get_or hi j 0 * (w * w) ^ (j * e) % p ≡ (y0 + (p - 1) * y1) * W % p =
+          mul-mod (get_or hi j 0) _ p ∙ ap (λ z. z * ((w * w) ^ (j * e) % p) % p) (diffs j l)
+          ∙ sym (mul-mod ((y0 + (p - 1) * y1) * w ^ j) _ p)
+          ∙ ap (λ z. z % p) (mul_assoc (y0 + (p - 1) * y1) (w ^ j) _ ∙ ap (λ z. (y0 + (p - 1) * y1) * z) ww) in
+        lhs ∙ sym rhs in
+    rw (split, ← sum-add A B H) (sum-congr _ _ H p term)
+
+-- ---- Joining the halves
+
+-- (n - b) is -b, and so is (n - 1) b.
+pub neg-congr : (a b n : ℕ) → b < n → (a + (n - b)) % n ≡ (a + (n - 1) * b) % n
+neg-congr a b n lt =
+    let cases : (b ≡ 0) ⊎ (1 ≤ b) = omega in
+    elim cases [
+      inl z ↦
+        let e1 : a + (n - b) ≡ a + n * 1 = omega z in
+        let e2 : a + (n - 1) * b ≡ a = rw z omega in
+        ap (λ x. x % n) e1 ∙ add-mul-mod_self_left a n 1 ∙ ap (λ x. x % n) (sym e2)
+    | inr pos ↦
+        let e : a + (n - 1) * b ≡ (a + (n - b)) + n * (b - 1) = grind in
+        sym (ap (λ x. x % n) e ∙ add-mul-mod_self_left (a + (n - b)) n (b - 1))
+    ]
+
+pub square-pow : (w d : ℕ) → (w * w) ^ (2 ^ d) ≡ w ^ (2 ^ suc d)
+square-pow w d =
+    let e : 2 ^ suc d ≡ 2 * 2 ^ d = pow-suc 2 d ∙ omega in
+    ap (λ b. b ^ (2 ^ d)) (sym (square w)) ∙ sym (pow-mul w 2 (2 ^ d)) ∙ ap (λ x. w ^ x) (sym e)
+
+-- One level and the transforms of its halves make the transform of the whole.
+pub forward-step : (n w k : ℕ) (y lo hi : List ℕ) (out : ℕ → ℕ)
+    → 2 ≤ n
+    → w ^ (2 ^ k) % n ≡ n - 1
+    → ((j : ℕ) → j < 2 ^ k → get_or y (2 ^ k + j) 0 < n)
+    → ((j : ℕ) → j < 2 ^ k → get_or lo j 0 ≡ (get_or y j 0 + get_or y (2 ^ k + j) 0) % n)
+    → ((j : ℕ) → j < 2 ^ k
+      → get_or hi j 0 ≡ (get_or y j 0 + (n - get_or y (2 ^ k + j) 0)) % n * (w ^ j % n) % n)
+    → ((r : ℕ) → r < 2 ^ k → out r ≡ dft k (w * w) lo r % n)
+    → ((r : ℕ) → r < 2 ^ k → out (2 ^ k + r) ≡ dft k (w * w) hi r % n)
+    → (r : ℕ) → r < 2 ^ suc k → out r ≡ dft (suc k) w y r % n
+forward-step n w k y lo hi out two minus small los his outlo outhi r lt =
+    let H = 2 ^ k in
+    let sums : (j : ℕ) → j < H → get_or lo j 0 % n ≡ (get_or y j 0 + get_or y (H + j) 0) % n =
+      λ j l. rw (los j l) (mod-mod _ n) in
+    let diffs : (j : ℕ) → j < H → get_or hi j 0 % n ≡ (get_or y j 0 + (n - 1) * get_or y (H + j) 0) * w ^ j % n =
+      λ j l.
+        let y0 = get_or y j 0 in
+        let y1 = get_or y (H + j) 0 in
+        rw (his j l) (mod-mod _ n ∙ ap (λ x. x * (w ^ j % n) % n) (neg-congr y0 y1 n (small j l))
+          ∙ sym (mul-mod (y0 + (n - 1) * y1) (w ^ j) n)) in
+    let cases : (r < H) ⊎ (H ≤ r) = omega in
+    elim cases [
+      inl l ↦ outlo r l ∙ sym (level_even n w k y lo r two minus sums l)
+    | inr g ↦
+        let r' = r - H in
+        let er : r ≡ H + r' = omega g in
+        let l : r' < H = omega (lt, two-pow-suc k, g) in
+        ap out er ∙ outhi r' l ∙ sym (level_odd n w k y hi r' two minus diffs l) ∙ ap (λ x. dft (suc k) w y x % n) (sym er)
+    ]
+
+pub dft-zero : (w : ℕ) (y : List ℕ) → dft 0 w y 0 ≡ get_or y 0 0
+dft-zero w y =
+    let z : 0 * br 0 0 ≡ 0 = omega in
+    let e : w ^ (0 * br 0 0) ≡ 1 = ap (λ x. w ^ x) z ∙ pow-zero w in
+    rw (e, mul-one) omega
+
+pub half-pow : (K : ℕ) → ¬ (K ≡ 0) → (2 ^ K / 2 ≡ 2 ^ (K - 1)) × (2 ^ K ≡ 2 ^ (K - 1) + 2 ^ (K - 1))
+half-pow K nz =
+    let e : K ≡ suc (K - 1) = omega nz in
+    let d : 2 ^ K ≡ 2 ^ (K - 1) + 2 ^ (K - 1) = ap (λ x. 2 ^ x) e ∙ two-pow-suc (K - 1) in
+    (omega d, d)
+
+pub pow-one : (w : ℕ) → w ^ 1 ≡ w
+pow-one w = pow-suc w 0 ∙ ap (λ x. x * w) (pow-zero w) ∙ omega

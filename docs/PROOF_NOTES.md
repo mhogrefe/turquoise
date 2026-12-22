@@ -652,6 +652,30 @@ the Toom-3 notes:
 - `mul_add` gives its result only through `ensures number`, which needs the operation to be no NaN:
   prove that from `Good` first, then rewrite.
 
+## The transform
+
+- Do a transform's algebra in native ℕ modulo `n`, with `−b` as `(n − 1)·b` and every fact a
+  congruence `x % n ≡ y % n`. `add-mod`, `mul-mod`, `mod-mod`, `add-mul-mod_self_left` and a
+  `pow-mod` proved by induction carry it. No ring solver is needed, and Rattle crates cannot mount
+  antt's `solver` library anyway.
+- Define bit reversal by halves (`br (k+1) r` is `2 br k r` below `2^k` and `2 br k (r − 2^k) + 1`
+  above). Then one level of the decimation-in-frequency network is two lemmas, `level_even` and
+  `level_odd`: split the sum at `2^k` (`sum-split`), and use `w^(2^k)` to the even power `≡ 1` and
+  the odd power `≡ −1`.
+- Make the root a ghost of the recursive function, and pass `w * w` to the halves in
+  `Invariants.antt` (`forward-ghosts = λ _. record { w = ghosts.w * ghosts.w }`). Each answer then
+  takes `ghosts known`.
+- A recursive function's `abbrev pub f-size {𝓁} : f-size-type {𝓁}` can just return its depth
+  argument.
+- A slice `&t[s..e]` is `drop s (take e t)` (`picks`, `specs.slice.between`).
+  `get_or-map_of_lt` reads a mapped list.
+- Writing into two halves from `split_at_mut`: an invariant over `now.lo.old`, `now.hi.old` and
+  `now.args.a.old`, with one predicate per finished place. After the loop, `end-a`, the split's
+  `writes_back`, `end-lo` and `end-hi` give `a.new ≡ lo ++ hi`. A `prove!` of the two inputs'
+  bounds right after the reads closes the kernels' preconditions in one place.
+- `rw` cannot be the value of an untyped `let`, or stand where the goal holds a `_`. Use `subst`
+  with an explicit motive, or a typed `let`.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
