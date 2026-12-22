@@ -3,7 +3,8 @@
 
 //! Checks `limbs_ntt::mul_ntt` against `limbs_toom::mul` below its dispatch threshold, and
 //! everywhere modulo `2^61 - 1`, and against schoolbook at a few sizes above the threshold, on random limbs, limbs of all ones and
-//! half zeros, at small, odd and large lengths and at unequal lengths, then times the two. Best
+//! half zeros, at small, odd and large lengths and at unequal lengths, and `limbs_ntt::residues3`
+//! against the direct cyclic convolution for each prime, then times the two. Best
 //! of three, in nanoseconds a limb of the product.
 
 use std::time::Instant;
@@ -37,6 +38,19 @@ fn residue(xs: &[u64]) -> u64 {
         r = (r * 8 + (xs[i] as u128) % p) % p;
     }
     r as u64
+}
+
+/// The cyclic convolution of `xs` and `ys` over `len` points modulo `q`, directly.
+fn cyclic(xs: &[u64], ys: &[u64], len: usize, q: u64) -> Vec<u64> {
+    let mut out = vec![0u64; len];
+    for (a, &x) in xs.iter().enumerate() {
+        for (b, &y) in ys.iter().enumerate() {
+            let j = (a + b) % len;
+            let t = (x as u128 % q as u128) * (y as u128 % q as u128) % q as u128;
+            out[j] = ((out[j] as u128 + t) % q as u128) as u64;
+        }
+    }
+    out
 }
 
 /// The product by the transform, at the smallest length that leaves no wraparound.
@@ -149,6 +163,27 @@ fn main() {
             checked += 1;
         }
     }
+    // Convolutions of 3·2^k points against the direct sum, for each prime.
+    let primes = [1108307720798209u64, 659706976665601, 910395627798529];
+    for k in 0..7u32 {
+        let len = 3usize << k;
+        for &(n, m) in [(len, len), (len / 2 + 1, len), (1, len), (len - 1, 2)].iter() {
+            for kind in 0..3 {
+                let xs = limbs(&mut state, n, kind);
+                let ys = limbs(&mut state, m, (kind + 1) % 3);
+                for i in 0..3 {
+                    let fits = xs.len() <= (3usize << k) && ys.len() <= (3usize << k);
+                    if !fits || limbs_ntt::residues3(i, k, &xs, &ys) != cyclic(&xs, &ys, len, primes[i]) {
+                        if wrong < 5 {
+                            println!("wrong residues3 at k {}, {} by {}, prime {}", k, n, m, i);
+                        }
+                        wrong += 1;
+                    }
+                    checked += 1;
+                }
+            }
+        }
+    }
     println!("{} wrong of {}", wrong, checked);
     println!("{:>7} {:>9} {:>9} {:>9} {:>9}", "n", "ntt", "toom", "ntt sq", "toom sq");
     let mut n = 1024;
@@ -200,5 +235,26 @@ fn main() {
         }
         println!("residues at 2^13: {:.0} ns, {:.2} ns a butterfly of its 3 transforms", best, best / (3.0 * 13.0 * 4096.0));
     }
+    // One prime's convolution at 3·2^12 points against 2^14, the next power of two.
+    let xs = limbs(&mut state, 6144, 0);
+    let ys = limbs(&mut state, 6144, 0);
+    let mut best = [f64::MAX, f64::MAX];
+    for _ in 0..5 {
+        if xs.len() > 12288 || ys.len() > 12288 {
+            break;
+        }
+        for t in 0..2 {
+            let start = Instant::now();
+            for _ in 0..30 {
+                let r = if t == 0 { limbs_ntt::residues3(0, 12, &xs, &ys) } else { limbs_ntt::residues(0, 14, &xs, &ys, false) };
+                checksum = checksum.wrapping_add(r[0]);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / 30.0;
+            if ns < best[t] {
+                best[t] = ns;
+            }
+        }
+    }
+    println!("residues3 at 3·2^12: {:.0} ns; residues at 2^14: {:.0} ns", best[0], best[1]);
     println!("checksum {}", checksum);
 }

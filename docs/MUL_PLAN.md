@@ -804,11 +804,18 @@ Progress (2026-12-22):
     `ζ` and `ζ⁻¹` `20 − k` times. `inverse_power3`: the inverse of `3·2^k`, by the kernel's
     `inverse_spec`, now stated for any divisor `A` of `p − 1` (`inverse_power_spec` is its case
     `A = 2^k`).
-  - Step 3, in part: `split3` and `join3`, in place over `3N` lanes, proved place by place
+  - Step 3, done: `split3` and `join3`, in place over `3N` lanes, proved place by place
     (`specs.Split3`, `specs.Join3`), with the twist factors from tables `zt`, `z2t` (`ζ^j`,
     `ζ^(2j)`) and their inverses. Helpers `add3` (two `reduce`s) and `comb`
-    (`x0 + c1 x1 + c2 x2`: two `mulmod`s and `add3`). Next: the twist tables, and `residues3`,
-    proved `≡ cconvn (3·2^k) xs ys j (mod q i)` by `fold3` and `unfold3`.
+    (`x0 + c1 x1 + c2 x2`: two `mulmod`s and `add3`). `cyclic`: forward, forward, pointwise,
+    backward on one pair, proved `2^k · cconv` by `convolution`; `cyclic3` runs it on the thirds
+    through `split_at_mut`. `residues3(i, k, xs, ys)`: tables, twists by `powers`, load, `split3`
+    on both, `cyclic3`, `join3`, then `to_residue(mulmod(x, (3N)⁻¹))`; proved
+    `≡ cconvn (3·2^k) xs ys j (mod q i)` by `proofs/Pipe3.antt`'s `pipeline3`, which chains the
+    steps through `fold3` and `unfold3`. Checked against the direct convolution for every prime at
+    `k ≤ 6`. One prime at `3·2^12` points: 300 µs, against 351 µs for `residues` at `2^14`
+    (15% less; the transforms alone would give 25%: the scalar `split3`/`join3` passes and the four
+    twist tables built per call take the rest).
   - Step 4: `mul_ntt` and `product` at `3·2^k`, dispatch, benches.
 - Next, stage 4 above, a proved step at a time: no allocation per call and shared tables; the lane
   kernels in the transform; `finish` folded into `pointwise`; the CRT in lanes; radix 4; lengths

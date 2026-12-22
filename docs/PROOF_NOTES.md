@@ -829,6 +829,19 @@ the Toom-3 notes:
 - A helper typed by `f-at-STEP` can be called only from goals at or after that step: the goal of
   `mulmod`'s requires can't reach `at-mulmod-requires-clause-whole` of its own call. Write such a
   fact as a lemma over plain values (`twiddle-get`, `small-get`) and pass it the fields.
+- **Chain a long pipeline in one pure lemma** over residue functions `ℕ → ℕ` and lists
+  (`pipeline3` in `proofs/Pipe3.antt`), with each step's fact as a hypothesis in the shape the
+  code's contract gives. The answer in `lib.rt`'s proofs then only maps facts to hypotheses. Two
+  abbreviations (`Folded`, `Joined`) that unfold to the same text as the specs (`Split3`,
+  `Join3`) made the conversion the identity, after `subst`s for the list equalities.
+- A lambda that returns a tuple needs a written type: `let f : (i : ℕ) → … × … = λ i. (a, b)`.
+  So do helpers passed to a lemma that takes a function returning a tuple.
+- `Vec` steps: each call on `&mut v` is a fresh `deref_mut-N` whose `before` and `after` say the
+  slice's old and new lists are the vector's; `&v[4..]` is `drop 4` of a `deref`. The default
+  tactic follows one such chain but not always two in one clause: split a clause like
+  `Twiddles p w tw × Twiddles p v tv` into two `requires`, and answer a chain it misses with
+  `LendsFrom`'s two equations and `drop_left`.
+- `cconv k` and `cconvn (2 ^ k)` are equal by definition; a `∙` between them needs no lemma.
 - **A scripted edit that fails part way may have written some files already.** A Python script
   that changed `Invariants.antt` and then stopped on a missing anchor left the invariant new and
   the answer old. Keep each long insertion in a file of its own and apply it in a second step.

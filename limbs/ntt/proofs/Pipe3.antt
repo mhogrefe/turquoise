@@ -1,0 +1,291 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The steps of a convolution of 3N points, chained: the folds that split3 writes are those of
+-- fold3, the values that join3 reads are the untwisted convolutions of the thirds, and join3's
+-- combinations are those of unfold3. Everything is modulo n, on residues.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.limbs_ntt.specs.Dft use cconvn, sum
+from Rattle.limbs_ntt.crate.proofs.Dft use pow-one, pow-two, pow-mod, pow-mul, sum-mul, sum-ext
+from native.Nat use mod-add-div
+from Rattle.limbs_ntt.crate.proofs.Three use fold3, unfold3, sum3, pow3, mul-pow, mul-congr-l, mul-congr-r, inverse-power
+use native.Nat as NatL
+
+-- ---- Congruences
+
+pub add-congr : (a a' b b' n : ℕ) → a % n ≡ a' % n → b % n ≡ b' % n → (a + b) % n ≡ (a' + b') % n
+add-congr a a' b b' n ha hb =
+    NatL.add-mod a b n ∙ ap (λ y. (y + b % n) % n) ha ∙ ap (λ y. (a' % n + y) % n) hb ∙ sym (NatL.add-mod a' b' n)
+
+pub mul-congr : (a a' b b' n : ℕ) → a % n ≡ a' % n → b % n ≡ b' % n → a * b % n ≡ a' * b' % n
+mul-congr a a' b b' n ha hb = mul-congr-l a a' b n ha ∙ mul-congr-r a' b b' n hb
+
+-- A product reduced modulo n is congruent to the product of anything congruent to its factors.
+pub mod-congr : (a b a' b' n : ℕ) → a % n ≡ a' % n → b % n ≡ b' % n → a * b % n % n ≡ a' * b' % n
+mod-congr a b a' b' n ha hb = NatL.mod-mod (a * b) n ∙ mul-congr a a' b b' n ha hb
+
+pub one-pow : (e : ℕ) → 1 ^ e ≡ 1
+one-pow zero = NatL.pow-zero 1
+one-pow (suc e) = NatL.pow-suc 1 e ∙ ap (λ y. y * 1) (one-pow e)
+
+-- Σ_t o^t x_t written out.
+pub sum-three : (o : ℕ) (x : ℕ → ℕ) → sum (λ t. o ^ t * x t) 3 ≡ x 0 + o * x 1 + o * o * x 2
+sum-three o x =
+    sum3 (λ t. o ^ t * x t) ∙ ap (λ y. y * x 0 + o ^ 1 * x 1 + o ^ 2 * x 2) (NatL.pow-zero o)
+    ∙ ap (λ y. 1 * x 0 + y * x 1 + o ^ 2 * x 2) (pow-one o) ∙ ap (λ y. 1 * x 0 + o * x 1 + y * x 2) (pow-two o) ∙ omega
+
+-- ---- The folds that split3 writes
+
+-- Third 0: the plain sum, z = o = 1.
+pub fold-plain : (n i r0 r1 r2 : ℕ) (x : ℕ → ℕ)
+    → r0 % n ≡ x 0 % n → r1 % n ≡ x 1 % n → r2 % n ≡ x 2 % n
+    → (r0 + r1 + r2) % n % n ≡ 1 ^ i * sum (λ t. 1 ^ t * x t) 3 % n
+fold-plain n i r0 r1 r2 x h0 h1 h2 =
+    NatL.mod-mod (r0 + r1 + r2) n ∙ add-congr (r0 + r1) (x 0 + x 1) r2 (x 2) n (add-congr r0 (x 0) r1 (x 1) n h0 h1) h2
+    ∙ ap (λ y. y % n) (e ∙ sym (ap (λ y. y * sum (λ t. 1 ^ t * x t) 3) (one-pow i) ∙ NatL.one-mul _))
+  where
+    e : x 0 + x 1 + x 2 ≡ sum (λ t. 1 ^ t * x t) 3
+    e = let f : x 0 + x 1 + x 2 ≡ x 0 + 1 * x 1 + 1 * 1 * x 2 = omega in f ∙ sym (sum-three 1 x)
+
+-- Thirds 1 and 2: the combination with c1 ≡ o and c2 ≡ o², twisted by tw ≡ z^i.
+pub fold-twisted : (n z o c1 c2 tw i r0 r1 r2 : ℕ) (x : ℕ → ℕ)
+    → c1 % n ≡ o % n → c2 % n ≡ o * o % n → tw % n ≡ z ^ i % n
+    → r0 % n ≡ x 0 % n → r1 % n ≡ x 1 % n → r2 % n ≡ x 2 % n
+    → (r0 + r1 * c1 % n + r2 * c2 % n) % n * tw % n % n ≡ z ^ i * sum (λ t. o ^ t * x t) 3 % n
+fold-twisted n z o c1 c2 tw i r0 r1 r2 x e1 e2 et h0 h1 h2 =
+    let t1 : r1 * c1 % n % n ≡ x 1 * o % n = mod-congr r1 c1 (x 1) o n h1 e1 in
+    let t2 : r2 * c2 % n % n ≡ x 2 * (o * o) % n = mod-congr r2 c2 (x 2) (o * o) n h2 e2 in
+    let inner : (r0 + r1 * c1 % n + r2 * c2 % n) % n % n ≡ (x 0 + x 1 * o + x 2 * (o * o)) % n =
+      NatL.mod-mod _ n ∙ add-congr _ _ _ _ n (add-congr _ _ _ _ n h0 t1) t2 in
+    let ring : (x 0 + x 1 * o + x 2 * (o * o)) * z ^ i ≡ z ^ i * sum (λ t. o ^ t * x t) 3 =
+      let f : (x 0 + x 1 * o + x 2 * (o * o)) * z ^ i ≡ z ^ i * (x 0 + o * x 1 + o * o * x 2) = omega in
+      f ∙ ap (λ y. z ^ i * y) (sym (sum-three o x)) in
+    mod-congr _ tw _ (z ^ i) n inner et ∙ ap (λ y. y % n) ring
+
+-- ---- Powers for the third with z², o²
+
+pub cube-expand : (o : ℕ) → o ^ 3 ≡ o * o * o
+cube-expand o = NatL.pow-suc o 2 ∙ ap (λ y. y * o) (pow-two o)
+
+pub square-root : (n z o N : ℕ) → z ^ N % n ≡ o % n → (z * z) ^ N % n ≡ o * o % n
+square-root n z o N h = ap (λ y. y % n) (mul-pow z z N) ∙ mul-congr (z ^ N) o (z ^ N) o n h h
+
+pub square-cube : (n o : ℕ) → o ^ 3 % n ≡ 1 % n → (o * o) ^ 3 % n ≡ 1 % n
+square-cube n o h = ap (λ y. y % n) (mul-pow o o 3) ∙ mul-congr (o ^ 3) 1 (o ^ 3) 1 n h h
+
+-- o⁴ ≡ o.
+pub fourth : (n o : ℕ) → o ^ 3 % n ≡ 1 % n → o * o * (o * o) % n ≡ o % n
+fourth n o h =
+    let f : o * o * (o * o) ≡ o * o * o * o = omega in
+    let e : o * o * (o * o) ≡ o ^ 3 * o = f ∙ sym (ap (λ y. y * o) (cube-expand o)) in
+    ap (λ y. y % n) e ∙ mul-congr-l (o ^ 3) 1 o n h ∙ ap (λ y. y % n) (NatL.one-mul o)
+
+pub square-inverse : (n z zi : ℕ) → 2 ≤ n → z * zi % n ≡ 1 → z * z * (zi * zi) % n ≡ 1
+square-inverse n z zi two h =
+    let e : z * z * (zi * zi) ≡ z * zi * (z * zi) = omega in
+    let one : 1 % n ≡ 1 = NatL.mod-eq_of_lt (omega two) in
+    ap (λ y. y % n) e ∙ mul-congr (z * zi) 1 (z * zi) 1 n (h ∙ sym one) (h ∙ sym one) ∙ one
+
+-- ---- Untwisting: z^(mj) cancels against zi^(mj)
+
+-- Σ_t o^t (N d_t) ≡ N Σ_t o^t d_t.
+pub sum-scale : (N o : ℕ) (D : ℕ → ℕ) → sum (λ t. o ^ t * (N * D t)) 3 ≡ N * sum (λ t. o ^ t * D t) 3
+sum-scale N o D =
+    sum-ext (λ t. o ^ t * (N * D t)) (λ t. N * (o ^ t * D t)) 3 (λ t lt. let e : o ^ t * (N * D t) ≡ N * (o ^ t * D t) = omega in e)
+    ∙ sum-mul N (λ t. o ^ t * D t) 3
+
+pub untwist : (n N z zi o c u j : ℕ) (D : ℕ → ℕ) → 2 ≤ n → z * zi % n ≡ 1
+    → c % n ≡ N * (z ^ j * sum (λ t. o ^ t * D t) 3) % n → u % n ≡ zi ^ j % n
+    → c * u % n % n ≡ sum (λ t. o ^ t * (N * D t)) 3 % n
+untwist n N z zi o c u j D two h hc hu =
+    let S = sum (λ t. o ^ t * D t) 3 in
+    let one : 1 % n ≡ 1 = NatL.mod-eq_of_lt (omega two) in
+    let ring : N * (z ^ j * S) * zi ^ j ≡ N * S * (z ^ j * zi ^ j) = omega in
+    let inv : z ^ j * zi ^ j % n ≡ 1 % n = NatL.mul-mod (z ^ j) (zi ^ j) n ∙ inverse-power z zi n j two h ∙ sym one in
+    let last : N * S * 1 ≡ sum (λ t. o ^ t * (N * D t)) 3 = NatL.mul-one (N * S) ∙ sym (sum-scale N o D) in
+    mod-congr c u _ (zi ^ j) n hc hu ∙ ap (λ y. y % n) ring ∙ mul-congr-r (N * S) _ 1 n inv ∙ ap (λ y. y % n) last
+
+pub untwist0 : (n N c j : ℕ) (D : ℕ → ℕ)
+    → c % n ≡ N * (1 ^ j * sum (λ t. 1 ^ t * D t) 3) % n → c % n ≡ sum (λ t. 1 ^ t * (N * D t)) 3 % n
+untwist0 n N c j D hc =
+    hc ∙ ap (λ y. N * (y * sum (λ t. 1 ^ t * D t) 3) % n) (one-pow j)
+    ∙ ap (λ y. N * y % n) (NatL.one-mul _) ∙ ap (λ y. y % n) (sym (sum-scale N 1 D))
+
+-- ---- Recombining: join3's combinations are unfold3's sums
+
+pub join-t : (n o y0 y1 y2 c1 c2 e1 e2 : ℕ) → c1 % n ≡ o ^ e1 % n → c2 % n ≡ o ^ e2 % n
+    → (y0 + y1 * c1 % n + y2 * c2 % n) % n ≡ (o ^ 0 * y0 + o ^ e1 * y1 + o ^ e2 * y2) % n
+join-t n o y0 y1 y2 c1 c2 e1 e2 h1 h2 =
+    let a0 : y0 % n ≡ o ^ 0 * y0 % n = ap (λ y. y % n) (sym (ap (λ x. x * y0) (NatL.pow-zero o) ∙ NatL.one-mul y0)) in
+    let a1 : y1 * c1 % n % n ≡ o ^ e1 * y1 % n =
+      mod-congr y1 c1 y1 (o ^ e1) n refl h1 ∙ ap (λ y. y % n) (let f : y1 * o ^ e1 ≡ o ^ e1 * y1 = omega in f) in
+    let a2 : y2 * c2 % n % n ≡ o ^ e2 * y2 % n =
+      mod-congr y2 c2 y2 (o ^ e2) n refl h2 ∙ ap (λ y. y % n) (let f : y2 * o ^ e2 ≡ o ^ e2 * y2 = omega in f) in
+    add-congr _ _ _ _ n (add-congr _ _ _ _ n a0 a1) a2
+
+pub join-0 : (n o y0 y1 y2 : ℕ) → (y0 + y1 + y2) % n ≡ (o ^ 0 * y0 + o ^ 0 * y1 + o ^ 0 * y2) % n
+join-0 n o y0 y1 y2 =
+    let f : y0 + y1 + y2 ≡ 1 * y0 + 1 * y1 + 1 * y2 = omega in
+    ap (λ y. y % n) f ∙ sym (ap (λ y. (y * y0 + y * y1 + y * y2) % n) (NatL.pow-zero o))
+
+-- ---- The scale by (3N)⁻¹
+
+pub scale3 : (n N S R J D : ℕ) → 2 ≤ n → S * (3 * N) % n ≡ 1 → R ≡ J * S % n → J % n ≡ 3 * (N * D) % n → R ≡ D % n
+scale3 n N S R J D two inv hr hj =
+    let one : 1 % n ≡ 1 = NatL.mod-eq_of_lt (omega two) in
+    let ring : 3 * (N * D) * S ≡ D * (S * (3 * N)) = omega in
+    hr ∙ mul-congr-l J (3 * (N * D)) S n hj ∙ ap (λ y. y % n) ring ∙ mul-congr-r D _ 1 n (inv ∙ sym one)
+    ∙ ap (λ y. y % n) (NatL.mul-one D)
+
+-- ---- The whole chain
+
+-- What split3 leaves at place j, on residues: L before, S after.
+abbrev pub Folded : ℕ → ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → Type 0
+Folded n o o2 t1 t2 L S N j =
+    (S j ≡ (L j + L (N + j) + L (2 * N + j)) % n)
+    × (S (N + j) ≡ (L j + L (N + j) * o % n + L (2 * N + j) * o2 % n) % n * t1 j % n)
+    × (S (2 * N + j) ≡ (L j + L (N + j) * o2 % n + L (2 * N + j) * o % n) % n * t2 j % n)
+
+-- What join3 leaves at place j: C before, J after.
+abbrev pub Joined : ℕ → ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → Type 0
+Joined n o o2 u1 u2 C J N j =
+    (J j ≡ (C j + C (N + j) * u1 j % n + C (2 * N + j) * u2 j % n) % n)
+    × (J (N + j) ≡ (C j + C (N + j) * u1 j % n * o2 % n + C (2 * N + j) * u2 j % n * o % n) % n)
+    × (J (2 * N + j) ≡ (C j + C (N + j) * u1 j % n * o % n + C (2 * N + j) * u2 j % n * o2 % n) % n)
+
+-- A loaded residue at i + tN, as fold3 indexes it.
+load-at : (n N K i t : ℕ) (L : ℕ → ℕ) (xs : List ℕ) → ((i : ℕ) → i < 3 * N → L i ≡ get_or xs i 0 % n)
+    → K ≡ i + t * N → K < 3 * N → L K % n ≡ get_or xs (i + t * N) 0 % n
+load-at n N K i t L xs h e lt = ap (λ y. y % n) (h K lt) ∙ NatL.mod-mod _ n ∙ ap (λ k. get_or xs k 0 % n) e
+
+pow-congr-sum : (f g E : ℕ → ℕ) → ((u : ℕ) → f u ≡ g u) → sum (λ u. f u * E u) 3 ≡ sum (λ u. g u * E u) 3
+pow-congr-sum f g E h = sum-ext (λ u. f u * E u) (λ u. g u * E u) 3 (λ u lu. ap (λ y. y * E u) (h u))
+
+pub pipeline3 : (n N Z Zi Z2 Zi2 O O2 S : ℕ) (xs ys : List ℕ) (LA LB SA SB T1 T2 U1 U2 C J R : ℕ → ℕ)
+    (A0 A1 A2 B0 B1 B2 : List ℕ)
+    → 2 ≤ n → 1 ≤ N
+    → Z ^ N % n ≡ O % n → Z * Zi % n ≡ 1 → O2 ≡ O * O % n → O ^ 3 % n ≡ 1 % n → (1 + O + O * O) % n ≡ 0
+    → Z2 ≡ Z ^ 2 % n → Zi2 ≡ Zi ^ 2 % n
+    → ((i : ℕ) → i < 3 * N → LA i ≡ get_or xs i 0 % n)
+    → ((i : ℕ) → i < 3 * N → LB i ≡ get_or ys i 0 % n)
+    → ((j : ℕ) → j < N → (T1 j ≡ Z ^ j % n) × (T2 j ≡ Z2 ^ j % n) × (U1 j ≡ Zi ^ j % n) × (U2 j ≡ Zi2 ^ j % n))
+    → ((j : ℕ) → j < N → Folded n O O2 T1 T2 LA SA N j)
+    → ((j : ℕ) → j < N → Folded n O O2 T1 T2 LB SB N j)
+    → ((i : ℕ) → i < N
+      → (get_or A0 i 0 ≡ SA i) × (get_or A1 i 0 ≡ SA (N + i)) × (get_or A2 i 0 ≡ SA (2 * N + i))
+        × (get_or B0 i 0 ≡ SB i) × (get_or B1 i 0 ≡ SB (N + i)) × (get_or B2 i 0 ≡ SB (2 * N + i)))
+    → ((j : ℕ) → j < N
+      → (C j ≡ N * cconvn N A0 B0 j % n) × (C (N + j) ≡ N * cconvn N A1 B1 j % n)
+        × (C (2 * N + j) ≡ N * cconvn N A2 B2 j % n))
+    → ((j : ℕ) → j < N → Joined n O O2 U1 U2 C J N j)
+    → ((r : ℕ) → r < 3 * N → R r ≡ J r * S % n)
+    → S * (3 * N) % n ≡ 1
+    → (r : ℕ) → r < 3 * N → R r ≡ cconvn (3 * N) xs ys r % n
+pipeline3 n N Z Zi Z2 Zi2 O O2 S xs ys LA LB SA SB T1 T2 U1 U2 C J R A0 A1 A2 B0 B1 B2
+    two one zN zzi eO2 cube zero3 eZ2 eZi2 loadA loadB tws foldA foldB thirds conv joined out inv r lr =
+    let j = r % N in
+    let t = r / N in
+    let jl : j < N = NatL.mod-lt r (omega one) in
+    let er : r ≡ j + t * N = sym (mod-add-div r N) ∙ omega in
+    let tl : t < 3 = (NatL.div-lt_iff_lt-mul {k = N} {x = r} {y = 3} (omega one)).1 lr in
+    let D = λ (u : ℕ). cconvn (3 * N) xs ys (j + u * N) in
+    let o2c : O2 % n ≡ O * O % n = ap (λ y. y % n) eO2 ∙ NatL.mod-mod (O * O) n in
+    let tw1 : (i : ℕ) → i < N → T1 i % n ≡ Z ^ i % n = λ i li. ap (λ y. y % n) (tws i li).0 ∙ NatL.mod-mod _ n in
+    let tw2 : (i : ℕ) → i < N → T2 i % n ≡ (Z * Z) ^ i % n =
+      λ i li. ap (λ y. y % n) (tws i li).1 ∙ NatL.mod-mod _ n ∙ ap (λ y. y ^ i % n) eZ2 ∙ pow-mod (Z ^ 2) i n
+        ∙ ap (λ y. y ^ i % n) (pow-two Z) in
+    let tu1 : U1 j % n ≡ Zi ^ j % n = ap (λ y. y % n) (tws j jl).2 ∙ NatL.mod-mod _ n in
+    let tu2 : U2 j % n ≡ (Zi * Zi) ^ j % n =
+      ap (λ y. y % n) (tws j jl).3 ∙ NatL.mod-mod _ n ∙ ap (λ y. y ^ j % n) eZi2 ∙ pow-mod (Zi ^ 2) j n
+        ∙ ap (λ y. y ^ j % n) (pow-two Zi) in
+    -- The folds of each third, in fold3's form.
+    let x = λ (i t : ℕ). get_or xs (i + t * N) 0 in
+    let y = λ (i t : ℕ). get_or ys (i + t * N) 0 in
+    let la0 = λ (L : ℕ → ℕ) (zs : List ℕ) (h : (i : ℕ) → i < 3 * N → L i ≡ get_or zs i 0 % n) (i : ℕ) (li : i < N).
+      load-at n N i i 0 L zs h (omega) (omega (li, one)) in
+    let la1 = λ (L : ℕ → ℕ) (zs : List ℕ) (h : (i : ℕ) → i < 3 * N → L i ≡ get_or zs i 0 % n) (i : ℕ) (li : i < N).
+      load-at n N (N + i) i 1 L zs h (omega) (omega (li, one)) in
+    let la2 = λ (L : ℕ → ℕ) (zs : List ℕ) (h : (i : ℕ) → i < 3 * N → L i ≡ get_or zs i 0 % n) (i : ℕ) (li : i < N).
+      load-at n N (2 * N + i) i 2 L zs h (omega) (omega (li, one)) in
+    let hA0 : (i : ℕ) → i < N → get_or A0 i 0 % n ≡ 1 ^ i * sum (λ t. 1 ^ t * x i t) 3 % n =
+      λ i li. ap (λ v. v % n) ((thirds i li).0 ∙ (foldA i li).0)
+        ∙ fold-plain n i _ _ _ (x i) (la0 LA xs loadA i li) (la1 LA xs loadA i li) (la2 LA xs loadA i li) in
+    let hB0 : (i : ℕ) → i < N → get_or B0 i 0 % n ≡ 1 ^ i * sum (λ t. 1 ^ t * y i t) 3 % n =
+      λ i li. ap (λ v. v % n) ((thirds i li).3 ∙ (foldB i li).0)
+        ∙ fold-plain n i _ _ _ (y i) (la0 LB ys loadB i li) (la1 LB ys loadB i li) (la2 LB ys loadB i li) in
+    let hA1 : (i : ℕ) → i < N → get_or A1 i 0 % n ≡ Z ^ i * sum (λ t. O ^ t * x i t) 3 % n =
+      λ i li. ap (λ v. v % n) ((thirds i li).1 ∙ (foldA i li).1)
+        ∙ fold-twisted n Z O O O2 (T1 i) i _ _ _ (x i) refl o2c (tw1 i li)
+            (la0 LA xs loadA i li) (la1 LA xs loadA i li) (la2 LA xs loadA i li) in
+    let hB1 : (i : ℕ) → i < N → get_or B1 i 0 % n ≡ Z ^ i * sum (λ t. O ^ t * y i t) 3 % n =
+      λ i li. ap (λ v. v % n) ((thirds i li).4 ∙ (foldB i li).1)
+        ∙ fold-twisted n Z O O O2 (T1 i) i _ _ _ (y i) refl o2c (tw1 i li)
+            (la0 LB ys loadB i li) (la1 LB ys loadB i li) (la2 LB ys loadB i li) in
+    let hA2 : (i : ℕ) → i < N → get_or A2 i 0 % n ≡ (Z * Z) ^ i * sum (λ t. (O * O) ^ t * x i t) 3 % n =
+      λ i li. ap (λ v. v % n) ((thirds i li).2 ∙ (foldA i li).2)
+        ∙ fold-twisted n (Z * Z) (O * O) O2 O (T2 i) i _ _ _ (x i) o2c (sym (fourth n O cube)) (tw2 i li)
+            (la0 LA xs loadA i li) (la1 LA xs loadA i li) (la2 LA xs loadA i li) in
+    let hB2 : (i : ℕ) → i < N → get_or B2 i 0 % n ≡ (Z * Z) ^ i * sum (λ t. (O * O) ^ t * y i t) 3 % n =
+      λ i li. ap (λ v. v % n) ((thirds i li).5 ∙ (foldB i li).2)
+        ∙ fold-twisted n (Z * Z) (O * O) O2 O (T2 i) i _ _ _ (y i) o2c (sym (fourth n O cube)) (tw2 i li)
+            (la0 LB ys loadB i li) (la1 LB ys loadB i li) (la2 LB ys loadB i li) in
+    let ones : (e : ℕ) → 1 ^ e % n ≡ 1 % n = λ e. ap (λ v. v % n) (one-pow e) in
+    let P0 = fold3 n 1 1 N j xs ys A0 B0 one jl (ones N) (ones 3) hA0 hB0 in
+    let P1 = fold3 n Z O N j xs ys A1 B1 one jl zN cube hA1 hB1 in
+    let P2 = fold3 n (Z * Z) (O * O) N j xs ys A2 B2 one jl (square-root n Z O N zN) (square-cube n O cube) hA2 hB2 in
+    let K = conv j jl in
+    let c0 = ap (λ v. v % n) K.0 ∙ NatL.mod-mod _ n ∙ mul-congr-r N _ _ n P0 in
+    let c1 = ap (λ v. v % n) K.1 ∙ NatL.mod-mod _ n ∙ mul-congr-r N _ _ n P1 in
+    let c2 = ap (λ v. v % n) K.2 ∙ NatL.mod-mod _ n ∙ mul-congr-r N _ _ n P2 in
+    let y0 = C j in
+    let y1 = C (N + j) * U1 j % n in
+    let y2 = C (2 * N + j) * U2 j % n in
+    let ND = λ (u : ℕ). N * D u in
+    let f0 : y0 % n ≡ sum (λ u. 1 ^ u * ND u) 3 % n = untwist0 n N (C j) j D c0 in
+    let f1 : y1 % n ≡ sum (λ u. O ^ u * ND u) 3 % n = untwist n N Z Zi O (C (N + j)) (U1 j) j D two zzi c1 tu1 in
+    let f2 : y2 % n ≡ sum (λ u. (O * O) ^ u * ND u) 3 % n =
+      untwist n N (Z * Z) (Zi * Zi) (O * O) (C (2 * N + j)) (U2 j) j D two (square-inverse n Z Zi two zzi) c2 tu2 in
+    let Y = λ (m : ℕ). cond (eqb m 0) y0 (cond (eqb m 1) y1 y2) in
+    let hY : (m : ℕ) → m < 3 → Y m % n ≡ sum (λ u. O ^ (m * u) * ND u) 3 % n =
+      λ m lm.
+        let P = λ (m : ℕ). Y m % n ≡ sum (λ u. O ^ (m * u) * ND u) 3 % n in
+        let cases : (m ≡ 0) ⊎ ((m ≡ 1) ⊎ (m ≡ 2)) = omega lm in
+        elim cases [
+          inl e ↦ subst P (sym e) (f0 ∙ ap (λ v. v % n) (pow-congr-sum (λ u. 1 ^ u) (λ u. O ^ (0 * u)) ND
+            (λ u. one-pow u ∙ sym (NatL.pow-zero O) ∙ ap (λ k. O ^ k) (let z : 0 ≡ 0 * u = omega in z))))
+        | inr c ↦
+            elim c [
+              inl e ↦ subst P (sym e) (f1 ∙ ap (λ v. v % n) (pow-congr-sum (λ u. O ^ u) (λ u. O ^ (1 * u)) ND
+                (λ u. ap (λ k. O ^ k) (let z : u ≡ 1 * u = omega in z))))
+            | inr e ↦ subst P (sym e) (f2 ∙ ap (λ v. v % n) (pow-congr-sum (λ u. (O * O) ^ u) (λ u. O ^ (2 * u)) ND
+                (λ u. ap (λ b. b ^ u) (sym (pow-two O)) ∙ sym (pow-mul O 2 u))))
+            ]
+        ] in
+    let U = unfold3 n O t Y ND tl cube zero3 hY in
+    let h1 : O2 % n ≡ O ^ 2 % n = o2c ∙ ap (λ v. v % n) (sym (pow-two O)) in
+    let h4 : O % n ≡ O ^ 4 % n = sym (pow3 O 4 n cube ∙ ap (λ v. v % n) (pow-one O)) in
+    let h8 : O2 % n ≡ O ^ 8 % n = h1 ∙ sym (pow3 O 8 n cube) in
+    let zp : (a b c : ℕ) → (a + b + c) % n ≡ (0 + a + b + c) % n =
+      λ a b c. ap (λ v. v % n) (let e : a + b + c ≡ 0 + a + b + c = omega in e) in
+    let JD = joined j jl in
+    let Q = λ (t : ℕ). J (j + t * N) % n ≡ sum (λ m. O ^ (2 * t * m) * Y m) 3 % n in
+    let q0 : Q 0 = ap (λ k. J k % n) (let e : j + 0 * N ≡ j = omega in e) ∙ ap (λ v. v % n) JD.0 ∙ NatL.mod-mod _ n
+      ∙ join-0 n O y0 y1 y2 ∙ zp _ _ _ in
+    let q1 : Q 1 = ap (λ k. J k % n) (let e : j + 1 * N ≡ N + j = omega in e) ∙ ap (λ v. v % n) JD.1 ∙ NatL.mod-mod _ n
+      ∙ join-t n O y0 y1 y2 O2 O 2 4 h1 h4 ∙ zp _ _ _ in
+    let q2 : Q 2 = ap (λ k. J k % n) (let e : j + 2 * N ≡ 2 * N + j = omega in e) ∙ ap (λ v. v % n) JD.2 ∙ NatL.mod-mod _ n
+      ∙ join-t n O y0 y1 y2 O O2 4 8 h4 h8 ∙ zp _ _ _ in
+    let tc : (t ≡ 0) ⊎ ((t ≡ 1) ⊎ (t ≡ 2)) = omega tl in
+    let Jt : Q t = elim tc [
+        inl e ↦ subst Q (sym e) q0
+      | inr c ↦ elim c [ inl e ↦ subst Q (sym e) q1 | inr e ↦ subst Q (sym e) q2 ]
+      ] in
+    let R1 : R (j + t * N) ≡ D t % n = scale3 n N S _ _ (D t) two inv (out (j + t * N) (omega (er, lr))) (Jt ∙ U) in
+    ap R er ∙ R1 ∙ ap (λ k. cconvn (3 * N) xs ys k % n) (sym er)

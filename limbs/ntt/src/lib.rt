@@ -788,6 +788,71 @@ pub fn inverse_power(p: f64, k: u32) -> f64
     -m
 }
 
+/// The cyclic convolution of `a` and `b` over `2^k` points, times `2^k`, into `a`: two forward
+/// transforms, the pointwise product and a backward transform, with tables `tw` of `w` and `tv`
+/// of its inverse `v`. `b` is left transformed.
+#[total]
+pub fn cyclic(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], b: &mut [f64], k: u32)
+    ghost w: { ℕ }
+    ghost v: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires inverse { v % specs.modulus p ≡ w ^ (2 ^ k - 1) % specs.modulus p }
+    requires length { length a.old ≡ 2 ^ k × length b.old ≡ 2 ^ k }
+    requires table { 2 ^ k ≤ length tw.now + 1 × 2 ^ k ≤ length tv.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k × specs.Twiddles p v tv.now k }
+    requires small { specs.AllSmall p a.old × specs.AllSmall p b.old }
+    ensures length { length a.new ≡ length a.old × length b.new ≡ length b.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures convolution {
+        (j : ℕ) → j < 2 ^ k
+        → specs.res p a.new j
+          ≡ 2 ^ k * specs.cconv k (specs.residues p a.old) (specs.residues p b.old) j % specs.modulus p
+    }
+{
+    forward(p, pinv, tw, a, k);
+    forward(p, pinv, tw, b, k);
+    pointwise(p, pinv, a, b);
+    backward(p, pinv, tv, a, k);
+}
+
+/// `cyclic` on each third of `a` and `b`, of `n = 2^k` points each.
+#[total]
+pub fn cyclic3(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], b: &mut [f64], k: u32, n: usize)
+    ghost w: { ℕ }
+    ghost v: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires inverse { v % specs.modulus p ≡ w ^ (2 ^ k - 1) % specs.modulus p }
+    requires points { n ≡ 2 ^ k }
+    requires length { length a.old ≡ 3 * n × length b.old ≡ 3 * n }
+    requires table { n ≤ length tw.now + 1 × n ≤ length tv.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k }
+    requires inverses { specs.Twiddles p v tv.now k }
+    requires small { specs.AllSmall p a.old × specs.AllSmall p b.old }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures convolutions {
+        (j : ℕ) → j < n
+        → (specs.res p a.new j
+            ≡ n * specs.cconv k (specs.residues p (take n a.old)) (specs.residues p (take n b.old)) j % specs.modulus p)
+          × (specs.res p a.new (n + j)
+            ≡ n * specs.cconv k (specs.residues p (take n (drop n a.old))) (specs.residues p (take n (drop n b.old))) j
+              % specs.modulus p)
+          × (specs.res p a.new (2 * n + j)
+            ≡ n * specs.cconv k (specs.residues p (drop n (drop n a.old))) (specs.residues p (drop n (drop n b.old))) j
+              % specs.modulus p)
+    }
+{
+    let (a0, ar) = a.split_at_mut(n);
+    let (a1, a2) = ar.split_at_mut(n);
+    let (b0, br) = b.split_at_mut(n);
+    let (b1, b2) = br.split_at_mut(n);
+    cyclic(p, pinv, tw, tv, a0, b0, k);
+    cyclic(p, pinv, tw, tv, a1, b1, k);
+    cyclic(p, pinv, tw, tv, a2, b2, k);
+}
+
 /// `−(p − 1)/(3·2^k)`: the inverse of `3·2^k` modulo `p`, when `3·2^k` divides `p − 1`.
 #[total]
 pub fn inverse_power3(p: f64, k: u32) -> f64
@@ -983,6 +1048,65 @@ pub fn residues(i: usize, k: u32, xs: &[u64], ys: &[u64], square: bool) -> Vec<u
     let mut out: Vec<u64> = Vec::new();
     let mut j = 0;
     while j < n {
+        out.push(to_residue(p, mulmod(p, pinv, a[j], s)));
+        j += 1;
+    }
+    out
+}
+
+/// The cyclic convolution of `xs` and `ys` over `3·2^k` points modulo prime `i`: fold each into
+/// thirds (`split3`), convolve the thirds by transforms of `2^k` points (`cyclic3`), recombine
+/// (`join3`), and scale by `(3·2^k)^-1`.
+#[total]
+pub fn residues3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<u64>
+    requires { i < 3 }
+    requires size { k ≤ 20 }
+    requires length { length xs.now ≤ 3 * 2 ^ k × length ys.now ≤ 3 * 2 ^ k }
+    ensures length { length result ≡ 3 * 2 ^ k }
+    ensures residues {
+        (j : ℕ) → j < 3 * 2 ^ k → get_or result j 0 ≡ specs.cconvn (3 * 2 ^ k) xs.now ys.now j % specs.q i
+    }
+{
+    let (p, pinv, w, v) = roots(i, k);
+    let (z, zi, o, o2) = roots3(p, pinv, i, k);
+    let n = 1usize << k;
+    prove! { n ≡ 2 ^ k × 1 ≤ n };
+    let n3 = 3 * n;
+    let mut tw: Vec<f64> = Vec::new();
+    tw.resize_with_copies(n + 3, 0.0);
+    table(p, pinv, w, &mut tw[4..], k);
+    let mut tv: Vec<f64> = Vec::new();
+    tv.resize_with_copies(n + 3, 0.0);
+    table_inverse(p, &tw[4..], &mut tv[4..], k);
+    // The twists: z^j, z^(2j) and their inverses.
+    let z2 = square(p, pinv, z, 1);
+    let zi2 = square(p, pinv, zi, 1);
+    let mut zt: Vec<f64> = Vec::new();
+    zt.resize_with_copies(n, 0.0);
+    powers(p, pinv, z, &mut zt);
+    let mut z2t: Vec<f64> = Vec::new();
+    z2t.resize_with_copies(n, 0.0);
+    powers(p, pinv, z2, &mut z2t);
+    let mut zit: Vec<f64> = Vec::new();
+    zit.resize_with_copies(n, 0.0);
+    powers(p, pinv, zi, &mut zit);
+    let mut zi2t: Vec<f64> = Vec::new();
+    zi2t.resize_with_copies(n, 0.0);
+    powers(p, pinv, zi2, &mut zi2t);
+    let mut a: Vec<f64> = Vec::new();
+    a.resize_with_copies(n3, 0.0);
+    load(p, pinv, xs, &mut a);
+    let mut b: Vec<f64> = Vec::new();
+    b.resize_with_copies(n3, 0.0);
+    load(p, pinv, ys, &mut b);
+    split3(p, pinv, o, o2, &zt, &z2t, &mut a);
+    split3(p, pinv, o, o2, &zt, &z2t, &mut b);
+    cyclic3(p, pinv, &tw[4..], &tv[4..], &mut a, &mut b, k, n);
+    join3(p, pinv, o, o2, &zit, &zi2t, &mut a);
+    let s = inverse_power3(p, k);
+    let mut out: Vec<u64> = Vec::new();
+    let mut j = 0;
+    while j < n3 {
         out.push(to_residue(p, mulmod(p, pinv, a[j], s)));
         j += 1;
     }
