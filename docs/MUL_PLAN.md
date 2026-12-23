@@ -922,6 +922,16 @@ Progress (2026-12-22):
   21%, `residues_t`'s own loops 15% (the zero fills, the powers), `recompose` 12%, `tfwd` and
   `tinv` 10%, `evens` 5%, `loaded` 4.6%. The jump at a power of two is mostly the transforms'
   own work (about 8 butterflies a point at 2050² against 6.5 at 1600²), not the tables.
+- Measured and not taken (2026-12-23): truncation at `3·2^k` lengths. For `2N < t ≤ 3N`
+  (`N = 2^k`), thirds 0 and 1 would be full `cyclic`s and third 2 truncated to `e = t − 2N`,
+  its tail past `e` filled from the other two (`X[2N + j] = 0` there, so
+  `S_2[j] = −(o S_0[j] z^{2j} + o² S_1[j] z^j)`, by `fold3`). But even with third 2 free, the
+  full `3·2^11` product (`mul_ntt3`) costs 77.3 ns a limb at 2050² against 59.6 for the
+  truncated `2^13`, and squares 58.3 against 45.6. A profile of the `3·2^11` square: transforms
+  55%, `recompose` 11%, the twist tables (`powers`) 7.9%, `join3` 6.1%, `split3` 5.5%. Dropping a
+  third of the transforms and of `recompose` and adding the tail fills gives about 47.5 against
+  45.6: the radix-3 steps over all `3N` points cost as much as the level that truncation saves.
+  It would need `split3`, `join3` and the twist tables to be truncated too, or far cheaper.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tfwd` and `tinv`'s truncated
   levels; fused base cases of 16 and 32 points; shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
