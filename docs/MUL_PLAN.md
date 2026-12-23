@@ -1029,6 +1029,16 @@ Progress (2026-12-22):
   three, alternating): `k` 10 to 16 0.4–0.9% slower, 17 and 18 0.5% faster, 19 1.5% slower;
   `benches/ntt` 0.3–1% slower at most sizes. The chain was not the limit the profile suggested:
   one product a twiddle is the cost either way.
+- `Natural` products and squares against Malachite 0.14 and GMP (2026-12-23, `benches/natural_mul`;
+  Malachite and GMP as black boxes on the same xorshift operands; ns a limb of the result, best of
+  three; ours / Malachite / GMP). Products: 64² 13.7 / 17.3 / 12.2, 256² 31.8 / 38.9 / 27.6, 1024²
+  39.4 / 47.2 / 51.2, 4096² 42.8 / 51.2 / 87.9, 15625² 51.8 / 88.7 / 94.8, 76290² 74.6 / 95.5 /
+  142.7, 152580² 84.9 / 87.9 / 148.9, 262144² 68.0 / 86.0 / 169.5, 524288² 95.1 / 106.2 / 205.2,
+  600000² 1105 / 110.3 / 196.8, 1048576² 1410 / 113.9 / 216.5. Squares: 64 10.4 / 14.7 / 9.0, 256
+  24.3 / 32.9 / 19.0, 1024 30.0 / 37.1 / 36.0, 4096 32.4 / 40.7 / 67.8, 15625 37.1 / 49.5 / 67.6,
+  152580 60.4 / 84.7 / 97.2, 524288 67.4 / 86.7 / 130.0, 600000 867 / 91.1 / 131.1. Fastest from
+  1024 limbs to the bound; past `2^20` limbs in all the product is Toom-4's, about 10 times slower.
+  At low fills (152580², 58% of `2^19` points) the lead is smallest.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
   levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
   permute once the selector emits one; `finish` folded into `pointwise`; the zero fill before `tfwd4z` (a write pass over `h`) folded into
