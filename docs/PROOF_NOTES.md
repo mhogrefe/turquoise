@@ -1009,6 +1009,15 @@ the Toom-3 notes:
   instead of zero still built, and rightly: it returns `Small(limbs[0])`, which is correct.
   Stopping at two limbs is a real bug (a `Large` with a zero top limb), and the build refused it
   on the invariant.
+- **Bind a shuffle to a `let` to name it.** `a.shuffle(b, [..]).copy_to_slice(out)` leaves the
+  shuffle as an unnamed `simd_shuffle` inside `copy_to_slice`'s fact. With `let e = a.shuffle(..)`
+  there is `known.e.is`, and `pick8` (`proofs/Tail.antt`) gives each lane.
+- **A value chosen by an `if` joins as one record.** `let mut j = if h >= 4 { evens4(..); h } else
+  { 0 }` gives the loop's `init` `known.if-h-ge4.j`, `.top` and `.branch`, whose arms carry
+  `j-is` and `top-is`. The condition is in the step's name, so a planted bug that changes it is
+  refused for the name alone: check the logic by hand.
+- **Check the object code of a lane kernel.** `deinterleave` and a two-source `shuffle` of
+  `f64x4` both came out as four scalar loads and four scalar stores (`perf annotate`).
 - **A loop in lanes, then a scalar tail, keeps the old proof.** `pointwise` now calls `muls` on
   the first `len / 4 · 4` places and then runs its old scalar loop from there. The loop's
   invariant did not change: only its `init` goal is new, proved from `muls`'s `ensures` through

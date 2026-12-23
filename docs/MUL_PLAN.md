@@ -971,9 +971,18 @@ Progress (2026-12-22):
   `recompose` 9.8%, `residues_t` 8.7%, `loaded` 7.8%, `tinv` 4.1%, `evens` 4.1%. Most of what is
   left in `residues_t` is `table_inverse`, inlined (its reversal and sign flip are the hot loop):
   each prime builds both tables again for every product.
+- Speed, step 25 (2026-12-23): the twiddle tables' `evens` four at a time (`evens4`, `even4`).
+  Tables are about 9% of a 2050² product (`evens` 4.1%, `powers` and `negated` inside
+  `residues_t` about 4.9%). A/B over two runs: products 1–2% faster from 1100 to 2600 limbs
+  (1100² 50.2 to 49.4 ns a limb, 2050² 53.7 to 53.1), squares too (1100 37.8 to 37.0, 2050 40.9 to
+  40.3), under 1% above. `evens` fell to 2.9%: the shuffle compiles to scalar moves.
+- Not taken (2026-12-23): tables shared between products. A per-thread cache needs
+  `thread_local!`, and `LocalKey`'s methods are all `#[partial]`, so `product` and its callers
+  would lose `#[total]`. Passing tables in from the caller would change the API. Kept: each
+  product builds its own, as cheaply as it can.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
-  levels; the scale folded into `pointwise` (one pass instead of two over `t`); shared
-  tables, or `table_inverse` without a second pass; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+  levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
+  permute once the selector emits one; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones
