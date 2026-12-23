@@ -116,8 +116,8 @@ fn res(k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64> {
     if k > 20 || xs.len() > (1usize << k) || ys.len() > (1usize << k) {
         return Vec::new();
     }
-    let (a, _, _) = limbs_ntt::loaded(xs, 1usize << k);
-    let (b, _, _) = limbs_ntt::loaded(ys, 1usize << k);
+    let (a, _, _) = limbs_ntt::loaded(xs, 1usize << k, 1usize << k);
+    let (b, _, _) = limbs_ntt::loaded(ys, 1usize << k, 1usize << k);
     limbs_ntt::residues(0, k, xs, ys, a, b)
 }
 
@@ -126,8 +126,8 @@ fn res3(i: usize, k: u32, xs: &[u64], ys: &[u64]) -> Vec<f64> {
     if k < 2 || k > 19 || xs.len() > (3usize << k) || ys.len() > (3usize << k) {
         return Vec::new();
     }
-    let (a0, a1, a2) = limbs_ntt::loaded(xs, 3usize << k);
-    let (b0, b1, b2) = limbs_ntt::loaded(ys, 3usize << k);
+    let (a0, a1, a2) = limbs_ntt::loaded(xs, 3usize << k, 3usize << k);
+    let (b0, b1, b2) = limbs_ntt::loaded(ys, 3usize << k, 3usize << k);
     if i == 0 {
         limbs_ntt::residues3(0, k, xs, ys, a0, b0)
     } else if i == 1 {

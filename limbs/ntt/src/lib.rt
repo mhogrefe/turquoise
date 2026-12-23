@@ -7,6 +7,7 @@
 #![targets("x86_64-linux")]
 
 ghost { from native.List use get_or };
+ghost { from native.List use replicate };
 ghost { from Rattle.limbs_value.specs.Value use value };
 use core::simd::cmp::SimdPartialOrd;
 use core::simd::{Select, Simd, StdFloat};
@@ -1115,6 +1116,47 @@ pub fn tfwd(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, n: usize)
     tfwd(p, pinv, tw, hi, k - 1, n - h);
 }
 
+/// `tfwd` of `a` read as `2^k` places, of which `a` may hold only the low half, the high half
+/// then being zero. In that case the top level is `hi_j = lo_j w^j` with `lo` as it is: a copy
+/// (`extend_from_within`) and a product in lanes (`muls`) in place of a level over `2^k` points,
+/// and the caller never fills the high half with zeros. Then `forward` of the low half and `tfwd`
+/// of the high one, as in `tfwd`.
+#[total]
+pub fn tfwd_from(p: f64, pinv: f64, tw: &[f64], a: &mut Vec<f64>, k: u32, n: usize)
+    ghost w: { ℕ }
+    requires { specs.Prime p pinv }
+    requires size { k ≤ 20 }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires length { length a.old ≡ 2 ^ k ⊎ (2 * length a.old ≡ 2 ^ k × length a.old < n × 5 ≤ k) }
+    requires table { 2 ^ k ≤ length tw.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k }
+    requires small { specs.AllSmall p a.old }
+    requires points { n ≤ 2 ^ k × n % 16 ≡ 0 }
+    ensures length { length a.new ≡ 2 ^ k }
+    ensures small { specs.AllSmall p a.new }
+    ensures transform {
+        (r : ℕ) → r < n
+        → specs.res p a.new r
+          ≡ specs.dft k w (specs.residues p (a.old ++ replicate (2 ^ k - length a.old) specs.zero_float)) r
+            % specs.modulus p
+    }
+{
+    let full = 1usize << k;
+    if a.len() == full {
+        tfwd(p, pinv, tw, a, k, n);
+        return;
+    }
+    let h = a.len();
+    a.extend_from_within(0..h);
+    {
+        let (_, hi) = a.split_at_mut(h);
+        muls(p, pinv, hi, &tw[h - 1..2 * h - 1]);
+    }
+    let (lo, hi) = a.split_at_mut(h);
+    forward(p, pinv, tw, lo, k - 1, false);
+    tfwd(p, pinv, tw, hi, k - 1, n - h);
+}
+
 /// Undoes `tfwd`. Given in each place `r` below `n` the transform of `x` at `w` (bit-reversed
 /// order), and in each place `j` from `n` the number `2^k x_j`, it leaves `2^k x_j` in the places
 /// below `n`. With `h = 2^(k−1)`, `a_j = x_j + x_(h+j)` and `b_j = (x_j − x_(h+j)) w^j`, whose
@@ -1751,9 +1793,10 @@ pub fn load3(xs: &[u64], a0: &mut [f64], a1: &mut [f64], a2: &mut [f64])
     }
 }
 
-/// `xs` modulo each prime, in three arrays of `n` doubles, zero above the length of `xs`.
+/// `xs` modulo each prime, in three arrays of `n` doubles, zero above the length of `xs`, each with
+/// room for `room` (so that `tfwd_from` can extend a half-length array without moving it).
 #[total]
-pub fn loaded(xs: &[u64], n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>)
+pub fn loaded(xs: &[u64], n: usize, room: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>)
     requires { length xs.now ≤ n }
     ensures length { length result.0 ≡ n × length result.1 ≡ n × length result.2 ≡ n }
     ensures loaded {
@@ -1761,11 +1804,11 @@ pub fn loaded(xs: &[u64], n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>)
         × specs.Loaded specs.q2 xs.now result.2
     }
 {
-    let mut a0: Vec<f64> = Vec::new();
+    let mut a0: Vec<f64> = Vec::with_capacity(room);
     a0.resize_with_copies(n, 0.0);
-    let mut a1: Vec<f64> = Vec::new();
+    let mut a1: Vec<f64> = Vec::with_capacity(room);
     a1.resize_with_copies(n, 0.0);
-    let mut a2: Vec<f64> = Vec::new();
+    let mut a2: Vec<f64> = Vec::with_capacity(room);
     a2.resize_with_copies(n, 0.0);
     load3(xs, &mut a0, &mut a1, &mut a2);
     (a0, a1, a2)
@@ -2549,14 +2592,14 @@ pub fn mul_ntt(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
 {
     let n = 1usize << k;
     prove! { n ≡ 2 ^ k };
-    let (a0, a1, a2) = loaded(xs, n);
+    let (a0, a1, a2) = loaded(xs, n, n);
     if square {
         let mut r0 = residues_square(0, k, xs, a0);
         let mut r1 = residues_square(1, k, xs, a1);
         let mut r2 = residues_square(2, k, xs, a2);
         return recompose(xs, xs, &mut r0, &mut r1, &mut r2);
     }
-    let (b0, b1, b2) = loaded(ys, n);
+    let (b0, b1, b2) = loaded(ys, n, n);
     let mut r0 = residues(0, k, xs, ys, a0, b0);
     let mut r1 = residues(1, k, xs, ys, a1, b1);
     let mut r2 = residues(2, k, xs, ys, a2, b2);
@@ -2593,8 +2636,11 @@ pub fn residues_t(i: usize, k: u32, t: usize, xs: &[u64], ys: &[u64], a: Vec<f64
     requires same { square ≡ true → ys.now ≡ xs.now }
     requires tables { length tw.old + 1 ≡ 2 ^ k × length tv.old + 1 ≡ 2 ^ k }
     requires loaded {
-        length a ≡ 2 ^ k × specs.Loaded (specs.q i) xs.now a
-        × (square ≡ false → length b ≡ 2 ^ k × specs.Loaded (specs.q i) ys.now b)
+        (length a ≡ 2 ^ k ⊎ (2 * length a ≡ 2 ^ k × length a < t × 5 ≤ k))
+        × length xs.now ≤ length a × specs.Loaded (specs.q i) xs.now a
+        × (square ≡ false
+          → (length b ≡ 2 ^ k ⊎ (2 * length b ≡ 2 ^ k × length b < t × 5 ≤ k))
+            × length ys.now ≤ length b × specs.Loaded (specs.q i) ys.now b)
     }
     ensures length { length result ≡ t }
     ensures residues {
@@ -2609,14 +2655,15 @@ pub fn residues_t(i: usize, k: u32, t: usize, xs: &[u64], ys: &[u64], a: Vec<f64
     table(p, pinv, w, tw, k);
     table_inverse(p, &tw[0..], tv, k);
     let mut a = a;
-    prove! { length a ≡ n };
-    tfwd(p, pinv, &tw[0..], &mut a, k, t);
+    prove! { length a ≤ n };
+    // An operand may hold only the low half of the 2^k places (the rest zero): see `tfwd_from`.
+    tfwd_from(p, pinv, &tw[0..], &mut a, k, t);
     if square {
         let (ah, _) = a.split_at_mut(t);
         pointwise_square(p, pinv, ah);
     } else {
         let mut b = b;
-        tfwd(p, pinv, &tw[0..], &mut b, k, t);
+        tfwd_from(p, pinv, &tw[0..], &mut b, k, t);
         let (ah, _) = a.split_at_mut(t);
         let (bh, _) = b.split_at(t);
         pointwise(p, pinv, ah, bh);
@@ -2635,6 +2682,25 @@ pub fn residues_t(i: usize, k: u32, t: usize, xs: &[u64], ys: &[u64], a: Vec<f64
     a
 }
 
+/// The length to load the operands of `mul_ntt_t` to: `n/2` when both fit in that, more than half
+/// of the `n = 2^k` points are wanted, and it was measured to pay (the high half is then zero, and
+/// `tfwd_from` never needs it written), else `n`.
+#[total]
+pub fn load_length(n: usize, k: u32, t: usize, lx: usize, ly: usize) -> usize
+    requires { n ≡ 2 ^ k × t ≤ n × k ≤ 20 × lx ≤ n × ly ≤ n }
+    ensures { lx ≤ result × ly ≤ result × (result ≡ n ⊎ (2 * result ≡ n × result < t × 5 ≤ k)) }
+{
+    // Measured (product, best of runs, 2^k points): at even k from 8 to 16 the half load is 2–5.5%
+    // faster, by `tfwd_from` taking each half to the 32-point base; at odd k it changes nothing,
+    // at k = 18 it is 1–4% slower, and at k = 14 it is 1–2% slower below 9/16 of the points.
+    if 2 * lx <= n && 2 * ly <= n && n < 2 * t && k >= 6 && k <= 16 && k % 2 == 0 {
+        if k != 14 || 9 * n <= 16 * t {
+            return n / 2;
+        }
+    }
+    n
+}
+
 /// The product of `xs` and `ys` by transforms of `2^k` points truncated to `t`, a multiple of 16
 /// that covers the product.
 #[total]
@@ -2647,7 +2713,9 @@ pub fn mul_ntt_t(xs: &[u64], ys: &[u64], k: u32, t: usize, square: bool) -> Vec<
 {
     let n = 1usize << k;
     prove! { n ≡ 2 ^ k };
-    let (a0, a1, a2) = loaded(xs, n);
+    // Operands that fit in the low half are loaded to half length (see `load_length`).
+    let m = load_length(n, k, t, xs.len(), ys.len());
+    let (a0, a1, a2) = loaded(xs, m, n);
     let mut tw: Vec<f64> = Vec::new();
     tw.resize_with_copies(n + 3, 0.0);
     let mut tv: Vec<f64> = Vec::new();
@@ -2658,7 +2726,7 @@ pub fn mul_ntt_t(xs: &[u64], ys: &[u64], k: u32, t: usize, square: bool) -> Vec<
         let mut r2 = residues_t(2, k, t, xs, xs, a2, Vec::new(), true, &mut tw[4..], &mut tv[4..]);
         return recompose(xs, xs, &mut r0, &mut r1, &mut r2);
     }
-    let (b0, b1, b2) = loaded(ys, n);
+    let (b0, b1, b2) = loaded(ys, m, n);
     let mut r0 = residues_t(0, k, t, xs, ys, a0, b0, false, &mut tw[4..], &mut tv[4..]);
     let mut r1 = residues_t(1, k, t, xs, ys, a1, b1, false, &mut tw[4..], &mut tv[4..]);
     let mut r2 = residues_t(2, k, t, xs, ys, a2, b2, false, &mut tw[4..], &mut tv[4..]);
@@ -2677,14 +2745,14 @@ pub fn mul_ntt3(xs: &[u64], ys: &[u64], k: u32, square: bool) -> Vec<u64>
     let n = 1usize << k;
     prove! { n ≡ 2 ^ k };
     let n3 = 3 * n;
-    let (a0, a1, a2) = loaded(xs, n3);
+    let (a0, a1, a2) = loaded(xs, n3, n3);
     if square {
         let mut r0 = residues3_square(0, k, xs, a0);
         let mut r1 = residues3_square(1, k, xs, a1);
         let mut r2 = residues3_square(2, k, xs, a2);
         return recompose(xs, xs, &mut r0, &mut r1, &mut r2);
     }
-    let (b0, b1, b2) = loaded(ys, n3);
+    let (b0, b1, b2) = loaded(ys, n3, n3);
     let mut r0 = residues3(0, k, xs, ys, a0, b0);
     let mut r1 = residues3(1, k, xs, ys, a1, b1);
     let mut r2 = residues3(2, k, xs, ys, a2, b2);

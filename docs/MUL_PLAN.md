@@ -980,9 +980,29 @@ Progress (2026-12-22):
   `thread_local!`, and `LocalKey`'s methods are all `#[partial]`, so `product` and its callers
   would lose `#[total]`. Passing tables in from the caller would change the API. Kept: each
   product builds its own, as cheaply as it can.
+- Speed, step 26 (2026-12-23): half-length operands. When both operands fit in half of the
+  `2^k` points and more than half are wanted, `mul_ntt_t` loads them to `h = 2^(k−1)` places
+  (`load_length`) with room for `2^k`, and `residues_t` calls `tfwd_from`: the high half is the
+  low one copied up (`extend_from_within`) and multiplied by `w^j` (`muls`), in place of a level
+  over `2^k` points and the zero fill, then `forward` of the low half and `tfwd` of the high one.
+  The first version, at every `k ≥ 5`, was mixed: a capacity of exactly `h` made the copy
+  reallocate (up to 9% slower at 131200), and with the room fixed, odd `k` lost 1–3%. The gain
+  comes mostly from the base: from an even `k` each half reaches the 32-point kernel (`k = 5`)
+  where the whole transform reached the 16-point one, and from an odd `k` the other way. A sweep
+  of `product` over 51% to 94% of `2^k` (prof harness, best of three runs each) gave: `k` 8, 10,
+  12, 16 2–5.5% faster at every fill; `k` 14 2–3% faster from 9/16, 1–2.3% slower below; odd `k`
+  unchanged; `k = 18` 1–4% slower (2 MB a vector). `load_length` takes the half only where it
+  paid: even `k` from 6 to 16, and at 14 from 9/16. A/B over two runs (`benches/ntt`): products
+  1100² 49.4 to 47.6 ns a limb, 5000² 51.6 to 49.8, 7200² 48.3 to 47.1, 16400² 66.5 to 64.9,
+  20000² 62.1 to 60.9; squares 1100 37.0 to 36.2, 5000 38.7 to 37.9, 16400 48.8 to 47.7;
+  elsewhere within noise.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
   levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
-  permute once the selector emits one; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+  permute once the selector emits one; `finish` folded into `pointwise`; the 16-point base
+  (`level4` and two `tail8`) measured against the 32-point kernel, which `tfwd_from`'s gain at even
+  `k` suggests is the slower per point (a radix-2 top level at even `k` would reach the 32-point
+  kernel for every transform); a radix-4 `tfwd_from` for odd `k` (`level4` with its high inputs
+  zero, so that it reads only `h` places); chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones

@@ -1016,6 +1016,28 @@ the Toom-3 notes:
   { 0 }` gives the loop's `init` `known.if-h-ge4.j`, `.top` and `.branch`, whose arms carry
   `j-is` and `top-is`. The condition is in the step's name, so a planted bug that changes it is
   refused for the name alone: check the logic by hand.
+- **`extend_from_within(0..h)` gives a `Picks` Σ.** Its fact `F` has `F.0` and `F.1` the bounds,
+  `F.2 : first ≡ Included 0`, `F.3 : last ≡ Excluded h`, and `F.6 : Appends is_clone old
+  (between old ..) new`, whose `.0` is the clones, `.1` `AreClones` and `.2 : new ≡ old ++ clones`.
+  For `f64`, `equal_clones _ _ F.6.1` gives `clones ≡ between ..`; `equal_copies` did not fit.
+- **`Vec::deref_mut`'s facts run result ≡ self:** `ensures.before : result.old ≡ self.old` and
+  `after : result.new ≡ self.new`. When a callee takes the `Vec` itself (`&mut a` to a function
+  over `Vec`), the `deref_mut` steps go away and its facts are about `borrow-CALLEE.new` directly.
+- **Name a padded list in the spec.** A half-length operand read as `2^k` places is
+  `specs.padded k a = a ++ replicate (2^k − length a) zero_float`. With it as an `abbrev pub`, a
+  ghost or a `let` in `Invariants.antt` can say `residues-mod q (padded k a)`, and one lemma
+  (`pad-loaded`) turns the relaxed `requires loaded` into the old one about the padded lists, so
+  the old answers needed only their names changed.
+- **A `bool` local loses what it tested.** `let fits = a && b; if fits && pays {..}` left only
+  `after-if-..fits ≡ true` in the arm. Write the tests in the `if` itself, nested where one part
+  is an `||`: each conjunct then comes as its own `if-..` fact.
+- **Size the vector for what will be appended.** A `Vec` built by `Vec::new()` and a resize has
+  capacity exactly its length, so `extend_from_within` reallocated and copied; the half load was
+  up to 9% slower until `loaded` took `Vec::with_capacity(room)`, whose contract is the same as
+  `new`'s (`result ≡ []`), so only the step's name changed in the proofs.
+- **A sweep finds what a fixed list of sizes hides.** The bench's sizes made the half load look
+  mixed; a sweep over the fill of `2^k` at each `k` showed it a gain at even `k` and nothing at
+  odd `k`, which pointed at the base case each half reaches.
 - **Check the object code of a lane kernel.** `deinterleave` and a two-source `shuffle` of
   `f64x4` both came out as four scalar loads and four scalar stores (`perf annotate`).
 - **A loop in lanes, then a scalar tail, keeps the old proof.** `pointwise` now calls `muls` on
