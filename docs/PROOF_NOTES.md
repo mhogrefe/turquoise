@@ -1009,6 +1009,17 @@ the Toom-3 notes:
   instead of zero still built, and rightly: it returns `Small(limbs[0])`, which is correct.
   Stopping at two limbs is a real bug (a `Large` with a zero top limb), and the build refused it
   on the invariant.
+- **A lemma about every output can give one about each place.** `forward-step2` concludes
+  `out r ≡ dft y r` for all `r` from facts about four quarter transforms. `quarter-dft` applies it
+  with `out` defined as those quarter transforms read off one function (`cond (ltb i 2^k) …`), so
+  its hypotheses hold by `ltb-eq-true_iff` and `ltb-eq-false_iff`. The conclusion then says that
+  each quarter's transform equals the whole one at its places, which a truncated transform needs
+  for only the places below `n`.
+- **Two total functions may call each other** if their sizes fall around the cycle: `tfwd`
+  (size `2k + 1`) calls `tfwd4` at the same `k` (size `2k`), which calls `tfwd` at `k − 2`.
+- **A planted bug may sit on a path that can't be reached.** Letting `tfwd` take the radix-4
+  path from `k = 5` built, rightly. There, `n > 16` and `n % 16 ≡ 0` leave only `n = 32`, the
+  whole length, which an earlier test takes.
 - Inside `if k == 5`, passing `5` for `k` is no bug; that plant built, rightly. Change the test
   (`k == 7`) or a flag instead.
 - **`natural`'s first full build took 2.5 minutes,** most of it proving `std` once.

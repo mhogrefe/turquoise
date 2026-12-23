@@ -952,8 +952,18 @@ Progress (2026-12-22):
   outside loops is searched only from 12 vector operations (`MIN_STRAIGHT`). Fixing `lazy` gave
   the three-level variant `ymm` code, but it was still slower. The memory path wins because its
   store and load are joined into 32-byte accesses and the blocks stay small.
-- Next, stage 4 above, a proved step at a time: radix 4 in `tfwd` and `tinv`'s truncated
-  levels; shared
+- Speed, step 23 (2026-12-23): radix 4 in `tfwd`. For `n` above half of `2^k` points and
+  `k ≥ 6`, `tfwd4` does `level4` over the whole, `forward` on the first two quarters and `tfwd`
+  on the last two, truncated to their shares of `n`. Before, it was a radix-2 `level`, `forward` of
+  the low half, and `adds` then `tfwd` on the high half. Proved through `quarter-dft`. A/B over
+  two runs: products 1–7% faster (2050² 57.7 to 55.4 ns a limb, 10000² 64.1 to 60.1, 32800²
+  76.5 to 72.5, 65600² 83.1 to 78–80), squares 0.5–5% (2050² 43.7 to 42.6, 32800² 55.8 to 54.0).
+  A profile of 2050² products after it: `level4` 24.1%, `forward` 12.7%, `backward` 12.2%,
+  `level_back4` 9.9%, `recompose` 9.2%, `residues_t`'s own loops 8.5% (`pointwise` and the scale
+  by `2^−k`, a point at a time, and the zero fills), `loaded` 7.6%, `evens` 6.8%, `tinv`'s own
+  loops 4.1%, `tfwd`'s 1.2%. Radix 4 in `tinv` would save about one of its passes, 1–2%.
+- Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
+  levels; `pointwise` and the scale in lanes, or the scale folded into `pointwise`; shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
