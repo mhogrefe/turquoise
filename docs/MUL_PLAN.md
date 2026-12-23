@@ -1018,6 +1018,17 @@ Progress (2026-12-22):
   products 2050² 53.1 to 52.1 ns a limb, 3100² 47.2 to 46.6, 8200² 63.9 to 62.7, 10000² 58.2 to
   56.3–57.0, 32800² 71.4 to 70.5, 131200² 88.4 to 86.9; squares 2050 40.3 to 39.9, 8200 47.6 to
   47.0, 32800 52.5 to 51.9.
+- Measured and not taken (2026-12-23): `powers` by blocks of 32. A profile of 2050² products
+  after step 27 put the twiddle tables at about 7%: inside `residues_t` (9.4%), the chain in
+  `powers` (each vector from the one 32 places back) about a third, `pointwise` 11%, the scale
+  9%, `table_inverse`'s reversal 8%, a zero fill 4%; `evens` 3.0% besides. The variant: after the
+  first 32 powers, each block of 32 is the first block times `u^j` (`times_all`, eight
+  independent vectors a block, one scalar product a block). Proved; `residues_t` fell from 9.44%
+  to 9.01% of the product, but `backward`, its code unchanged and its hot loop at the same offset
+  in a 64-byte line, rose from 13.2% to 14.8%, cause not found. Sweep against step 27 (best of
+  three, alternating): `k` 10 to 16 0.4–0.9% slower, 17 and 18 0.5% faster, 19 1.5% slower;
+  `benches/ntt` 0.3–1% slower at most sizes. The chain was not the limit the profile suggested:
+  one product a twiddle is the cost either way.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
   levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
   permute once the selector emits one; `finish` folded into `pointwise`; the zero fill before `tfwd4z` (a write pass over `h`) folded into
