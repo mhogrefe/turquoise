@@ -942,8 +942,18 @@ Progress (2026-12-22):
   32800, and 2% slower at 131200² (97.6–98.1 to 99.4–100.4; that row is the noisiest). The
   prototype's gain was larger (up to 10% at odd `k`); there the base cases were in registers
   across all levels, here `eight`'s `level` still stores before `tail8` loads.
+- Measured and not taken (2026-12-23): a 32-point kernel with all five levels in registers.
+  Measured in a proved scratch binary at O3 (the unproved build ignores `processor`, and its code
+  differed), ns a block of 32 points: the present path through memory 44.7, all in registers
+  46.2–50.4, the first three levels in registers and `tail8` through memory 49.7. Rattle's O3
+  selects each 32-byte vector operation as two 16-byte ones, and `x86/double` joins the pairs
+  back. In the kernel in registers no pair was joined (0 `ymm` instructions, 130 stack accesses for 19
+  live vectors as halves). With `lazy` a run-time flag, each `butterfly4` branches, and a block
+  outside loops is searched only from 12 vector operations (`MIN_STRAIGHT`). Fixing `lazy` gave
+  the three-level variant `ymm` code, but it was still slower. The memory path wins because its
+  store and load are joined into 32-byte accesses and the blocks stay small.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tfwd` and `tinv`'s truncated
-  levels; a register-resident 32-point kernel (all five levels without a store); shared
+  levels; shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 

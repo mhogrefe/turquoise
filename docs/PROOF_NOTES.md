@@ -1015,6 +1015,11 @@ the Toom-3 notes:
 - **A benchmark must not repeat its input.** Dividing the same dividend over and over let the
   branch predictor learn a data-dependent branch, and made a slower loop look 12% faster than the
   hardware division. `benches/div_limb` cycles through 2 ^ 18 limbs of distinct dividends.
+- **Measure codegen questions with a proved binary.** An unproved `rattle_binary` ignores
+  `processor`, and its `Simd<f64, 4>` code came out as 16-byte halves where the proved build used
+  32-byte registers. A scratch bench whose functions have no contracts (plain `Simd` arithmetic,
+  slices guarded by `if a.len() < 32 { return; }`) proves with no answers and builds in seconds.
+  `objdump -d` and a count of `ymm` per function then show what O3 made of it.
 - **perf** needs `kernel.perf_event_paranoid` at 1 or below (the author can set it with sudo; it
   resets on reboot). It then sees user code only; `perf stat` gives system time and page faults.
   This VM has no branch-miss counters.
