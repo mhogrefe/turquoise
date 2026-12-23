@@ -10,7 +10,7 @@ Status: early, and everything built so far is proved. `Natural` has comparison, 
 addition, subtraction, shifts, bitwise logic, multiplication and squaring (schoolbook, Karatsuba,
 Toom-3, Toom-4 and a small-prime transform), division (schoolbook, Burnikel–Ziegler and
 Newton–Barrett) with rounding and exact forms, powers, GCD and LCM, square roots, and string
-conversion. `Integer`, `Rational` and `Float` are not started. See [docs/PLAN.md](docs/PLAN.md).
+conversion. `Integer`, `Rational` and `Float` are not started.
 
 ## Performance
 
