@@ -6,7 +6,11 @@ Arbitrary-precision arithmetic and computer algebra in [Rattle](https://github.c
 with the functionality of [Malachite](https://github.com/mhogrefe/malachite) and Azurite, and every
 public function proved to compute its mathematical specification.
 
-Status: planning. See [docs/PLAN.md](docs/PLAN.md).
+Status: early, and everything built so far is proved. `Natural` has comparison, conversions,
+addition, subtraction, shifts, bitwise logic, multiplication and squaring (schoolbook, Karatsuba,
+Toom-3, Toom-4 and a small-prime transform), schoolbook division with rounding and exact forms,
+powers, GCD and LCM, square roots, and string conversion. `Integer`, `Rational` and `Float` are not
+started. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Performance
 

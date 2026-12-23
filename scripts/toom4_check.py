@@ -1,7 +1,7 @@
 # Copyright 2026 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 
-"""Checks the in-place Toom-4 interpolation of `limbs_toom::interpolate4` with exact integers:
+"""Checks the in-place Toom-4 interpolation of `limbs_product::interpolate4` with exact integers:
 every intermediate value stays in its `2k + 2` limbs and never goes negative, the divisions are
 exact, and the five middle coefficients come out. Run `python3 scripts/toom4_check.py`."""
 

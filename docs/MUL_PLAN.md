@@ -522,7 +522,7 @@ runs on it too.
 
 ### Karatsuba, proved (2026-12-21)
 
-`limbs/toom` holds the proved ladder, and `Natural` multiplies and squares through it:
+`limbs/product` holds the proved ladder, and `Natural` multiplies and squares through it:
 - `karatsuba`: MCA's Algorithm 1.2, subtractive, on slices with one scratch slice of `3n` limbs.
   The middle coefficient is formed in the `2k + 1` limbs of `t = |a₀ − a₁| |b₀ − b₁|` itself,
   modulo `2^(64(2k+1))`: negated when the differences have the same sign, then `a₀b₀` and `a₁b₁`
@@ -716,7 +716,7 @@ built, tested against the ladder and committed on its own. A new crate `limbs/nt
    - Power-of-two lengths, radix 2, every sum reduced, the three primes.
    - The CRT in integers: canonical residues as `u64`, then Garner's method and the recomposition
      in limb arithmetic.
-   - Dispatch from `limbs_toom::mul` and `square` above a measured threshold.
+   - Dispatch from `limbs_product::mul` and `square` above a measured threshold.
 4. **The prototype's speed, a proved step at a time.**
    - Lazy sums.
    - Radix 4, and the two smallest levels by shuffles.
@@ -747,7 +747,7 @@ Progress (2026-12-22):
   `Σ_j cconv_j 2^(64j) = value xs · value ys` when `len xs + len ys ≤ 2^k`, coefficients zero from
   `len xs + len ys − 1`, each at most `2^k (2^64 − 1)^2 < p0 p1 p2`, and the carry left at the end
   zero.
-- Dispatch: `limbs_toom::mul` and `square` call `limbs_ntt::product` from 12,000 and 24,000 limbs,
+- Dispatch: `limbs_product::mul` and `square` call `limbs_ntt::product` from 12,000 and 24,000 limbs,
   when the total nearly fills its power of two or is large (see ALGORITHMS). Checked by
   `benches/ntt` against Toom below the threshold and modulo `2^61 − 1` everywhere, up to
   524,287 × 524,289 limbs: 0 wrong of 738.
@@ -822,7 +822,7 @@ Progress (2026-12-22):
     `mul_ntt3` are now three `residues` or `residues3` calls and `recompose`. `product` takes
     `3·2^(k−2)` points when they hold a product (not a square). Products just past a power of two
     are 16–18% faster: 5120² from 128 to 112 ns a limb, 152580² from 177 to 150. The Toom
-    dispatch was retuned by a sweep against Toom alone (`limbs_toom::uses_ntt`, see ALGORITHMS):
+    dispatch was retuned by a sweep against Toom alone (`limbs_product::uses_ntt`, see ALGORITHMS):
     from 2,500 limbs the transform wins at every shape, and from 1,000 in many.
 - Speed, step 11 (2026-12-22): the CRT without 128-bit division. The compiler turned `crt`'s
   `u128 % Q` into a hardware `divq`, two a coefficient: `recompose` was 20% of the `ntt` bench.
@@ -1064,7 +1064,7 @@ Progress (2026-12-22):
    - measured against schoolbook, Malachite and GMP.
 2. **The rest, prototyped and measured:** Toom-6.5 and Toom-8.5, with the systematic sequence
    in `scripts/toom.py`, and Toom-(4,3), (5,3) and (6,3) if the ratio sweep leaves gaps.
-3. **Proofs, in ladder order:** Karatsuba, Toom-3 and Toom-4 (done, `limbs/toom`), the unbalanced variants and the dispatcher, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the
+3. **Proofs, in ladder order:** Karatsuba, Toom-3 and Toom-4 (done, `limbs/product`), the unbalanced variants and the dispatcher, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the
    differential test and planted bugs.
 4. **The small-prime transform**, after the prototype above. Azurite's DFT and
    convolution-theorem results (`Mul/SchonhageStrassen.lean` and its ring lemmas) are the

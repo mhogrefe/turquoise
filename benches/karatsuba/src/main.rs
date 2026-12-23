@@ -1,7 +1,7 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Checks `limbs_toom::mul` and `limbs_toom::square` against schoolbook (`limbs_mul::mul`) on
+//! Checks `limbs_product::mul` and `limbs_product::square` against schoolbook (`limbs_mul::mul`) on
 //! random limbs and limbs of all ones, at every length up to 300 and at unequal lengths, then
 //! times them against `limbs_mul::mul` and `limbs_mul::square`. Best of five, in nanoseconds a
 //! limb product (`n * m`, and `n²` for squares).
@@ -34,13 +34,13 @@ fn main() {
         for kind in 0..3 {
             let xs = limbs(&mut state, n, kind);
             let ys = limbs(&mut state, n, (kind + 1) % 3);
-            if limbs_toom::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
+            if limbs_product::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
                 if wrong < 5 {
                     println!("wrong product at {} by {}, kind {}", n, n, kind);
                 }
                 wrong += 1;
             }
-            if limbs_toom::square(&xs) != limbs_mul::mul(&xs, &xs) {
+            if limbs_product::square(&xs) != limbs_mul::mul(&xs, &xs) {
                 wrong += 1;
             }
         }
@@ -52,13 +52,13 @@ fn main() {
         for kind in 0..3 {
             let xs = limbs(&mut state, n, kind);
             let ys = limbs(&mut state, n, (kind + 1) % 3);
-            if limbs_toom::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
+            if limbs_product::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
                 if wrong < 5 {
                     println!("wrong product at {} by {}, kind {}", n, n, kind);
                 }
                 wrong += 1;
             }
-            if limbs_toom::square(&xs) != limbs_mul::mul(&xs, &xs) {
+            if limbs_product::square(&xs) != limbs_mul::mul(&xs, &xs) {
                 if wrong < 5 {
                     println!("wrong square at {}, kind {}", n, kind);
                 }
@@ -73,7 +73,7 @@ fn main() {
             for kind in 0..3 {
                 let xs = limbs(&mut state, n, kind);
                 let ys = limbs(&mut state, m, (kind + 2) % 3);
-                if limbs_toom::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
+                if limbs_product::mul(&xs, &ys) != limbs_mul::mul(&xs, &ys) {
                     wrong += 1;
                 }
             }
@@ -96,11 +96,11 @@ fn main() {
                 let start = Instant::now();
                 for _ in 0..rounds {
                     let p = if k == 0 {
-                        limbs_toom::mul(&xs, &ys)
+                        limbs_product::mul(&xs, &ys)
                     } else if k == 1 {
                         limbs_mul::mul(&xs, &ys)
                     } else if k == 2 {
-                        limbs_toom::square(&xs)
+                        limbs_product::square(&xs)
                     } else {
                         limbs_mul::square(&xs)
                     };

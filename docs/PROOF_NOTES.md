@@ -498,7 +498,7 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
 
 ## Karatsuba
 
-`limbs/toom` went in with Karatsuba, its squaring form and the piece loop proved in about 900
+`limbs/product` went in with Karatsuba, its squaring form and the piece loop proved in about 900
 lines, most of it list plumbing. What helped:
 
 - **Form a signed middle term modulo a power of two.** `a₀b₀ + a₁b₁ ∓ t` was made in `t`'s own

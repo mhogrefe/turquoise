@@ -186,7 +186,7 @@ leading zeros, and takes no sign or spaces; `FromStr`'s error is `()`.
   Malachite and GMP were timed as black boxes on the same pairs (results in ALGORITHMS.md).
 - `limbs/asm`: `add_into`, `mul_1` and `add_mul_1` in machine code for x86-64-v3, proved against
   Rattle's assembly model; `limbs_mul::mul` and `square` run their rows on `add_mul_1`.
-- `limbs/toom` (Milestone 5 begins): Karatsuba's method (MCA Algorithm 1.2, subtractive) and
+- `limbs/product` (named `limbs/toom` until 2026-12-23; Milestone 5 begins): Karatsuba's method (MCA Algorithm 1.2, subtractive) and
   its squaring form on slices, Toom-3 (MCA Algorithm 1.4) from 300 limbs, and `mul`, which cuts
   the longer operand into pieces as long as the shorter. `natural` multiplies and squares
   through it. Plan and measurements: [MUL_PLAN.md](MUL_PLAN.md).

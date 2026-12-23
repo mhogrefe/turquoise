@@ -1,8 +1,8 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Checks `limbs_ntt::product` (products and squares) against `limbs_toom::mul` and
-//! `limbs_toom::square` where Toom keeps them (`uses_ntt`, `uses_ntt_square`), everywhere modulo
+//! Checks `limbs_ntt::product` (products and squares) against `limbs_product::mul` and
+//! `limbs_product::square` where Toom keeps them (`uses_ntt`, `uses_ntt_square`), everywhere modulo
 //! `2^61 - 1`, and against schoolbook at a few sizes, on random limbs, limbs of all ones and
 //! half zeros, at small, odd and large lengths and at unequal lengths, and `limbs_ntt::residues3`
 //! against the direct cyclic convolution for each prime, then times the two. Best
@@ -188,7 +188,7 @@ fn main() {
             // Where Toom keeps the product it is an independent check; elsewhere only the residue
             // modulo 2^61 - 1 is.
             let differs = residue(&product) != expected || product.len() != n + m
-                || (!limbs_toom::uses_ntt(core::cmp::max(n, m), core::cmp::min(n, m)) && product != limbs_toom::mul(&xs, &ys));
+                || (!limbs_product::uses_ntt(core::cmp::max(n, m), core::cmp::min(n, m)) && product != limbs_product::mul(&xs, &ys));
             if differs {
                 if wrong < 5 {
                     println!("wrong product at {} by {}, kind {}", n, m, kind);
@@ -199,7 +199,7 @@ fn main() {
             let square = ntt_square(&xs);
             let expected = (residue(&xs) as u128 * residue(&xs) as u128 % p) as u64;
             if residue(&square) != expected || square.len() != 2 * n
-                || (!limbs_toom::uses_ntt_square(n) && square != limbs_toom::square(&xs)) {
+                || (!limbs_product::uses_ntt_square(n) && square != limbs_product::square(&xs)) {
                 if wrong < 5 {
                     println!("wrong square at {}, kind {}", n, kind);
                 }
@@ -266,11 +266,11 @@ fn main() {
                     let p = if k == 0 {
                         ntt(&xs, &ys)
                     } else if k == 1 {
-                        limbs_toom::mul(&xs, &ys)
+                        limbs_product::mul(&xs, &ys)
                     } else if k == 2 {
                         ntt_square(&xs)
                     } else {
-                        limbs_toom::square(&xs)
+                        limbs_product::square(&xs)
                     };
                     checksum = checksum.wrapping_add(p[0]);
                 }
