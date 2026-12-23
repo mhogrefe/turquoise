@@ -1126,3 +1126,14 @@ the Toom-3 notes:
   `prove!`. Facts about a `Vec`'s contents are lost through timing loops, so check the operands in
   a function on slices, `prove!` the fact once after the check, and pass it to a helper whose
   `requires` carries it into the loop.
+- **What correctness doesn't need, leave unproved, but test.** Newton–Barrett division is proved
+  correct for any reciprocal, so `reciprocal` promises only its length. That hid a bug the build
+  could not see: its correction loop was capped at two steps, which is too few at 193 limbs, and
+  the inaccurate reciprocal then sent Barrett's up loop through about `2^64` steps (the 3072-limb
+  bench never finished). A Python model of the code, limb for limb, found it in a minute. Model
+  any unproved approximation, and time sizes off the powers of 2 (3072, 5001, 7777, 12345).
+- **A copied branch proves as copied.** `div_barrett`'s long-quotient branch is `div_dc`'s code with
+  another call; its three answers were `div_dc`'s with the fact names renamed by a script
+  (`div_dc-top` to `div_barrett-top`, and so on), and they proved on the first run. The same
+  worked for `div_mod`'s answers from `div_mod_classic`'s (`deref` steps renumbered).
+

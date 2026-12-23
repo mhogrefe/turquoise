@@ -6,6 +6,11 @@
 //! Ziegler ("Fast recursive division", MPI-I-98-1-022, 1998), in the form of Brent and
 //! Zimmermann's MCA Algorithm 1.8 (RecursiveDivRem), in place as Azurite's
 //! `recursiveDivModLimbs` lays it out: the remainder in the low limbs, the quotient above it.
+//! For long divisors and quotients, Newton–Barrett division: an approximate reciprocal of the
+//! divisor by Newton's iteration (MCA Algorithm 3.5), then Barrett's quotient step (MCA Algorithm
+//! 2.5) block by block, after Azurite's `divModNewton`. Correctness never depends on how good the
+//! reciprocal is: each block's quotient is corrected by loops that end by a measure, so only the
+//! running time does.
 
 #![targets("x86_64-linux")]
 
@@ -14,6 +19,13 @@ ghost { from native.List use get_or };
 
 /// Divisors and quotients from this many limbs go through divide-and-conquer.
 pub const DC_DIV_THRESHOLD: usize = 60;
+
+/// Divisors from this many limbs, with a quotient at least as long, go through Newton–Barrett
+/// division.
+pub const NEWTON_DIV_THRESHOLD: usize = 3200;
+
+/// Below this many limbs the reciprocal is computed by long division.
+pub const RECIPROCAL_BASE: usize = 64;
 
 /// Copies all but the top limb of `src` into `dst` and returns that limb.
 #[total]
@@ -185,12 +197,12 @@ pub fn div_dc(a: &mut [u64], b: &[u64]) -> u64
 }
 
 /// The quotient and remainder of `xs` by `ys`, which has at least two limbs and a nonzero top
-/// limb: `limbs_div::div_mod` when the divisor or the quotient is shorter than
+/// limb, without Newton's method: `limbs_div::div_mod` when the divisor or the quotient is shorter than
 /// `DC_DIV_THRESHOLD`; otherwise both are shifted left until the divisor's top bit is set, `div_dc`
 /// divides, and the remainder is shifted back. The quotient has `xs.len() - ys.len() + 1` limbs
 /// and the remainder `ys.len()`.
 #[total]
-pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
+pub fn div_mod_classic(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
     requires { 2 ≤ length ys.now }
     requires { length ys.now ≤ length xs.now }
     requires { 0 < get_or ys.now (length ys.now - 1) 0 }
@@ -209,6 +221,150 @@ pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
     d.truncate(n);
     let mut u = limbs_shift::shl(xs, s);
     div_dc(&mut u, &d);
+    let (low, high) = u.split_at(n);
+    let q = to_limbs(high);
+    let mut r = to_limbs(low);
+    limbs_shift::shr_bits_in_place(&mut r, s);
+    (q, r)
+}
+
+/// An approximation `x`, of `n + 1` limbs, to `β^(2n) / a` for `a` of `n` limbs (MCA Algorithm 3.5,
+/// ApproximateReciprocal): below `RECIPROCAL_BASE` limbs `⌊(β^(2n) − 1) / a⌋` by long division;
+/// else, with `n = l + h` and `h` the larger half, the reciprocal `x_h` of the top `h` limbs, the
+/// product `t = a x_h` brought below `β^(n+h)` by taking `a` from it (and one from `x_h`) while its
+/// top limb is nonzero, and Newton's step
+/// `x = x_h β^l + ⌊(β^(n+h) − t) / β^l · x_h / β^(2h−l)⌋`. With the top bit of `a` set,
+/// `a x < β^(2n) ≤ a (x + 2)`; only the length is proved, since division's correctness doesn't
+/// depend on the rest.
+#[total]
+pub fn reciprocal(a: &[u64]) -> Vec<u64>
+    requires two { 2 ≤ length a.now }
+    requires top { 0 < get_or a.now (length a.now - 1) 0 }
+    ensures length { length result ≡ length a.now + 1 }
+{
+    let n = a.len();
+    let one: [u64; 1] = [1];
+    if n < RECIPROCAL_BASE {
+        let mut ones = vec![0; 2 * n];
+        sub_whole(&mut ones, &one);
+        let (q, _) = div_mod_classic(&ones, a);
+        return q;
+    }
+    let l = (n - 1) / 2;
+    let h = n - l;
+    let (_, ah) = a.split_at(l);
+    let mut xh = reciprocal(ah);
+    let mut t = limbs_product::mul(a, &xh);
+    let mut over = t[n + h] != 0;
+    'fix: while over {
+        sub_whole(&mut xh, &one);
+        sub_whole(&mut t, a);
+        over = t[n + h] != 0;
+    }
+    let mut z = vec![0; n + h];
+    let (t_low, _) = t.split_at(n + h);
+    sub_whole(&mut z, t_low);
+    let (_, tm) = z.split_at(l);
+    let u = limbs_product::mul(tm, &xh);
+    let mut x = vec![0; n + 1];
+    let (_, x_high) = x.split_at_mut(l);
+    limbs_product::copy_into(x_high, &xh);
+    let (_, u_high) = u.split_at(2 * h - l);
+    add_whole(&mut x, u_high);
+    x
+}
+
+/// `div_dc`'s division, given `x` of `n + 1` limbs, an approximate reciprocal of `b`. A quotient
+/// of `n` limbs (`m = n`): subtract `b` from the top `n` limbs once if they are at least `b` (the
+/// quotient's top limb), estimate the rest as `q = ⌊⌊a / β^n⌋ x / β^n⌋` (MCA Algorithm 2.5,
+/// Barrett's step), held to `n` limbs, subtract `q b`, then add `b` back while negative and
+/// subtract it while the remainder is at least `b`, adjusting `q`. A longer quotient goes `n` limbs
+/// at a time from the top, as in `div_dc`; a shorter one goes to `div_dc`.
+#[total]
+pub fn div_barrett(a: &mut [u64], b: &[u64], x: &[u64]) -> u64
+    requires two { 2 ≤ length b.now }
+    requires longer { length b.now ≤ length a.old }
+    requires top { 2 ^ 63 ≤ get_or b.now (length b.now - 1) 0 }
+    requires reciprocal { length x.now ≡ length b.now + 1 }
+    ensures remainder { value (take (length b.now) a.new) ≡ value a.old % value b.now }
+    ensures quotient {
+        value (drop (length b.now) a.new) + 2 ^ (64 * (length a.old - length b.now)) * result ≡ value a.old / value b.now
+    }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { result ≤ 1 }
+{
+    let n = b.len();
+    let m = a.len() - n;
+    if m > n {
+        let (_, high) = a.split_at_mut(m - n);
+        let top = div_barrett(high, b, x);
+        let (low, quotient) = a.split_at_mut(m);
+        let rest_top = div_barrett(low, b, x);
+        let one: [u64; 1] = [rest_top];
+        let carry = add_whole(quotient, &one);
+        return if carry { top + 1 } else { top };
+    }
+    if m < n {
+        return div_dc(a, b);
+    }
+    let one: [u64; 1] = [1];
+    let (_, hi) = a.split_at_mut(n);
+    let below = sub_whole(hi, b);
+    if below {
+        add_whole(hi, b);
+    }
+    let (_, hi_now) = a.split_at(n);
+    let e = limbs_product::mul(hi_now, x);
+    let (_, e_high) = e.split_at(n);
+    let (e_low, e_top) = e_high.split_at(n);
+    let mut q = to_limbs(e_low);
+    if e_top[0] != 0 {
+        limbs_product::zero_fill(&mut q);
+        sub_whole(&mut q, &one);
+    }
+    let p = limbs_product::mul(&q, b);
+    let mut negative = sub_whole(a, &p);
+    'down: while negative {
+        let carry = add_whole(a, b);
+        decrement(&mut q);
+        negative = !carry;
+    }
+    let mut fits = !sub_whole(a, b);
+    'up: while fits {
+        add_whole(&mut q, &one);
+        fits = !sub_whole(a, b);
+    }
+    add_whole(a, b);
+    let (_, out) = a.split_at_mut(n);
+    limbs_product::copy_into(out, &q);
+    if below { 0 } else { 1 }
+}
+
+/// The quotient and remainder of `xs` by `ys`, which has at least two limbs and a nonzero top
+/// limb: `div_mod_classic` unless the divisor has at least `NEWTON_DIV_THRESHOLD` limbs and the
+/// quotient is at least as long; then both are shifted left until the divisor's top bit is set,
+/// `div_barrett` divides with the divisor's `reciprocal`, and the remainder is shifted back.
+#[total]
+pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
+    requires { 2 ≤ length ys.now }
+    requires { length ys.now ≤ length xs.now }
+    requires { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures quotient { value result.0 ≡ value xs.now / value ys.now }
+    ensures remainder { value result.1 ≡ value xs.now % value ys.now }
+    ensures quotient_length { length result.0 ≡ length xs.now - length ys.now + 1 }
+    ensures remainder_length { length result.1 ≡ length ys.now }
+{
+    let n = ys.len();
+    let l = xs.len();
+    if n < NEWTON_DIV_THRESHOLD || l - n < n {
+        return div_mod_classic(xs, ys);
+    }
+    let s = ys[n - 1].leading_zeros() as u64;
+    let mut d = limbs_shift::shl(ys, s);
+    d.truncate(n);
+    let mut u = limbs_shift::shl(xs, s);
+    let x = reciprocal(&d);
+    div_barrett(&mut u, &d, &x);
     let (low, high) = u.split_at(n);
     let q = to_limbs(high);
     let mut r = to_limbs(low);

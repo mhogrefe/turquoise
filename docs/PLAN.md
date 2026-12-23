@@ -192,10 +192,12 @@ leading zeros, and takes no sign or spaces; `FromStr`'s error is `()`.
   through it. Plan and measurements: [MUL_PLAN.md](MUL_PLAN.md).
 - `limbs/quotient`: Burnikel–Ziegler division (MCA Algorithm 1.8, after Azurite's
   `recursiveDivModLimbs`) in place on slices, over `limbs_div::div_mod` below 60 limbs of divisor
-  or quotient; `natural` divides through it. Correctness is proved without normalization (the
-  add-back loops end by a measure), and `div_mod` normalizes for speed. Next for division: Newton
-  (Barrett) division above about 4096 limbs, where Malachite and GMP pull ahead, and an in-place
-  schoolbook base case.
+  or quotient, and Newton–Barrett division (MCA Algorithms 3.5 and 2.5) from 3200 limbs of divisor
+  with a quotient as long; `natural` divides through it. Correctness is proved without
+  normalization or the reciprocal's accuracy (each correction loop ends by a measure), which only
+  decide the speed. Next for division: wrap-around and short products in the reciprocal and in
+  Barrett's step, Newton for long quotients over shorter divisors (Azurite's ranges), and an
+  in-place schoolbook base case.
 
 Next: faster linear kernels for Toom, then Toom-3 squaring and Toom-4 (MUL_PLAN.md).
 

@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times the quotient and remainder of `2n` pseudo-random limbs by `n`, for several `n`, best of
-//! three, in nanoseconds per limb of the dividend: `limbs_div::div_mod` (schoolbook) and
-//! `limbs_quotient::div_mod` (divide and conquer above its threshold), with a check that the two
+//! three, in nanoseconds per limb of the dividend: `limbs_div::div_mod` (schoolbook),
+//! `limbs_quotient::div_mod_classic` (divide and conquer above its threshold) and
+//! `limbs_quotient::div_mod` (Newton–Barrett above its own), with a check that the last two
 //! agree and a checksum that keeps the work from being optimized away. The operands come from the
-//! same xorshift seed as those of the Malachite and GMP harnesses. Pass `dc` to skip schoolbook.
+//! same xorshift seed as those of the Malachite and GMP harnesses. Pass `dc` to skip schoolbook, or
+//! a length to time only that one.
 
 #![dialect(Rust)]
 
@@ -23,9 +25,9 @@ fn next(state: &mut u64) -> u64 {
     x
 }
 
-/// Best of three timings of `rounds` divisions of `xs` by `ys`, schoolbook (`dc` false) or divide
-/// and conquer, in nanoseconds a division, and a checksum.
-fn time(xs: &[u64], ys: &[u64], rounds: usize, dc: bool) -> (f64, u64)
+/// Best of three timings of `rounds` divisions of `xs` by `ys`, in nanoseconds a division, and a
+/// checksum: schoolbook (`which` 0), without Newton (1), or the full ladder (2).
+fn time(xs: &[u64], ys: &[u64], rounds: usize, which: usize) -> (f64, u64)
     requires { 2 ≤ length ys.now }
     requires { length ys.now ≤ length xs.now }
     requires { 0 < get_or ys.now (length ys.now - 1) 0 }
@@ -35,7 +37,13 @@ fn time(xs: &[u64], ys: &[u64], rounds: usize, dc: bool) -> (f64, u64)
     for _ in 0..3 {
         let start = Instant::now();
         for _ in 0..rounds {
-            let (q, r) = if dc { limbs_quotient::div_mod(xs, ys) } else { limbs_div::div_mod(xs, ys) };
+            let (q, r) = if which == 0 {
+                limbs_div::div_mod(xs, ys)
+            } else if which == 1 {
+                limbs_quotient::div_mod_classic(xs, ys)
+            } else {
+                limbs_quotient::div_mod(xs, ys)
+            };
             checksum = checksum.wrapping_add(q.len() as u64 + r.len() as u64);
         }
         let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
@@ -47,37 +55,42 @@ fn time(xs: &[u64], ys: &[u64], rounds: usize, dc: bool) -> (f64, u64)
 }
 
 /// Times both divisions of `xs` by `ys` (or only divide and conquer) and checks that they agree.
-fn run(xs: &[u64], ys: &[u64], rounds: usize, skip_schoolbook: bool) -> (f64, f64, u64) {
+fn run(xs: &[u64], ys: &[u64], rounds: usize, skip_schoolbook: bool) -> (f64, f64, f64, u64) {
     let m = ys.len();
     if m < 2 || m > xs.len() || ys[m - 1] == 0 {
-        return (0.0, 0.0, 0);
+        return (0.0, 0.0, 0.0, 0);
     }
     prove! { 0 < get_or ys.now (length ys.now - 1) 0 };
     let mut school = 0.0;
     let mut checksum: u64 = 0;
     if !skip_schoolbook {
-        let (ns, c) = time(xs, ys, rounds, false);
+        let (ns, c) = time(xs, ys, rounds, 0);
         school = ns;
         checksum = checksum.wrapping_add(c);
-        let (q1, r1) = limbs_div::div_mod(xs, ys);
-        let (q2, r2) = limbs_quotient::div_mod(xs, ys);
-        if q1 != q2 || r1 != r2 {
-            println!("MISMATCH at {}", m);
-        }
     }
-    let (dc, c) = time(xs, ys, rounds, true);
-    (school, dc, checksum.wrapping_add(c))
+    let (q1, r1) = limbs_quotient::div_mod_classic(xs, ys);
+    let (q2, r2) = limbs_quotient::div_mod(xs, ys);
+    if q1 != q2 || r1 != r2 {
+        println!("MISMATCH at {}", m);
+    }
+    let (dc, c1) = time(xs, ys, rounds, 1);
+    let (newton, c2) = time(xs, ys, rounds, 2);
+    (school, dc, newton, checksum.wrapping_add(c1).wrapping_add(c2))
 }
 
 fn main() {
-    let lengths: Vec<usize> = vec![64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
-    let skip_schoolbook = match std::env::args().nth(1) {
-        Some(_) => true,
-        None => false,
+    let all: Vec<usize> = vec![64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
+    // `dc` skips schoolbook; a number times that one length, without schoolbook.
+    let (lengths, skip_schoolbook): (Vec<usize>, bool) = match std::env::args().nth(1) {
+        Some(arg) => match arg.parse::<usize>() {
+            Ok(n) => (vec![n], true),
+            Err(_) => (all, true),
+        },
+        None => (all, false),
     };
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut checksum: u64 = 0;
-    println!("{:>8} {:>11} {:>11}", "n", "schoolbook", "dc");
+    println!("{:>8} {:>11} {:>11} {:>11}", "n", "schoolbook", "dc", "newton");
     for &n in lengths.iter() {
         let mut xs = Vec::with_capacity(2 * n);
         let mut ys = Vec::with_capacity(n);
@@ -88,10 +101,10 @@ fn main() {
             ys.push(next(&mut state));
         }
         let rounds = core::cmp::max(1, (1usize << 22) / (n * n / 16 + 64));
-        let (school, dc, c) = run(&xs, &ys, rounds, skip_schoolbook);
+        let (school, dc, newton, c) = run(&xs, &ys, rounds, skip_schoolbook);
         checksum = checksum.wrapping_add(c);
         let per = (2 * n) as f64;
-        println!("{:>8} {:>11.2} {:>11.2}", n, school / per, dc / per);
+        println!("{:>8} {:>11.2} {:>11.2} {:>11.2}", n, school / per, dc / per, newton / per);
     }
     println!("checksum {}", checksum);
 }

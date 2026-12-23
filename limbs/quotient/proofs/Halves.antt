@@ -13,6 +13,7 @@ from native.List use get_or, get_or-drop, drop, length, lengths, take, drop-appe
 from native.Nat use add-mul, div-add-mod, div-eq_of_lt, mod-eq_of_lt, mod-lt, mul-add, mul-add-div, mul-add-mod_self_left,
     mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, mul_left_comm, zero-mul, mul-zero, pow-add, div-lt_iff_lt-mul, mul-div_left, mul-le-mul_right
 from std.Bool use Bool, cond, false, not, true
+from native.Bool use eqb
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌≢◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -299,4 +300,76 @@ read-limb l i x at =
     elim cases [
       | inl inside ↦ cc (at, get_elem?-eq-get_or l 0 {n = i} inside)
       | inr outside ↦ absurd (cc (at, get_elem?-eq-none l {n = i} outside))
+    ]
+
+-- Barrett's block once `b` is taken from the top limbs `T` times: the dividend less `β^n b T` is
+-- the low limbs with what is left above them, below `b β^n`.
+pub barrett-top : (lo hi hf B T E : ℕ) → lo < E → hf + B * T ≡ hi → hf < B
+    → (E * (B * T) ≤ lo + E * hi) × (lo + E * hi - E * (B * T) < B * E) × (lo + E * hi - E * (B * T) ≡ lo + E * hf)
+barrett-top lo hi hf B T E lt e hb =
+    let e1 : E * hi ≡ E * hf + E * (B * T) = ap (λ t. E * t) (sym e) ∙ mul-add E hf (B * T) in
+    let le : E * (hf + 1) ≤ E * B = mul-le-mul_left E (omega hb) in
+    let e2 : E * (hf + 1) ≡ E * hf + E = mul-add E hf 1 ∙ omega in
+    (omega e1, omega (e1, le, e2, mul_comm B E), omega e1)
+
+-- What a subtraction undone by an add leaves, or keeps: the top limbs of a Barrett block.
+pub below-undo : (hi h1 h2 B E : ℕ) (c : Bool) → hi < E → h1 < E → h2 < E → h1 + B ≡ hi + E
+    → h2 + E * cond c 1 0 ≡ h1 + B → (h2 ≡ hi) × (hi < B)
+below-undo hi h1 h2 B E c l0 l1 l2 e1 =
+    elim c as (λ t. h2 + E * cond t 1 0 ≡ h1 + B → (h2 ≡ hi) × (hi < B)) [
+      true ↦ λ h. (grind (h, e1), grind (e1, l1))
+    | false ↦ λ h. absurd (grind (h, e1, l2))
+    ]
+
+pub below-keep : (hi h1 B E P : ℕ) → hi < E → E ≡ 2 * P → P ≤ B → h1 + B ≡ hi → h1 < B
+below-keep hi h1 B E P l e p s = omega (l, e, p, s)
+
+-- One step up in a Barrett block: `b` fitted once more, so the quotient goes up by one without
+-- wrapping (`(q + 1) b ≤ A < b N`), and the next subtraction keeps the invariant.
+pub up-step : (a a2 q q2 B X E N : ℕ) (s c : Bool) → a + q * B + B ≡ X → X < B * N → q2 < N
+    → q2 + N * cond c 1 0 ≡ q + 1 → a2 + B ≡ a + E * cond s 1 0
+    → (q2 ≡ q + 1) × (a2 + q2 * B + B ≡ X + E * cond (not s) 0 1) × (q2 * B ≤ X)
+up-step a a2 q q2 B X E N s c inv lt q2l inc sub =
+    let qb : (q + 1) * B ≡ q * B + B = add-mul q 1 B ∙ omega in
+    let ql : q + 1 < N = lt-of-mul-lt (q + 1) N B (omega (qb, inv, lt, mul_comm B N)) in
+    let e : q2 ≡ q + 1 =
+        elim c as (λ t. q2 + N * cond t 1 0 ≡ q + 1 → q2 ≡ q + 1) [
+          true ↦ λ h. absurd (grind (h, ql))
+        | false ↦ λ h. grind (h)
+        ] inc in
+    let q2b : q2 * B ≡ q * B + B = ap (λ t. t * B) e ∙ qb in
+    let st : a2 + q2 * B + B ≡ X + E * cond (not s) 0 1 =
+        elim s as (λ t. a2 + B ≡ a + E * cond t 1 0 → a2 + q2 * B + B ≡ X + E * cond (not t) 0 1) [
+          true ↦ λ h. grind (h, q2b, inv)
+        | false ↦ λ h. grind (h, q2b, inv)
+        ] sub in
+    (e, st, omega (q2b, inv))
+
+-- The end of a Barrett block: the subtraction that failed is undone, which carries, and leaves
+-- the remainder below `b`.
+pub up-exit : (a a3 q B X E : ℕ) (c : Bool) → a < E → a3 < E → a + q * B + B ≡ X + E → q * B ≤ X
+    → a3 + E * cond c 1 0 ≡ a + B → (a3 + q * B ≡ X) × (a3 < B)
+up-exit a a3 q B X E c al a3l inv le =
+    elim c as (λ t. a3 + E * cond t 1 0 ≡ a + B → (a3 + q * B ≡ X) × (a3 < B)) [
+      true ↦ λ h. (grind (h, inv), grind (h, al))
+    | false ↦ λ h. absurd (grind (h, inv, le, a3l))
+    ]
+
+-- A nonzero limb at `j` puts the number at least at `β^j`.
+pub over-bound : (t : List ℕ) (j v : ℕ) (o : Bool) → get_elem? t j ≡ some v → o ≡ not (eqb v 0) → o ≡ true
+    → 2 ^ (64 * j) ≤ value t
+over-bound t j v o at oe ot =
+    let g : get_or t j 0 ≡ v = read-limb t j v at in
+    let nz : 1 ≤ v = grind (oe, ot) in
+    let td : value t ≡ value (take j t) + 2 ^ (64 * j) * value (drop j t) = value-take-drop j t in
+    let ds : value (drop j t) ≡ get_or t j 0 + 2 ^ 64 * value (drop (suc j) t) = value-drop-suc j t in
+    let le : 2 ^ (64 * j) * 1 ≤ 2 ^ (64 * j) * value (drop j t) = mul-le-mul_left (2 ^ (64 * j)) (omega (ds, g, nz)) in
+    omega (td, le)
+
+-- Taking a smaller positive number from one at least `P` doesn't borrow, so it falls.
+pub sub-less : (o nw a E P : ℕ) (c : Bool) → nw < E → P ≤ o → a < P → 0 < a → nw + a ≡ o + E * cond c 1 0 → nw < o
+sub-less o nw a E P c nl po ap0 a0 =
+    elim c as (λ t. nw + a ≡ o + E * cond t 1 0 → nw < o) [
+      true ↦ λ h. absurd (grind (h, nl, po, ap0))
+    | false ↦ λ h. grind (h, a0)
     ]
