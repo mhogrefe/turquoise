@@ -8,5 +8,28 @@ public function proved to compute its mathematical specification.
 
 Status: planning. See [docs/PLAN.md](docs/PLAN.md).
 
+## Performance
+
+Multiplication of natural numbers is proved and faster than GMP from about 1,000 limbs (64,000
+bits) up, and faster than Malachite from 1,000 to 500,000 limbs. Below 1,000 limbs GMP is still
+ahead. Nanoseconds per limb of the result, for balanced products of random numbers on one x86-64
+core (2026-12-23, `benches/natural_mul`, best of three; Malachite 0.14 and GMP run as black boxes
+on the same operands):
+
+| Limbs per operand | Turquoise | Malachite | GMP |
+|---:|---:|---:|---:|
+| 64 | 13.7 | 17.3 | 12.2 |
+| 256 | 31.8 | 38.9 | 27.6 |
+| 1,024 | 39.4 | 47.2 | 51.2 |
+| 4,096 | 42.8 | 51.2 | 87.9 |
+| 15,625 | 51.8 | 88.7 | 94.8 |
+| 152,580 | 84.9 | 87.9 | 148.9 |
+| 524,288 | 95.1 | 106.2 | 205.2 |
+| 600,000 | 186.6 | 110.3 | 196.8 |
+| 1,048,576 | 140.6 | 113.9 | 216.5 |
+
+Squares follow the same pattern. Large products use a small-prime number-theoretic transform
+(three primes up to 2^20 limbs in all, four up to 2^42); see [docs/MUL_PLAN.md](docs/MUL_PLAN.md).
+
 Turquoise is licensed under the Apache License 2.0. It contains no code derived from Malachite's LGPL sources, GMP, MPFR or
 FLINT; see [docs/PROVENANCE.md](docs/PROVENANCE.md).

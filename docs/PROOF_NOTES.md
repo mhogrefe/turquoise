@@ -1092,3 +1092,17 @@ the Toom-3 notes:
 - **perf** needs `kernel.perf_event_paranoid` at 1 or below (the author can set it with sudo; it
   resets on reboot). It then sees user code only; `perf stat` gives system time and page faults.
   This VM has no branch-miss counters.
+- **A planted bug can be refused for a name.** Raising `product`'s `if t <= 1048576` to `2097152`
+  was refused only because the fact `if-t-le1048576` had changed its name. Plant the bug where the
+  names stay: calling `mul_ntt_t` in the four-prime branch left the real goal `k ≤ 20` open.
+- **Widening a bound shared by several callers: wrap the narrow ones.** When `roots` and its
+  lemmas went from `k ≤ 20` to `k ≤ 42`, the callers that still knew only `k ≤ 20` passed
+  `known.requires.size` where the lemma now wanted `k ≤ 42`; replacing each by
+  `(omega known.requires.size)` with a `sed` fixed them all. Keep a function whose own proof needs
+  the old bound (here `mul_ntt_t`, whose three-prime CRT is exact only to `3·2^19`) at the old bound.
+- **Garner's theorem for four primes reduces to three by `omega`.** With `c' = c % (q0q1q2)` and
+  `m = c / (q0q1q2) < q3`, the three-prime `garner` on `c'` gives its digits, and `omega` alone
+  shows `t3 ≡ m` from the residue modulo `q3` (`garner-four`, `proofs/Garner.antt`, five lines).
+- **A lane kernel's answers share one prefix.** `top4`'s six answers each need the same twenty
+  lane equalities and unstored digits. A Python script wrote the prefix once and pasted it into
+  each answer; all six proved on the first run.

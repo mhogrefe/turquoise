@@ -1037,8 +1037,17 @@ Progress (2026-12-22):
   600000² 1105 / 110.3 / 196.8, 1048576² 1410 / 113.9 / 216.5. Squares: 64 10.4 / 14.7 / 9.0, 256
   24.3 / 32.9 / 19.0, 1024 30.0 / 37.1 / 36.0, 4096 32.4 / 40.7 / 67.8, 15625 37.1 / 49.5 / 67.6,
   152580 60.4 / 84.7 / 97.2, 524288 67.4 / 86.7 / 130.0, 600000 867 / 91.1 / 131.1. Fastest from
-  1024 limbs to the bound; past `2^20` limbs in all the product is Toom-4's, about 10 times slower.
+  1024 limbs to the bound; past `2^20` limbs in all the product was Toom-4's, about 10 times slower (see the next item).
   At low fills (152580², 58% of `2^19` points) the lead is smallest.
+- A fourth prime (2026-12-23): `159·2^42 + 1`, and roots of order `2^42` for all four, so the
+  transform reaches `2^42` limbs in all (a coefficient below `2^170`, the four primes' product about
+  `2^199`). `product` keeps three primes up to `2^20` limbs and takes four above (`mul_ntt_t4`,
+  `recompose4`, `tops`, `crt_digits4`); `uses_ntt` and `uses_ntt_square` move to `2^42` and `2^41`,
+  Toom beyond, so multiplication stays total. `benches/natural_mul` (ours / Malachite / GMP):
+  products 600000² 186.6 / 110.3 / 196.8 (from 1105), 1048576² 140.6 / 113.9 / 216.5 (from 1410);
+  squares 600000 127.1 / 91.1 / 131.1 (from 867), 1048576 97.5. Ahead of GMP, behind Malachite by
+  23–69%: four transforms against three, a scalar load for the fourth prime, and at 600000² a
+  `2^21`-point transform 57% full. The rest of the table is unchanged within noise.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
   levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
   permute once the selector emits one; `finish` folded into `pointwise`; the zero fill before `tfwd4z` (a write pass over `h`) folded into
