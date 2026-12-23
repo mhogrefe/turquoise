@@ -181,10 +181,11 @@ except that base 10 uses the constant `e = 19`. `k` is the count of digits.
 
 | Function | Algorithm | Time | Alloc | Known costs |
 |---|---|---|---|---|
-| `in_base_bytes` (internal), `ToStringBase` | `to_digits_asc_ref`, then one byte per digit from the top (`"0"` for zero); the `String` is made by `String::from_utf8`, whose check can't fail on ASCII | as `to_digits_asc_ref`, plus O(k) | the digits (8 bytes each), the bytes, and the check's pass | The digits are a `Vec<u64>` 8 times the size of the text: the base case could write bytes directly (base 10: two digits at a time from a 100-entry table). `from_utf8` checks bytes that are ASCII by construction; an unchecked constructor isn't open to other crates. A power-of-2 base could read bits directly. |
-| `from_base_bytes` (internal), `FromStringBase` | One digit per byte from the bottom into a `Vec<u64>`, stopping at the first byte that isn't a digit below the base; then `from_digits_asc_ref` | as `from_digits_asc_ref`, plus O(k) | the digits, plus `from_digits_asc_ref`'s | `from_digits_asc_ref` checks the digits again. Bytes could be combined into limb-sized groups directly, without the digit vector. |
+| `in_base_bytes`, `ToStringBase` | `to_digits_asc_ref`, then one byte per digit from the top (`"0"` for zero); the `String` is made by `String::from_utf8`, whose check can't fail on ASCII | as `to_digits_asc_ref`, plus O(k) | the digits (8 bytes each), the bytes, and the check's pass | The digits are a `Vec<u64>` 8 times the size of the text: the base case could write bytes directly (base 10: two digits at a time from a 100-entry table). `from_utf8` checks bytes that are ASCII by construction; an unchecked constructor isn't open to other crates. A power-of-2 base could read bits directly. |
+| `from_base_bytes`, `FromStringBase` | One digit per byte from the bottom into a `Vec<u64>`, stopping at the first byte that isn't a digit below the base; then `from_digits_asc_ref` | as `from_digits_asc_ref`, plus O(k) | the digits, plus `from_digits_asc_ref`'s | `from_digits_asc_ref` checks the digits again. Bytes could be combined into limb-sized groups directly, without the digit vector. |
 | `Display` | `in_base_bytes(10)`, then `Formatter::pad_integral` (width, fill and `0` padding as for primitive integers) | as `in_base_bytes` | as `in_base_bytes`, plus the `String` | As `in_base_bytes`. |
 | `FromStr` | An optional `+`, then `from_base_bytes(10, …)`; the error is `()` | as `from_base_bytes` | as `from_base_bytes` | — |
+| `decimal_string`, `from_numeral` | `in_base_bytes(10)` and `from_base_bytes(10, …)`, with contracts in Rattle's `decimal` spec for `integer` to use | as those | as those | — |
 
 ## `natural`: shifts
 
@@ -215,3 +216,24 @@ except that base 10 uses the constant `e = 19`. `k` is the count of digits.
 |---|---|---|---|---|
 | `mul_limb` | `Small`: one `u128` product; else `limbs_mul::mul_limb`, then trim | O(n) | 0 or 1 | — |
 | `div_mod_limb` | `Small`: primitive `/` and `%`; else `limbs_div::div_mod_limb`, then trim | O(n) | 0 or 1 | See `limbs_div::div_mod_limb`. |
+
+## `integer`
+
+An `Integer` is a sign and a `Natural` magnitude, with zero never negative (a ghost invariant), so
+each operation is one or two `Natural` operations and a sign.
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `cmp`, `==` | Signs, then the magnitudes (reversed for two negatives) | O(n) | 0 | — |
+| `-a`, `abs`, `unsigned_abs` | Flip or set the sign; by reference, clone the magnitude | O(1), or O(n) to clone | 0 or 1 | — |
+| `a + b`, `a - b` | Same signs: add the magnitudes. Otherwise subtract the smaller magnitude from the larger (`saturating_sub` after a comparison) and take the larger one's sign | O(n) | 1 | Compares the magnitudes before subtracting, a second pass that a subtraction reporting its borrow would save. By-value forms don't reuse the operands' buffers (`Natural`'s `+` by value does, but `saturating_sub` takes references). |
+| `a * b`, `square` | The magnitudes' product (or square), sign by the signs | as `Natural` | as `Natural` | — |
+| `/`, `%`, `div_rem` | `Natural`'s `div_rem` of the magnitudes; quotient sign by the signs, remainder the dividend's (truncating, as on primitive types) | as `Natural` | as `Natural` | `/` alone computes the remainder too, as `Natural`'s does. |
+| `div_round` | `Natural`'s `div_round` of the magnitudes, in the mode with Floor and Ceiling swapped when the quotient is negative; the order reversed then | as `Natural` | as `Natural` | — |
+| `div_exact` | `Natural`'s `div_exact` of the magnitudes | as `Natural` | as `Natural` | — |
+| `<<` | The magnitude's left shift | O(n + k/64) | 1 | — |
+| `>>` (floor), `shr_round` | Nonnegative: the magnitude's right shift. Negative: the magnitude's `shr_round` up (or in the swapped mode), negated | O(n) | 1 | — |
+| `pow` | The magnitude's power; negative for a negative base and odd exponent | as `Natural` | as `Natural` | — |
+| Conversions to primitive types | `Natural::low_u128` of the magnitude, negated mod `2^128` for a negative value, then `base`'s helpers | O(1) | 0 | — |
+| `Display`, `FromStr` | `Natural::decimal_string` with `pad_integral` for the sign; reading strips a `-` and calls `Natural::from_numeral`, else `Natural`'s `FromStr` | as `Natural` | as `Natural` | — |
+

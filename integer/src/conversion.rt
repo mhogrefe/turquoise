@@ -1,0 +1,225 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conversions between `Integer` and the primitive integer types and `Natural`. Their meaning is
+//! that of the conversions between primitive types, in `specs.Conversions`: a value always
+//! converts into `Integer`, and out of it, it fits, wraps (two's complement) or saturates.
+
+use base::conversion::{CheckedFrom, ConvertibleFrom, OverflowingFrom, SaturatingFrom, WrappingFrom};
+
+use natural::Natural;
+
+use crate::Integer;
+
+ghost { from RattleIntegers.Integer use magnitude, modulo, negative };
+
+impl Integer {
+    /// The integer mod `2 ^ 128`, its magnitude mod `2 ^ 128`, and whether the magnitude is below
+    /// `2 ^ 128`.
+    #[total]
+    fn low_parts(&self) -> (u128, u128, bool)
+        ensures low { result.0 ≡ modulo self.now (2 ^ 128) }
+        ensures magnitude { result.1 ≡ magnitude self.now % 2 ^ 128 }
+        ensures fits { result.2 ≡ ltb (magnitude self.now) (2 ^ 128) }
+    {
+        let (low, small) = self.abs.low_u128();
+        if self.sign {
+            (low, low, small)
+        } else {
+            (low.wrapping_neg(), low, small)
+        }
+    }
+}
+
+/// The five conversions from `&Integer` to `$T`, whose helpers in `base` are `$tm`, whose width
+/// is `$width`, and whose range, wraparound and saturation are `$fits`, `$wrapped` and
+/// `$saturated`.
+macro_rules! to_primitive {
+    ($T:ident $tm:ident $width:path, $fits:path, $wrapped:path, $saturated:path) => {
+        impl<'a> ConvertibleFrom<&'a Integer> for $T {
+            ghost convertible_from_gives = {
+                λ value result. result ≡ $fits ($width usize_bits) value.now
+            };
+
+            #[inline]
+            #[total]
+            fn convertible_from(value: &'a Integer) -> bool {
+                let (_, magnitude, small) = value.low_parts();
+                small && base::conversion::$tm::fits(!value.sign, magnitude)
+            }
+        }
+
+        impl<'a> CheckedFrom<&'a Integer> for $T {
+            ghost checked_from_gives = {
+                λ value result.
+                    result ≡ cond ($fits ($width usize_bits) value.now) (Some ($wrapped ($width usize_bits) value.now)) None
+            };
+
+            #[inline]
+            #[total]
+            fn checked_from(value: &'a Integer) -> Option<$T> {
+                let (low, magnitude, small) = value.low_parts();
+                if small && base::conversion::$tm::fits(!value.sign, magnitude) {
+                    Some(base::conversion::$tm::wrapping(low))
+                } else {
+                    None
+                }
+            }
+        }
+
+        impl<'a> WrappingFrom<&'a Integer> for $T {
+            ghost wrapping_from_gives = {
+                λ value result. result ≡ $wrapped ($width usize_bits) value.now
+            };
+
+            #[inline]
+            #[total]
+            fn wrapping_from(value: &'a Integer) -> $T {
+                let (low, _, _) = value.low_parts();
+                base::conversion::$tm::wrapping(low)
+            }
+        }
+
+        impl<'a> OverflowingFrom<&'a Integer> for $T {
+            ghost overflowing_from_gives = {
+                λ value result overflowed.
+                    (result ≡ $wrapped ($width usize_bits) value.now)
+                    × (overflowed ≡ not ($fits ($width usize_bits) value.now))
+            };
+
+            #[inline]
+            #[total]
+            fn overflowing_from(value: &'a Integer) -> ($T, bool) {
+                let (low, magnitude, small) = value.low_parts();
+                (base::conversion::$tm::wrapping(low), !(small && base::conversion::$tm::fits(!value.sign, magnitude)))
+            }
+        }
+
+        impl<'a> SaturatingFrom<&'a Integer> for $T {
+            ghost saturating_from_gives = {
+                λ value result. result ≡ $saturated ($width usize_bits) value.now
+            };
+
+            #[inline]
+            #[total]
+            fn saturating_from(value: &'a Integer) -> $T {
+                let (_, magnitude, small) = value.low_parts();
+                if small {
+                    base::conversion::$tm::saturate(!value.sign, magnitude)
+                } else if value.sign {
+                    <$T>::MAX
+                } else {
+                    <$T>::MIN
+                }
+            }
+        }
+    };
+}
+
+macro_rules! to_unsigned {
+    ($T:ident $tm:ident $width:path) => {
+        to_primitive!($T $tm $width, specs::Conversions::unsigned_fits, specs::Conversions::unsigned_wrapped,
+            specs::Conversions::unsigned_saturated);
+    };
+}
+
+macro_rules! to_signed {
+    ($T:ident $tm:ident $width:path) => {
+        to_primitive!($T $tm $width, specs::Conversions::signed_fits, specs::Conversions::signed_wrapped,
+            specs::Conversions::signed_saturated);
+    };
+}
+
+to_unsigned!(u8 of_u8 specs::Conversions::of8);
+to_unsigned!(u16 of_u16 specs::Conversions::of16);
+to_unsigned!(u32 of_u32 specs::Conversions::of32);
+to_unsigned!(u64 of_u64 specs::Conversions::of64);
+to_unsigned!(u128 of_u128 specs::Conversions::of128);
+to_unsigned!(usize of_usize specs::Conversions::of_word);
+to_signed!(i8 of_i8 specs::Conversions::of8);
+to_signed!(i16 of_i16 specs::Conversions::of16);
+to_signed!(i32 of_i32 specs::Conversions::of32);
+to_signed!(i64 of_i64 specs::Conversions::of64);
+to_signed!(i128 of_i128 specs::Conversions::of128);
+to_signed!(isize of_isize specs::Conversions::of_word);
+
+// ---- Into `Integer`, which holds every primitive value
+
+macro_rules! from_unsigned {
+    ($($T:ident)*) => {$(
+        impl From<$T> for Integer {
+            ghost from_gives = { λ value result. result ≡ pos value };
+
+            #[inline]
+            #[total]
+            fn from(value: $T) -> Integer {
+                Integer::from(Natural::from(value))
+            }
+        }
+    )*};
+}
+
+from_unsigned!(u8 u16 u32 u64 u128 usize);
+
+/// `$sm` is the type's helpers in `base`.
+macro_rules! from_signed {
+    ($T:ident $sm:ident) => {
+        impl From<$T> for Integer {
+            ghost from_gives = { λ value result. result ≡ value };
+
+            #[inline]
+            #[total]
+            fn from(value: $T) -> Integer {
+                let (negative, magnitude) = base::conversion::$sm::wide(value);
+                Integer::from_sign_and_abs(!negative, Natural::from(magnitude))
+            }
+        }
+    };
+}
+
+from_signed!(i8 of_i8);
+from_signed!(i16 of_i16);
+from_signed!(i32 of_i32);
+from_signed!(i64 of_i64);
+from_signed!(i128 of_i128);
+from_signed!(isize of_isize);
+
+// ---- Between `Integer` and `Natural`
+
+impl<'a> ConvertibleFrom<&'a Integer> for Natural {
+    ghost convertible_from_gives = { λ value result. result ≡ specs.Conversions.natural_fits value.now };
+
+    #[total]
+    fn convertible_from(value: &'a Integer) -> bool {
+        value.sign
+    }
+}
+
+impl<'a> CheckedFrom<&'a Integer> for Natural {
+    ghost checked_from_gives = {
+        λ value result.
+            result ≡ cond (specs.Conversions.natural_fits value.now) (Some (specs.Conversions.natural_saturated value.now)) None
+    };
+
+    #[total]
+    fn checked_from(value: &'a Integer) -> Option<Natural> {
+        if value.sign {
+            Some(value.abs.clone())
+        } else {
+            None
+        }
+    }
+}
+
+impl<'a> SaturatingFrom<&'a Integer> for Natural {
+    ghost saturating_from_gives = { λ value result. result ≡ specs.Conversions.natural_saturated value.now };
+
+    #[total]
+    fn saturating_from(value: &'a Integer) -> Natural {
+        if value.sign {
+            value.abs.clone()
+        } else {
+            Natural::Small(0)
+        }
+    }
+}

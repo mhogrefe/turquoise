@@ -1,0 +1,205 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Division of `Integer`s, by sign and magnitude. `/` and `%` truncate, as on the primitive
+//! types: the quotient rounds toward zero and the remainder takes the dividend's sign.
+//! `div_round` rounds by any mode, whose meaning is `specs.Rounding.round_div_ℤ`.
+
+use base::arithmetic::DivRem;
+use base::rounding::{DivExact, DivRound, RoundingMode};
+use core::cmp::Ordering;
+use core::ops::{Div, Rem};
+
+use natural::Natural;
+
+use crate::Integer;
+
+ghost { from RattleIntegers.Integer use magnitude, negative, ◌/ℤ◌, ◌%ℤ◌ };
+ghost { from Rattle.base.specs.Rounding use allows_round };
+
+/// The mode in which to round the magnitude of a quotient that is negative when `minus` is true.
+#[total]
+pub(crate) fn magnitude_mode(minus: bool, rm: RoundingMode) -> RoundingMode
+    ensures { result ≡ specs.Rounding.magnitude_mode minus rm }
+{
+    if !minus {
+        return rm;
+    }
+    match rm {
+        RoundingMode::Floor => RoundingMode::Ceiling,
+        RoundingMode::Ceiling => RoundingMode::Floor,
+        RoundingMode::Down => RoundingMode::Down,
+        RoundingMode::Up => RoundingMode::Up,
+        RoundingMode::Nearest => RoundingMode::Nearest,
+        RoundingMode::Exact => RoundingMode::Exact,
+    }
+}
+
+impl Integer {
+    /// The truncated quotient and remainder.
+    fn div_rem_ref(&self, other: &Integer) -> (Integer, Integer)
+        ensures quotient { result.0 ≡ self.now /ℤ other.now }
+        ensures remainder { result.1 ≡ self.now %ℤ other.now }
+        ensures nonzero { other.now ≢ pos 0 }
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        let (q, r) = (&self.abs).div_rem(&other.abs);
+        (Integer::from_sign_and_abs(self.sign == other.sign, q), Integer::from_sign_and_abs(self.sign, r))
+    }
+
+    /// The quotient rounded by `rm`, and how it compares with the exact quotient.
+    fn div_round_ref(&self, other: &Integer, rm: RoundingMode) -> (Integer, Ordering)
+        requires { specs.Rounding.allows_round_ℤ rm self.now other.now }
+        ensures quotient { result.0 ≡ specs.Rounding.round_div_ℤ rm self.now other.now }
+        ensures order { result.1 ≡ specs.Rounding.order_ℤ result.0 self.now other.now }
+        ensures nonzero { other.now ≢ pos 0 }
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        let minus = self.sign != other.sign;
+        let (q, order) = (&self.abs).div_round(&other.abs, magnitude_mode(minus, rm));
+        let order = if minus { order.reverse() } else { order };
+        (Integer::from_sign_and_abs(!minus, q), order)
+    }
+}
+
+impl<'a, 'b> Div<&'b Integer> for &'a Integer {
+    type Output = Integer;
+
+    ghost gives = { λ a b result. (b.now ≢ pos 0) × (result ≡ a.now /ℤ b.now) };
+
+    fn div(self, other: &'b Integer) -> Integer
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.div_rem_ref(other).0
+    }
+}
+
+impl Div<Integer> for Integer {
+    type Output = Integer;
+
+    ghost gives = { λ a b result. (b ≢ pos 0) × (result ≡ a /ℤ b) };
+
+    fn div(self, other: Integer) -> Integer
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.div_rem_ref(&other).0
+    }
+}
+
+impl<'a, 'b> Rem<&'b Integer> for &'a Integer {
+    type Output = Integer;
+
+    ghost gives = { λ a b result. (b.now ≢ pos 0) × (result ≡ a.now %ℤ b.now) };
+
+    fn rem(self, other: &'b Integer) -> Integer
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.div_rem_ref(other).1
+    }
+}
+
+impl Rem<Integer> for Integer {
+    type Output = Integer;
+
+    ghost gives = { λ a b result. (b ≢ pos 0) × (result ≡ a %ℤ b) };
+
+    fn rem(self, other: Integer) -> Integer
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.div_rem_ref(&other).1
+    }
+}
+
+impl<'a, 'b> DivRem<&'b Integer> for &'a Integer {
+    type DivOutput = Integer;
+    type RemOutput = Integer;
+
+    ghost div_rem_gives = {
+        λ a b quotient remainder. (b.now ≢ pos 0) × (quotient ≡ a.now /ℤ b.now) × (remainder ≡ a.now %ℤ b.now)
+    };
+
+    fn div_rem(self, other: &'b Integer) -> (Integer, Integer)
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.div_rem_ref(other)
+    }
+}
+
+impl DivRem<Integer> for Integer {
+    type DivOutput = Integer;
+    type RemOutput = Integer;
+
+    ghost div_rem_gives = {
+        λ a b quotient remainder. (b ≢ pos 0) × (quotient ≡ a /ℤ b) × (remainder ≡ a %ℤ b)
+    };
+
+    fn div_rem(self, other: Integer) -> (Integer, Integer)
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.div_rem_ref(&other)
+    }
+}
+
+/// `self / other` rounded by `rm`, and how that compares with the exact quotient. In `Exact`, the
+/// caller proves that `other` divides `self`. Panics if `other` is zero.
+impl<'a, 'b> DivRound<&'b Integer> for &'a Integer {
+    type Output = Integer;
+
+    ghost allows = { λ a b rm. specs.Rounding.allows_round_ℤ rm a.now b.now };
+    ghost gives = {
+        λ a b rm result order.
+            (b.now ≢ pos 0) × (result ≡ specs.Rounding.round_div_ℤ rm a.now b.now)
+            × (order ≡ specs.Rounding.order_ℤ result a.now b.now)
+    };
+
+    fn div_round(self, other: &'b Integer, rm: RoundingMode) -> (Integer, Ordering)
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.div_round_ref(other, rm)
+    }
+}
+
+impl DivRound<Integer> for Integer {
+    type Output = Integer;
+
+    ghost allows = { λ a b rm. specs.Rounding.allows_round_ℤ rm a b };
+    ghost gives = {
+        λ a b rm result order.
+            (b ≢ pos 0) × (result ≡ specs.Rounding.round_div_ℤ rm a b) × (order ≡ specs.Rounding.order_ℤ result a b)
+    };
+
+    fn div_round(self, other: Integer, rm: RoundingMode) -> (Integer, Ordering)
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.div_round_ref(&other, rm)
+    }
+}
+
+/// Dividing by a divisor, which the caller proves `other` is. Panics if `other` is zero.
+impl<'a, 'b> DivExact<&'b Integer> for &'a Integer {
+    type Output = Integer;
+
+    ghost allows = { λ a b. magnitude a.now % magnitude b.now ≡ 0 };
+    ghost gives = { λ a b result. (b.now ≢ pos 0) × (result ≡ a.now /ℤ b.now) };
+
+    fn div_exact(self, other: &'b Integer) -> Integer
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        let q = (&self.abs).div_exact(&other.abs);
+        Integer::from_sign_and_abs(self.sign == other.sign, q)
+    }
+}
+
+impl DivExact<Integer> for Integer {
+    type Output = Integer;
+
+    ghost allows = { λ a b. magnitude a % magnitude b ≡ 0 };
+    ghost gives = { λ a b result. (b ≢ pos 0) × (result ≡ a /ℤ b) };
+
+    fn div_exact(self, other: Integer) -> Integer
+        panics_only_if { other ≡ pos 0 }
+    {
+        let q = self.abs.div_exact(&other.abs);
+        Integer::from_sign_and_abs(self.sign == other.sign, q)
+    }
+}

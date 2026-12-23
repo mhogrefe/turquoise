@@ -1001,6 +1001,29 @@ the Toom-3 notes:
   make it a function of its own with the special value as a `requires` (`back32`, `k ≡ 5`),
   whose answers are the old ones with the names shifted by a script.
 
+## Integer
+
+- **Sign and magnitude, with zero never negative, needs almost no proof.** With the invariant as
+  a ghost field (`ghost zero_sign: { abs ≡ 0 → sign ≡ true }`) and the model
+  `cond sign (pos abs) (negative abs)`, the default tactic proved addition, subtraction,
+  multiplication, truncating and rounded division, shifts, the conversions and `Display` with no
+  lemma. Only `pow` (a lemma by induction on the exponent, `proofs/Pow.antt`) and `FromStr` (the
+  cases of a leading `-`) were answered by hand.
+- **Rounding a signed quotient is rounding its magnitude in a swapped mode.** `specs.Rounding`
+  defines `round_div_ℤ` by sign and magnitude, with Floor and Ceiling swapped for a negative
+  quotient, so `base`'s `round_div` and `Natural`'s `div_round` and `shr_round` do the work.
+- **A spec named `Impls.antt` is found by its name.** Declaring `pub mod Impls` in `specs/Lib.antt`
+  fails with "there is no such module"; leave it out, as `natural` does.
+- **A crate's proofs cannot be imported by another crate, so give the other crate a contract.**
+  `Integer`'s text needed `natural`'s lemmas on decimal digits; `Natural::decimal_string` and
+  `Natural::from_numeral` state their results in Rattle's own `decimal` spec (`of_natural`,
+  `IsNumeral`), and `integer` needs no lemma of `natural`'s.
+- **A wrapper does not learn that its callee did not panic.** `Div` for `Integer` gives
+  `b ≢ pos 0`, which no fact said after a call to a helper; an `ensures nonzero { other.now ≢ pos 0 }`
+  on the helper, true because `Natural`'s `div_rem` gives `0 < b`, closed it.
+- **A literal equation needs its type.** `let k : 45 ≡ 43 = cc …` cannot tell what type the
+  numerals have; write `◌≡◌ {A = ℕ} 45 43`.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
