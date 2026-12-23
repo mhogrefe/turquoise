@@ -206,6 +206,59 @@ pub fn quad4(
     o3.copy_to_slice(x3);
 }
 
+/// `quad4` where the last two quarters hold zeros, which it does not read: the first level is then
+/// `x2 = x0 ta`, `x3 = x1 tb` (with `x0`, `x1` as they are), so its sums are no work, and the
+/// second level is `quad4`'s. Takes small inputs.
+#[total]
+pub fn quad4z(
+    p: f64, pinv: f64, ta: &[f64], tb: &[f64], tc: &[f64],
+    x0: &mut [f64], x1: &mut [f64], x2: &mut [f64], x3: &mut [f64],
+)
+    requires { specs.Prime p pinv }
+    requires length {
+        4 ≤ length ta.now × 4 ≤ length tb.now × 4 ≤ length tc.now
+        × 4 ≤ length x0.old × 4 ≤ length x1.old × 4 ≤ length x2.old × 4 ≤ length x3.old
+    }
+    requires inputs {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.old i) × specs.Small p (specs.lane x1.old i)
+            × specs.lane x2.old i ≡ specs.zero_float × specs.lane x3.old i ≡ specs.zero_float
+            × specs.Twiddle p (specs.lane ta.now i) × specs.Twiddle p (specs.lane tb.now i)
+            × specs.Twiddle p (specs.lane tc.now i))
+    }
+    ensures rest {
+        drop 4 x0.new ≡ drop 4 x0.old × drop 4 x1.new ≡ drop 4 x1.old
+        × drop 4 x2.new ≡ drop 4 x2.old × drop 4 x3.new ≡ drop 4 x3.old
+    }
+    ensures length {
+        length x0.new ≡ length x0.old × length x1.new ≡ length x1.old
+        × length x2.new ≡ length x2.old × length x3.new ≡ length x3.old
+    }
+    ensures lanes {
+        specs.Lanes (λ i. specs.Small p (specs.lane x0.new i) × specs.Small p (specs.lane x1.new i)
+            × specs.Small p (specs.lane x2.new i) × specs.Small p (specs.lane x3.new i)
+            × specs.Radix4 (specs.modulus p) (specs.res p x0.old i) (specs.res p x1.old i)
+                (specs.res p x2.old i) (specs.res p x3.old i)
+                (specs.res p ta.now i) (specs.res p tb.now i) (specs.res p tc.now i)
+                (specs.res p x0.new i) (specs.res p x1.new i) (specs.res p x2.new i) (specs.res p x3.new i))
+    }
+{
+    let a: Simd<f64, 4> = Simd::from_slice(x0);
+    let b: Simd<f64, 4> = Simd::from_slice(x1);
+    let z: Simd<f64, 4> = Simd::splat(0.0);
+    let va: Simd<f64, 4> = Simd::from_slice(ta);
+    let vb: Simd<f64, 4> = Simd::from_slice(tb);
+    let vc: Simd<f64, 4> = Simd::from_slice(tc);
+    // Lazy butterflies against zero: their sums go unused, their differences are x0 ta and x1 tb.
+    let (_, u2) = butterfly4(p, pinv, a, z, va, true);
+    let (_, u3) = butterfly4(p, pinv, b, z, vb, true);
+    let (o0, o1) = butterfly4(p, pinv, a, b, vc, false);
+    let (o2, o3) = butterfly4(p, pinv, u2, u3, vc, false);
+    o0.copy_to_slice(x0);
+    o1.copy_to_slice(x1);
+    o2.copy_to_slice(x2);
+    o3.copy_to_slice(x3);
+}
+
 /// Two levels of the network at once (radix 4) on a block of `4q`, `q` a multiple of 4: the level
 /// of half `2q` at twiddles `t1`, its sums reduced unless `lazy`, then that of half `q` on each
 /// half at twiddles `t2`, reduced. Reducing, it takes inputs up to 2p in size; lazy, up to p.
@@ -247,6 +300,50 @@ pub fn level4(p: f64, pinv: f64, t1: &[f64], t2: &[f64], a: &mut [f64], lazy: bo
         let (_, sb) = tb.split_at(j);
         let (_, sc) = t2.split_at(j);
         quad4(p, pinv, sa, sb, sc, x0, x1, x2, x3, lazy);
+        j += 4;
+    }
+}
+
+/// `level4` on a block whose second half is zero, which it does not read (`quad4z`): the top two
+/// levels of a transform whose input fills only the low half. Takes small inputs.
+#[total]
+pub fn level4z(p: f64, pinv: f64, t1: &[f64], t2: &[f64], a: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length {
+        length t1.now ≡ 2 * length t2.now × length a.old ≡ 4 * length t2.now × length t2.now % 4 ≡ 0
+    }
+    requires twiddles {
+        ((j : ℕ) → j < length t1.now → specs.Twiddle p (specs.lane t1.now j))
+        × ((j : ℕ) → j < length t2.now → specs.Twiddle p (specs.lane t2.now j))
+    }
+    requires small { specs.AllSmall p a.old }
+    requires zero { (j : ℕ) → 2 * length t2.now ≤ j → specs.lane a.old j ≡ specs.zero_float }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures quads {
+        (j : ℕ) → j < length t2.now
+        → specs.Radix4 (specs.modulus p) (specs.res p a.old j) (specs.res p a.old (length t2.now + j))
+            (specs.res p a.old (2 * length t2.now + j)) (specs.res p a.old (2 * length t2.now + (length t2.now + j)))
+            (specs.res p t1.now j) (specs.res p t1.now (length t2.now + j)) (specs.res p t2.now j)
+            (specs.res p a.new j) (specs.res p a.new (length t2.now + j))
+            (specs.res p a.new (2 * length t2.now + j)) (specs.res p a.new (2 * length t2.now + (length t2.now + j)))
+    }
+{
+    let q = t2.len();
+    let (lo, hi) = a.split_at_mut(2 * q);
+    let (a0, a1) = lo.split_at_mut(q);
+    let (a2, a3) = hi.split_at_mut(q);
+    let (ta, tb) = t1.split_at(q);
+    let mut j = 0;
+    'quads: while j < q {
+        let (_, x0) = a0.split_at_mut(j);
+        let (_, x1) = a1.split_at_mut(j);
+        let (_, x2) = a2.split_at_mut(j);
+        let (_, x3) = a3.split_at_mut(j);
+        let (_, sa) = ta.split_at(j);
+        let (_, sb) = tb.split_at(j);
+        let (_, sc) = t2.split_at(j);
+        quad4z(p, pinv, sa, sb, sc, x0, x1, x2, x3);
         j += 4;
     }
 }
@@ -1070,6 +1167,40 @@ pub fn tfwd4(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, n: usize)
     tfwd(p, pinv, tw, x3, k - 2, e - e2);
 }
 
+/// `tfwd4` where the high half of `a` is zero: the top two levels by `level4z`, which does not
+/// read it.
+#[total]
+pub fn tfwd4z(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, n: usize)
+    ghost w: { ℕ }
+    requires { specs.Prime p pinv }
+    requires root { 1 ≤ k → w ^ (2 ^ (k - 1)) % specs.modulus p ≡ specs.modulus p - 1 }
+    requires length { length a.old ≡ 2 ^ k }
+    requires table { 2 ^ k ≤ length tw.now + 1 }
+    requires twiddles { specs.Twiddles p w tw.now k }
+    requires small { specs.AllSmall p a.old }
+    requires zero { (j : ℕ) → 2 ^ (k - 1) ≤ j → specs.lane a.old j ≡ specs.zero_float }
+    requires points { n ≤ 2 ^ k × n % 16 ≡ 0 × 2 ^ (k - 1) < n × 6 ≤ k }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { specs.AllSmall p a.new }
+    ensures transform {
+        (r : ℕ) → r < n
+        → specs.res p a.new r ≡ specs.dft k w (specs.residues p a.old) r % specs.modulus p
+    }
+{
+    let h = a.len() / 2;
+    let q = h / 2;
+    level4z(p, pinv, &tw[h - 1..2 * h - 1], &tw[q - 1..2 * q - 1], a);
+    let e = n - h;
+    let e2 = e.min(q);
+    let (lo, hi) = a.split_at_mut(h);
+    let (x0, x1) = lo.split_at_mut(q);
+    let (x2, x3) = hi.split_at_mut(q);
+    forward(p, pinv, tw, x0, k - 2, false);
+    forward(p, pinv, tw, x1, k - 2, false);
+    tfwd(p, pinv, tw, x2, k - 2, e2);
+    tfwd(p, pinv, tw, x3, k - 2, e - e2);
+}
+
 /// The first `n` values, in bit-reversed order, of the transform of `a` at `w` of order `2^k`,
 /// for `n` a multiple of 16 (so that every prefix below is whole lanes). With `h = 2^(k−1)`: if
 /// `n ≤ h` only the sums of the halves count, and their transform at `w²` truncated to `n` gives
@@ -1117,10 +1248,11 @@ pub fn tfwd(p: f64, pinv: f64, tw: &[f64], a: &mut [f64], k: u32, n: usize)
 }
 
 /// `tfwd` of `a` read as `2^k` places, of which `a` may hold only the low half, the high half
-/// then being zero. In that case the top level is `hi_j = lo_j w^j` with `lo` as it is: a copy
-/// (`extend_from_within`) and a product in lanes (`muls`) in place of a level over `2^k` points,
-/// and the caller never fills the high half with zeros. Then `forward` of the low half and `tfwd`
-/// of the high one, as in `tfwd`.
+/// then being zero. At odd `k ≥ 7`, the high half is filled with zeros and `tfwd4z` does the top
+/// two levels reading only the low half. Otherwise the top level is `hi_j = lo_j w^j` with `lo` as
+/// it is: a copy (`extend_from_within`) and a product in lanes (`muls`) in place of a level over
+/// `2^k` points, and no zeros are written; then `forward` of the low half and `tfwd` of the high
+/// one, as in `tfwd`. (Measured: the twist is faster at even `k`, `tfwd4z` at odd `k`.)
 #[total]
 pub fn tfwd_from(p: f64, pinv: f64, tw: &[f64], a: &mut Vec<f64>, k: u32, n: usize)
     ghost w: { ℕ }
@@ -1144,6 +1276,14 @@ pub fn tfwd_from(p: f64, pinv: f64, tw: &[f64], a: &mut Vec<f64>, k: u32, n: usi
     let full = 1usize << k;
     if a.len() == full {
         tfwd(p, pinv, tw, a, k, n);
+        return;
+    }
+    if k >= 7 && k % 2 == 1 {
+        // At odd k: zeros above (a fill, written only), then the top two levels by `level4z`,
+        // which reads only the low half. (At even k the twist below measured faster: it takes
+        // each half to the 32-point kernel.)
+        a.resize_with_copies(full, 0.0);
+        tfwd4z(p, pinv, tw, a, k, n);
         return;
     }
     let h = a.len();
@@ -2690,11 +2830,11 @@ pub fn load_length(n: usize, k: u32, t: usize, lx: usize, ly: usize) -> usize
     requires { n ≡ 2 ^ k × t ≤ n × k ≤ 20 × lx ≤ n × ly ≤ n }
     ensures { lx ≤ result × ly ≤ result × (result ≡ n ⊎ (2 * result ≡ n × result < t × 5 ≤ k)) }
 {
-    // Measured (product, best of runs, 2^k points): at even k from 8 to 16 the half load is 2–5.5%
-    // faster, by `tfwd_from` taking each half to the 32-point base; at odd k it changes nothing,
-    // at k = 18 it is 1–4% slower, and at k = 14 it is 1–2% slower below 9/16 of the points.
-    if 2 * lx <= n && 2 * ly <= n && n < 2 * t && k >= 6 && k <= 16 && k % 2 == 0 {
-        if k != 14 || 9 * n <= 16 * t {
+    // Measured (product, best of runs, 2^k points): at even k from 8 to 16 the half load (by the
+    // twist in `tfwd_from`) is 2–5.5% faster, at k = 18 1–4% slower, at k = 14 1–2% slower below
+    // 9/16 of the points; at odd k from 11 to 19 (by `tfwd4z`) it is up to 2.2% faster.
+    if 2 * lx <= n && 2 * ly <= n && n < 2 * t && k >= 6 {
+        if k % 2 == 1 || (k <= 16 && (k != 14 || 9 * n <= 16 * t)) {
             return n / 2;
         }
     }

@@ -1043,6 +1043,20 @@ the Toom-3 notes:
   steps and goals. A separate `if` for the new case leaves the old names, and its goals then
   mirror the old ones with a suffix (`-then-k-eq0`, `-then-k-eq0-2`), so the old answers copy
   over by renaming facts. Its facts weren't printed with the goals: `known.zzz` listed them.
+- **A kernel against zero can reuse a general one.** `quad4z` gets `x0 ta` from
+  `butterfly4(a, z, va, true)` with `z` a zero splat: lazy, so no reduction; its unused sum is
+  dropped by the optimiser. The `Fly` fact for it is `Radix4`'s twiddle term with `y2` the residue
+  of `zero_float`, so the proof only needs `(y0 + 0) % n ≡ y0` (`zero-sums`, from `mod-eq_of_lt`)
+  for the sums. `zero_spec` gives `Small zero_float` and its residue 0.
+- **Copy a function's answers by renaming, then fix only what differs.** `level4z` and `tfwd4z`
+  took `level4`'s and `tfwd4`'s answers with `level4` → `level4z`, `quad4` → `quad4z` and the
+  `borrow-` facts renamed (a regex: `borrow-quad4(-N)` too). Copied blocks bring their private
+  helpers (`quarters`, `min-cases`), which clash: delete the copies. A replace aimed at the copy
+  must be unique in the file, or it hits the original first.
+- **`resize_with_copies` pads with `of_bits binary64 0`.** Its fact is
+  `new ≡ take len old ++ replicate (len − length old) (of_bits binary64 0)`; `take_of_length-le`
+  and `zero-bits` turn it into `old ++ replicate (len − length old) zero_float`. A lane past the
+  end of a run of zeros is zero too (`get_or`'s default): `zeros-lane` splits on the two cases.
 - **Check the object code of a lane kernel.** `deinterleave` and a two-source `shuffle` of
   `f64x4` both came out as four scalar loads and four scalar stores (`perf annotate`).
 - **A loop in lanes, then a scalar tail, keeps the old proof.** `pointwise` now calls `muls` on

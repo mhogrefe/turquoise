@@ -1005,11 +1005,23 @@ Progress (2026-12-22):
   1.4–2.9% faster at 18, from −1.4% to +5% at 19; `benches/ntt` the same (2050² 0.6% slower,
   131200² 2–3% faster). The extra pass costs what the larger base saves: the 16-point base is not
   slow per point.
+- Speed, step 27 (2026-12-23): the half load at odd `k`, by a radix-4 top pass that knows the
+  high half is zero. `quad4z` is `quad4` with its last two inputs zero and unread: two lazy
+  `butterfly4` against a zero vector (their sums unused, their differences `x0 ta` and `x1 tb`),
+  then the second level as before; `level4z` and `tfwd4z` are `level4` and `tfwd4` over it.
+  `tfwd_from` at odd `k ≥ 7` fills the high half with zeros (`resize_with_copies`, written only)
+  and calls `tfwd4z`; at even `k` it keeps the copy and twist, which a sweep measured faster there
+  (the radix-4 path was 1–3% slower than it at even `k`, since the twist takes each half to the
+  32-point kernel). `load_length` now takes the half at every odd `k` from 7, and as before at
+  even `k`. Sweep of `product` against step 26 (fills of `2^k` from 51% to 100%, best of three):
+  odd `k` 11 to 19 0.3–2.2% faster at fills below full, even `k` within ±0.4%. A/B (`benches/ntt`):
+  products 2050² 53.1 to 52.1 ns a limb, 3100² 47.2 to 46.6, 8200² 63.9 to 62.7, 10000² 58.2 to
+  56.3–57.0, 32800² 71.4 to 70.5, 131200² 88.4 to 86.9; squares 2050 40.3 to 39.9, 8200 47.6 to
+  47.0, 32800 52.5 to 51.9.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
   levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
-  permute once the selector emits one; `finish` folded into `pointwise`; a radix-4 `tfwd_from`
-  (`level4` with its high inputs zero, reading only `h` places and writing `2^k`) for odd `k`,
-  where the twist loses, and against the twist at even `k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+  permute once the selector emits one; `finish` folded into `pointwise`; the zero fill before `tfwd4z` (a write pass over `h`) folded into
+  `quad4z`'s stores, which would need a `Vec` grown without initialising; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones
