@@ -1037,7 +1037,12 @@ the Toom-3 notes:
   `new`'s (`result ≡ []`), so only the step's name changed in the proofs.
 - **A sweep finds what a fixed list of sizes hides.** The bench's sizes made the half load look
   mixed; a sweep over the fill of `2^k` at each `k` showed it a gain at even `k` and nothing at
-  odd `k`, which pointed at the base case each half reaches.
+  odd `k`. Count the passes before naming a cause: the base case it first pointed at measured
+  no slower, once proved and swept.
+- **A `||` in a test splits the branch.** `if k < 4 || (k >= 6 && ..)` renamed the existing arm's
+  steps and goals. A separate `if` for the new case leaves the old names, and its goals then
+  mirror the old ones with a suffix (`-then-k-eq0`, `-then-k-eq0-2`), so the old answers copy
+  over by renaming facts. Its facts weren't printed with the goals: `known.zzz` listed them.
 - **Check the object code of a lane kernel.** `deinterleave` and a two-source `shuffle` of
   `f64x4` both came out as four scalar loads and four scalar stores (`perf annotate`).
 - **A loop in lanes, then a scalar tail, keeps the old proof.** `pointwise` now calls `muls` on

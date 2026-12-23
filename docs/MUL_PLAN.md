@@ -986,9 +986,11 @@ Progress (2026-12-22):
   low one copied up (`extend_from_within`) and multiplied by `w^j` (`muls`), in place of a level
   over `2^k` points and the zero fill, then `forward` of the low half and `tfwd` of the high one.
   The first version, at every `k ≥ 5`, was mixed: a capacity of exactly `h` made the copy
-  reallocate (up to 9% slower at 131200), and with the room fixed, odd `k` lost 1–3%. The gain
-  comes mostly from the base: from an even `k` each half reaches the 32-point kernel (`k = 5`)
-  where the whole transform reached the 16-point one, and from an odd `k` the other way. A sweep
+  reallocate (up to 9% slower at 131200), and with the room fixed, odd `k` lost 1–3%. Why, by
+  passes: at even `k` the twist (over `h`) and one more level inside the in-cache base kernel stand
+  in for a `level4` pass over all `2^k` points; at odd `k` the twist is two passes over `h` that
+  save only one in-cache level. (First taken to mean the 16-point base was slow; the experiment
+  below says not.) A sweep
   of `product` over 51% to 94% of `2^k` (prof harness, best of three runs each) gave: `k` 8, 10,
   12, 16 2–5.5% faster at every fill; `k` 14 2–3% faster from 9/16, 1–2.3% slower below; odd `k`
   unchanged; `k = 18` 1–4% slower (2 MB a vector). `load_length` takes the half only where it
@@ -996,13 +998,18 @@ Progress (2026-12-22):
   1100² 49.4 to 47.6 ns a limb, 5000² 51.6 to 49.8, 7200² 48.3 to 47.1, 16400² 66.5 to 64.9,
   20000² 62.1 to 60.9; squares 1100 37.0 to 36.2, 5000 38.7 to 37.9, 16400 48.8 to 47.7;
   elsewhere within noise.
+- Not taken (2026-12-23): a radix-2 top level in `forward` at even `k ≥ 6`, so that every
+  transform ends at the 32-point kernel rather than the 16-point one (`level4` and two `tail8`).
+  Proved (the answers of the four-point branch, renamed), then swept over fills of `2^k` for `k`
+  10 to 19 (best of three runs each): within ±0.7% up to `k = 17` but for two noisy points at 15,
+  1.4–2.9% faster at 18, from −1.4% to +5% at 19; `benches/ntt` the same (2050² 0.6% slower,
+  131200² 2–3% faster). The extra pass costs what the larger base saves: the 16-point base is not
+  slow per point.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
   levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
-  permute once the selector emits one; `finish` folded into `pointwise`; the 16-point base
-  (`level4` and two `tail8`) measured against the 32-point kernel, which `tfwd_from`'s gain at even
-  `k` suggests is the slower per point (a radix-2 top level at even `k` would reach the 32-point
-  kernel for every transform); a radix-4 `tfwd_from` for odd `k` (`level4` with its high inputs
-  zero, so that it reads only `h` places); chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+  permute once the selector emits one; `finish` folded into `pointwise`; a radix-4 `tfwd_from`
+  (`level4` with its high inputs zero, reading only `h` places and writing `2^k`) for odd `k`,
+  where the twist loses, and against the twist at even `k`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones
