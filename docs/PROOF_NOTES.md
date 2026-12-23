@@ -993,6 +993,13 @@ the Toom-3 notes:
   `omega`s; the refusal at column 37 was the fourth (`1 ≤ t`), not the third, and its
   counterexample was a real bug: at `total = 0` the rounded length `t` is 0, so `product` now
   takes 16 points there.
+- **A new branch early in a function renames the steps after it.** A `k == 5` case at the top of
+  `backward`'s radix-4 path took the names `len-2`, `overflow_sub-q`, `level_back4` for its own
+  steps, and the old ones moved to `-3` and `-2`, breaking every answer below. Two ways out:
+  put the case where it adds steps only after the existing ones (`forward`'s `if k == 5` sits
+  after `level4` and the splits, so its calls became `eight-then-k-eq5…` and nothing moved), or
+  make it a function of its own with the special value as a `requires` (`back32`, `k ≡ 5`),
+  whose answers are the old ones with the names shifted by a script.
 
 ## Practice
 
@@ -1002,6 +1009,8 @@ the Toom-3 notes:
   instead of zero still built, and rightly: it returns `Small(limbs[0])`, which is correct.
   Stopping at two limbs is a real bug (a `Large` with a zero top limb), and the build refused it
   on the invariant.
+- Inside `if k == 5`, passing `5` for `k` is no bug; that plant built, rightly. Change the test
+  (`k == 7`) or a flag instead.
 - **`natural`'s first full build took 2.5 minutes,** most of it proving `std` once.
 - **A benchmark must not repeat its input.** Dividing the same dividend over and over let the
   branch predictor learn a data-dependent branch, and made a slower loop look 12% faster than the

@@ -932,8 +932,18 @@ Progress (2026-12-22):
   third of the transforms and of `recompose` and adding the tail fills gives about 47.5 against
   45.6: the radix-3 steps over all `3N` points cost as much as the level that truncation saves.
   It would need `split3`, `join3` and the twist tables to be truncated too, or far cheaper.
+- Speed, step 22 (2026-12-23): a base case of 32 points in both directions. `forward` at
+  `k = 5` does `level4`, then `eight` on each quarter (inlined) and returns, instead of four
+  recursive calls that each test `k`; `backward` at `k = 5` calls `back32`, the radix-4 step with
+  `back8` on the quarters (a function of its own, `requires k ≡ 5`, so that `backward`'s later
+  steps keep their names). Sixteen points already were `level4` and two `tail8`s. In an A/B run
+  against the build before it, 2–4% at most lengths (squares 1100 40.6 to 39.1 ns a limb, 4100
+  45.6 to 43.8; products 4100 60.3 to 58.1, 16400 73.5 to 71.1), the same at 2050, 8200 and
+  32800, and 2% slower at 131200² (97.6–98.1 to 99.4–100.4; that row is the noisiest). The
+  prototype's gain was larger (up to 10% at odd `k`); there the base cases were in registers
+  across all levels, here `eight`'s `level` still stores before `tail8` loads.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tfwd` and `tinv`'s truncated
-  levels; fused base cases of 16 and 32 points; shared
+  levels; a register-resident 32-point kernel (all five levels without a store); shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
