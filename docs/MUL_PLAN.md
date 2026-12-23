@@ -915,6 +915,13 @@ Progress (2026-12-22):
   (products from 500 limbs a side at any fill, unbalanced from 400, squares from 600), and
   `eighths` counts the fill against `2^k` alone. Malachite still leads just above a power of
   two (squares 1100 41.7 against 36.4) and on products at 152580.
+- Speed, step 21 (2026-12-23): one pair of twiddle buffers for the three primes. `mul_ntt_t`
+  allocates `tw` and `tv` once and `residues_t` overwrites them (`table`, `table_inverse`), so
+  two of the three zero fills go. 1–4% at every length (squares 2050 44.8 to 43.9 ns a limb,
+  products 131200 103.6 to 98.3). A profile of 2050² squares after it: `backward` 29%, `forward`
+  21%, `residues_t`'s own loops 15% (the zero fills, the powers), `recompose` 12%, `tfwd` and
+  `tinv` 10%, `evens` 5%, `loaded` 4.6%. The jump at a power of two is mostly the transforms'
+  own work (about 8 butterflies a point at 2050² against 6.5 at 1600²), not the tables.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tfwd` and `tinv`'s truncated
   levels; fused base cases of 16 and 32 points; shared
   tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
