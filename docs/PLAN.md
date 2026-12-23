@@ -190,6 +190,12 @@ leading zeros, and takes no sign or spaces; `FromStr`'s error is `()`.
   its squaring form on slices, Toom-3 (MCA Algorithm 1.4) from 300 limbs, and `mul`, which cuts
   the longer operand into pieces as long as the shorter. `natural` multiplies and squares
   through it. Plan and measurements: [MUL_PLAN.md](MUL_PLAN.md).
+- `limbs/quotient`: Burnikel–Ziegler division (MCA Algorithm 1.8, after Azurite's
+  `recursiveDivModLimbs`) in place on slices, over `limbs_div::div_mod` below 60 limbs of divisor
+  or quotient; `natural` divides through it. Correctness is proved without normalization (the
+  add-back loops end by a measure), and `div_mod` normalizes for speed. Next for division: Newton
+  (Barrett) division above about 4096 limbs, where Malachite and GMP pull ahead, and an in-place
+  schoolbook base case.
 
 Next: faster linear kernels for Toom, then Toom-3 squaring and Toom-4 (MUL_PLAN.md).
 

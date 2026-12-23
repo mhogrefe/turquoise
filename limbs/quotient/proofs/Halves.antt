@@ -1,0 +1,302 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One half of divide-and-conquer division (MCA Algorithm 1.8): the region's value after the
+-- recursive call, and the arithmetic that starts each add-back loop.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use value-drop-suc, value-ge-top, limbs-take, value-append, value-lt, value-take-drop, value-take-lt
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from native.List use get_or, get_or-drop, drop, length, lengths, take, drop-append, take-append, length-take_of_le, length-drop, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, drop-drop, take-take, take_of_length-le, drop_of_length-le
+from native.Nat use add-mul, div-add-mod, div-eq_of_lt, mod-eq_of_lt, mod-lt, mul-add, mul-add-div, mul-add-mod_self_left,
+    mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, mul_left_comm, zero-mul, mul-zero, pow-add, div-lt_iff_lt-mul, mul-div_left, mul-le-mul_right
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The low `k` limbs are the value modulo `β^k`, the rest its quotient by `β^k`.
+pub take-mod : (k : ℕ) (xs : List ℕ) → AreLimbs xs → value (take k xs) ≡ value xs % 2 ^ (64 * k)
+take-mod k xs X =
+    let W = 2 ^ (64 * k) in
+    let T = value (take k xs) in
+    let td : value xs ≡ W * value (drop k xs) + T = value-take-drop k xs ∙ omega in
+    let lt : T < W = value-take-lt k xs X in
+    sym (ap (λ v. v % W) td ∙ mul-add-mod_self_left W (value (drop k xs)) T ∙ mod-eq_of_lt lt)
+
+pub drop-div : (k : ℕ) (xs : List ℕ) → AreLimbs xs → value (drop k xs) ≡ value xs / 2 ^ (64 * k)
+drop-div k xs X =
+    let W = 2 ^ (64 * k) in
+    let T = value (take k xs) in
+    let td : value xs ≡ W * value (drop k xs) + T = value-take-drop k xs ∙ omega in
+    let lt : T < W = value-take-lt k xs X in
+    let e : value xs / W ≡ value (drop k xs) + 0 =
+        ap (λ v. v / W) td ∙ mul-add-div (two-pow-pos (64 * k)) (value (drop k xs)) T ∙ ap (λ z. value (drop k xs) + z) (div-eq_of_lt lt) in
+    omega e
+
+-- After the recursive call on the region's limbs from `k` up, by a divisor `b1` of `n − k`
+-- limbs: its low `n` limbs are the region modulo `β^k` and the remainder above it, and the
+-- limbs above `n` with `top` make the quotient.
+pub half-region : (k n top : ℕ) (reg F T Tn rq0 rq1 b1 : List ℕ)
+    → AreLimbs reg → k + length b1 ≡ n → n ≤ length reg
+    → F ≡ take k reg → T ≡ drop k reg → length Tn ≡ length T
+    → value (take (length b1) Tn) ≡ value T % value b1
+    → value (drop (length b1) Tn) + 2 ^ (64 * (length T - length b1)) * top ≡ value T / value b1
+    → rq0 ≡ take n (F ++ Tn) → rq1 ≡ drop n (F ++ Tn)
+    → (value rq0 ≡ value reg % 2 ^ (64 * k) + 2 ^ (64 * k) * ((value reg / 2 ^ (64 * k)) % value b1))
+      × (value rq1 + 2 ^ (64 * length rq1) * top ≡ (value reg / 2 ^ (64 * k)) / value b1)
+      × (length rq1 ≡ length reg - n)
+half-region k n top reg F T Tn rq0 rq1 b1 X kn nl eF eT lT rem quo e0 e1 =
+    let lF : length F ≡ k = ap length eF ∙ length-take_of_le k reg (omega (kn, nl)) in
+    let lT2 : length T ≡ length reg - k = ap length eT ∙ length-drop k reg in
+    let t0 : rq0 ≡ F ++ take (length b1) Tn =
+        e0 ∙ take-append n F Tn ∙ ap (λ l. l ++ take (n - length F) Tn) (take_of_length-le' F n (omega (lF, kn)))
+        ∙ ap (λ j. F ++ take j Tn) (omega (lF, kn)) in
+    let t1 : rq1 ≡ drop (length b1) Tn =
+        e1 ∙ drop-append n F Tn ∙ ap (λ l. l ++ drop (n - length F) Tn) (drop_of_length-le' F n (omega (lF, kn)))
+        ∙ ap (λ j. drop j Tn) (omega (lF, kn)) in
+    let vF : value F ≡ value reg % 2 ^ (64 * k) = ap value eF ∙ take-mod k reg X in
+    let vT : value T ≡ value reg / 2 ^ (64 * k) = ap value eT ∙ drop-div k reg X in
+    let v0 : value rq0 ≡ value F + 2 ^ (64 * k) * value (take (length b1) Tn) =
+        ap value t0 ∙ value-append F (take (length b1) Tn) ∙ ap (λ j. value F + 2 ^ (64 * j) * value (take (length b1) Tn)) lF in
+    let l1 : length rq1 ≡ length T - length b1 = ap length t1 ∙ length-drop (length b1) Tn ∙ ap (λ j. j - length b1) lT in
+    (v0 ∙ ap (λ v. v + 2 ^ (64 * k) * value (take (length b1) Tn)) vF
+        ∙ ap (λ v. value reg % 2 ^ (64 * k) + 2 ^ (64 * k) * v) (rem ∙ ap (λ v. v % value b1) vT),
+     ap (λ l. value l + 2 ^ (64 * length rq1) * top) t1 ∙ ap (λ j. value (drop (length b1) Tn) + 2 ^ (64 * j) * top) l1
+        ∙ quo ∙ ap (λ v. v / value b1) vT,
+     omega (l1, lT2, kn))
+  where
+    take_of_length-le' : (s : List ℕ) (i : ℕ) → length s ≤ i → take i s ≡ s
+    take_of_length-le' s i le = take_of_length-le s le
+    drop_of_length-le' : (s : List ℕ) (i : ℕ) → length s ≤ i → drop i s ≡ []
+    drop_of_length-le' s i le = drop_of_length-le s le
+
+-- The start of an add-back loop. The region `X` was `X mod W + W ((X / W) mod B1)` after the
+-- recursive call and the zero fill, the quotient `Qh = (X / W) / B1`, and `Qh B0` was subtracted
+-- with borrow `c` out of `E`. Then the region `V` and the quotient satisfy the loop's invariant.
+pub half-init : (X W B0 B1 R Qh Z P V E c : ℕ) → 0 < W → 0 < B1
+    → R ≡ (X / W) % B1 → Qh ≡ (X / W) / B1 → Z ≡ X % W + W * R → P ≡ Qh * B0 → V + P ≡ Z + E * c
+    → (V + Qh * (B0 + W * B1) ≡ X + E * c) × (X < (B0 + W * B1) * (Qh + 1))
+half-init X W B0 B1 R Qh Z P V E c wp bp eR eQ eZ eP eV =
+    let Y = X / W in
+    let dX : W * Y + X % W ≡ X = div-add-mod X W in
+    let dY : B1 * Qh + R ≡ Y = rw (eQ, eR) (div-add-mod Y B1) in
+    let rl : R < B1 = rw eR (mod-lt Y bp) in
+    let xl : X % W < W = mod-lt X wp in
+    let e1 : Qh * (B0 + W * B1) ≡ Qh * B0 + W * (Qh * B1) = grind (mul-add, mul_comm, mul_left_comm) in
+    let e2 : W * Y ≡ W * (Qh * B1) + W * R =
+        ap (λ t. W * t) (sym dY) ∙ mul-add W (B1 * Qh) R ∙ ap (λ t. W * t + W * R) (mul_comm B1 Qh) in
+    let e3 : W * (Y + 1) ≤ W * (B1 * Qh + B1) = mul-le-mul_left W (omega (dY, rl)) in
+    let e4 : W * (Y + 1) ≡ W * Y + W = mul-add W Y 1 ∙ omega in
+    let e5 : (B0 + W * B1) * (Qh + 1) ≡ B0 * (Qh + 1) + W * (B1 * Qh + B1) = grind (mul-add, add-mul, mul_comm, mul_left_comm, mul_assoc) in
+    (omega (e1, e2, eV, eZ, eP, dX), omega (dX, xl, e3, e4, e5))
+
+-- The top limb of a list is that of its tail from `k`, and makes it positive.
+pub top-drop : (k : ℕ) (b : List ℕ) → k < length b → get_or (drop k b) (length (drop k b) - 1) 0 ≡ get_or b (length b - 1) 0
+top-drop k b lt = grind (get_or-drop, length-drop)
+
+pub top-pos : (b : List ℕ) → 1 ≤ get_or b (length b - 1) 0 → 0 < value b
+top-pos b t =
+    let ge = value-ge-top b (λ e. absurd (omega (t, e))) in
+    omega (ge, two-pow-pos (64 * (length b - 1)))
+
+-- One pass of an add-back loop: the region `V` was negative (`V + q B = X + E`), `b` was added
+-- with carry `c` out of `E`, and `q` lowered by one.
+pub loop-step : (V V2 q q2 X B E : ℕ) (c : Bool) → V < E → V2 < E → 0 < B
+    → V + q * B ≡ X + E → V2 + E * cond c 1 0 ≡ V + B → q2 + 1 ≡ q
+    → (0 < q) × (V2 + q2 * B ≡ X + E * cond (not c) 1 0) × (X < B * (q2 + 1))
+      × (cond (not c) (E + 1 - V2) 0 < E + 1 - V)
+loop-step V V2 q q2 X B E c vl v2l bp inv add dec =
+    let qB : q * B ≡ q2 * B + B = ap (λ t. t * B) (sym dec) ∙ add-mul q2 1 B ∙ ap (λ t. q2 * B + t) (omega) in
+    let Bq : B * (q2 + 1) ≡ q * B = mul_comm B (q2 + 1) ∙ ap (λ t. t * B) dec in
+    let rest : (V2 + q2 * B ≡ X + E * cond (not c) 1 0) × (cond (not c) (E + 1 - V2) 0 < E + 1 - V) =
+        elim c as (λ t. V2 + E * cond t 1 0 ≡ V + B
+            → (V2 + q2 * B ≡ X + E * cond (not t) 1 0) × (cond (not t) (E + 1 - V2) 0 < E + 1 - V)) [
+          true ↦ λ h. (grind (h, qB, inv), grind (vl))
+        | false ↦ λ h. (grind (h, qB, inv), grind (h, vl, v2l, bp))
+        ] add in
+    (omega dec, rest.0, omega (Bq, inv, vl), rest.1)
+
+-- A positive product has a positive left factor.
+pub pos-of-mul : (q B : ℕ) → 0 < q * B → 0 < q
+pos-of-mul q B h =
+    let c : (q ≡ 0) ⊎ (0 < q) = omega in
+    elim c [
+      inl e ↦ absurd (omega (h, ap (λ t. t * B) e ∙ zero-mul B))
+    | inr p ↦ p
+    ]
+
+-- The end of the first add-back loop: with the region `V` and the quotient `Q` of `A / W` by
+-- `B`, `A` less `W Q B` is below `W B`, and is `A mod W` with `V` above it.
+pub half-exit : (A W B V Q : ℕ) → 0 < W → V + Q * B ≡ A / W → A / W < B * (Q + 1)
+    → (W * (Q * B) ≤ A) × (A - W * (Q * B) < W * B) × (A % W + W * V ≡ A - W * (Q * B)) × (V < B)
+half-exit A W B V Q wp inv lt =
+    let dA : W * (A / W) + A % W ≡ A = div-add-mod A W in
+    let e1 : W * (A / W) ≡ W * V + W * (Q * B) = ap (λ t. W * t) (sym inv) ∙ mul-add W V (Q * B) in
+    let Bq : B * (Q + 1) ≡ Q * B + B = grind (mul-add, mul_comm) in
+    let vB : V < B = omega (inv, lt, Bq) in
+    let xl : A % W < W = mod-lt A wp in
+    let e2 : W * (V + 1) ≤ W * B = mul-le-mul_left W (omega vB) in
+    let e3 : W * (V + 1) ≡ W * V + W = mul-add W V 1 ∙ omega in
+    (omega (dA, e1), omega (dA, e1, xl, e2, e3), omega (dA, e1), vB)
+
+-- A number below `E` has nothing above its low part.
+pub low-fits : (Y T D E : ℕ) → Y ≡ T + E * D → Y < E → T ≡ Y
+low-fits Y T D E e lt =
+    let c : (D ≡ 0) ⊎ (1 ≤ D) = omega in
+    elim c [
+      inl z ↦ omega (e, ap (λ t. E * t) z ∙ mul-zero E)
+    | inr p ↦ absurd (omega (e, lt, mul-le-mul_left E p))
+    ]
+
+-- `β^k` times a number of `n` limbs fits in `n + k` limbs.
+pub shifted-lt : (k n B : ℕ) → B < 2 ^ (64 * n) → 2 ^ (64 * k) * B < 2 ^ (64 * (n + k))
+shifted-lt k n B lt =
+    let W = 2 ^ (64 * k) in
+    let le : W * (B + 1) ≤ W * 2 ^ (64 * n) = mul-le-mul_left W (omega lt) in
+    let e : 2 ^ (64 * (n + k)) ≡ W * 2 ^ (64 * n) = ap (λ j. 2 ^ j) (omega) ∙ pow-add 2 (64 * k) (64 * n) in
+    omega (le, e, mul-add W B 1, two-pow-pos (64 * k))
+
+-- Division with a remainder below the divisor is unique.
+pub divmod-unique : (A B Q R : ℕ) → A ≡ B * Q + R → R < B → (A / B ≡ Q) × (A % B ≡ R)
+divmod-unique A B Q R e lt =
+    let bp : 0 < B = omega lt in
+    let d : A / B ≡ Q + 0 = ap (λ v. v / B) e ∙ mul-add-div bp Q R ∙ ap (λ z. Q + z) (div-eq_of_lt lt) in
+    (omega d, ap (λ v. v % B) e ∙ mul-add-mod_self_left B Q R ∙ mod-eq_of_lt lt)
+
+-- A divisor whose top limb has its top bit set is at least `2^63 β^(n−1)`.
+pub top-bound : (b : List ℕ) → 1 ≤ length b → 2 ^ 63 ≤ get_or b (length b - 1) 0
+    → 2 ^ 63 * 2 ^ (64 * (length b - 1)) ≤ value b
+top-bound b l t =
+    let j = length b - 1 in
+    let td : value b ≡ value (take j b) + 2 ^ (64 * j) * value (drop j b) = value-take-drop j b in
+    let ds : value (drop j b) ≡ get_or b j 0 + 2 ^ 64 * value (drop (suc j) b) = value-drop-suc j b in
+    let le : 2 ^ (64 * j) * 2 ^ 63 ≤ 2 ^ (64 * j) * value (drop j b) = mul-le-mul_left (2 ^ (64 * j)) (omega (ds, t)) in
+    omega (td, le, mul_comm (2 ^ (64 * j)) (2 ^ 63))
+
+-- So a dividend of `n + m` limbs has a quotient below `2 β^m`.
+pub quotient-small : (A B n m : ℕ) → 1 ≤ n → A < 2 ^ (64 * (n + m)) → 2 ^ 63 * 2 ^ (64 * (n - 1)) ≤ B
+    → A / B < 2 ^ (64 * m) + 2 ^ (64 * m)
+quotient-small A B n m n1 lt bound =
+    let P = 2 ^ (64 * m) in
+    let H = 2 ^ (64 * (n - 1)) in
+    let bp : 0 < B = omega (bound, mul-le-mul_left (2 ^ 63) (two-pow-pos (64 * (n - 1)))) in
+    let e : 2 ^ (64 * (n + m)) ≡ P * (2 ^ 64 * H) =
+        ap (λ j. 2 ^ j) (omega n1) ∙ pow-add 2 (64 * m) (64 + 64 * (n - 1)) ∙ ap (λ t. P * t) (pow-add 2 64 (64 * (n - 1))) in
+    let le : (P + P) * (2 ^ 63 * H) ≤ (P + P) * B = mul-le-mul_left (P + P) bound in
+    let e2 : (P + P) * (2 ^ 63 * H) ≡ P * (2 ^ 64 * H) = grind (mul-add, add-mul, mul_comm, mul_left_comm, mul_assoc) in
+    let e3 : (P + P) * B ≡ B * (P + P) = mul_comm (P + P) B in
+    (div-lt_iff_lt-mul bp).1 (omega (lt, e, le, e2, e3, mul_comm B (P + P)))
+
+-- A multiple below twice its unit is at most once it.
+pub at-most-one' : (P r : ℕ) → P * r < P + P → r ≤ 1
+at-most-one' P r lt =
+    let c : (r ≤ 1) ⊎ (2 ≤ r) = omega in
+    elim c [
+      inl le ↦ le
+    | inr ge ↦ absurd (omega (lt, mul-le-mul_left P ge))
+    ]
+
+-- A smaller multiple has a smaller factor.
+pub lt-of-mul-lt : (q W B : ℕ) → q * B < W * B → q < W
+lt-of-mul-lt q W B lt =
+    let c : (q < W) ⊎ (W ≤ q) = omega in
+    elim c [
+      inl l ↦ l
+    | inr ge ↦ absurd (omega (lt, mul-le-mul_right B ge))
+    ]
+
+-- Shifting both numbers left by the same amount keeps the quotient and scales the remainder.
+pub scaled-divmod : (X Y S : ℕ) → 0 < Y → 0 < S → ((X * S) / (Y * S) ≡ X / Y) × ((X * S) % (Y * S) / S ≡ X % Y)
+scaled-divmod X Y S yp sp =
+    let dX : Y * (X / Y) + X % Y ≡ X = div-add-mod X Y in
+    let rl : X % Y < Y = mod-lt X yp in
+    let e : X * S ≡ (Y * S) * (X / Y) + (X % Y) * S =
+        ap (λ t. t * S) (sym dX) ∙ add-mul (Y * (X / Y)) (X % Y) S
+        ∙ ap (λ t. t + (X % Y) * S) (grind (mul_comm, mul_assoc, mul_left_comm)) in
+    let le : (X % Y + 1) * S ≤ Y * S = mul-le-mul_right S (omega rl) in
+    let lt : (X % Y) * S < Y * S = omega (le, add-mul (X % Y) 1 S, sp) in
+    let DM = divmod-unique (X * S) (Y * S) (X / Y) ((X % Y) * S) e lt in
+    (DM.0, ap (λ v. v / S) DM.1 ∙ mul-div_left (X % Y) sp)
+
+-- A dividend of `l` limbs by a divisor of `n` has a quotient of `l + 1 − n` limbs.
+pub quotient-fits : (X Y l n : ℕ) → 1 ≤ n → n ≤ l → X < 2 ^ (64 * l) → 2 ^ (64 * (n - 1)) ≤ Y
+    → X / Y < 2 ^ (64 * (l + 1 - n))
+quotient-fits X Y l n n1 nl lt low =
+    let P = 2 ^ (64 * (l + 1 - n)) in
+    let H = 2 ^ (64 * (n - 1)) in
+    let yp : 0 < Y = omega (low, two-pow-pos (64 * (n - 1))) in
+    let e : 2 ^ (64 * l) ≡ P * H = ap (λ j. 2 ^ j) (omega (n1, nl)) ∙ pow-add 2 (64 * (l + 1 - n)) (64 * (n - 1)) in
+    let le : P * H ≤ P * Y = mul-le-mul_left P low in
+    (div-lt_iff_lt-mul yp).1 (omega (lt, e, le))
+
+-- Shifting a nonzero limb left by its leading zeros sets its top bit, and nothing goes out.
+-- (The same as `limbs_div`'s `normalize`, which is private to that crate's proofs.)
+pub normalized : (d k : ℕ) → 0 < d → LeadingZeros 64 d k
+    → (2 ^ 63 ≤ d * 2 ^ k) × (d * 2 ^ k < 2 ^ 64) × (k < 64) × ((d + 1) * 2 ^ k ≤ 2 ^ 64)
+normalized d k positive zeros =
+    let sum : log2 d + 1 + k ≡ 64 = zeros.above_one positive in
+    let low : 2 ^ log2 d * 2 ^ k ≤ d * 2 ^ k = mul-le-mul_right (2 ^ k) (log2_self-le d positive) in
+    let high : suc d * 2 ^ k ≤ 2 ^ suc (log2 d) * 2 ^ k = mul-le-mul_right (2 ^ k) (lt-log2_self d) in
+    let e63 : log2 d + k ≡ 63 = omega sum in
+    let e64 : suc (log2 d) + k ≡ 64 = omega sum in
+    let at-63 : 2 ^ log2 d * 2 ^ k ≡ 2 ^ 63 = sym (pow-add 2 (log2 d) k) ∙ ap (λ e. 2 ^ e) e63 in
+    let at-64 : 2 ^ suc (log2 d) * 2 ^ k ≡ 2 ^ 64 = sym (pow-add 2 (suc (log2 d)) k) ∙ ap (λ e. 2 ^ e) e64 in
+    (omega (low, at-63), omega (high, at-64, two-pow-pos k), omega sum, omega (high, at-64))
+
+-- A list of `j + 1` limbs is its low `j` limbs and its top limb.
+pub split-top : (b : List ℕ) (j : ℕ) → AreLimbs b → length b ≡ j + 1
+    → (value b ≡ value (take j b) + 2 ^ (64 * j) * get_or b j 0) × (value (take j b) < 2 ^ (64 * j))
+split-top b j lb l =
+    let td : value b ≡ value (take j b) + 2 ^ (64 * j) * value (drop j b) = value-take-drop j b in
+    let ds : value (drop j b) ≡ get_or b j 0 + 2 ^ 64 * value (drop (suc j) b) = value-drop-suc j b in
+    let e : drop (suc j) b ≡ [] = drop_of_length-le b {i = suc j} (omega l) in
+    let z : value (drop (suc j) b) ≡ 0 = ap value e in
+    let ds2 : value (drop j b) ≡ get_or b j 0 = omega (ds, ap (λ t. 2 ^ 64 * t) z ∙ mul-zero (2 ^ 64)) in
+    (td ∙ ap (λ v. value (take j b) + 2 ^ (64 * j) * v) ds2, value-take-lt j b lb)
+
+-- The divisor shifted left by its top limb's leading zeros, cut to `n` limbs, loses nothing and
+-- has its top bit set.
+pub shifted-divisor : (ys sh d : List ℕ) (n S : ℕ) → AreLimbs ys → AreLimbs sh → length ys ≡ n → 1 ≤ n
+    → 2 ^ 63 ≤ get_or ys (n - 1) 0 * S → (get_or ys (n - 1) 0 + 1) * S ≤ 2 ^ 64
+    → value sh ≡ value ys * S → length sh ≡ n + 1 → d ≡ take n sh
+    → (value d ≡ value ys * S) × (length d ≡ n) × (2 ^ 63 ≤ get_or d (n - 1) 0)
+shifted-divisor ys sh d n S xy xs ly n1 low room vs ls dt =
+    let P = 2 ^ (64 * (n - 1)) in
+    let y = get_or ys (n - 1) 0 in
+    let T = value (take (n - 1) ys) in
+    let SY = split-top ys (n - 1) xy (omega (ly, n1)) in
+    let e1 : value ys * S ≡ T * S + P * (y * S) = ap (λ v. v * S) SY.0 ∙ add-mul T (P * y) S ∙ ap (λ t. T * S + t) (mul_assoc P y S) in
+    let ts : (T + 1) * S ≡ T * S + S = grind (add-mul) in
+    let sp : 0 < S = pos-of-mul S y (omega (low, mul_comm S y)) in
+    let le1 : (T + 1) * S ≤ P * S = mul-le-mul_right S (omega SY.1) in
+    let le2 : P * ((y + 1) * S) ≤ P * 2 ^ 64 = mul-le-mul_left P room in
+    let e2 : P * ((y + 1) * S) ≡ P * (y * S) + P * S = ap (λ t. P * t) (add-mul y 1 S) ∙ mul-add P (y * S) (1 * S) ∙ omega in
+    let e3 : P * 2 ^ 64 ≡ 2 ^ (64 * n) = sym (pow-add 2 (64 * (n - 1)) 64) ∙ ap (λ j. 2 ^ j) (omega n1) in
+    let fits : value ys * S < 2 ^ (64 * n) = omega (e1, le1, ts, le2, e2, e3, sp) in
+    let vd : value d ≡ value ys * S = ap value dt ∙ take-mod n sh xs ∙ ap (λ v. v % 2 ^ (64 * n)) vs ∙ mod-eq_of_lt fits in
+    let ld : length d ≡ n = ap length dt ∙ length-take_of_le n sh (omega ls) in
+    let xd : AreLimbs d = subst AreLimbs (sym dt) (limbs-take n sh xs) in
+    let SD = split-top d (n - 1) xd (omega (ld, n1)) in
+    let yd = get_or d (n - 1) 0 in
+    let c : (2 ^ 63 ≤ yd) ⊎ (yd + 1 ≤ 2 ^ 63) = omega in
+    elim c [
+      inl ok ↦ (vd, ld, ok)
+    | inr bad ↦
+        let le3 : P * (yd + 1) ≤ P * 2 ^ 63 = mul-le-mul_left P bad in
+        let le4 : P * 2 ^ 63 ≤ P * (y * S) = mul-le-mul_left P low in
+        absurd (omega (SD.0, SD.1, le3, le4, mul-add P yd 1, vd, e1))
+    ]
+
+-- Reading a limb.
+pub read-limb : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → get_or l i 0 ≡ x
+read-limb l i x at =
+    let cases : (i < length l) ⊎ (length l ≤ i) = omega in
+    elim cases [
+      | inl inside ↦ cc (at, get_elem?-eq-get_or l 0 {n = i} inside)
+      | inr outside ↦ absurd (cc (at, get_elem?-eq-none l {n = i} outside))
+    ]

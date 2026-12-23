@@ -8,9 +8,9 @@ public function proved to compute its mathematical specification.
 
 Status: early, and everything built so far is proved. `Natural` has comparison, conversions,
 addition, subtraction, shifts, bitwise logic, multiplication and squaring (schoolbook, Karatsuba,
-Toom-3, Toom-4 and a small-prime transform), schoolbook division with rounding and exact forms,
-powers, GCD and LCM, square roots, and string conversion. `Integer`, `Rational` and `Float` are not
-started. See [docs/PLAN.md](docs/PLAN.md).
+Toom-3, Toom-4 and a small-prime transform), division (schoolbook, and Burnikel–Ziegler above 60
+limbs) with rounding and exact forms, powers, GCD and LCM, square roots, and string conversion.
+`Integer`, `Rational` and `Float` are not started. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Performance
 

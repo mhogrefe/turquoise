@@ -1106,3 +1106,23 @@ the Toom-3 notes:
 - **A lane kernel's answers share one prefix.** `top4`'s six answers each need the same twenty
   lane equalities and unstored digits. A Python script wrote the prefix once and pasted it into
   each answer; all six proved on the first run.
+- **A constant in a test names the fact after its value.** `if m < DC_DIV_THRESHOLD` gives the
+  fact `if-m-lt60`, so tuning the threshold breaks the answers that cite it. To tune, rewrite the
+  name in `proofs/` with the constant (`sed s/lt60/lt45/`), and expect a planted bug there to be
+  refused for the name alone.
+- **A shared prefix, then one lemma, closes a loop's three goals.** Each of `div_dc`'s add-back
+  loops (`-preserved`, `-smaller`, the `decrement` requires) used the same fifteen `let`s and then
+  `loop-step`, which states the step in plain numbers: from `V + qB ≡ X + E` and the add's carry,
+  the new deficit, the new quotient and the measure's fall. Proving the numbers apart from the
+  lists kept each answer short and every `omega` small.
+- **Correctness first, normalization for speed.** Burnikel–Ziegler's proof needs only the bound
+  `X < B(q + 1)` carried through each add-back loop and a measure on the deficit, not the
+  "at most two corrections" that normalization gives; so `div_dc`'s contract requires only the top
+  bit (for the result's `≤ 1`), and the recursion's own invariants never mention it.
+- **One crate's proofs can't be imported from another.** `Rattle.limbs_div.crate.proofs.*` isn't
+  visible from `limbs_quotient`; only `specs` and lemma libraries are. Small lemmas (here
+  `normalize`, `read`) were restated; a lemma several crates need belongs in `limbs/value/lemmas`.
+- **A bench with preconditions is an `.rt` file.** A `.rs` file can't carry `requires` or
+  `prove!`. Facts about a `Vec`'s contents are lost through timing loops, so check the operands in
+  a function on slices, `prove!` the fact once after the check, and pass it to a helper whose
+  `requires` carries it into the loop.

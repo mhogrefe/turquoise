@@ -1,0 +1,217 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Division of numbers given as limb slices, by the ladder: schoolbook (`limbs_div::div_mod`) for
+//! short divisors or quotients, and above that the divide-and-conquer division of Burnikel and
+//! Ziegler ("Fast recursive division", MPI-I-98-1-022, 1998), in the form of Brent and
+//! Zimmermann's MCA Algorithm 1.8 (RecursiveDivRem), in place as Azurite's
+//! `recursiveDivModLimbs` lays it out: the remainder in the low limbs, the quotient above it.
+
+#![targets("x86_64-linux")]
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
+
+/// Divisors and quotients from this many limbs go through divide-and-conquer.
+pub const DC_DIV_THRESHOLD: usize = 60;
+
+/// Copies all but the top limb of `src` into `dst` and returns that limb.
+#[total]
+fn copy_low(dst: &mut [u64], src: &[u64]) -> u64
+    requires { length src.now ≡ length dst.old + 1 }
+    ensures value { value dst.new + 2 ^ (64 * length dst.old) * result ≡ value src.now }
+    ensures length { length dst.new ≡ length dst.old }
+{
+    let n = dst.len();
+    let (low, high) = src.split_at(n);
+    limbs_product::copy_into(dst, low);
+    high[0]
+}
+
+/// The limbs of `xs` in a new vector.
+#[total]
+fn to_limbs(xs: &[u64]) -> Vec<u64>
+    ensures value { value result ≡ value xs.now }
+    ensures length { length result ≡ length xs.now }
+{
+    let n = xs.len();
+    let mut out: Vec<u64> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        out.push(xs[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The limbs of `xs` with `top` above them.
+#[total]
+fn with_top(xs: &[u64], top: u64) -> Vec<u64>
+    ensures value { value result ≡ value xs.now + 2 ^ (64 * length xs.now) * top }
+    ensures length { length result ≡ length xs.now + 1 }
+{
+    let mut out = to_limbs(xs);
+    out.push(top);
+    out
+}
+
+/// `xs − ys` modulo `2 ^ (64 · xs.len())`, the borrow out of the top returned: `sub_from`, then
+/// the borrow carried up while it lasts.
+#[total]
+fn sub_whole(xs: &mut [u64], ys: &[u64]) -> bool
+    requires { length ys.now ≤ length xs.old }
+    ensures value { value xs.new + value ys.now ≡ value xs.old + 2 ^ (64 * length xs.old) * cond result 1 0 }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let borrow = limbs_asm::sub_from(xs, 0, ys);
+    limbs_product::sub_carry(xs, ys.len(), borrow) == 1
+}
+
+/// `xs + ys` modulo `2 ^ (64 · xs.len())`, the carry out of the top returned: `add_into`, then
+/// the carry carried up while it lasts.
+#[total]
+fn add_whole(xs: &mut [u64], ys: &[u64]) -> bool
+    requires { length ys.now ≤ length xs.old }
+    ensures value { value xs.new + 2 ^ (64 * length xs.old) * cond result 1 0 ≡ value xs.old + value ys.now }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let carry = limbs_asm::add_into(xs, 0, ys);
+    limbs_product::add_carry(xs, ys.len(), carry) == 1
+}
+
+/// Subtracts one from a positive number.
+#[total]
+fn decrement(xs: &mut [u64])
+    requires { 0 < value xs.old }
+    ensures value { value xs.new + 1 ≡ value xs.old }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let one: [u64; 1] = [1];
+    sub_whole(xs, &one);
+}
+
+/// The base case of `div_dc`, with its contract: schoolbook division, the remainder and the
+/// quotient's low limbs copied into `a`.
+#[total]
+fn base(a: &mut [u64], b: &[u64]) -> u64
+    requires two { 2 ≤ length b.now }
+    requires longer { length b.now ≤ length a.old }
+    requires top { 2 ^ 63 ≤ get_or b.now (length b.now - 1) 0 }
+    ensures remainder { value (take (length b.now) a.new) ≡ value a.old % value b.now }
+    ensures quotient {
+        value (drop (length b.now) a.new) + 2 ^ (64 * (length a.old - length b.now)) * result ≡ value a.old / value b.now
+    }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { result ≤ 1 }
+{
+    let n = b.len();
+    let (q, r) = limbs_div::div_mod(a, b);
+    let (low, high) = a.split_at_mut(n);
+    limbs_product::copy_into(low, &r);
+    copy_low(high, &q)
+}
+
+/// The quotient and remainder of `a`, `n + m` limbs, by `b`, `n ≥ 2` limbs with its top bit set,
+/// in place: the remainder in `a`'s low `n` limbs, the quotient's low `m` limbs above it, and its
+/// top limb (0 or 1) returned. MCA Algorithm 1.8: for `m ≤ n` from `DC_DIV_THRESHOLD`, with
+/// `k = ⌊m/2⌋` and `b = b₁ β^k + b₀`, the top `m − k` quotient limbs are those of `a`'s top
+/// `n + m − 2k` limbs by `b₁`, by a recursive call; the product of that quotient by `b₀` is
+/// subtracted from `a`'s limbs from `k` up, and `b` added back while the difference is negative,
+/// each time taking one from the quotient. The low `k` quotient limbs come the same way from limbs
+/// `k` to `n + k`. A longer quotient (`m > n`) is done `n` limbs at a time from the top: the top
+/// `2n` limbs, then the rest by a recursive call. A normalized `b` makes each add-back loop run at
+/// most twice, but correctness doesn't depend on it: each loop ends because the deficit falls by
+/// `b` each time.
+#[total]
+pub fn div_dc(a: &mut [u64], b: &[u64]) -> u64
+    requires two { 2 ≤ length b.now }
+    requires longer { length b.now ≤ length a.old }
+    requires top { 2 ^ 63 ≤ get_or b.now (length b.now - 1) 0 }
+    ensures remainder { value (take (length b.now) a.new) ≡ value a.old % value b.now }
+    ensures quotient {
+        value (drop (length b.now) a.new) + 2 ^ (64 * (length a.old - length b.now)) * result ≡ value a.old / value b.now
+    }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { result ≤ 1 }
+{
+    let n = b.len();
+    let m = a.len() - n;
+    if m > n {
+        let (_, high) = a.split_at_mut(m - n);
+        let top = div_dc(high, b);
+        let (low, quotient) = a.split_at_mut(m);
+        let rest_top = div_dc(low, b);
+        let one: [u64; 1] = [rest_top];
+        let carry = add_whole(quotient, &one);
+        return if carry { top + 1 } else { top };
+    }
+    if m < DC_DIV_THRESHOLD {
+        return base(a, b);
+    }
+    let k = m / 2;
+    let (b0, b1) = b.split_at(k);
+    // The top m − k quotient limbs.
+    let (_, r) = a.split_at_mut(k);
+    let (_, r_top) = r.split_at_mut(k);
+    let q1_top = div_dc(r_top, b1);
+    let (_, r_q) = r.split_at_mut(n);
+    let mut q1 = with_top(r_q, q1_top);
+    limbs_product::zero_fill(r_q);
+    let p1 = limbs_product::mul(&q1, b0);
+    let mut negative = sub_whole(r, &p1);
+    'first: while negative {
+        let carry = add_whole(r, b);
+        decrement(&mut q1);
+        negative = !carry;
+    }
+    // The low k quotient limbs.
+    let (s, _) = a.split_at_mut(n + k);
+    let (_, s_top) = s.split_at_mut(k);
+    let q0_top = div_dc(s_top, b1);
+    let (_, s_q) = s.split_at_mut(n);
+    let mut q0 = with_top(s_q, q0_top);
+    limbs_product::zero_fill(s_q);
+    let p0 = limbs_product::mul(&q0, b0);
+    let mut short = sub_whole(s, &p0);
+    'second: while short {
+        let carry = add_whole(s, b);
+        decrement(&mut q0);
+        short = !carry;
+    }
+    let (_, out) = a.split_at_mut(n);
+    let (out0, out1) = out.split_at_mut(k);
+    copy_low(out0, &q0);
+    copy_low(out1, &q1)
+}
+
+/// The quotient and remainder of `xs` by `ys`, which has at least two limbs and a nonzero top
+/// limb: `limbs_div::div_mod` when the divisor or the quotient is shorter than
+/// `DC_DIV_THRESHOLD`; otherwise both are shifted left until the divisor's top bit is set, `div_dc`
+/// divides, and the remainder is shifted back. The quotient has `xs.len() - ys.len() + 1` limbs
+/// and the remainder `ys.len()`.
+#[total]
+pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
+    requires { 2 ≤ length ys.now }
+    requires { length ys.now ≤ length xs.now }
+    requires { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures quotient { value result.0 ≡ value xs.now / value ys.now }
+    ensures remainder { value result.1 ≡ value xs.now % value ys.now }
+    ensures quotient_length { length result.0 ≡ length xs.now - length ys.now + 1 }
+    ensures remainder_length { length result.1 ≡ length ys.now }
+{
+    let n = ys.len();
+    let l = xs.len();
+    if n < DC_DIV_THRESHOLD || l - n < DC_DIV_THRESHOLD {
+        return limbs_div::div_mod(xs, ys);
+    }
+    let s = ys[n - 1].leading_zeros() as u64;
+    let mut d = limbs_shift::shl(ys, s);
+    d.truncate(n);
+    let mut u = limbs_shift::shl(xs, s);
+    div_dc(&mut u, &d);
+    let (low, high) = u.split_at(n);
+    let q = to_limbs(high);
+    let mut r = to_limbs(low);
+    limbs_shift::shr_bits_in_place(&mut r, s);
+    (q, r)
+}
