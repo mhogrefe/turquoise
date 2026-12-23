@@ -1009,6 +1009,14 @@ the Toom-3 notes:
   instead of zero still built, and rightly: it returns `Small(limbs[0])`, which is correct.
   Stopping at two limbs is a real bug (a `Large` with a zero top limb), and the build refused it
   on the invariant.
+- **A loop in lanes, then a scalar tail, keeps the old proof.** `pointwise` now calls `muls` on
+  the first `len / 4 · 4` places and then runs its old scalar loop from there. The loop's
+  invariant did not change: only its `init` goal is new, proved from `muls`'s `ensures` through
+  `lane-append-lo` and `lane-append-hi` on the vector it writes back. Give the lane function's
+  per-place result a spec (`MulAt`, `ScaleAt`) that holds everything the callers need (below `p`,
+  small, the residue), so that no caller goes back into floats.
+- **Removing a loop changes the `given` type.** With `residues_t`'s output loop gone, its
+  `residues_t-given` took one level argument, not two: `{𝓁}`, not `{𝓁, _}`.
 - **A lemma about every output can give one about each place.** `forward-step2` concludes
   `out r ≡ dft y r` for all `r` from facts about four quarter transforms. `quarter-dft` applies it
   with `out` defined as those quarter transforms read off one function (`cond (ltb i 2^k) …`), so

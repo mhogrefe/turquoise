@@ -1177,6 +1177,111 @@ pub fn tinv(p: f64, pinv: f64, tw: &[f64], tv: &[f64], a: &mut [f64], k: u32, n:
     doubles(p, pinv, lh, hh);
 }
 
+/// `x_i ← x_i y_i`, on the first four places, in lanes.
+#[total]
+pub fn mul4(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length x.old × 4 ≤ length y.now }
+    requires inputs { specs.Lanes (λ i. specs.Small p (specs.lane x.old i) × specs.Small p (specs.lane y.now i)) }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures lanes { specs.Lanes (λ i. specs.MulAt p x.old y.now x.new i) }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    let b: Simd<f64, 4> = Simd::from_slice(y);
+    vmulmod(ps, pis, a, b).copy_to_slice(x);
+}
+
+/// `x_i ← x_i²`, on the first four places, in lanes.
+#[total]
+pub fn square4(p: f64, pinv: f64, x: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length x.old }
+    requires inputs { specs.Lanes (λ i. specs.Small p (specs.lane x.old i)) }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures lanes { specs.Lanes (λ i. specs.MulAt p x.old x.old x.new i) }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    vmulmod(ps, pis, a, a).copy_to_slice(x);
+}
+
+/// `x_i ← x_i s`, on the first four places, in lanes.
+#[total]
+pub fn scale4(p: f64, pinv: f64, s: f64, x: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { 4 ≤ length x.old }
+    requires inputs { specs.Small p s × specs.Lanes (λ i. specs.Small p (specs.lane x.old i)) }
+    ensures rest { drop 4 x.new ≡ drop 4 x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures lanes { specs.Lanes (λ i. specs.ScaleAt p s x.old x.new i) }
+{
+    let ps: Simd<f64, 4> = Simd::splat(p);
+    let pis: Simd<f64, 4> = Simd::splat(pinv);
+    let ss: Simd<f64, 4> = Simd::splat(s);
+    let a: Simd<f64, 4> = Simd::from_slice(x);
+    vmulmod(ps, pis, a, ss).copy_to_slice(x);
+}
+
+/// `mul4` over the whole of `x`.
+#[total]
+pub fn muls(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
+    requires { specs.Prime p pinv }
+    requires length { length y.now ≡ length x.old × length x.old % 4 ≡ 0 }
+    requires small { specs.AllSmall p x.old × specs.AllSmall p y.now }
+    ensures length { length x.new ≡ length x.old }
+    ensures products { (j : ℕ) → j < length x.old → specs.MulAt p x.old y.now x.new j }
+{
+    let n = x.len();
+    let mut j = 0;
+    'muls: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        let (_, ys) = y.split_at(j);
+        mul4(p, pinv, xs, ys);
+        j += 4;
+    }
+}
+
+/// `square4` over the whole of `x`.
+#[total]
+pub fn squares(p: f64, pinv: f64, x: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length x.old % 4 ≡ 0 }
+    requires small { specs.AllSmall p x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures products { (j : ℕ) → j < length x.old → specs.MulAt p x.old x.old x.new j }
+{
+    let n = x.len();
+    let mut j = 0;
+    'squares: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        square4(p, pinv, xs);
+        j += 4;
+    }
+}
+
+/// `scale4` over the whole of `x`.
+#[total]
+pub fn scales(p: f64, pinv: f64, s: f64, x: &mut [f64])
+    requires { specs.Prime p pinv }
+    requires length { length x.old % 4 ≡ 0 }
+    requires small { specs.Small p s × specs.AllSmall p x.old }
+    ensures length { length x.new ≡ length x.old }
+    ensures scaled { (j : ℕ) → j < length x.old → specs.ScaleAt p s x.old x.new j }
+{
+    let n = x.len();
+    let mut j = 0;
+    'scales: while j < n {
+        let (_, xs) = x.split_at_mut(j);
+        scale4(p, pinv, s, xs);
+        j += 4;
+    }
+}
+
 /// `x_r ← x_r y_r`, modulo `p`.
 #[total]
 pub fn pointwise(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
@@ -1190,7 +1295,14 @@ pub fn pointwise(p: f64, pinv: f64, x: &mut [f64], y: &[f64])
         → specs.res p x.new r ≡ specs.res p x.old r * specs.res p y.now r % specs.modulus p
     }
 {
-    let mut r = 0;
+    // Four places at a time in lanes, then any left one at a time.
+    let n4 = x.len() / 4 * 4;
+    {
+        let (xh, _) = x.split_at_mut(n4);
+        let (yh, _) = y.split_at(n4);
+        muls(p, pinv, xh, yh);
+    }
+    let mut r = n4;
     while r < x.len() {
         let a = x[r];
         let b = y[r];
@@ -1211,7 +1323,13 @@ pub fn pointwise_square(p: f64, pinv: f64, x: &mut [f64])
         → specs.res p x.new r ≡ specs.res p x.old r * specs.res p x.old r % specs.modulus p
     }
 {
-    let mut r = 0;
+    // Four places at a time in lanes, then any left one at a time.
+    let n4 = x.len() / 4 * 4;
+    {
+        let (xh, _) = x.split_at_mut(n4);
+        squares(p, pinv, xh);
+    }
+    let mut r = n4;
     while r < x.len() {
         let a = x[r];
         x[r] = mulmod(p, pinv, a, a);
@@ -2471,15 +2589,14 @@ pub fn residues_t(i: usize, k: u32, t: usize, xs: &[u64], ys: &[u64], a: Vec<f64
     zero_from(&mut a, t);
     tinv(p, pinv, &tw[0..], &tv[0..], &mut a, k, t);
     prove! { length a ≡ n };
-    // The scale by 2^-k.
+    // The scale by 2^-k, in place, and the first t places kept.
     let s = inverse_power(p, k);
-    let mut out: Vec<f64> = Vec::new();
-    let mut j = 0;
-    while j < t {
-        out.push(mulmod(p, pinv, a[j], s));
-        j += 1;
+    {
+        let (ah, _) = a.split_at_mut(t);
+        scales(p, pinv, s, ah);
     }
-    out
+    a.truncate(t);
+    a
 }
 
 /// The product of `xs` and `ys` by transforms of `2^k` points truncated to `t`, a multiple of 16

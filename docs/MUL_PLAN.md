@@ -962,9 +962,18 @@ Progress (2026-12-22):
   `level_back4` 9.9%, `recompose` 9.2%, `residues_t`'s own loops 8.5% (`pointwise` and the scale
   by `2^−k`, a point at a time, and the zero fills), `loaded` 7.6%, `evens` 6.8%, `tinv`'s own
   loops 4.1%, `tfwd`'s 1.2%. Radix 4 in `tinv` would save about one of its passes, 1–2%.
+- Speed, step 24 (2026-12-23): `pointwise`, `pointwise_square` and the scale by `2^−k` in
+  lanes (`mul4`, `square4`, `scale4` over `muls`, `squares`, `scales`), the scale in place with
+  `truncate(t)` instead of pushes onto a new vector. A/B over two runs: products and squares 2–4%
+  faster at every size (2050² 55.3 to 53.7 ns a limb, 10000² 59.9 to 58.6, 16400² 69.2 to 67.0,
+  32800² 72.8 to 71.4; squares 2050² 42.5 to 41.0, 16400² 51.5 to 49.2). A profile of 2050²
+  products after it: `level4` 24.8%, `backward` 13.8%, `forward` 13.0%, `level_back4` 10.9%,
+  `recompose` 9.8%, `residues_t` 8.7%, `loaded` 7.8%, `tinv` 4.1%, `evens` 4.1%. Most of what is
+  left in `residues_t` is `table_inverse`, inlined (its reversal and sign flip are the hot loop):
+  each prime builds both tables again for every product.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
-  levels; `pointwise` and the scale in lanes, or the scale folded into `pointwise`; shared
-  tables; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
+  levels; the scale folded into `pointwise` (one pass instead of two over `t`); shared
+  tables, or `table_inverse` without a second pass; `finish` folded into `pointwise`; chunked unbalanced products (a product above `2^20` limbs now stays with Toom, even
   when its pieces would fit); squares by one forward transform.
 
 ## Milestones
