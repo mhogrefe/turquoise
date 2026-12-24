@@ -18,7 +18,7 @@ from Rattle.natural.crate.proofs.Strings use head-split, not-plus, reads-plus, r
 from Rattle.base.specs.Strings use char_digit, digit_char, reads_in_base
 from std.List use map
 
-from Prim.Native.Nat use bit_and, log2, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
+from Prim.Native.Nat use bit_and, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use LeadingZeros
 from Rattle.core.specs.Lemmas.Auto use with_elements
 from RattleStatements.ThisTarget use usize_bits_cases
@@ -73,6 +73,7 @@ from Rattle.natural.crate.needs use strings-impl-FromStr-for-Natural-from_str-re
     gcd-gcd_odd_u128-loop-a-preserved-goal, gcd-gcd_odd_u128-returns-then-a-b-goal, gcd-gcd_odd_u64-loop-a-preserved-goal, gcd-gcd_odd_u64-returns-goal, gcd-impl-Natural-gcd_binary-cast-result-2-goal,
     bits-impl-Natural-2-trailing_zeros-trailing_zeros-in-Large-requires-goal,
     bits-impl-Natural-3-shl_parts-returns-goal, pow-impl-Natural-pow_ref-loop-i-init-goal, pow-impl-Natural-pow_ref-loop-i-preserved-goal,
+    pow-impl-Natural-pow_ref-pow_u64-requires-clause-below-goal, pow-pow_u64-loop-i-init-goal, pow-pow_u64-loop-i-preserved-goal, pow-pow_u64-overflow_mul-power-goal, pow-pow_u64-overflow_mul-power-then-exp-eq1-goal,
     div-impl-Natural-div_rem_ref-returns-clause-quotient-goal,
     div-impl-Natural-div_rem_ref-returns-clause-remainder-goal, rounding-impl-Natural-divisible_by_power_of_two-overflow_sub-result-goal,
     rounding-impl-Natural-divisible_by_power_of_two-returns-goal, rounding-impl-Natural-shr_round_up-returns-clause-up-goal,
@@ -91,6 +92,7 @@ from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
 from native.Bits use bit_and-one, bit_and-two-pow, two-pow-lt-two-pow, bit_and-two-pow-sub-one, test_bit, test_bit-div-two-pow, test_bit_of_lt-two-pow, two-pow-pos,
     zero-test_bit, bit_laws, digit_laws, log2_self-le, lt-log2_self, two-pow-le-two-pow
+from native.Nat use mul-le-mul, mul-le-mul_left, div-le_self
 from native.Nat use mul-add, mul_assoc, mul_comm, div-add-mod, div-div-eq-div-mul, div-eq_of_lt, mod-eq_of_lt, mod-lt, mod-one, pow-add, pow-suc, pow-zero
 from RattleGenerated.Prelude use Some, None, Ok
 from native.List use drop, get_elem?, take, length-replicate, replicate, elements, get_elem?-eq-get_or, get_or-eq_default, get_or, length, lengths, take-length
@@ -657,25 +659,89 @@ pow-bit a e =
 pub halve : (x i : ℕ) → x / 2 ^ (suc i) ≡ x / 2 ^ i / 2
 halve x i = ap (λ t. x / t) (pow-suc 2 i) ∙ sym (div-div-eq-div-mul x (2 ^ i) 2)
 
+-- A word is below `2` to its bit length, `64 − leading zeros`.
+pub below-bits : (x lz i : ℕ) → LeadingZeros 64 x lz → i ≡ 64 - lz → x < 2 ^ i
+below-bits x lz i zeros iis =
+    let cases : (x ≡ 0) ⊎ (0 < x) = omega in
+    elim cases [
+      inl z ↦ omega (z, two-pow-pos i)
+    | inr p ↦
+        let sum = zeros.above_one p in
+        let e : suc (log2 x) ≡ i = omega (sum, iis) in
+        omega (lt-log2_self x, ap (λ k. 2 ^ k) e)
+    ]
+
+-- The loops start at the exponent's bit length `i`: `i ≤ 64`, and no bit at or above it.
+pub pow-top : (exp lz i : ℕ) → LeadingZeros 64 exp lz → i ≡ 64 - lz → (i ≤ 64) × (exp / 2 ^ i ≡ 0)
+pow-top exp lz i zeros iis =
+    let cases : (exp ≡ 0) ⊎ (0 < exp) = omega in
+    let above : exp < 2 ^ i = below-bits exp lz i zeros iis in
+    let small : i ≤ 64 = elim cases [
+        inl z ↦ omega (zeros.of_zero z, iis)
+      | inr p ↦ omega (zeros.above_one p, iis)
+      ] in
+    (small, div-eq_of_lt above)
+
 pub pow-impl-Natural-pow_ref-loop-i-init {𝓁} : pow-impl-Natural-pow_ref-loop-i-init-goal {𝓁}
 pow-impl-Natural-pow_ref-loop-i-init known =
+    let T = pow-top known.args.exp known.leading_zeros-2.result known.i.result known.leading_zeros-2.ensures.value known.i.is in
+    (T.0, grind_qf (T.1, pow-zero (known.args.self.now)))
+
+-- ---- Word powers
+
+pub pow-impl-Natural-pow_ref-pow_u64-requires-clause-below {𝓁} : pow-impl-Natural-pow_ref-pow_u64-requires-clause-below-goal {𝓁}
+pow-impl-Natural-pow_ref-pow_u64-requires-clause-below known =
+    below-bits known.in-Small.field-0 known.leading_zeros.result known.bits.result known.leading_zeros.ensures.value known.bits.is
+
+
+-- `x < 2 ^ b` gives `x ^ k ≤ 2 ^ (b k)`.
+pub pow-below : (x b k : ℕ) → x < 2 ^ b → x ^ k ≤ 2 ^ (b * k)
+pow-below x b zero h =
+    let z : b * 0 ≡ 0 = omega in
+    omega (pow-zero x, ap (λ e. 2 ^ e) z ∙ pow-zero 2)
+pow-below x b (suc k) h =
+    let ih = pow-below x b k h in
+    let e : b * suc k ≡ b * k + b = omega in
+    let r : 2 ^ (b * suc k) ≡ 2 ^ (b * k) * 2 ^ b = ap (λ t. 2 ^ t) e ∙ pow-add 2 (b * k) b in
+    let step : x ^ k * x ≤ 2 ^ (b * k) * 2 ^ b = mul-le-mul ih (omega h) in
+    omega (pow-suc x k, r, step)
+
+-- Every power on the way to `x ^ e`, with `b e ≤ 63`, fits in a word.
+pub pow-fits : (x b k e : ℕ) → x < 2 ^ b → k ≤ e → b * e ≤ 63 → x ^ k < 2 ^ 64
+pow-fits x b k e h le f =
+    let bk : b * k ≤ 63 = omega (mul-le-mul_left b le, f) in
+    let up : 2 ^ (b * k) ≤ 2 ^ 63 = two-pow-le-two-pow (b * k) 63 bk in
+    let top : 2 ^ 63 < 2 ^ 64 = two-pow-lt-two-pow 63 64 omega in
+    omega (pow-below x b k h, up, top)
+
+pub pow-pow_u64-loop-i-init {𝓁} : pow-pow_u64-loop-i-init-goal {𝓁}
+pow-pow_u64-loop-i-init known =
+    let T = pow-top known.args.exp known.leading_zeros.result known.i.result known.leading_zeros.ensures.value known.i.is in
+    (T.0, grind_qf (T.1, pow-zero (known.args.x)))
+
+pub pow-pow_u64-overflow_mul-power {𝓁} : pow-pow_u64-overflow_mul-power-goal {𝓁}
+pow-pow_u64-overflow_mul-power known =
+    let x = known.args.x in
     let exp = known.args.exp in
-    let lz = known.leading_zeros.result in
-    let zeros : LeadingZeros 64 exp lz = known.leading_zeros.ensures.value in
-    let cases : (exp ≡ 0) ⊎ (0 < exp) = omega in
-    let above : exp < 2 ^ known.i.result = elim cases [
-        inl z ↦ omega (z, two-pow-pos known.i.result)
-      | inr p ↦
-          let sum = zeros.above_one p in
-          let e : suc (log2 exp) ≡ known.i.result = omega (sum, known.i.is) in
-          omega (lt-log2_self exp, ap (λ k. 2 ^ k) e)
-      ] in
-    let none : exp / 2 ^ known.i.result ≡ 0 = div-eq_of_lt above in
-    let small : known.i.result ≤ 64 = elim cases [
-        inl z ↦ omega (zeros.of_zero z, known.i.is)
-      | inr p ↦ omega (zeros.above_one p, known.i.is)
-      ] in
-    (small, grind_qf (none, pow-zero (known.args.self.now)))
+    let j = known.i-2.result in
+    let e = exp / 2 ^ j in
+    let up : known.loop-i.i ≡ suc j = omega (known.i-2.is, known.loop-i-test.is) in
+    let before : known.loop-i.power ≡ x ^ (e / 2) = known.loop-i.invariant.1 ∙ ap (λ k. x ^ k) (ap (λ k. exp / 2 ^ k) up ∙ halve exp j) in
+    let sq : known.loop-i.power * known.loop-i.power ≡ x ^ (e / 2 + e / 2) = ap (λ p. p * p) before ∙ sym (pow-add x (e / 2) (e / 2)) in
+    let le : e / 2 + e / 2 ≤ exp = omega (div-le_self exp (2 ^ j)) in
+    omega (sq, pow-fits x known.args.bits (e / 2 + e / 2) exp known.requires.below le known.requires.fits)
+
+pub pow-pow_u64-overflow_mul-power-then-exp-eq1 {𝓁} : pow-pow_u64-overflow_mul-power-then-exp-eq1-goal {𝓁}
+pow-pow_u64-overflow_mul-power-then-exp-eq1 known =
+    let x = known.args.x in
+    let exp = known.args.exp in
+    let j = known.i-2.result in
+    let e = exp / 2 ^ j in
+    let up : known.loop-i.i ≡ suc j = omega (known.i-2.is, known.loop-i-test.is) in
+    let before : known.loop-i.power ≡ x ^ (e / 2) = known.loop-i.invariant.1 ∙ ap (λ k. x ^ k) (ap (λ k. exp / 2 ^ k) up ∙ halve exp j) in
+    let one : x ^ (e % 2) ≡ x = ap (λ k. x ^ k) known.if-exp-eq1.is ∙ pow-suc x 0 ∙ ap (λ t. t * x) (pow-zero x) ∙ omega in
+    let val : known.power.result * x ≡ x ^ e = grind_qf (known.power.is, before, pow-bit x e, one) in
+    omega (val, pow-fits x known.args.bits e exp known.requires.below (div-le_self exp (2 ^ j)) known.requires.fits)
 
 pub pow-impl-Natural-pow_ref-loop-i-preserved {𝓁} : pow-impl-Natural-pow_ref-loop-i-preserved-goal {𝓁}
 pow-impl-Natural-pow_ref-loop-i-preserved known =
@@ -693,6 +759,28 @@ pow-impl-Natural-pow_ref-loop-i-preserved known =
         inl way ↦
           let one : a ^ (e % 2) ≡ a = ap (λ k. a ^ k) way.if-exp-eq1.is ∙ pow-suc a 0 ∙ ap (λ t. t * a) (pow-zero a) ∙ omega in
           grind_qf (way.power-is, way.mul-power.ensures.value, sq, bits, one)
+      | inr way ↦
+          let zero : a ^ (e % 2) ≡ 1 = ap (λ k. a ^ k) (omega way.if-exp-eq1.is) ∙ pow-zero a in
+          grind_qf (way.power-is, sq, bits, zero)
+      ]
+    )
+
+pub pow-pow_u64-loop-i-preserved {𝓁} : pow-pow_u64-loop-i-preserved-goal {𝓁}
+pow-pow_u64-loop-i-preserved known =
+    let a = known.args.x in
+    let exp = known.args.exp in
+    let j = known.i-2.result in
+    let e = exp / 2 ^ j in
+    let up : known.loop-i.i ≡ suc j = omega (known.i-2.is, known.loop-i-test.is) in
+    let top : exp / 2 ^ known.loop-i.i ≡ e / 2 = ap (λ k. exp / 2 ^ k) up ∙ halve exp j in
+    let before : known.loop-i.power ≡ a ^ (e / 2) = known.loop-i.invariant.1 ∙ ap (λ k. a ^ k) top in
+    let sq : known.power.result ≡ a ^ (e / 2) * a ^ (e / 2) = grind_qf (known.power.is, before) in
+    let bits = pow-bit a e in
+    ( omega (known.loop-i.invariant.0, up)
+    , elim known.if-exp-eq1.branch [
+        inl way ↦
+          let one : a ^ (e % 2) ≡ a = ap (λ k. a ^ k) way.if-exp-eq1.is ∙ pow-suc a 0 ∙ ap (λ t. t * a) (pow-zero a) ∙ omega in
+          grind_qf (way.power-is, way.power-2.is, sq, bits, one)
       | inr way ↦
           let zero : a ^ (e % 2) ≡ 1 = ap (λ k. a ^ k) (omega way.if-exp-eq1.is) ∙ pow-zero a in
           grind_qf (way.power-is, sq, bits, zero)
