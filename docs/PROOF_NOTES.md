@@ -448,12 +448,14 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   numbers reused the multi-limb lemmas (`mont-init`, `mont-step`, `mont-final`) unchanged, with
   `R = 2 ^ 64`: keeping that arithmetic on plain numbers paid off. A crate's `proofs/` modules
   can't be imported from another crate; a small lemma is copied instead (`lt-cancel`).
-- **A benchmark runs machine code only if it is proved and names the processor.** With
-  `proved = False`, or without `processor = "x86-64-v3"`, every `asm fn` runs its Rattle reference,
-  and the numbers mislead: `benches/mod_pow` ran so until 2026-12-25 (16 limbs 0.91 ms, against
-  0.69 ms with the code). To prove a harness, give its calls their preconditions through contracts:
-  `Modulus::reduce` for "below `m`", and a test on a word (`m.limb_count() == 0`, whose `needed`
-  clause gives `0 < m`). `==` on `Natural` gave no fact in an unconfined `main`.
+- **A benchmark runs machine code only if it is proved.** With `proved = False`, every `asm fn`
+  runs its Rattle reference, and the numbers mislead. A proved build has the code whether or not it
+  names `processor = "x86-64-v3"` (checked 2026-12-25 with `nm`, which lists `…::asm-code`).
+  `benches/mod_pow` was unproved until 2026-12-25 (16 limbs 0.91 ms, against 0.69 ms with the
+  code); the other benchmarks, except the prototype `mul_proto`, were proved all along. To prove a
+  harness, give its calls their preconditions through contracts: `Modulus::reduce` for "below
+  `m`", and a test on a word (`m.limb_count() == 0`, whose `needed` clause gives `0 < m`). `==` on
+  `Natural` gave no fact in an unconfined `main`.
 - **Keep a deferred quantity in the invariant as a plain sum.** `redc`'s carries kept in the
   cleared limbs made the invariant `value t + N · C ≡ T₀ + m U + C`, with `C = value (take i t)`,
   rather than splitting `t` at `i`: a row then needs only `value-set` and `value-take-suc`, and the
