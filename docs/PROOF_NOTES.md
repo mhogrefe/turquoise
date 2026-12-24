@@ -441,6 +441,13 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   invariant.
 - **`>>=` and `>>` give differently named facts.** `k >>= 1` gives `known.shr_assign.ensures.value
   : borrow-shr_assign.new ≡ k / 2` (no `2 ^ 1` to simplify), where `k = &k >> 1` gave `shr-k`.
+- **Word arithmetic: `grind` reads `$at usize_bits` facts.** `carrying_mul_add`, `overflowing_add`
+  and `wrapping_mul` give `ensures.value` as `$at usize_bits λ bits. …`; `grind
+  known.STEP.ensures.value` turns each into the plain equation with `2 ^ 64`, and
+  `wrapping_sub`'s `low_bits` is already plain, for `omega` with `% 2 ^ 64`. A proof over one-word
+  numbers reused the multi-limb lemmas (`mont-init`, `mont-step`, `mont-final`) unchanged, with
+  `R = 2 ^ 64`: keeping that arithmetic on plain numbers paid off. A crate's `proofs/` modules
+  can't be imported from another crate; a small lemma is copied instead (`lt-cancel`).
 - **`A ⊎ B × C` is `A ⊎ (B × C)`.** Parenthesise a sum inside a product type.
 - **A callee's congruence restated once.** A contract written with `value m.now` and
   `length m.now` reaches the caller with those terms; one small lemma (`cong-at`) restates it with

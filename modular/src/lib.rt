@@ -137,6 +137,9 @@ impl Modulus {
         ensures { result ≡ a.now ^ e.now % self.now }
     {
         if self.odd {
+            if self.limbs.len() == 1 {
+                return Natural::Small(pow_word(self.limbs[0], self.minv, word(a, self.limbs[0]), e));
+            }
             return pow_odd(&self.m, &self.limbs, self.minv, a, e);
         }
         let mut r = &Natural::Small(1) % &self.m;
@@ -239,4 +242,73 @@ fn pow_odd(m: &Natural, limbs: &[u64], minv: u64, a: &Natural, e: &Natural) -> N
     copy_into(&mut t, &r);
     redc_into(&mut r, &mut t, limbs, minv);
     Natural::from_owned_limbs_asc(r)
+}
+
+/// `a` as a word, for `a` below a word `w`.
+#[total]
+fn word(a: &Natural, w: u64) -> u64
+    requires { a.now < w }
+    ensures { result ≡ a.now }
+{
+    match a {
+        Natural::Small(x) => *x,
+        Natural::Large { limbs, .. } => limbs[0],
+    }
+}
+
+/// Montgomery's reduction of the two-word `t = lo + 2^64 hi < m · 2^64`, for `m · minv ≡ −1
+/// (mod 2^64)`: the `x < m` with `x · 2^64 ≡ t (mod m)`. `u = lo · minv` makes `t + u m` a
+/// multiple of `2^64`; its high half, below `2m`, loses `m` once if it is at least `m`.
+#[total]
+fn redc_word(lo: u64, hi: u64, m: u64, minv: u64) -> u64
+    requires inverse { (m * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { lo + 2 ^ 64 * hi < m * 2 ^ 64 }
+    ensures small { result < m }
+    ensures congruent { result * 2 ^ 64 % m ≡ (lo + 2 ^ 64 * hi) % m }
+{
+    let u = lo.wrapping_mul(minv);
+    let (_, high) = u.carrying_mul_add(m, 0, lo);
+    let (s, c) = high.overflowing_add(hi);
+    if c || s >= m {
+        s.wrapping_sub(m)
+    } else {
+        s
+    }
+}
+
+/// Montgomery's product `x · y · 2^(−64) mod m` of two words below `m`.
+#[total]
+fn mul_word(x: u64, y: u64, m: u64, minv: u64) -> u64
+    requires inverse { (m * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires { x < m }
+    requires { y < m }
+    ensures small { result < m }
+    ensures congruent { result * 2 ^ 64 % m ≡ x * y % m }
+{
+    let (lo, hi) = x.carrying_mul_add(y, 0, 0);
+    redc_word(lo, hi, m, minv)
+}
+
+/// `a ^ e mod m` for an odd one-word `m`: `pow_odd` in words, with `R = 2^64`. `R mod m` is
+/// `(2^64 − m) mod m`, and `a R mod m` one division of two words.
+#[total]
+fn pow_word(m: u64, minv: u64, a: u64, e: &Natural) -> u64
+    requires odd { m % 2 ≡ 1 }
+    requires inverse { (m * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires { a < m }
+    ensures { result ≡ a ^ e.now % m }
+{
+    let mut r = 0u64.wrapping_sub(m) % m;
+    let mut b = (((a as u128) << 64) % (m as u128)) as u64;
+    let mut k = e.clone();
+    while k != Natural::Small(0) {
+        if k.get_bit(0) {
+            r = mul_word(r, b, m, minv);
+        }
+        k >>= 1u64;
+        if k != Natural::Small(0) {
+            b = mul_word(b, b, m, minv);
+        }
+    }
+    redc_word(r, 0, m, minv)
 }
