@@ -237,6 +237,7 @@ each operation is one or two `Natural` operations and a sign.
 | `<<` | The magnitude's left shift | O(n + k/64) | 1 | — |
 | `>>` (floor), `shr_round` | Nonnegative: the magnitude's right shift. Negative: the magnitude's `shr_round` up (or in the swapped mode), negated | O(n) | 1 | — |
 | `pow` | The magnitude's power; negative for a negative base and odd exponent | as `Natural` | as `Natural` | — |
+| `&`, `\|`, `^` (and assign forms), `!` | Two's complement by De Morgan's laws: a negative operand of magnitude `m` stands for the flipped bits of `m − 1`, so each case is one `Natural` operation, with `m − 1` (`saturating_sub`), `a & !b` as `a ^ (a & b)`, and `+ 1` for a negative result | O(n) | 3–5 | Several passes and allocations where one pass over the limbs, negating on the fly (borrow in, carry out), would do; by-value forms don't reuse buffers. `a & !b` takes two passes where a fused `and_not` kernel would take one. |
 | Conversions to primitive types | `Natural::low_u128` of the magnitude, negated mod `2^128` for a negative value, then `base`'s helpers | O(1) | 0 | — |
 | `Display`, `FromStr` | `Natural::decimal_string` with `pad_integral` for the sign; reading strips a `-` and calls `Natural::from_numeral`, else `Natural`'s `FromStr` | as `Natural` | as `Natural` | — |
 

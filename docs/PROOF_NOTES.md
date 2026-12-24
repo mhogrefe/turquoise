@@ -1015,6 +1015,14 @@ the Toom-3 notes:
 - **The remainder identity came free.** `floor_remainder a b = a -ℤ b *ℤ floor_quotient a b`,
   computed from `Natural`'s truncated `div_rem` with a correction, proved by the default tactic
   with no lemma; planted bugs in the correction were refused.
+- **Define unbounded two's complement by cases, then prove it bit by bit.** Rattle's signed
+  bitwise spec is for a fixed width, so `specs.Logic` defines `int_and` and the rest on the four
+  sign cases by De Morgan's laws, with `a & !b` as `bit_xor a (bit_and a b)` (whose bits follow
+  from `test_bit-bit_xor` and `test_bit-bit_and`; `a - bit_and a b` has no such lemma).
+  `proofs/Logic.antt` proves each acts on every bit as named; a wrong case is refused there.
+  The code then proved with one lemma, `negative m ≡ negsuc (m - 1)` for `m ≢ 0`.
+- **A macro's path cannot hold `ℤ`.** `specs::Logic::and_ℤ` as a macro argument is a syntax
+  error; name such specs in ASCII (`int_and`).
 - **No mixed comparison traits.** Rattle's `PartialEq` and `PartialOrd` compare a type only with
   itself, so `Integer` against `Natural` is `eq_natural` and `cmp_natural`, with contracts in
   `int_cmp`. A ghost block can bring in a module alias: `ghost { use Rattle.core.specs.Traits.Cmp as cmp };`.
