@@ -3,8 +3,8 @@
 
 //! Times `Modulus::pow` and `Modulus::mul` with an odd modulus of `n` limbs, and base, factors and
 //! exponent of `n` limbs below it (a second argument `pow` skips `mul`, for profiling): best of three, in nanoseconds per call, with a checksum that
-//! keeps the work from being optimized away. Unproved: the modulus has its top bit set and the
-//! other numbers have theirs clear, which `pow`'s and `mul`'s preconditions need, but no proof says so. The numbers come from the same xorshift seed as those
+//! keeps the work from being optimized away. Proved, so that the machine-code kernels run: the base
+//! and factors go through `reduce`, whose contract gives `pow`'s and `mul`'s preconditions. The numbers come from the same xorshift seed as those
 //! of the Malachite harness kept beside the results in `docs/ALGORITHMS.md`.
 
 use modular::Modulus;
@@ -50,7 +50,13 @@ fn main() {
         other[n - 1] >>= 1;
         let b = Natural::from_owned_limbs_asc(other);
         let e = Natural::from_owned_limbs_asc(limbs(&mut state, n));
+        if m.limb_count() == 0 {
+            continue;
+        }
         let modulus = Modulus::new(m);
+        // Already reduced, but `reduce` says so in its contract, which `pow` and `mul` need.
+        let a = modulus.reduce(&a);
+        let b = modulus.reduce(&b);
         let rounds = core::cmp::max(3usize, 4096 / (n * n * n));
         let mut best = f64::MAX;
         for _ in 0..3 {
