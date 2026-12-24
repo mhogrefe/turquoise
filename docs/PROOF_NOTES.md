@@ -407,6 +407,12 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   its reduced pair (`Half`); the recursion became `hgcd_rec`, and `hgcd` stayed as a wrapper with
   the old type, so `half_round`'s facts (`hgcd-j`) and their answers were untouched. A recursive
   function's size, `hgcd-hgcd_rec-size`, takes every argument, the new `want` included.
+- **Profile before splitting hairs over word sizes.** Moving `word_sequence`'s steps from `u128`
+  to `u64` runs changed nothing measurable on its own; the cost was a coin-toss branch (the
+  quotient's sign) and a Newton loop whose trip count varied step to step. `perf annotate` of
+  the caller showed both. Unproved fast paths with no contract can be rewritten freely, but a
+  hand answer for an overflow goal keeps them in shape: keep the expression the answer names
+  (`2 * half - 1`), or drop the answer and its import with the goal.
 - **A new `break` renumbers the goals after it.** Adding an exit to `half_round` turned
   `loop-fuel-preserved` into `-preserved-2`, and the answers had to move with it. Prefer
   `continue` with a state that ends the loop (here `x = y`) when the exit's state is already

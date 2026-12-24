@@ -25,16 +25,18 @@ fn magnitude(m: u64) -> u64 {
 }
 
 /// The inverse of an odd `b` modulo `2 ^ bits`, as a word whose low `bits` bits are right:
-/// Newton's steps `x ↦ x (2 − b x)` from `x = b`, right to 3 bits since `b² ≡ 1 (mod 8)`, each
-/// step doubling that, only until `bits` are right. A quotient of the remainder sequence needs
-/// `j₀ + 1` bits, and `j₀` is 2 on average, so most calls take no step or one.
+/// Newton's steps `x ↦ x (2 − b x)` from `x = (3b) xor 2`, right to 5 bits, each step doubling
+/// that, only until `bits` are right. A quotient of the remainder sequence needs `j₀ + 1` bits,
+/// and `j₀` is at most 4 about 94% of the time, so most calls take no step, and the loop's branch
+/// is predictable.
 #[total]
 #[inline]
 pub(crate) fn inverse_odd(b: u64, bits: u64) -> u64
     requires { bits ≤ 64 }
 {
-    let mut x = b;
-    let mut precision: u64 = 3;
+    // `(3b) xor 2` is right to 5 bits for odd `b` (checked for every odd residue modulo 32).
+    let mut x = b.wrapping_mul(3) ^ 2;
+    let mut precision: u64 = 5;
     while precision < bits {
         x = x.wrapping_mul(2u64.wrapping_sub(b.wrapping_mul(x)));
         precision *= 2;
@@ -82,16 +84,17 @@ fn gcd_odd_u128(x: u128, y: u128) -> u128
 }
 
 /// The binary remainder sequence (Brent–Zimmermann §1.6.3, Algorithm 1.21; Azurite's
-/// `halfBinaryGcdWord`) on the low 128 bits of an odd `x` and an even `y`: each step takes
+/// `halfBinaryGcdWord`) on the low 64 bits of an odd `x` and an even `y`: each step takes
 /// `j₀ = ν(y)`, `y' = y / 2 ^ j₀`, the quotient `q ≡ −x / y' (mod 2 ^ (j₀ + 1))` with
 /// `|q| ≤ 2 ^ j₀`, and moves to `(y', (x + q y') / 2 ^ j₀)`, while the total `j` stays at most
-/// 63 and at most `k`, so the bits read stay meaningful. The cofactor matrix starts at `m` and is kept in
-/// two's complement `u64`s, multiplied on the left by `[0, 2 ^ j₀; 2 ^ j₀, q]` each step; a step
-/// is taken only while every entry is at most `2 ^ (61 − j₀)`, so the wrapping arithmetic is
-/// exact. Nothing here is proved: `word_round` checks the matrix it returns.
+/// `k` (at most 31, so the bits read stay meaningful). The run's cofactor matrix `p` starts at the
+/// identity, in two's complement `u64`s, and is multiplied on the left by
+/// `[0, 2 ^ j₀; 2 ^ j₀, q]` each step, which is taken only while every entry is at most
+/// `2 ^ (c − j₀)`: then each entry stays at most `2 ^ (c + 1)`, and the wrapping arithmetic is
+/// exact. The critical path is the pair's chain of one product and two shifts a step.
 #[total]
-pub(crate) fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64), k: u64) -> (u64, (u64, u64, u64, u64)) {
-    let (mut m11, mut m12, mut m21, mut m22) = m;
+fn word_run(x: u64, y: u64, k: u64, c: u64) -> (u64, (u64, u64, u64, u64)) {
+    let (mut m11, mut m12, mut m21, mut m22): (u64, u64, u64, u64) = (1, 0, 0, 1);
     let mut x = x;
     let mut y = y;
     let mut j: u64 = 0;
@@ -102,21 +105,21 @@ pub(crate) fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64), k: u64) -
             break;
         }
         let j0 = y.trailing_zeros() as u64;
-        if j0 == 0 || j0 > 61 || j + j0 > 63 || j + j0 > k {
+        if j0 == 0 || j0 > 61 || j0 > c || c > 61 || j + j0 > 63 || j + j0 > k {
             break;
         }
-        let bound: u64 = 1 << (61 - j0);
+        let bound: u64 = 1 << (c - j0);
         if magnitude(m11) > bound || magnitude(m12) > bound || magnitude(m21) > bound || magnitude(m22) > bound {
             break;
         }
         let odd = y >> j0;
         let half: u64 = 1 << j0;
-        let t = 0u64.wrapping_sub((x % WORD) as u64).wrapping_mul(inverse_odd((odd % WORD) as u64, j0 + 1)) & (2 * half - 1);
-        let (q, r) = if t < half {
-            (t, x.wrapping_add(odd.wrapping_mul(t as u128)))
-        } else {
-            (t.wrapping_sub(2 * half), x.wrapping_sub(odd.wrapping_mul((2 * half - t) as u128)))
-        };
+        let t = 0u64.wrapping_sub(x).wrapping_mul(inverse_odd(odd, j0 + 1)) & (2 * half - 1);
+        // `q = t` or `t − 2 ^ (j₀ + 1)`, whichever is at most `2 ^ j₀` in size, by bit `j₀` of
+        // `t` and without a branch (the sign is a coin toss); `x + q y'` in wrapping arithmetic
+        // is right for either sign.
+        let q = t.wrapping_sub(((t >> j0) & 1).wrapping_mul(half.wrapping_mul(2)));
+        let r = x.wrapping_add(odd.wrapping_mul(q));
         let n21 = half.wrapping_mul(m11).wrapping_add(q.wrapping_mul(m21));
         let n22 = half.wrapping_mul(m12).wrapping_add(q.wrapping_mul(m22));
         m11 = half.wrapping_mul(m21);
@@ -128,6 +131,79 @@ pub(crate) fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64), k: u64) -
         j += j0;
     }
     (j, (m11, m12, m21, m22))
+}
+
+/// The bit length of the largest entry of a two's complement matrix.
+#[total]
+fn entry_bits(m: (u64, u64, u64, u64)) -> u64 {
+    let (a, b, c, d) = m;
+    let top = magnitude(a) | magnitude(b) | magnitude(c) | magnitude(d);
+    64 - top.leading_zeros() as u64
+}
+
+/// `p · m` for two's complement matrices, wrapping.
+#[total]
+fn word_mat_mul(p: (u64, u64, u64, u64), m: (u64, u64, u64, u64)) -> (u64, u64, u64, u64) {
+    let (p11, p12, p21, p22) = p;
+    let (m11, m12, m21, m22) = m;
+    (
+        p11.wrapping_mul(m11).wrapping_add(p12.wrapping_mul(m21)),
+        p11.wrapping_mul(m12).wrapping_add(p12.wrapping_mul(m22)),
+        p21.wrapping_mul(m11).wrapping_add(p22.wrapping_mul(m21)),
+        p21.wrapping_mul(m12).wrapping_add(p22.wrapping_mul(m22)),
+    )
+}
+
+/// A two's complement `u64` widened to a two's complement `u128`.
+#[total]
+fn widened(m: u64) -> u128 {
+    if m >> 63 == 0 { m as u128 } else { (m as u128) | 0xFFFF_FFFF_FFFF_FFFF_0000_0000_0000_0000 }
+}
+
+/// The binary remainder sequence on the low 128 bits of an odd `x` and an even `y`, to a total
+/// `j` of at most 63 and at most `k`, its cofactor matrix starting at `m` and kept below `2 ^ 62`
+/// (see `word_run`). It runs in up to three runs of `word_run` on the low 64 bits, of at most 31
+/// each: after a run, the pair is moved on by the run's matrix `p`, `p (x, y) / 2 ^ (2j)` in
+/// wrapping `u128`s, of which the low `128 − 2j` bits are right, enough for the next run's 64, and
+/// `m` becomes `p · m`. So every step is on `u64`s with one matrix, and the 128-bit pair and `m`
+/// are touched once a run instead of once a step. Nothing here is
+/// proved: `word_round` checks the matrix it returns.
+#[total]
+pub(crate) fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64), k: u64) -> (u64, (u64, u64, u64, u64)) {
+    let mut m = m;
+    let mut x = x;
+    let mut y = y;
+    let mut j: u64 = 0;
+    let mut runs: u32 = 0;
+    while runs < 3 {
+        runs += 1;
+        let room = if k > j { k - j } else { 0 };
+        let left = 63 - j;
+        let limit = if room < left { room } else { left };
+        let limit = if limit < 31 { limit } else { 31 };
+        if limit == 0 {
+            break;
+        }
+        // Entries of `p` up to `2 ^ (c + 1)` keep those of `p · m` within `2 ^ 62`.
+        let e = entry_bits(m);
+        if e > 60 {
+            break;
+        }
+        let (step, p) = word_run((x % WORD) as u64, (y % WORD) as u64, limit, 60 - e);
+        if step == 0 || step > limit {
+            break;
+        }
+        let next = word_mat_mul(p, m);
+        let (p11, p12, p21, p22) = p;
+        let s = 2 * step as u32;
+        let nx = widened(p11).wrapping_mul(x).wrapping_add(widened(p12).wrapping_mul(y)) >> s;
+        let ny = widened(p21).wrapping_mul(x).wrapping_add(widened(p22).wrapping_mul(y)) >> s;
+        x = nx;
+        y = ny;
+        m = next;
+        j += step;
+    }
+    (j, m)
 }
 
 /// `2 ^ 64`, for the low word of a `u128`.
