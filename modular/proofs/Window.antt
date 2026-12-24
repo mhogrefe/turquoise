@@ -1,0 +1,148 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Sliding-window exponentiation: one Montgomery product in terms of powers of `a`, a bit of the
+-- exponent as a step of `e / 2^k`, a window grown by a bit or trimmed of a trailing 0, and the
+-- table of odd powers as `n`-limb slots of one list.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Gcd use Coprime
+from Rattle.modular.crate.proofs.Montgomery use cancel
+from native.Nat use pow-zero, add-mul, div-add-mod, div-div-eq-div-mul, mul-le-mul, mul-mod, mul_assoc, mul_comm, mul_left_comm, pow-add, pow-suc
+from native.Bits use test_bit, test_bit_def, two-pow-pos, two-pow-le-two-pow
+from native.Bool use eqb
+from native.List use drop-take, length-take_of_le, drop, take, length, length-append, length-drop, drop-append, drop-append_of_le, drop_of_length-le, take-append_of_le,
+    take_of_length-le
+from std.List use List, [], ◌++◌
+from std.Bool use Bool, true, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A Montgomery product `x R ≡ y z` of `y ≡ X R` and `z ≡ Z R` is `X Z R`.
+pub mont-mul-step : (m R x y z X Z : ℕ) → Coprime R m → x * R % m ≡ y * z % m → y % m ≡ X * R % m → z % m ≡ Z * R % m
+    → x % m ≡ X * Z * R % m
+mont-mul-step m R x y z X Z cop e ey ez =
+    let p : y * z % m ≡ X * R * (Z * R) % m =
+        mul-mod y z m ∙ ap (λ v. v * (z % m) % m) ey ∙ ap (λ v. X * R % m * v % m) ez ∙ sym (mul-mod (X * R) (Z * R) m) in
+    let ring : X * R * (Z * R) ≡ R * (X * Z * R) = grind (mul_comm, mul_assoc, mul_left_comm) in
+    cancel R m x (X * Z * R) cop (ap (λ v. v % m) (mul_comm R x) ∙ e ∙ p ∙ ap (λ v. v % m) ring)
+
+-- The same with `X = a^u` and `Z = a^v`.
+pub mont-pow-step : (m R x y z a u v : ℕ) → Coprime R m → x * R % m ≡ y * z % m → y % m ≡ a ^ u * R % m
+    → z % m ≡ a ^ v * R % m → x % m ≡ a ^ (u + v) * R % m
+mont-pow-step m R x y z a u v cop e ey ez =
+    mont-mul-step m R x y z (a ^ u) (a ^ v) cop e ey ez ∙ ap (λ w. w * R % m) (sym (pow-add a u v))
+
+-- `e / 2^(k+1)` is `e / 2^k` halved.
+pub div-pow-half : (e k : ℕ) → e / 2 ^ (k + 1) ≡ e / 2 ^ k / 2
+div-pow-half e k =
+    let sk : k + 1 ≡ suc k = omega in
+    ap (λ j. e / 2 ^ j) sk ∙ ap (λ v. e / v) (pow-suc 2 k) ∙ sym (div-div-eq-div-mul e (2 ^ k) 2)
+
+-- Bit `k` of `e` joins `e / 2^(k+1)` to `e / 2^k`.
+pub bit-one : (e k : ℕ) → test_bit e k ≡ true → e / 2 ^ k ≡ 2 * (e / 2 ^ (k + 1)) + 1
+bit-one e k h =
+    let x = e / 2 ^ k in
+    let odd : eqb (x % 2) 1 ≡ true = sym (test_bit_def e k) ∙ h in
+    let o : x % 2 ≡ 1 = grind odd in
+    omega (div-add-mod x 2, div-pow-half e k, o)
+
+pub bit-zero : (e k : ℕ) → test_bit e k ≡ false → e / 2 ^ k ≡ 2 * (e / 2 ^ (k + 1))
+bit-zero e k h =
+    let x = e / 2 ^ k in
+    let even : eqb (x % 2) 1 ≡ false = sym (test_bit_def e k) ∙ h in
+    let o : x % 2 ≡ 0 = grind even in
+    omega (div-add-mod x 2, div-pow-half e k, o)
+
+pub one-le-pow2 : (k : ℕ) → 1 ≤ 2 ^ k
+one-le-pow2 k = omega (two-pow-pos k)
+
+-- A window `d` of `p` bits below `P = e / 2^i` grows by the next bit `β`.
+pub window-grow : (E P i p d β : ℕ) → p < i → β ≤ 1 → d < 2 ^ p → E / 2 ^ (i - p) ≡ 2 ^ p * P + d
+    → E / 2 ^ (i - 1 - p) ≡ 2 * (E / 2 ^ (i - p)) + β
+    → (2 * d + β < 2 ^ (p + 1)) × (E / 2 ^ (i - (p + 1)) ≡ 2 ^ (p + 1) * P + (2 * d + β))
+window-grow E P i p d β lt bb db inv step =
+    let s1 : p + 1 ≡ suc p = omega in
+    let sp : 2 ^ (p + 1) ≡ 2 ^ p * 2 = ap (λ j. 2 ^ j) s1 ∙ pow-suc 2 p in
+    let ix : i - (p + 1) ≡ i - 1 - p = omega in
+    let ring : 2 ^ (p + 1) * P ≡ 2 * (2 ^ p * P) = ap (λ v. v * P) sp ∙ grind (mul_comm, mul_assoc) in
+    (omega (sp), ap (λ j. E / 2 ^ j) ix ∙ step ∙ omega (inv, ring))
+
+-- The loop's step, in its own names: `p' = p + 1` bits, `d' = 2 d + β`, the first bit set.
+pub window-step : (E P i l0 p d β p' d' : ℕ) → p < l0 → l0 ≤ i → β ≤ 1 → p' ≡ p + 1 → d' ≡ 2 * d + β
+    → (p ≡ 0 → β ≡ 1) → d < 2 ^ p → (1 ≤ p → 2 ^ (p - 1) ≤ d) → E / 2 ^ (i - p) ≡ 2 ^ p * P + d
+    → E / 2 ^ (i - 1 - p) ≡ 2 * (E / 2 ^ (i - p)) + β
+    → (p' ≤ l0) × (d' < 2 ^ p') × (1 ≤ p' → 2 ^ (p' - 1) ≤ d') × (E / 2 ^ (i - p') ≡ 2 ^ p' * P + d')
+window-step E P i l0 p d β p' d' lt li bb pe de first db low inv step =
+    let g = window-grow E P i p d β (omega) bb db inv step in
+    let pw : 2 ^ p' ≡ 2 ^ (p + 1) = ap (λ k. 2 ^ k) pe in
+    let pm : p' - 1 ≡ p = omega in
+    let lower : 2 ^ p ≤ 2 * d + β =
+        let cases : (p ≡ 0) ⊎ (1 ≤ p) = omega in
+        elim cases [
+          inl z ↦ omega (ap (λ k. 2 ^ k) z ∙ pow-zero 2, first z)
+        | inr one ↦
+            let sp : p ≡ suc (p - 1) = omega in
+            omega (ap (λ k. 2 ^ k) sp ∙ pow-suc 2 (p - 1), low one)
+        ] in
+    ( omega, omega (pw, g.0, de), λ _. omega (ap (λ k. 2 ^ k) pm, lower, de)
+    , ap (λ k. E / 2 ^ (i - k)) pe ∙ g.1 ∙ ap (λ k. 2 ^ k * P + (2 * d + β)) (sym pe) ∙ ap (λ v. 2 ^ p' * P + v) (sym de) )
+
+-- A window `d` of `l` bits that ends in a 0 loses it.
+pub window-trim : (E P i l d : ℕ) → l ≤ i → 1 ≤ d → d % 2 ≡ 0 → d < 2 ^ l → E / 2 ^ (i - l) ≡ 2 ^ l * P + d
+    → (1 ≤ d / 2) × (1 ≤ l) × (d / 2 < 2 ^ (l - 1)) × (E / 2 ^ (i - (l - 1)) ≡ 2 ^ (l - 1) * P + d / 2)
+window-trim E P i zero d li d1 de dl inv = absurd omega
+window-trim E P i (suc k) d li d1 de dl inv =
+    let sp : 2 ^ suc k ≡ 2 ^ k * 2 = pow-suc 2 k in
+    let kk : suc k - 1 ≡ k = omega in
+    let ix : i - suc k + 1 ≡ i - k = omega in
+    let half : E / 2 ^ (i - k) ≡ E / 2 ^ (i - suc k) / 2 = ap (λ j. E / 2 ^ j) (sym ix) ∙ div-pow-half E (i - suc k) in
+    let Q = 2 ^ k * P in
+    let ring : 2 ^ suc k * P ≡ 2 * Q = ap (λ v. v * P) sp ∙ grind (mul_comm, mul_assoc) in
+    let top : E / 2 ^ (i - suc k) ≡ 2 * Q + d = inv ∙ ap (λ v. v + d) ring in
+    ( omega, omega, omega (sp, ap (λ j. 2 ^ j) kk)
+    , ap (λ j. E / 2 ^ (i - j)) kk ∙ half ∙ ap (λ v. v / 2) top ∙ omega ∙ ap (λ j. 2 ^ j * P + d / 2) (sym kk) )
+
+-- The odd window `d < 2^l`, `l ≤ w`, indexes `x = (d − 1) / 2` of the `2^(w−1)` odd powers.
+pub window-index : (d l w x : ℕ) → d % 2 ≡ 1 → d < 2 ^ l → l ≤ w → 1 ≤ w → x ≡ (d - 1) / 2 → (x < 2 ^ (w - 1)) × (2 * x + 1 ≡ d)
+window-index d l w x odd dl lw w1 xe =
+    let sw : w ≡ suc (w - 1) = omega in
+    let hw : 2 ^ w ≡ 2 ^ (w - 1) * 2 = ap (λ k. 2 ^ k) sw ∙ pow-suc 2 (w - 1) in
+    let le : 2 ^ l ≤ 2 ^ w = two-pow-le-two-pow l w lw in
+    (omega, omega)
+
+-- Slot `x` of a table of `count` slots, as the slice `x n .. x n + n` reads it.
+pub slot-index : (T : List ℕ) (n count x : ℕ) → length T ≡ count * n → x < count
+    → (x * n + n ≤ length T) × (drop (x * n) (take (x * n + n) T) ≡ take n (drop (x * n) T)) × (length (take n (drop (x * n) T)) ≡ n)
+slot-index T n count x lt xc =
+    let le : (x + 1) * n ≤ count * n = mul-le-mul {n₁ = x + 1} {m₁ = n} {n₂ = count} {m₂ = n} (omega) (omega) in
+    let ex : (x + 1) * n ≡ x * n + 1 * n = add-mul x 1 n in
+    let k : x * n + n - x * n ≡ n = omega in
+    ( omega (le, ex, lt), drop-take (x * n) (x * n + n) T ∙ ap (λ j. take j (drop (x * n) T)) k
+    , length-take_of_le n (drop (x * n) T) (omega (length-drop (x * n) T, le, ex, lt)) )
+
+-- Slot `x` of `n` limbs keeps its value when more slots follow.
+pub slot-append : (tbl c : List ℕ) (n j x : ℕ) → length tbl ≡ j * n → x < j
+    → take n (drop (x * n) (tbl ++ c)) ≡ take n (drop (x * n) tbl)
+slot-append tbl c n j x lt xj =
+    let le : (x + 1) * n ≤ j * n = mul-le-mul {n₁ = x + 1} {m₁ = n} {n₂ = j} {m₂ = n} (omega) (omega) in
+    let ex : (x + 1) * n ≡ x * n + 1 * n = add-mul x 1 n in
+    let dl : n ≤ length (drop (x * n) tbl) = omega (length-drop (x * n) tbl, le, ex, lt) in
+    ap (λ l. take n l) (drop-append_of_le (x * n) tbl c (omega (le, ex, lt))) ∙ take-append_of_le n (drop (x * n) tbl) c dl
+
+pub drop-zero : (c : List ℕ) → drop 0 c ≡ c
+unfolding drop
+drop-zero c = refl
+
+pub nil-append : (c : List ℕ) → [] ++ c ≡ c
+nil-append c = refl
+
+-- The slot after the last of `j` is the list appended.
+pub slot-last : (tbl c : List ℕ) (n j : ℕ) → length tbl ≡ j * n → length c ≡ n → take n (drop (j * n) (tbl ++ c)) ≡ c
+slot-last tbl c n j lt lc =
+    let d0 : drop (j * n) tbl ≡ [] = drop_of_length-le tbl (omega lt) in
+    let z : j * n - length tbl ≡ 0 = omega lt in
+    let dc : drop (j * n - length tbl) c ≡ c = ap (λ k. drop k c) z ∙ drop-zero c in
+    ap (λ l. take n l) (drop-append (j * n) tbl c ∙ ap (λ l. l ++ drop (j * n - length tbl) c) d0 ∙ ap (λ l. [] ++ l) dc ∙ nil-append c)
+      ∙ take_of_length-le c (omega lc)
+

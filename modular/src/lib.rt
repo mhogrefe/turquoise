@@ -208,9 +208,11 @@ fn mont_square(b: &mut [u64], t: &mut [u64], scratch: &mut [u64], m: &[u64], min
 }
 
 /// `a ^ e mod m` for an odd `m` of `n` limbs, in Montgomery's form with `R = 2^(64n)`: `a R` and
-/// `R` reduced once by division, then right-to-left binary exponentiation by Montgomery products,
-/// keeping `r · b ^ k ≡ a ^ e · R ^ (k + 1) (mod m)`, and one last reduction of `r` to take out the
-/// remaining `R`.
+/// `R` reduced once by division, then left-to-right sliding-window exponentiation by Montgomery
+/// products (as Azurite's `slidingWindowPow`): the odd powers `a^(2x+1) R` below `a^(2^w) R`, then
+/// from the top bit down a squaring for each 0 bit, and for each 1 bit the longest window of at
+/// most `w` bits ending in a 1, as its bits' squarings and one product by the table. `r` keeps
+/// `a^(e / 2^i) R` with `i` bits left, and one last reduction takes out the `R`.
 #[total]
 fn pow_odd(m: &Natural, limbs: &[u64], minv: u64, a: &Natural, e: &Natural) -> Natural
     requires { value limbs.now ≡ m.now }
@@ -226,17 +228,52 @@ fn pow_odd(m: &Natural, limbs: &[u64], minv: u64, a: &Natural, e: &Natural) -> N
     let mut shifted = vec![0u64; n];
     shifted.extend_from_slice(&a.to_limbs_asc());
     let mut r = pad(&(&Natural::from_owned_limbs_asc(one) % m), n);
-    let mut b = pad(&(&Natural::from_owned_limbs_asc(shifted) % m), n);
+    let b = pad(&(&Natural::from_owned_limbs_asc(shifted) % m), n);
     let mut t = vec![0u64; 2 * n];
     let mut scratch = vec![0u64; 4 * n];
-    let mut k = e.clone();
-    while k != Natural::Small(0) {
-        if k.get_bit(0) {
-            mont_mul(&mut r, &b, &mut t, &mut scratch, limbs, minv);
-        }
-        k >>= 1u64;
-        if k != Natural::Small(0) {
-            mont_square(&mut b, &mut t, &mut scratch, limbs, minv);
+    let s = e.significant_bits();
+    let w = window_bits(s);
+    let count = table_size(w);
+    // The odd powers `a R, a³ R, …` up to `a^(2^w − 1) R`, `n` limbs each.
+    let mut table: Vec<u64> = Vec::new();
+    table.extend_from_slice(&b);
+    let mut b2 = b.clone();
+    mont_square(&mut b2, &mut t, &mut scratch, limbs, minv);
+    let mut cur = b;
+    let mut j: usize = 1;
+    while j < count {
+        mont_mul(&mut cur, &b2, &mut t, &mut scratch, limbs, minv);
+        table.extend_from_slice(&cur);
+        j += 1;
+    }
+    // From the top bit down: `r ≡ a^(e / 2^i) R` with `i` bits left.
+    let mut i = s;
+    while i > 0 {
+        if e.bit_at(i - 1) {
+            // A window of at most `w` bits that starts here and ends in a set bit.
+            let l0 = if w < i { w } else { i };
+            let mut d: u128 = 0;
+            let mut p: u128 = 0;
+            while p < l0 {
+                d = 2 * d + if e.bit_at(i - 1 - p) { 1 } else { 0 };
+                p += 1;
+            }
+            let mut l = l0;
+            while d % 2 == 0 {
+                d /= 2;
+                l -= 1;
+            }
+            let mut q: u128 = 0;
+            while q < l {
+                mont_square(&mut r, &mut t, &mut scratch, limbs, minv);
+                q += 1;
+            }
+            let x = ((d - 1) / 2) as usize;
+            mont_mul(&mut r, &table[x * n..x * n + n], &mut t, &mut scratch, limbs, minv);
+            i -= l;
+        } else {
+            mont_square(&mut r, &mut t, &mut scratch, limbs, minv);
+            i -= 1;
         }
     }
     copy_into(&mut t, &r);
@@ -311,4 +348,46 @@ fn pow_word(m: u64, minv: u64, a: u64, e: &Natural) -> u64
         }
     }
     redc_word(r, 0, m, minv)
+}
+
+/// The sliding window's width for an exponent of `s` bits, as Azurite's `slidingWindowSize`: wider
+/// once the table's `2^(w−1)` products cost less than the products the wider window saves.
+#[total]
+fn window_bits(s: u128) -> u128
+    ensures { 1 ≤ result }
+    ensures { result ≤ 8 }
+{
+    if s <= 6 {
+        1
+    } else if s <= 24 {
+        2
+    } else if s <= 80 {
+        3
+    } else if s <= 240 {
+        4
+    } else if s <= 672 {
+        5
+    } else if s <= 1792 {
+        6
+    } else if s <= 4608 {
+        7
+    } else {
+        8
+    }
+}
+
+/// `2^(w − 1)`, the number of odd powers below `2^w`.
+#[total]
+fn table_size(w: u128) -> usize
+    requires { 1 ≤ w }
+    requires { w ≤ 8 }
+    ensures { result ≡ 2 ^ (w - 1) }
+{
+    let mut size: usize = 1;
+    let mut k: u128 = 1;
+    while k < w {
+        size *= 2;
+        k += 1;
+    }
+    size
 }

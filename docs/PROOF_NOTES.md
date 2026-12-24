@@ -456,6 +456,14 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   harness, give its calls their preconditions through contracts: `Modulus::reduce` for "below
   `m`", and a test on a word (`m.limb_count() == 0`, whose `needed` clause gives `0 < m`). `==` on
   `Natural` gave no fact in an unconfined `main`.
+- **State a bit-reading loop in terms of `e / 2^i`.** The sliding window keeps `r ≡ a^(e / 2^i) R`
+  with `i` bits left, and the window `d` read so far as `e / 2^(i − p) = 2^p (e / 2^i) + d`; a
+  bit becomes `e / 2^k = 2 (e / 2^(k+1)) + bit` from `test_bit_def` and `div-add-mod`, and every
+  step is linear once `2^p · P` is named. No digit lists or `bits` specs were needed. Variables a
+  loop does not change (the table, `w`, `count`) keep the facts of their last loop's exit, so the
+  table's invariant was written once, in the loop that fills it. A table of `n`-limb slots in one
+  `Vec` is easiest as `take n (drop (x n) T)`; the slice `T[x n .. x n + n]` gives
+  `drop (x n) (take (x n + n) T)`, and `drop-take` joins them.
 - **Keep a deferred quantity in the invariant as a plain sum.** `redc`'s carries kept in the
   cleared limbs made the invariant `value t + N · C ≡ T₀ + m U + C`, with `C = value (take i t)`,
   rather than splitting `t` at `i`: a row then needs only `value-set` and `value-take-suc`, and the
