@@ -89,36 +89,39 @@ fn gcd_odd_u128(x: u128, y: u128) -> u128
 /// `|q| ≤ 2 ^ j₀`, and moves to `(y', (x + q y') / 2 ^ j₀)`, while the total `j` stays at most
 /// `k` (at most 31, so the bits read stay meaningful). The run's cofactor matrix `p` starts at the
 /// identity, in two's complement `u64`s, and is multiplied on the left by
-/// `[0, 2 ^ j₀; 2 ^ j₀, q]` each step, which is taken only while every entry is at most
-/// `2 ^ (c − j₀)`: then each entry stays at most `2 ^ (c + 1)`, and the wrapping arithmetic is
-/// exact. The critical path is the pair's chain of one product and two shifts a step.
+/// `[0, 2 ^ j₀; 2 ^ j₀, q]` each step, which is taken only while every entry is below
+/// `2 ^ (c − j₀)` (or at most that, if negative): then each entry stays at most `2 ^ (c + 1)`,
+/// and the wrapping arithmetic is exact. The critical path is the pair's chain of one product and two shifts a step.
 #[total]
 fn word_run(x: u64, y: u64, k: u64, c: u64) -> (u64, (u64, u64, u64, u64)) {
     let (mut m11, mut m12, mut m21, mut m22): (u64, u64, u64, u64) = (1, 0, 0, 1);
     let mut x = x;
     let mut y = y;
     let mut j: u64 = 0;
-    let mut steps: u32 = 0;
-    while steps < 64 {
-        steps += 1;
+    // The limits on `j₀` and on the total, once.
+    let cap = if c < 61 { c } else { 61 };
+    let total = if k < 63 { k } else { 63 };
+    // Each step adds at least 1 to `j`, so `j` is the loop's measure: no step counter.
+    while j < total {
         if y == 0 {
             break;
         }
         let j0 = y.trailing_zeros() as u64;
-        if j0 == 0 || j0 > 61 || j0 > c || c > 61 || j + j0 > 63 || j + j0 > k {
+        if j0 == 0 || j0 > cap || j + j0 > total {
             break;
         }
-        let bound: u64 = 1 << (c - j0);
-        if magnitude(m11) > bound || magnitude(m12) > bound || magnitude(m21) > bound || magnitude(m22) > bound {
+        // One test for the four entries: the OR of their one's complement magnitudes (at most
+        // `|m|`, and at least `|m| − 1`) is below `2 ^ (c − j₀)` exactly when each is.
+        let top = ones_magnitude(m11) | ones_magnitude(m12) | ones_magnitude(m21) | ones_magnitude(m22);
+        if top >> (cap - j0) != 0 {
             break;
         }
         let odd = y >> j0;
         let half: u64 = 1 << j0;
-        let t = 0u64.wrapping_sub(x).wrapping_mul(inverse_odd(odd, j0 + 1)) & (2 * half - 1);
-        // `q = t` or `t − 2 ^ (j₀ + 1)`, whichever is at most `2 ^ j₀` in size, by bit `j₀` of
-        // `t` and without a branch (the sign is a coin toss); `x + q y'` in wrapping arithmetic
-        // is right for either sign.
-        let q = t.wrapping_sub(((t >> j0) & 1).wrapping_mul(half.wrapping_mul(2)));
+        let t = 0u64.wrapping_sub(x).wrapping_mul(inverse_odd(odd, j0 + 1)) & half.wrapping_mul(2).wrapping_sub(1);
+        // `q`: `t` read as a `j₀ + 1`-bit two's complement number, so at most `2 ^ j₀` in size;
+        // `x + q y'` in wrapping arithmetic is right for either sign.
+        let q = (t ^ half).wrapping_sub(half);
         let r = x.wrapping_add(odd.wrapping_mul(q));
         let n21 = half.wrapping_mul(m11).wrapping_add(q.wrapping_mul(m21));
         let n22 = half.wrapping_mul(m12).wrapping_add(q.wrapping_mul(m22));
@@ -131,6 +134,14 @@ fn word_run(x: u64, y: u64, k: u64, c: u64) -> (u64, (u64, u64, u64, u64)) {
         j += j0;
     }
     (j, (m11, m12, m21, m22))
+}
+
+/// `m` or `!m`, whichever is below `2 ^ 63`: `|m|` for `m ≥ 0` and `|m| − 1` below, for a two's
+/// complement `m`, without a branch.
+#[total]
+#[inline]
+fn ones_magnitude(m: u64) -> u64 {
+    m ^ 0u64.wrapping_sub(m >> 63)
 }
 
 /// The bit length of the largest entry of a two's complement matrix.
