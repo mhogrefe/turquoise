@@ -5,12 +5,27 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 pub mod Pow
+pub mod Montgomery
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.modular.crate.needs use impl-Modulus-pow-loop-k-init-goal, impl-Modulus-pow-loop-k-preserved-goal,
+from Rattle.modular.crate.needs use pow_odd-loop-k-init-goal, pow_odd-loop-k-preserved-goal, pow_odd-loop-r-preserved-goal, pow_odd-returns-goal,
+    pad-loop-v-init-goal, pad-loop-v-preserved-goal, impl-Modulus-new-invariant_of-result-goal, impl-Modulus-pow-loop-k-init-goal, impl-Modulus-pow-loop-k-preserved-goal,
     impl-Modulus-pow-returns-goal
 from Rattle.modular.crate.proofs.Pow use pow-step
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from native.Nat use pow-suc
+from Rattle.modular.crate.proofs.Montgomery use neg-inverse, coprime-pow2, mont-final, mont-init, mont-step
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from native.List use length-replicate, replicate
+from Rattle.limbs_value.specs.Lemmas.Value use value-replicate-zero
+from native.Nat use mod-mod
+from Rattle.limbs_value.specs.Value use value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-append, value-drop-suc, value-ge-top, value-lt
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, length, length-append
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.Bits use two-pow-le-two-pow
+from RattleGenerated.Prelude use Some, true, false
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Logic use ◌≢◌
 from native.Nat use mod-lt, mod-mul-mod, mod-eq_of_lt, pow-zero
 from native.Bits use test_bit-zero
 from native.Bool use eqb
@@ -73,3 +88,200 @@ impl-Modulus-pow-returns known =
     let e : known.loop-k.r * known.loop-k.b ^ known.loop-k.k % M ≡ known.loop-k.r =
         ap (λ t. known.loop-k.r * t % M) one ∙ ap (λ t. t % M) r1 ∙ mod-eq_of_lt inv.0 in
     sym e ∙ inv.2
+
+pub impl-Modulus-new-invariant_of-result {𝓁} : impl-Modulus-new-invariant_of-result-goal {𝓁}
+impl-Modulus-new-invariant_of-result known =
+    let L = known.to_limbs_asc-limbs.result in
+    let m = known.args.m in
+    let lv : value L ≡ m = known.to_limbs_asc-limbs.ensures.value in
+    let fits = limbs-of-items L known.to_limbs_asc-limbs.range-facts.1 in
+    let nonempty : 0 < length L = elim known.to_limbs_asc-limbs.ensures.trimmed [
+        inl e ↦ absurd (omega (ap value e, lv, known.requires))
+      | inr top ↦ grind (top, get_or-eq_default)
+      ] in
+    let at0 : get_elem? L 0 ≡ Some (get_or L 0 0) = get_elem?-eq-get_or L 0 {n = 0} nonempty in
+    let dl : known.deref.result.now ≡ L = grind_qf (known.deref.ensures.value) in
+    let v0 : known.element-value.value ≡ get_or L 0 0 = cc (at0, dl, known.element-value.is) in
+    let low : m % 2 ≡ get_or L 0 0 % 2 =
+        let sp = value-drop-suc 0 L in
+        omega (lv, sp) in
+    let oddness : known.odd.result ≡ true → m % 2 ≡ 1 = λ o.
+        let b : known.element-value.value % 2 ≡ 1 = grind_qf (known.odd.is, o) in
+        omega (low, v0, b) in
+    record {
+      positive = known.requires;
+      limbs_are = lv;
+      limbs_fit = value-lt L fits;
+      odd_is = oddness;
+      inverse = λ o. elim known.if-odd.branch [
+          inl way ↦
+            let dl2 : way.deref-then-odd.result.now ≡ L = grind_qf (way.deref-then-odd.ensures.value) in
+            let u0 : way.element-value-2.value ≡ get_or L 0 0 = cc (at0, dl2, way.element-value-2.is) in
+            let mi : (known.if-odd.minv + way.limb_inverse.result) % 2 ^ 64 ≡ 0 =
+                omega (way.minv-is, way.wrapping_sub-minv.ensures.low_bits) in
+            let r = neg-inverse way.element-value-2.value way.limb_inverse.result known.if-odd.minv way.limb_inverse.ensures.value mi in
+            ap (λ v. (v * known.if-odd.minv + 1) % 2 ^ 64) (sym u0) ∙ r
+        | inr way ↦ absurd (grind_qf (o, way.if-odd.is))
+        ];
+    }
+
+-- A zero limb on top changes no value.
+pub value-push-zero : (v : List ℕ) → value (v ++ 0 ∷ []) ≡ value v
+value-push-zero v = value-append v (0 ∷ []) ∙ omega
+
+-- A trimmed list of limbs for a number below `2 ^ (64 n)` has at most `n` limbs.
+pub trimmed-short : (v : List ℕ) (n : ℕ) → (v ≡ []) ⊎ (get_or v (length v - 1) 0 ≢ 0) → value v < 2 ^ (64 * n) → length v ≤ n
+trimmed-short v n tr lt = elim tr [
+    inl e ↦ omega (ap length e)
+  | inr top ↦
+      let cases : (length v ≤ n) ⊎ (suc n ≤ length v) = omega in
+      elim cases [
+        inl ok ↦ ok
+      | inr big ↦ absurd (omega (value-ge-top v top, two-pow-le-two-pow (64 * n) (64 * (length v - 1)) omega, lt))
+      ]
+  ]
+
+pub pad-loop-v-init {𝓁} : pad-loop-v-init-goal {𝓁}
+pad-loop-v-init known =
+    let v = known.to_limbs_asc-v.result in
+    let vv : value v ≡ known.args.x.now = known.to_limbs_asc-v.ensures.value in
+    (vv, trimmed-short v known.args.n known.to_limbs_asc-v.ensures.trimmed (omega (vv, known.requires)))
+
+pub pad-loop-v-preserved {𝓁} : pad-loop-v-preserved-goal {𝓁}
+pad-loop-v-preserved known =
+    let p : known.borrow-push.new ≡ known.loop-v.v ++ 0 ∷ [] = known.push.ensures.value in
+    ( ap value p ∙ value-push-zero known.loop-v.v ∙ known.loop-v.invariant.0
+    , omega (ap length p, length-append known.loop-v.v (0 ∷ []), known.len.ensures.value, known.loop-v-test.is) )
+
+-- `n` zero limbs and then `xs`: `xs` shifted up by `n` limbs.
+pub value-zeros-append : (n : ℕ) (xs : List ℕ) → value (replicate n 0 ++ xs) ≡ 2 ^ (64 * n) * value xs
+value-zeros-append n xs =
+    value-append (replicate n 0) xs ∙ omega (value-replicate-zero n, ap (λ k. 2 ^ (64 * k) * value xs) (length-replicate {A = ℕ} n 0))
+
+pub pow_odd-loop-k-init {𝓁} : pow_odd-loop-k-init-goal {𝓁}
+pow_odd-loop-k-init known =
+    let n = known.len-n.result in
+    let L = known.args.limbs.now in
+    let M = known.args.m.now in
+    let lm : value L ≡ M = known.requires.unnamed-1 in
+    let ln : length L ≡ n = sym known.len-n.ensures.value in
+    let R = 2 ^ (64 * n) in
+    let cop = coprime-pow2 (64 * n) M known.requires.odd in
+    let mpos : 0 < M = omega (known.requires.odd) in
+    let one : known.borrow-push.new ≡ replicate n 0 ++ 1 ∷ [] =
+        known.push.ensures.value ∙ ap (λ v. v ++ 1 ∷ []) known.vec!from_zero-one.ensures.elements in
+    let onev : known.from_owned_limbs_asc.result ≡ R = known.from_owned_limbs_asc.ensures.value ∙ ap value one ∙ value-zeros-append n (1 ∷ []) ∙ omega in
+    let rv : value known.pad-r.result ≡ R % M = known.pad-r.ensures.value ∙ known.rem.ensures.value.1 ∙ ap (λ v. v % M) onev in
+    let dl : known.deref.result.now ≡ known.to_limbs_asc.result = grind_qf (known.deref.ensures.value) in
+    let sh : known.borrow-extend_from_slice.new ≡ replicate n 0 ++ known.to_limbs_asc.result =
+        equal_appends known.extend_from_slice.ensures.value ∙ ap (λ v. v ++ known.deref.result.now) known.vec!from_zero-shifted.ensures.elements
+          ∙ ap (λ v. replicate n 0 ++ v) dl in
+    let shv : known.from_owned_limbs_asc-2.result ≡ R * known.args.a.now =
+        known.from_owned_limbs_asc-2.ensures.value ∙ ap value sh ∙ value-zeros-append n known.to_limbs_asc.result
+          ∙ ap (λ v. R * v) known.to_limbs_asc.ensures.value in
+    let bv : value known.pad-b.result ≡ R * known.args.a.now % M = known.pad-b.ensures.value ∙ known.rem-2.ensures.value.1 ∙ ap (λ v. v % M) shv in
+    let kv : known.clone-k.result ≡ known.args.e.now = known.clone-k.ensures.value in
+    let init = mont-init M R (value known.pad-r.result) (value known.pad-b.result) known.args.a.now known.args.e.now
+        (ap (λ v. v % M) rv ∙ mod-mod R M) (ap (λ v. v % M) bv ∙ mod-mod (R * known.args.a.now) M) in
+    ( known.pad-r.ensures.length, known.pad-b.ensures.length
+    , omega (rv, mod-lt R mpos), omega (bv, mod-lt (R * known.args.a.now) mpos)
+    , ap (λ k. value known.pad-r.result * value known.pad-b.result ^ k % M) kv ∙ init
+        ∙ ap (λ k. known.args.a.now ^ known.args.e.now * R ^ (k + 1) % M) (sym kv) )
+
+-- A callee's congruence, restated with the modulus `M` and `R = 2 ^ (64 n)`.
+pub cong-at : (res L : List ℕ) (P M n : ℕ) → value L ≡ M → length L ≡ n
+    → value res * 2 ^ (64 * length L) % value L ≡ P % value L → value res * 2 ^ (64 * n) % M ≡ P % M
+cong-at res L P M n lm ln c =
+    ap (λ k. value res * 2 ^ (64 * k) % M) (sym ln) ∙ ap (λ v. value res * 2 ^ (64 * length L) % v) (sym lm) ∙ c ∙ ap (λ v. P % v) lm
+
+pub pow_odd-loop-k-preserved {𝓁} : pow_odd-loop-k-preserved-goal {𝓁}
+pow_odd-loop-k-preserved known =
+    let n = known.len-n.result in
+    let L = known.args.limbs.now in
+    let M = known.args.m.now in
+    let lm : value L ≡ M = known.requires.unnamed-1 in
+    let ln : length L ≡ n = sym known.len-n.ensures.value in
+    let R = 2 ^ (64 * n) in
+    let cop = coprime-pow2 (64 * n) M known.requires.odd in
+    let mpos : 0 < M = omega (known.requires.odd) in
+    let inv = known.loop-k.invariant in
+    let k = known.loop-k.k in
+    let r = value known.loop-k.r in
+    let b = value known.loop-k.b in
+    let kpos : 0 < k = grind_qf (known.eq.ensures.value, known.loop-k-test.is) in
+    let two : 2 ^ 1 ≡ 2 = omega in
+    let half : known.shr-k.result ≡ k / 2 = known.shr-k.ensures.value ∙ ap (λ t. k / t) two in
+    let bit : known.get_bit.result ≡ eqb (k % 2) 1 = known.get_bit.ensures.value ∙ test_bit-zero k in
+    let R' = known.if-get_bit.r in
+    let B' = known.if-not-eq.b in
+    let cr : ((k % 2 ≡ 1) × (value R' * R % M ≡ r * b % M)) ⊎ ((k % 2 ≡ 0) × (value R' ≡ r)) = elim known.if-get_bit.branch [
+        inl way ↦
+          let x : way.deref-then-get_bit.result.now ≡ known.loop-k.r = grind_qf (way.deref-then-get_bit.ensures.value) in
+          let y : way.deref-then-get_bit-2.result.now ≡ known.loop-k.b = grind_qf (way.deref-then-get_bit-2.ensures.value) in
+          let c = cong-at way.mont_mul-r.result L (value way.deref-then-get_bit.result.now * value way.deref-then-get_bit-2.result.now) M n lm ln
+              way.mont_mul-r.ensures.congruent in
+          inl ( grind_qf (bit, way.if-get_bit.is)
+              , ap (λ v. value v * R % M) way.r-is ∙ c ∙ ap (λ v. v * value way.deref-then-get_bit-2.result.now % M) (ap value x)
+                  ∙ ap (λ v. r * v % M) (ap value y) )
+      | inr way ↦ inr (grind_qf (bit, way.if-get_bit.is), ap value way.r-is)
+      ] in
+    let cb : ((0 < k / 2) × (value B' * R % M ≡ b * b % M)) ⊎ ((k / 2 ≡ 0) × (value B' ≡ b)) = elim known.if-not-eq.branch [
+        inl way ↦
+          let x : way.deref-then-not-eq.result.now ≡ known.loop-k.b = grind_qf (way.deref-then-not-eq.ensures.value) in
+          let c = cong-at way.mont_square-b.result L (value way.deref-then-not-eq.result.now * value way.deref-then-not-eq.result.now) M n lm ln
+              way.mont_square-b.ensures.congruent in
+          inl ( grind_qf (half, known.eq-2.ensures.value, way.if-not-eq.is)
+              , ap (λ v. value v * R % M) way.b-is ∙ c ∙ ap (λ v. v * v % M) (ap value x) )
+      | inr way ↦ inr (grind_qf (half, known.eq-2.ensures.value, way.if-not-eq.is), ap value way.b-is)
+      ] in
+    let lenR : length R' ≡ n = elim known.if-get_bit.branch [
+        inl way ↦ ap length way.r-is ∙ way.mont_mul-r.ensures.length ∙ ln
+      | inr way ↦ ap length way.r-is ∙ inv.0
+      ] in
+    let lenB : length B' ≡ n = elim known.if-not-eq.branch [
+        inl way ↦ ap length way.b-is ∙ way.mont_square-b.ensures.length ∙ ln
+      | inr way ↦ ap length way.b-is ∙ inv.1
+      ] in
+    let ltR : value R' < M = elim known.if-get_bit.branch [
+        inl way ↦ omega (ap value way.r-is, way.mont_mul-r.ensures.small, lm)
+      | inr way ↦ omega (ap value way.r-is, inv.2)
+      ] in
+    let ltB : value B' < M = elim known.if-not-eq.branch [
+        inl way ↦ omega (ap value way.b-is, way.mont_square-b.ensures.small, lm)
+      | inr way ↦ omega (ap value way.b-is, inv.3)
+      ] in
+    let step = mont-step M R r b k (value R') (value B') (known.args.a.now ^ known.args.e.now) cop kpos inv.4 cr cb in
+    ( lenR, lenB, ltR, ltB
+    , ap (λ t. value R' * value B' ^ t % M) half ∙ step
+        ∙ ap (λ t. known.args.a.now ^ known.args.e.now * R ^ (t + 1) % M) (sym half) )
+
+pub pow_odd-loop-r-preserved {𝓁} : pow_odd-loop-r-preserved-goal {𝓁}
+pow_odd-loop-r-preserved known =
+    let p : known.borrow-push-2.new ≡ known.loop-r.r ++ 0 ∷ [] = known.push-2.ensures.value in
+    ( ap value p ∙ value-push-zero known.loop-r.r ∙ known.loop-r.invariant.0
+    , omega (ap length p, length-append known.loop-r.r (0 ∷ []), known.len.ensures.value, known.loop-r-test.is) )
+
+pub pow_odd-returns {𝓁} : pow_odd-returns-goal {𝓁}
+pow_odd-returns known =
+    let n = known.len-n.result in
+    let L = known.args.limbs.now in
+    let M = known.args.m.now in
+    let lm : value L ≡ M = known.requires.unnamed-1 in
+    let ln : length L ≡ n = sym known.len-n.ensures.value in
+    let R = 2 ^ (64 * n) in
+    let cop = coprime-pow2 (64 * n) M known.requires.odd in
+    let mpos : 0 < M = omega (known.requires.odd) in
+    let inv = known.loop-k.invariant in
+    let A = known.args.a.now ^ known.args.e.now in
+    let k0 : known.loop-k.k ≡ 0 = grind_qf (known.eq.ensures.value, known.loop-k-test.is) in
+    let r = value known.loop-k.r in
+    let b0 : value known.loop-k.b ^ known.loop-k.k ≡ 1 = ap (λ t. value known.loop-k.b ^ t) k0 ∙ pow-zero (value known.loop-k.b) in
+    let r1 : R ^ (known.loop-k.k + 1) ≡ R = ap (λ t. R ^ (t + 1)) k0 ∙ pow-suc R 0 ∙ ap (λ v. v * R) (pow-zero R) ∙ omega in
+    let rr : r * 1 ≡ r = omega in
+    let er : r % M ≡ A * R % M = ap (λ v. v % M) (sym rr) ∙ ap (λ v. r * v % M) (sym b0) ∙ inv.4 ∙ ap (λ v. A * v % M) r1 in
+    let told : known.deref_mut.result.old ≡ known.loop-r.r = grind_qf (known.deref_mut.ensures.before) in
+    let tv : value known.deref_mut.result.old ≡ r = ap value told ∙ known.loop-r.invariant.0 in
+    let x = known.redc.result in
+    let ex : value x * R % M ≡ r % M = cong-at x L (value known.deref_mut.result.old) M n lm ln known.redc.ensures.congruent ∙ ap (λ v. v % M) tv in
+    let fin = mont-final M R (value x) r A cop ex er (omega (known.redc.ensures.small, lm)) in
+    known.from_owned_limbs_asc-3.ensures.value ∙ fin

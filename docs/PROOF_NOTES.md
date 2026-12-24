@@ -418,6 +418,22 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   replaced by `D = drop s E`, plus "limbs from `i` up are as on entry" for the reads ahead of the
   writes; `get_or-drop` turns a read at `s + i` into `get_or D i`, and the old answers carried
   over with that one change.
+- **Montgomery's reduction proved from four facts per row.** The invariant of `limbs_redc::redc`
+  is: the low `i` limbs are zero, and `value t + 2^(128n) · top = t₀ + m U` for some `U < 2^(64i)`
+  (a Σ in the invariant). Each row's two calls give one equation, and `row-all` turns it into the
+  next invariant and `top ≤ 1`; the arithmetic lives in `limbs/redc/proofs/Redc.antt`, on plain
+  numbers. `omega` treats products such as `W · top` and `N · N · top` as unrelated atoms: pass the
+  link (`ap (λ v. v * top) w`). Cancelling `R` mod an odd `m` needed `Coprime (2 ^ j) m`, by
+  induction with `dvd_of_Coprime 2`, and a divisibility form of congruence (`dvd-of-cong`,
+  `cong-of-dvd`), since ℕ has no negatives.
+- **Facts about `Vec`s behind slices.** `deref` and `deref_mut` facts are `has_elements`, which for
+  a `Vec` is equality: `grind_qf (known.deref.ensures.value)` gives `result.now ≡ v`. A subslice
+  `&t[n..]` gives `index.result.now ≡ drop n t` the same way. `to_vec` gives `AreClones`, and
+  `equal_clones` turns it into equality; `extend_from_slice` gives `Appends`, and `equal_appends`.
+  A `Vec`'s limbs are below `2^64` by `limbs-of-items v known.ranges….v-facts.1`.
+- **A callee's congruence restated once.** A contract written with `value m.now` and
+  `length m.now` reaches the caller with those terms; one small lemma (`cong-at`) restates it with
+  the caller's `M` and `n`, instead of rewriting inside `%` at each use.
 - **A faster word loop needed one lemma about the spec, not a new proof.** Counting the trailing
   zeros of the wrapping `a − b` instead of `|a − b|` changed one fact; `tz-wrapping` turns a
   `TrailingZeros W` of the one into the other (for `a < b`, `2 ^ W − d = 2 ^ t (2 ^ (W − t) − o)`

@@ -1,0 +1,126 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The arithmetic of Montgomery's reduction, on numbers: each row clears one limb and keeps
+-- `t + U m`, and the last step's single subtraction reduces below `m`. `β = 2 ^ 64`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use add-mod, add-mod-mod, add-mul, add-mul-mod_self_left, div-add-mod, mod-mod, mul-add, mul-le-mul_left,
+    mul-le-mul_right, mul-mod, mul-mod-mod, mul-sub, mul_assoc, mul_comm, mul_left_comm
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- ---- Cancelling a factor
+
+pub lt-cancel : (X a b : ℕ) → X * a < X * b → a < b
+lt-cancel X a b h =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [ inl ok ↦ ok | inr ge ↦ absurd (omega (mul-le-mul_left X ge, h)) ]
+
+-- A part below `X` of a multiple of `X` is 0.
+pub low-zero : (T R s X : ℕ) → T + X * R ≡ X * s → T < X → T ≡ 0
+low-zero T R s X e lt =
+    let cases : (s ≤ R) ⊎ (suc R ≤ s) = omega in
+    elim cases [
+      inl le ↦ omega (mul-le-mul_left X le, e)
+    | inr gt ↦ absurd (omega (mul-le-mul_left X gt, mul-add X R 1, e, lt))
+    ]
+
+-- ---- One row
+
+-- `u = d · minv mod β`, with `m₀ · minv ≡ −1`, makes `D + M u` a multiple of `β` when `D ≡ d`.
+pub row-zero : (D d u minv M m0 : ℕ) → D % 2 ^ 64 ≡ d → u ≡ d * minv % 2 ^ 64 → M % 2 ^ 64 ≡ m0
+    → (m0 * minv + 1) % 2 ^ 64 ≡ 0 → (D + M * u) % 2 ^ 64 ≡ 0
+row-zero D d u minv M m0 dd uu mm inv =
+    let β = 2 ^ 64 in
+    let um : u % β ≡ d * minv % β = ap (λ v. v % β) uu ∙ mod-mod (d * minv) β in
+    let prod : M * u % β ≡ m0 * (d * minv) % β =
+        mul-mod M u β ∙ ap (λ v. v * (u % β) % β) mm ∙ ap (λ v. m0 * v % β) um ∙ mul-mod-mod m0 (d * minv) β in
+    let shape : d + m0 * (d * minv) ≡ d * (m0 * minv + 1) = omega (mul_left_comm m0 d minv, mul-add d (m0 * minv) 1) in
+    let z : d * 0 ≡ 0 = omega in
+    add-mod D (M * u) β ∙ ap (λ v. (v + M * u % β) % β) dd ∙ ap (λ v. (d + v) % β) prod
+      ∙ add-mod-mod d (m0 * (d * minv)) β ∙ ap (λ v. v % β) shape
+      ∙ sym (mul-mod-mod d (m0 * minv + 1) β) ∙ ap (λ v. d * v % β) inv ∙ ap (λ v. v % β) z
+
+-- After the row, `t` is a multiple of `2 ^ (64 (i + 1))`, given `W` is.
+pub row-divisible : (V2 W o Bi D M u K : ℕ) → V2 + W * o ≡ Bi * (D + M * u) → W ≡ Bi * 2 ^ 64 * K
+    → (D + M * u) % 2 ^ 64 ≡ 0 → (q : ℕ) × (V2 ≡ Bi * 2 ^ 64 * q)
+row-divisible V2 W o Bi D M u K e w z =
+    let β = 2 ^ 64 in
+    let S = D + M * u in
+    let q0 = S / β in
+    let sq : S ≡ β * q0 = sym (div-add-mod S β) ∙ omega z in
+    let left : Bi * S ≡ Bi * β * q0 = ap (λ v. Bi * v) sq ∙ sym (mul_assoc Bi β q0) in
+    let right : W * o ≡ Bi * β * (K * o) = ap (λ v. v * o) w ∙ mul_assoc (Bi * β) K o in
+    let sub : Bi * β * (q0 - K * o) ≡ Bi * β * q0 - Bi * β * (K * o) = mul-sub (Bi * β) q0 (K * o) in
+    (q0 - K * o, omega (e, left, right, sub))
+
+-- The new `U`, `U + Bi u`, stays below `2 ^ (64 (i + 1))`.
+pub row-bound : (U Bi u : ℕ) → U < Bi → u < 2 ^ 64 → U + Bi * u < Bi * 2 ^ 64
+row-bound U Bi u lt ul =
+    let le : u ≤ 2 ^ 64 - 1 = omega ul in
+    omega (mul-le-mul_left Bi le, mul-sub Bi (2 ^ 64) 1, lt)
+
+-- The row adds `Bi u` to `U`.
+pub row-equation : (V V2 W top o T0 M U Bi u : ℕ) → V + W * top ≡ T0 + M * U → V2 + W * o ≡ V + Bi * (M * u)
+    → V2 + W * (top + o) ≡ T0 + M * (U + Bi * u)
+row-equation V V2 W top o T0 M U Bi u e s =
+    omega (e, s, mul-add W top o, mul-add M U (Bi * u), mul_left_comm Bi M u)
+
+-- The carries out of the top add up to at most 1.
+pub row-top : (V2 W x T0 M U N : ℕ) → V2 + W * x ≡ T0 + M * U → T0 < M * N → U ≤ N → M ≤ N → W ≡ N * N → x ≤ 1
+row-top V2 W x T0 M U N e t u m w =
+    let cases : (x ≤ 1) ⊎ (2 ≤ x) = omega in
+    elim cases [
+      inl ok ↦ ok
+    | inr big ↦ absurd (omega (e, t, mul-le-mul_left M u, mul-le-mul_right N m, w, mul-le-mul_left W big))
+    ]
+
+-- ---- The last step
+
+-- With the low half zero, the high half `H` and the carry `top` make `X = H + N top`, with
+-- `N X = t + U m`: below `2 m`, and `X N ≡ t (mod m)`.
+pub final-value : (V H N W top T0 M U : ℕ) → V ≡ N * H → V + W * top ≡ T0 + M * U → U ≤ N → T0 < M * N → W ≡ N * N
+    → (H + N * top < 2 * M) × ((H + N * top) * N % M ≡ T0 % M)
+final-value V H N W top T0 M U vh e u t w =
+    let X = H + N * top in
+    let nx : N * X ≡ T0 + M * U =
+        mul-add N H (N * top) ∙ ap (λ v. N * H + v) (sym (mul_assoc N N top)) ∙ omega (vh, e, ap (λ v. v * top) w) in
+    let small : N * X < N * (2 * M) = omega (nx, mul-le-mul_left M u, t, mul_comm M N, mul-add N M M) in
+    ( lt-cancel N X (2 * M) small
+    , ap (λ v. v % M) (mul_comm X N ∙ nx) ∙ add-mul-mod_self_left T0 M U )
+
+-- The subtraction `out = H − M` (with borrow `b`) is the reduced value when `b = top`, and
+-- `H` is when not.
+pub final-correction : (H N M top b out R : ℕ) → out + M ≡ H + N * b → b ≤ 1 → top ≤ 1 → out < N → M < N
+    → H + N * top < 2 * M → ((b ≡ top) × (R ≡ out)) ⊎ (((b ≡ top) → ⊥) × (R ≡ H))
+    → (R < M) × (R * N % M ≡ (H + N * top) * N % M)
+final-correction H N M top b out R sub bl tl ol mn xl c =
+    let X = H + N * top in
+    let n0 : N * 0 ≡ 0 = omega in
+    let n1 : N * 1 ≡ N = omega in
+    let tcase : (top ≡ 0) ⊎ (top ≡ 1) = omega in
+    let bcase : (b ≡ 0) ⊎ (b ≡ 1) = omega in
+    elim c [
+      inl w ↦
+        let same : N * b ≡ N * top = ap (λ v. N * v) w.0 in
+        let ox : out + M ≡ X = omega (sub, same) in
+        let rx : X ≡ R + M = omega (ox, w.1) in
+        let cong : X * N % M ≡ R * N % M =
+            ap (λ v. v * N % M) rx ∙ ap (λ v. v % M) (add-mul R M N) ∙ add-mul-mod_self_left (R * N) M N in
+        (omega (rx, xl), sym cong)
+    | inr w ↦
+        elim tcase [
+          inl t0 ↦
+            let nt : N * top ≡ 0 = ap (λ v. N * v) t0 ∙ n0 in
+            let b1 : b ≡ 1 = elim bcase [ inl b0 ↦ absurd (w.0 (b0 ∙ sym t0)) | inr b1 ↦ b1 ] in
+            let nb : N * b ≡ N = ap (λ v. N * v) b1 ∙ n1 in
+            let rx : R ≡ X = omega (w.1, nt) in
+            (omega (rx, nt, sub, nb, ol), ap (λ v. v * N % M) rx)
+        | inr t1 ↦
+            let nt : N * top ≡ N = ap (λ v. N * v) t1 ∙ n1 in
+            let b0 : b ≡ 0 = elim bcase [ inl b0 ↦ b0 | inr b1 ↦ absurd (w.0 (b1 ∙ sym t1)) ] in
+            let nb : N * b ≡ 0 = ap (λ v. N * v) b0 ∙ n0 in
+            absurd (omega (nt, nb, sub, xl, mn))
+        ]
+    ]

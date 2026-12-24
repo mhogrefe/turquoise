@@ -11,18 +11,31 @@ use std::marker::Model;
 
 use base::arithmetic::Square;
 use base::bits::BitAccess;
+use limbs_div::limb_inverse;
+use limbs_redc::redc;
 use natural::Natural;
 
-/// A positive modulus `m`.
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
+
+/// A positive modulus `m`, with its limbs and, for an odd `m`, the constant `−m⁻¹ mod 2^64` of
+/// Montgomery's reduction.
 #[derive(Drop)]
 pub struct Modulus {
     m: Natural,
+    limbs: Vec<u64>,
+    minv: u64,
+    odd: bool,
     ghost positive: { 0 < m },
+    ghost limbs_are: { value limbs ≡ m },
+    ghost limbs_fit: { value limbs < 2 ^ (64 * length limbs) },
+    ghost odd_is: { odd ≡ true → m % 2 ≡ 1 },
+    ghost inverse: { odd ≡ true → (get_or limbs 0 0 * minv + 1) % 2 ^ 64 ≡ 0 },
 }
 
 impl Model for Modulus {
     ghost Value = { ℕ };
-    ghost Modulus = { λ m. m };
+    ghost Modulus = { λ m limbs minv odd. m };
 }
 
 impl Modulus {
@@ -32,7 +45,10 @@ impl Modulus {
         requires { 0 < m }
         ensures { result ≡ m }
     {
-        Modulus { m }
+        let limbs = m.to_limbs_asc();
+        let odd = limbs[0] % 2 == 1;
+        let minv = if odd { 0u64.wrapping_sub(limb_inverse(limbs[0])) } else { 0 };
+        Modulus { m, limbs, minv, odd }
     }
 
     /// The modulus.
@@ -119,6 +135,9 @@ impl Modulus {
         requires { a.now < self.now }
         ensures { result ≡ a.now ^ e.now % self.now }
     {
+        if self.odd {
+            return pow_odd(&self.m, &self.limbs, self.minv, a, e);
+        }
         let mut r = &Natural::Small(1) % &self.m;
         let mut b = a.clone();
         let mut k = e.clone();
@@ -133,4 +152,86 @@ impl Modulus {
         }
         r
     }
+}
+
+/// `x` as exactly `n` limbs, zeros above its own.
+#[total]
+fn pad(x: &Natural, n: usize) -> Vec<u64>
+    requires { x.now < 2 ^ (64 * n) }
+    ensures length { length result ≡ n }
+    ensures value { value result ≡ x.now }
+{
+    let mut v = x.to_limbs_asc();
+    while v.len() < n {
+        v.push(0);
+    }
+    v
+}
+
+/// Montgomery's product `x · y · 2^(−64n) mod m` of two reduced numbers of `n` limbs.
+#[total]
+fn mont_mul(x: &[u64], y: &[u64], m: &[u64], minv: u64) -> Vec<u64>
+    requires { length x.now ≡ length m.now }
+    requires { length y.now ≡ length m.now }
+    requires { value x.now < value m.now }
+    requires { value y.now < value m.now }
+    requires fits { value m.now < 2 ^ (64 * length m.now) }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    ensures length { length result ≡ length m.now }
+    ensures small { value result < value m.now }
+    ensures congruent { value result * 2 ^ (64 * length m.now) % value m.now ≡ value x.now * value y.now % value m.now }
+{
+    let mut t = limbs_product::mul(x, y);
+    redc(&mut t, m, minv)
+}
+
+/// Montgomery's square `x² · 2^(−64n) mod m` of a reduced number of `n` limbs.
+#[total]
+fn mont_square(x: &[u64], m: &[u64], minv: u64) -> Vec<u64>
+    requires { length x.now ≡ length m.now }
+    requires { value x.now < value m.now }
+    requires fits { value m.now < 2 ^ (64 * length m.now) }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    ensures length { length result ≡ length m.now }
+    ensures small { value result < value m.now }
+    ensures congruent { value result * 2 ^ (64 * length m.now) % value m.now ≡ value x.now * value x.now % value m.now }
+{
+    let mut t = limbs_product::square(x);
+    redc(&mut t, m, minv)
+}
+
+/// `a ^ e mod m` for an odd `m` of `n` limbs, in Montgomery's form with `R = 2^(64n)`: `a R` and
+/// `R` reduced once by division, then right-to-left binary exponentiation by Montgomery products,
+/// keeping `r · b ^ k ≡ a ^ e · R ^ (k + 1) (mod m)`, and one last reduction of `r` to take out the
+/// remaining `R`.
+#[total]
+fn pow_odd(m: &Natural, limbs: &[u64], minv: u64, a: &Natural, e: &Natural) -> Natural
+    requires { value limbs.now ≡ m.now }
+    requires fits { value limbs.now < 2 ^ (64 * length limbs.now) }
+    requires odd { m.now % 2 ≡ 1 }
+    requires inverse { (get_or limbs.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires { a.now < m.now }
+    ensures { result ≡ a.now ^ e.now % m.now }
+{
+    let n = limbs.len();
+    let mut one = vec![0u64; n];
+    one.push(1);
+    let mut shifted = vec![0u64; n];
+    shifted.extend_from_slice(&a.to_limbs_asc());
+    let mut r = pad(&(&Natural::from_owned_limbs_asc(one) % m), n);
+    let mut b = pad(&(&Natural::from_owned_limbs_asc(shifted) % m), n);
+    let mut k = e.clone();
+    while k != Natural::Small(0) {
+        if k.get_bit(0) {
+            r = mont_mul(&r, &b, limbs, minv);
+        }
+        k = &k >> 1u64;
+        if k != Natural::Small(0) {
+            b = mont_square(&b, limbs, minv);
+        }
+    }
+    while r.len() < 2 * n {
+        r.push(0);
+    }
+    Natural::from_owned_limbs_asc(redc(&mut r, limbs, minv))
 }

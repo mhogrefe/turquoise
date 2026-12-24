@@ -1,0 +1,174 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Montgomery's form modulo an odd `m`: the constant `−m⁻¹ mod β`, and cancelling `R = 2^(64n)`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌∣◌
+from native.Gcd use Coprime, dvd_of_Coprime
+from Rattle.modular.crate.proofs.Pow use mul-pow, pow-mod-base
+from native.Nat use mul_left_comm, mod-eq_of_lt, pow-add, eq-one_of_dvd-one, add-mul-mod_self_left, div-add-mod, dvd_of_mod-eq-zero, le_of_dvd, mod-eq-zero_of_dvd, mul-add, mul-mod,
+    mul-mod-mod, mul-mod_right, mul-sub, mul-le-mul_left, mul_assoc, mul_comm, pow-suc, pow-zero
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- `minv = −inv mod β` for the inverse `inv` of `u` gives `u · minv ≡ −1`.
+pub neg-inverse : (u inv minv : ℕ) → u * inv % 2 ^ 64 ≡ 1 → (minv + inv) % 2 ^ 64 ≡ 0 → (u * minv + 1) % 2 ^ 64 ≡ 0
+neg-inverse u inv minv ui mi =
+    let β = 2 ^ 64 in
+    let s = u * inv / β in
+    let us : u * inv ≡ β * s + 1 = sym (div-add-mod (u * inv) β) ∙ omega ui in
+    let z : u * 0 % β ≡ 0 = omega in
+    let all : u * (minv + inv) % β ≡ 0 = sym (mul-mod-mod u (minv + inv) β) ∙ ap (λ v. u * v % β) mi ∙ z in
+    let shape : u * (minv + inv) ≡ (u * minv + 1) + β * s = mul-add u minv inv ∙ omega us in
+    sym (add-mul-mod_self_left (u * minv + 1) β s) ∙ ap (λ v. v % β) (sym shape) ∙ all
+
+-- ---- Congruences as divisibility
+
+pub dvd-of-cong : (m a b : ℕ) → a ≤ b → a % m ≡ b % m → m ∣ b - a
+dvd-of-cong m a b le e =
+    let ea = div-add-mod a m in
+    let eb = div-add-mod b m in
+    let d : b - a ≡ m * (b / m) - m * (a / m) = omega (ea, eb, e, le) in
+    let d2 : b - a ≡ m * (b / m - a / m) = d ∙ sym (mul-sub m (b / m) (a / m)) in
+    dvd_of_mod-eq-zero m (ap (λ v. v % m) d2 ∙ mul-mod_right m (b / m - a / m))
+
+pub cong-of-dvd : (m a b : ℕ) → a ≤ b → m ∣ b - a → a % m ≡ b % m
+cong-of-dvd m a b le h =
+    let z : (b - a) % m ≡ 0 = mod-eq-zero_of_dvd m h in
+    let q = (b - a) / m in
+    let bq : b ≡ a + m * q = omega (div-add-mod (b - a) m, z, le) in
+    sym (ap (λ v. v % m) bq ∙ add-mul-mod_self_left a m q)
+
+-- ---- Cancelling a factor prime to `m`
+
+pub cancel : (R m x y : ℕ) → Coprime R m → R * x % m ≡ R * y % m → x % m ≡ y % m
+cancel R m x y cop e =
+    let cases : (x ≤ y) ⊎ (y ≤ x) = omega in
+    elim cases [
+      inl le ↦
+        let d = dvd-of-cong m (R * x) (R * y) (mul-le-mul_left R le) e in
+        let d2 : m ∣ R * (y - x) = subst-dvd m (R * y - R * x) (R * (y - x)) (sym (mul-sub R y x)) d in
+        cong-of-dvd m x y le (dvd_of_Coprime R m (y - x) cop d2)
+    | inr le ↦
+        let d = dvd-of-cong m (R * y) (R * x) (mul-le-mul_left R le) (sym e) in
+        let d2 : m ∣ R * (x - y) = subst-dvd m (R * x - R * y) (R * (x - y)) (sym (mul-sub R x y)) d in
+        sym (cong-of-dvd m y x le (dvd_of_Coprime R m (x - y) cop d2))
+    ]
+  where
+    subst-dvd : (m a b : ℕ) → a ≡ b → m ∣ a → m ∣ b
+    subst-dvd m a b e h = subst (λ v. m ∣ v) e h
+
+pub cancel-pow : (R m i x y : ℕ) → Coprime R m → R ^ i * x % m ≡ R ^ i * y % m → x % m ≡ y % m
+cancel-pow R m zero x y cop e =
+    let one : (z : ℕ) → R ^ 0 * z ≡ z = λ z. ap (λ v. v * z) (pow-zero R) ∙ omega in
+    ap (λ v. v % m) (sym (one x)) ∙ e ∙ ap (λ v. v % m) (one y)
+cancel-pow R m (suc i) x y cop e =
+    let sh : (z : ℕ) → R ^ suc i * z ≡ R * (R ^ i * z) =
+        λ z. ap (λ v. v * z) (pow-suc R i) ∙ ap (λ v. v * z) (mul_comm (R ^ i) R) ∙ mul_assoc R (R ^ i) z in
+    let e1 : R * (R ^ i * x) % m ≡ R * (R ^ i * y) % m = ap (λ v. v % m) (sym (sh x)) ∙ e ∙ ap (λ v. v % m) (sh y) in
+    cancel-pow R m i x y cop (cancel R m (R ^ i * x) (R ^ i * y) cop e1)
+
+-- ---- `2 ^ j` is prime to an odd `m`
+
+odd-of-dvd : (D m : ℕ) → D ∣ m → m % 2 ≡ 1 → D % 2 ≡ 1
+odd-of-dvd D m h odd =
+    let q = m / D in
+    let cases : (D % 2 ≡ 1) ⊎ (D % 2 ≡ 0) = omega in
+    elim cases [
+      inl ok ↦ ok
+    | inr ev ↦
+        let z : m % D ≡ 0 = mod-eq-zero_of_dvd D h in
+        let mq : m ≡ D * q = omega (div-add-mod m D, z) in
+        let e : m % 2 ≡ D % 2 * (q % 2) % 2 = ap (λ v. v % 2) mq ∙ mul-mod D q 2 in
+        absurd (omega (e, ev, odd, ap (λ v. v * (q % 2) % 2) ev))
+    ]
+
+coprime-two : (D : ℕ) → D % 2 ≡ 1 → Coprime 2 D
+coprime-two D odd k k2 kD =
+    let le : k ≤ 2 = le_of_dvd {m = k} {n = 2} omega k2 in
+    let cases : (k ≡ 0) ⊎ (k ≡ 1) ⊎ (k ≡ 2) = omega in
+    elim cases [
+      inl z ↦ absurd (omega (mod-eq-zero_of_dvd k k2, z))
+    | inr r ↦ elim r [
+        inl one ↦ one
+      | inr two ↦ absurd (omega (ap (λ v. D % v) (sym two) ∙ mod-eq-zero_of_dvd k kD, odd))
+      ]
+    ]
+
+pub coprime-pow2 : (j m : ℕ) → m % 2 ≡ 1 → Coprime (2 ^ j) m
+coprime-pow2 zero m odd k kp km = eq-one_of_dvd-one (subst (λ v. k ∣ v) (pow-zero 2) kp)
+coprime-pow2 (suc j) m odd k kp km =
+    let kodd = odd-of-dvd k m km odd in
+    let kp' : k ∣ 2 * 2 ^ j = subst (λ v. k ∣ v) (pow-suc 2 j ∙ mul_comm (2 ^ j) 2) kp in
+    coprime-pow2 j m odd k (dvd_of_Coprime 2 k (2 ^ j) (coprime-two k kodd) kp') km
+
+-- ---- The loop of `pow_odd`
+
+swap4 : (a b c d : ℕ) → a * b * (c * d) ≡ a * c * (b * d)
+swap4 a b c d = mul_assoc a b (c * d) ∙ ap (λ t. a * t) (mul_left_comm b c d) ∙ sym (mul_assoc a c (b * d))
+
+pow-cong : (x y j m : ℕ) → x % m ≡ y % m → x ^ j % m ≡ y ^ j % m
+pow-cong x y j m e = sym (pow-mod-base x j m) ∙ ap (λ v. v ^ j % m) e ∙ pow-mod-base y j m
+
+-- The start: `r ≡ R` and `b ≡ R a` give `r b ^ E ≡ a ^ E R ^ (E + 1)`.
+pub mont-init : (m R r b A E : ℕ) → r % m ≡ R % m → b % m ≡ R * A % m → r * b ^ E % m ≡ A ^ E * R ^ (E + 1) % m
+mont-init m R r b A E er eb =
+    let bE : b ^ E % m ≡ (R * A) ^ E % m = pow-cong b (R * A) E m eb in
+    let se : suc E ≡ E + 1 = omega in
+    let shape : R * (R * A) ^ E ≡ A ^ E * R ^ (E + 1) =
+        ap (λ t. R * t) (mul-pow R A E) ∙ mul_left_comm R (R ^ E) (A ^ E) ∙ mul_comm (R ^ E) (R * A ^ E)
+          ∙ mul_assoc R (A ^ E) (R ^ E) ∙ mul_left_comm R (A ^ E) (R ^ E)
+          ∙ ap (λ t. A ^ E * t) (mul_comm R (R ^ E) ∙ sym (pow-suc R E)) ∙ ap (λ t. A ^ E * R ^ t) se in
+    mul-mod r (b ^ E) m ∙ ap (λ v. v * (b ^ E % m) % m) er ∙ ap (λ v. R % m * v % m) bE
+      ∙ sym (mul-mod R ((R * A) ^ E) m) ∙ ap (λ v. v % m) shape
+
+-- One step: as `pow-step`, with Montgomery's products, which divide by `R`.
+pub mont-step : (m R r b k r' b' A : ℕ) → Coprime R m → 0 < k
+    → r * b ^ k % m ≡ A * R ^ (k + 1) % m
+    → ((k % 2 ≡ 1) × (r' * R % m ≡ r * b % m)) ⊎ ((k % 2 ≡ 0) × (r' ≡ r))
+    → ((0 < k / 2) × (b' * R % m ≡ b * b % m)) ⊎ ((k / 2 ≡ 0) × (b' ≡ b))
+    → r' * b' ^ (k / 2) % m ≡ A * R ^ (k / 2 + 1) % m
+mont-step m R r b k r' b' A cop kpos inv cr cb =
+    let j = k / 2 in
+    let ε = k % 2 in
+    let Rr : R ^ ε * r' % m ≡ r * b ^ ε % m = elim cr [
+        inl w ↦
+          let one : (z : ℕ) → z ^ ε ≡ z = λ z. ap (λ t. z ^ t) w.0 ∙ pow-suc z 0 ∙ ap (λ t. t * z) (pow-zero z) ∙ omega in
+          ap (λ v. v * r' % m) (one R) ∙ ap (λ v. v % m) (mul_comm R r') ∙ w.1 ∙ ap (λ v. r * v % m) (sym (one b))
+      | inr w ↦
+          let one : (z : ℕ) → z ^ ε ≡ 1 = λ z. ap (λ t. z ^ t) w.0 ∙ pow-zero z in
+          let a1 : R ^ ε * r' ≡ r = ap (λ v. v * r') (one R) ∙ omega w.1 in
+          let a2 : r * b ^ ε ≡ r = ap (λ v. r * v) (one b) ∙ omega in
+          ap (λ v. v % m) (a1 ∙ sym a2)
+      ] in
+    let Bb : R ^ j * b' ^ j % m ≡ b ^ (j + j) % m = elim cb [
+        inl w ↦
+          let base : R * b' % m ≡ b * b % m = ap (λ v. v % m) (mul_comm R b') ∙ w.1 in
+          ap (λ v. v % m) (sym (mul-pow R b' j)) ∙ pow-cong (R * b') (b * b) j m base
+            ∙ ap (λ v. v % m) (mul-pow b b j ∙ sym (pow-add b j j))
+      | inr w ↦
+          let l : R ^ j * b' ^ j ≡ 1 = ap (λ t. R ^ t * b' ^ t) w.0 ∙ ap (λ v. v * b' ^ 0) (pow-zero R) ∙ ap (λ v. 1 * v) (pow-zero b') ∙ omega in
+          let r0 : b ^ (j + j) ≡ 1 = ap (λ t. b ^ t) (omega w.0) ∙ pow-zero b in
+          ap (λ v. v % m) (l ∙ sym r0)
+      ] in
+    let P = R ^ (j + ε) in
+    let c1 : j + ε ≡ ε + j = omega in
+    let pe : P ≡ R ^ ε * R ^ j = ap (λ t. R ^ t) c1 ∙ pow-add R ε j in
+    let c2 : ε + (j + j) ≡ k = omega in
+    let lhs : P * (r' * b' ^ j) % m ≡ r * b ^ k % m =
+        ap (λ v. v * (r' * b' ^ j) % m) pe ∙ ap (λ v. v % m) (swap4 (R ^ ε) (R ^ j) r' (b' ^ j))
+          ∙ mul-mod (R ^ ε * r') (R ^ j * b' ^ j) m ∙ ap (λ v. v * (R ^ j * b' ^ j % m) % m) Rr
+          ∙ ap (λ v. r * b ^ ε % m * v % m) Bb ∙ sym (mul-mod (r * b ^ ε) (b ^ (j + j)) m)
+          ∙ ap (λ v. v % m) (mul_assoc r (b ^ ε) (b ^ (j + j)) ∙ ap (λ v. r * v) (sym (pow-add b ε (j + j)))
+              ∙ ap (λ t. r * b ^ t) c2) in
+    let c3 : j + ε + (j + 1) ≡ k + 1 = omega in
+    let rhs : P * (A * R ^ (j + 1)) ≡ A * R ^ (k + 1) =
+        mul_left_comm P A (R ^ (j + 1)) ∙ ap (λ v. A * v) (sym (pow-add R (j + ε) (j + 1)))
+          ∙ ap (λ t. A * R ^ t) c3 in
+    cancel-pow R m (j + ε) (r' * b' ^ j) (A * R ^ (j + 1)) cop (lhs ∙ inv ∙ ap (λ v. v % m) (sym rhs))
+
+-- The end: `x R ≡ r ≡ A R` with `x < m` gives `x = A mod m`.
+pub mont-final : (m R x r A : ℕ) → Coprime R m → x * R % m ≡ r % m → r % m ≡ A * R % m → x < m → x ≡ A % m
+mont-final m R x r A cop ex er lt =
+    let c : R * x % m ≡ R * A % m = ap (λ v. v % m) (mul_comm R x) ∙ ex ∙ er ∙ ap (λ v. v % m) (mul_comm A R) in
+    sym (mod-eq_of_lt lt) ∙ cancel R m x A cop c

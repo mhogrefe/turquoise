@@ -15,7 +15,7 @@ truncating, floor, ceiling, rounded and exact division, shifts, bitwise logic, p
 its representation (lowest terms, as Rattle's ℚ), construction, its parts, comparisons and
 arithmetic (negation, absolute value, reciprocal, sums, differences, products and quotients). A `Modulus`
 has reduction, sums, differences, negation, products, squares and powers modulo a fixed `Natural`, on
-reduced arguments (a plain first version; Montgomery's form is next). `Float` is not started.
+reduced arguments, with Montgomery's form for powers modulo an odd number. `Float` is not started.
 
 ## Performance
 
