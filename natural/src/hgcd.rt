@@ -184,44 +184,200 @@ fn binary_quotient(a: &Natural, b: &Natural, j0: u64) -> Signed
     }
 }
 
+/// A two's complement word `m` as a positive and a negative part, one of them 0.
+#[total]
+fn split(m: u64) -> (u64, u64) {
+    if m >> 63 == 0 { (m, 0) } else { (0, m.wrapping_neg()) }
+}
+
+/// The low `n` limbs of `x`, padded with zeros.
+#[total]
+fn limbs_of(x: &Natural, n: usize) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    let mut i: usize = 0;
+    while i < n {
+        let limb = match x {
+            Natural::Small(v) => if i == 0 { *v } else { 0 },
+            Natural::Large { limbs, .. } => if i < limbs.len() { limbs[i] } else { 0 },
+        };
+        out.push(limb);
+        i += 1;
+    }
+    out
+}
+
+/// `(p1 − n1) u + (p2 − n2) v`, modulo `2 ^ (64 n)`, into the low `n` limbs of `out`: two
+/// products and a difference in one pass, with the positive and negative sums carried apart
+/// (each below `2 ^ 128` when the parts are below `2 ^ 62`) and a borrow between them. If `fill`,
+/// the limbs of `out` above `n` get the sign of limb `n − 1`, so that `out` holds the same signed
+/// number at its whole length. Unproved, as the rest of the recursion.
+#[total]
+fn lin2(p1: u64, n1: u64, p2: u64, n2: u64, u: &[u64], v: &[u64], out: &mut [u64], n: usize, fill: bool)
+    requires { n ≤ length u.now }
+    requires { n ≤ length v.now }
+    requires { n ≤ length out.old }
+{
+    let mut pc: u128 = 0;
+    let mut nc: u128 = 0;
+    let mut borrow: u64 = 0;
+    let mut i: usize = 0;
+    while i < n {
+        let ui = u[i] as u128;
+        let vi = v[i] as u128;
+        let pl = (p1 as u128).wrapping_mul(ui).wrapping_add((p2 as u128).wrapping_mul(vi)).wrapping_add(pc);
+        let nl = (n1 as u128).wrapping_mul(ui).wrapping_add((n2 as u128).wrapping_mul(vi)).wrapping_add(nc);
+        pc = pl >> 64;
+        nc = nl >> 64;
+        let (d, b1) = ((pl % 18446744073709551616) as u64).overflowing_sub((nl % 18446744073709551616) as u64);
+        let (e, b2) = d.overflowing_sub(borrow);
+        borrow = if b1 || b2 { 1 } else { 0 };
+        out[i] = e;
+        i += 1;
+    }
+    if fill && n > 0 {
+        let sign: u64 = if out[n - 1] >> 63 == 0 { 0 } else { u64::MAX };
+        let len = out.len();
+        let mut k: usize = n;
+        while k < len {
+            out[k] = sign;
+            k += 1;
+        }
+    }
+}
+
+/// The low `n` limbs of `src / 2 ^ (64 q + r)` into `dst`, reading limbs past `src` as 0.
+#[total]
+fn shr_into(src: &[u64], dst: &mut [u64], q: usize, r: u64, n: usize)
+    requires { n ≤ length dst.old }
+    requires { r < 64 }
+{
+    let len = src.len();
+    let mut i: usize = 0;
+    while i < n {
+        let at = i.wrapping_add(q);
+        let lo = if at < len { src[at] } else { 0 };
+        if r == 0 {
+            dst[i] = lo;
+        } else {
+            let next = at.wrapping_add(1);
+            let hi = if next < len { src[next] } else { 0 };
+            dst[i] = (lo >> r) | (hi << (64 - r));
+        }
+        i += 1;
+    }
+}
+
+/// The low 128 bits of a limb buffer.
+#[total]
+fn low_pair(xs: &[u64]) -> u128 {
+    let lo = if xs.len() > 0 { xs[0] as u128 } else { 0 };
+    let hi = if xs.len() > 1 { xs[1] as u128 } else { 0 };
+    lo | (hi << 64)
+}
+
+/// A two's complement limb buffer as a sign and a magnitude.
+#[total]
+fn signed_of(xs: Vec<u64>) -> Signed {
+    let len = xs.len();
+    if len == 0 || xs[len - 1] >> 63 == 0 {
+        return Signed { neg: false, mag: Natural::from_owned_limbs_asc(xs) };
+    }
+    // Negate: complement, then add 1.
+    let mut out: Vec<u64> = Vec::new();
+    let mut carry = true;
+    let mut i: usize = 0;
+    while i < len {
+        let (v, c) = (!xs[i]).overflowing_add(if carry { 1 } else { 0 });
+        out.push(v);
+        carry = c;
+        i += 1;
+    }
+    Signed { neg: true, mag: Natural::from_owned_limbs_asc(out) }
+}
+
+#[total]
+fn min(a: usize, b: usize) -> usize
+    ensures below_a { result ≤ a }
+    ensures below_b { result ≤ b }
+{
+    if a < b { a } else { b }
+}
+
 /// Below this `k`, `hgcd` runs word steps one after another instead of recursing.
 const LEAF_BITS: u64 = 1024;
 
-/// The quadratic base case of `hgcd`: word steps of the remainder sequence one after another, each
-/// on the low 128 bits of the current pair, applied to the pair with one-limb products, and
-/// multiplied into the matrix, until the valuations reach `k` or a step makes no progress.
+/// The quadratic base case of `hgcd`, on fixed limb buffers: the pair is kept modulo `2 ^ w` in
+/// two's complement, where `w = 2 (k − t) + 1` is all that the steps still to come can read (`t`
+/// the valuation so far), so it shrinks by `2j` limbs' worth each step and no step needs a sign.
+/// Each word step of the remainder sequence, on the low bits, is applied to the pair by `lin2`
+/// and a shift, and multiplied into the matrix, whose entries are sign-extended buffers grown a
+/// limb a step at most (an entry grows by under `2 ^ 63` a step). No allocation in the loop.
 #[total]
 fn hgcd_leaf(a: &Natural, b: &Natural, k: u64) -> (u64, Mat) {
-    let mut x = a.clone();
-    let mut y = b.clone();
-    let mut r = identity();
+    if k > 4096 {
+        return (0, identity());
+    }
+    let width = (2 * k as usize + 1 + 63) / 64;
+    let entries = k as usize / 64 + 4;
+    let mut x = limbs_of(a, width);
+    let mut y = limbs_of(b, width);
+    let mut nx = limbs_of(&Natural::Small(0), width);
+    let mut ny = limbs_of(&Natural::Small(0), width);
+    let mut ma = limbs_of(&Natural::Small(1), entries);
+    let mut mb = limbs_of(&Natural::Small(0), entries);
+    let mut mc = limbs_of(&Natural::Small(0), entries);
+    let mut md = limbs_of(&Natural::Small(1), entries);
+    let mut ta = limbs_of(&Natural::Small(0), entries);
+    let mut tb = limbs_of(&Natural::Small(0), entries);
+    let mut tc = limbs_of(&Natural::Small(0), entries);
+    let mut td = limbs_of(&Natural::Small(0), entries);
+    let mut used: usize = 1;
     let mut total: u64 = 0;
     let mut steps: u64 = 0;
     while steps < 4096 && total < k {
         steps += 1;
-        let (xl, _) = x.low_u128();
-        let (yl, _) = y.low_u128();
         let left = k - total;
         let limit = if left < 63 { left } else { 63 };
-        let (j, (m11, m12, m21, m22)) = crate::gcd::word_sequence(xl, yl, (1, 0, 0, 1), limit);
+        let mask: u128 = (1u128 << (2 * limit + 1)).wrapping_sub(1);
+        let (j, (m11, m12, m21, m22)) = crate::gcd::word_sequence(low_pair(&x) & mask, low_pair(&y) & mask, (1, 0, 0, 1), limit);
         if j == 0 || j > 63 {
             break;
         }
-        let m = Mat { a: from_word(m11), b: from_word(m12), c: from_word(m21), d: from_word(m22) };
-        let first = combine(&m.a, &m.b, &x, &y);
-        let second = combine(&m.c, &m.d, &x, &y);
-        let m = Mat {
-            a: negated(m.a, first.neg),
-            b: negated(m.b, first.neg),
-            c: negated(m.c, second.neg),
-            d: negated(m.d, second.neg),
-        };
-        x = first.mag.shr_ref(2 * j as u128);
-        y = second.mag.shr_ref(2 * j as u128);
-        r = mat_mul(&m, &r);
+        let (p11, n11) = split(m11);
+        let (p12, n12) = split(m12);
+        let (p21, n21) = split(m21);
+        let (p22, n22) = split(m22);
+        let bits = 2 * left as usize + 1;
+        let n = min(min((bits + 63) / 64, x.len()), min(min(y.len(), nx.len()), ny.len()));
+        lin2(p11, n11, p12, n12, &x, &y, &mut nx, n, false);
+        lin2(p21, n21, p22, n22, &x, &y, &mut ny, n, false);
+        let shift = 2 * j as usize;
+        let rest = if j < left { left - j } else { 0 };
+        let after = 2 * rest as usize + 1;
+        let m = min((after + 63) / 64, min(x.len(), y.len()));
+        shr_into(&nx, &mut x, shift / 64, (shift % 64) as u64, m);
+        shr_into(&ny, &mut y, shift / 64, (shift % 64) as u64, m);
+        let e = min(used.wrapping_add(1), min(min(min(ma.len(), mb.len()), min(mc.len(), md.len())), min(min(ta.len(), tb.len()), min(tc.len(), td.len()))));
+        lin2(p11, n11, p12, n12, &ma, &mc, &mut ta, e, true);
+        lin2(p21, n21, p22, n22, &ma, &mc, &mut tc, e, true);
+        lin2(p11, n11, p12, n12, &mb, &md, &mut tb, e, true);
+        lin2(p21, n21, p22, n22, &mb, &md, &mut td, e, true);
+        let old = ma;
+        ma = ta;
+        ta = old;
+        let old = mb;
+        mb = tb;
+        tb = old;
+        let old = mc;
+        mc = tc;
+        tc = old;
+        let old = md;
+        md = td;
+        td = old;
+        used = e;
         total = total.wrapping_add(j);
     }
-    (total, r)
+    (total, Mat { a: signed_of(ma), b: signed_of(mb), c: signed_of(mc), d: signed_of(md) })
 }
 
 /// The half-binary GCD of `a` (odd) and `b` (even), of which the low `2k + 1` bits are read:
