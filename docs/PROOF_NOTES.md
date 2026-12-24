@@ -418,6 +418,11 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   replaced by `D = drop s E`, plus "limbs from `i` up are as on entry" for the reads ahead of the
   writes; `get_or-drop` turns a read at `s + i` into `get_or D i`, and the old answers carried
   over with that one change.
+- **A faster word loop needed one lemma about the spec, not a new proof.** Counting the trailing
+  zeros of the wrapping `a − b` instead of `|a − b|` changed one fact; `tz-wrapping` turns a
+  `TrailingZeros W` of the one into the other (for `a < b`, `2 ^ W − d = 2 ^ t (2 ^ (W − t) − o)`
+  with an odd cofactor), and the loop's old step lemma (`select-step`) took it unchanged.
+  `wrapping_sub`'s `value` clause, `(a + 2 ^ W − b) % 2 ^ W`, is what to `subst` along.
 - **A new `break` renumbers the goals after it.** Adding an exit to `half_round` turned
   `loop-fuel-preserved` into `-preserved-2`, and the answers had to move with it. Prefer
   `continue` with a state that ends the loop (here `x = y`) when the exit's state is already
