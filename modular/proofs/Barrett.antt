@@ -1,0 +1,125 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Barrett's reduction, on numbers: the estimate `q₃` never passes the quotient, so `t − q₃ m` is
+-- a remainder up to multiples of `m`; and `μ = ⌊(β^(2n) − 1) / m⌋` fits `n + 1` limbs.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use mod-lt, mod-eq_of_lt, add-mul, mul-le-mul, mul-le-mul_right, mul-lt-mul_of_pos_right, mul_assoc, mul_comm, mul_left_comm, div-add-mod, pow-add,
+    add-mul-mod_self_left
+from Rattle.limbs_value.specs.Value use value
+from std.List use List
+from Rattle.limbs_value.specs.Lemmas.Value use value-take-drop
+from native.List use replicate, take, drop
+from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub le-cancel : (X a b : ℕ) → 0 < X → a * X ≤ b * X → a ≤ b
+le-cancel X a b xp h =
+    let cases : (a ≤ b) ⊎ (b < a) = omega in
+    elim cases [ inl le ↦ le | inr lt ↦ absurd (omega (h, mul-lt-mul_of_pos_right {m = b} {n = a} {k = X} lt xp)) ]
+
+pub lt-cancel-r : (X a b : ℕ) → a * X < b * X → a < b
+lt-cancel-r X a b h =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [ inl lt ↦ lt | inr le ↦ absurd (omega (h, mul-le-mul_right {m = b} {n = a} X le)) ]
+
+-- With `P q₁ ≤ t`, `β^(n+1) q₃ ≤ q₁ μ` and `μ m ≤ P β^(n+1)`: `q₃ m ≤ t`.
+pub barrett-upper : (T P B M mu q1 q3 : ℕ) → 0 < B → P * q1 ≤ T → B * q3 ≤ q1 * mu → mu * M ≤ P * B → q3 * M ≤ T
+barrett-upper T P B M mu q1 q3 bp a1 a2 a3 =
+    let s1 : B * q3 * M ≤ q1 * mu * M = mul-le-mul_right M a2 in
+    let s2 : q1 * (mu * M) ≤ q1 * (P * B) = mul-le-mul {n₁ = q1} {m₁ = mu * M} {n₂ = q1} {m₂ = P * B} (omega) a3 in
+    let s3 : P * q1 * B ≤ T * B = mul-le-mul_right B a1 in
+    let r1 : q1 * mu * M ≡ q1 * (mu * M) = mul_assoc q1 mu M in
+    let r2 : q1 * (P * B) ≡ P * q1 * B = grind (mul_comm, mul_assoc, mul_left_comm) in
+    let r3 : B * q3 * M ≡ q3 * M * B = grind (mul_comm, mul_assoc, mul_left_comm) in
+    le-cancel B (q3 * M) T bp (omega (s1, s2, s3, r1, r2, r3))
+
+-- Taking off multiples of `M` keeps the remainder.
+pub sub-mul-mod : (T q M : ℕ) → q * M ≤ T → (T - q * M) % M ≡ T % M
+sub-mul-mod T q M le =
+    let e : T - q * M + M * q ≡ T = omega (mul_comm q M) in
+    sym (add-mul-mod_self_left (T - q * M) M q) ∙ ap (λ v. v % M) e
+
+pub sub-mod-self : (d M : ℕ) → M ≤ d → (d - M) % M ≡ d % M
+sub-mod-self d M le =
+    let e : d - M + M * 1 ≡ d = omega in
+    sym (add-mul-mod_self_left (d - M) M 1) ∙ ap (λ v. v % M) e
+
+-- The low `k` limbs hold a value below `β^k`.
+pub take-whole : (xs : List ℕ) (k : ℕ) → value xs < 2 ^ (64 * k) → value (take k xs) ≡ value xs
+take-whole xs k lt =
+    let sp = value-take-drop k xs in
+    let cases : (value (drop k xs) ≡ 0) ⊎ (1 ≤ value (drop k xs)) = omega in
+    elim cases [
+      inl z ↦ omega (sp, ap (λ v. 2 ^ (64 * k) * v) z)
+    | inr p ↦ absurd (omega (sp, lt, mul-le-mul {n₁ = 2 ^ (64 * k)} {m₁ = 1} {n₂ = 2 ^ (64 * k)} {m₂ = value (drop k xs)} (omega) p))
+    ]
+
+-- `k` limbs of all ones.
+pub value-replicate-max : (k : ℕ) → value (replicate k 18446744073709551615) + 1 ≡ 2 ^ (64 * k)
+unfolding replicate
+value-replicate-max zero = refl
+value-replicate-max (suc k) =
+    let ih = value-replicate-max k in
+    let s : 64 * suc k ≡ 64 + 64 * k = omega in
+    let e : 2 ^ (64 * suc k) ≡ 2 ^ 64 * 2 ^ (64 * k) = ap (λ j. 2 ^ j) s ∙ pow-add 2 64 (64 * k) in
+    omega (ih, e)
+
+-- `μ = ⌊F / m⌋` with `F + 1 = P β^(n+1)` and `P ≤ m` is below `β^(n+1)`, and `μ m ≤ F`.
+pub mu-fits : (F M P B : ℕ) → F + 1 ≡ P * B → 0 < P → P ≤ M → F / M < B
+mu-fits F M P B fe pp pm =
+    let mu = F / M in
+    let d : M * mu ≤ F = omega (div-add-mod F M) in
+    let l : mu * P ≤ mu * M = mul-le-mul {n₁ = mu} {m₁ = P} {n₂ = mu} {m₂ = M} (omega) pm in
+    lt-cancel-r P mu B (omega (d, l, mul_comm mu M, mul_comm P B, fe))
+
+pub mu-below : (F M : ℕ) → F / M * M ≤ F
+mu-below F M = omega (div-add-mod F M, mul_comm (F / M) M)
+
+-- `β^(n−1) β^(n+1) = β^(2n)`.
+pub pow-split : (n : ℕ) → 1 ≤ n → 2 ^ (64 * (n - 1)) * 2 ^ (64 * (n + 1)) ≡ 2 ^ (64 * (2 * n))
+pow-split n one =
+    let s : 64 * (n - 1) + 64 * (n + 1) ≡ 64 * (2 * n) = omega in
+    sym (pow-add 2 (64 * (n - 1)) (64 * (n + 1))) ∙ ap (λ j. 2 ^ j) s
+
+-- One word, normalized: `m 2^z` with `z` the leading zeros of `m` has its top bit set.
+pub normalize : (m z : ℕ) → LeadingZeros 64 m z → 0 < m → (m * 2 ^ z < 2 ^ 64) × (2 ^ 63 ≤ m * 2 ^ z)
+normalize m z zeros pos =
+    let l = log2 m in
+    let w : l + 1 + z ≡ 64 = zeros.above_one pos in
+    let lo : 2 ^ l ≤ m = log2_self-le m pos in
+    let hi : m < 2 ^ suc l = lt-log2_self m in
+    let zp = two-pow-pos z in
+    let w1 : suc l + z ≡ 64 = omega w in
+    let w2 : l + z ≡ 63 = omega w in
+    let e1 : 2 ^ suc l * 2 ^ z ≡ 2 ^ 64 = sym (pow-add 2 (suc l) z) ∙ ap (λ j. 2 ^ j) w1 in
+    let e2 : 2 ^ l * 2 ^ z ≡ 2 ^ 63 = sym (pow-add 2 l z) ∙ ap (λ j. 2 ^ j) w2 in
+    ( omega (mul-lt-mul_of_pos_right {m = m} {n = 2 ^ suc l} {k = 2 ^ z} hi zp, e1)
+    , omega (mul-le-mul_right {m = 2 ^ l} {n = m} (2 ^ z) lo, e2) )
+
+pub shift-bound : (m d z : ℕ) → 0 < m → d ≡ m * 2 ^ z → d < 2 ^ 64 → z < 64
+shift-bound m d z pos e lt =
+    let cases : (z < 64) ⊎ (64 ≤ z) = omega in
+    elim cases [
+      inl s ↦ s
+    | inr g ↦ absurd (omega (e, lt, two-pow-le-two-pow 64 z g, mul-le-mul_right {m = 1} {n = m} (2 ^ z) (omega pos)))
+    ]
+
+pub lt-mul-lt : (a b A B : ℕ) → a < A → b < B → a * b < A * B
+lt-mul-lt a b A B ha hb =
+    let s1 : a * b ≤ a * B = mul-le-mul {n₁ = a} {m₁ = b} {n₂ = a} {m₂ = B} (omega) (omega hb) in
+    let s2 : a * B < A * B = mul-lt-mul_of_pos_right {m = a} {n = A} {k = B} ha (omega hb) in
+    omega (s1, s2)
+
+-- `(p c) mod (m c) = (p mod m) c`.
+pub shifted-mod : (p m c : ℕ) → 0 < m → 0 < c → p * c % (m * c) ≡ p % m * c
+shifted-mod p m c mp cp =
+    let q = p / m in
+    let r = p % m in
+    let rl : r < m = mod-lt p mp in
+    let sp : p * c ≡ r * c + m * c * q = ap (λ v. v * c) (sym (div-add-mod p m)) ∙ grind (mul_comm, mul_assoc, mul_left_comm, add-mul) in
+    let rc : r * c < m * c = mul-lt-mul_of_pos_right {m = r} {n = m} {k = c} rl cp in
+    ap (λ v. v % (m * c)) sp ∙ add-mul-mod_self_left (r * c) (m * c) q ∙ mod-eq_of_lt rc

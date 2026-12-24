@@ -11,8 +11,9 @@ use std::marker::Model;
 
 use base::arithmetic::Square;
 use base::bits::BitAccess;
-use limbs_div::limb_inverse;
-use limbs_product::{copy_into, product};
+use limbs_div::{div_2_by_1, limb_inverse, reciprocal};
+use limbs_asm::sub_n;
+use limbs_product::{copy_into, less_than, product};
 use limbs_redc::redc_into;
 use natural::Natural;
 
@@ -30,6 +31,7 @@ pub struct Modulus {
     ghost positive: { 0 < m },
     ghost limbs_are: { value limbs ≡ m },
     ghost limbs_fit: { value limbs < 2 ^ (64 * length limbs) },
+    ghost limbs_top: { 2 ^ (64 * (length limbs - 1)) ≤ m },
     ghost odd_is: { odd ≡ true → m % 2 ≡ 1 },
     ghost inverse: { odd ≡ true → (get_or limbs 0 0 * minv + 1) % 2 ^ 64 ≡ 0 },
 }
@@ -129,8 +131,9 @@ impl Modulus {
         &a.square() % &self.m
     }
 
-    /// `a ^ e mod m`, by right-to-left binary exponentiation: the result keeps
-    /// `r · b ^ e ≡ a ^ e₀ (mod m)` while `e` is halved and `b` squared.
+    /// `a ^ e mod m`: for an odd `m` Montgomery's form (`pow_word` for one word, `pow_odd` with a
+    /// sliding window for more), and for an even `m` a division by a reciprocal for one word
+    /// (`pow_word_even`) and Barrett's reduction for more (`pow_even`).
     #[total]
     pub fn pow(&self, a: &Natural, e: &Natural) -> Natural
         requires { a.now < self.now }
@@ -142,19 +145,10 @@ impl Modulus {
             }
             return pow_odd(&self.m, &self.limbs, self.minv, a, e);
         }
-        let mut r = &Natural::Small(1) % &self.m;
-        let mut b = a.clone();
-        let mut k = e.clone();
-        while k != Natural::Small(0) {
-            if k.get_bit(0) {
-                r = self.mul(&r, &b);
-            }
-            k = &k >> 1u64;
-            if k != Natural::Small(0) {
-                b = self.square(&b);
-            }
+        if self.limbs.len() == 1 {
+            return Natural::Small(pow_word_even(self.limbs[0], word(a, self.limbs[0]), e));
         }
-        r
+        pow_even(&self.m, &self.limbs, a, e)
     }
 }
 
@@ -352,6 +346,125 @@ fn pow_word(m: u64, minv: u64, a: u64, e: &Natural) -> u64
         }
     }
     redc_word(r, 0, m, minv)
+}
+
+/// `x y mod m` for `x, y < m`, given `d = m 2^z` with its top bit set and `d`'s reciprocal: the
+/// product shifted by `z` is divided by `d` (Möller–Granlund's division of two words by one,
+/// `div_2_by_1`), and the remainder, which is `2^z (x y mod m)`, shifted back.
+#[total]
+fn mul_word_even(x: u64, y: u64, m: u64, d: u64, inv: u64, z: u32) -> u64
+    requires normal { 2 ^ 63 ≤ d }
+    requires shifted { d ≡ m * 2 ^ z }
+    requires reciprocal { inv ≡ (2 ^ 128 - 1) / d - 2 ^ 64 }
+    requires { x < m }
+    requires { y < m }
+    ensures small { result < m }
+    ensures congruent { result ≡ x * y % m }
+{
+    let w = ((x as u128) * (y as u128)) << z;
+    let (_, r) = div_2_by_1((w >> 64) as u64, (w % (1u128 << 64)) as u64, d, inv);
+    r >> z
+}
+
+/// `a ^ e mod m` for one word `m`, even or odd, right to left as `pow_word`, each product reduced
+/// by `mul_word_even`.
+#[total]
+fn pow_word_even(m: u64, a: u64, e: &Natural) -> u64
+    requires positive { 0 < m }
+    requires { a < m }
+    ensures { result ≡ a ^ e.now % m }
+{
+    let z = m.leading_zeros();
+    let d = m << z;
+    let inv = reciprocal(d);
+    let mut r = 1 % m;
+    let mut b = a;
+    let s = e.significant_bits();
+    let mut i: u128 = 0;
+    while i < s {
+        if e.bit_at(i) {
+            r = mul_word_even(r, b, m, d, inv, z);
+        }
+        i += 1;
+        if i < s {
+            b = mul_word_even(b, b, m, d, inv, z);
+        }
+    }
+    r
+}
+
+/// `t mod m` for `t < β^(2n)` and `m < β^n` (`β = 2^64`), by Barrett's reduction (Menezes, van
+/// Oorschot and Vanstone, *Handbook of Applied Cryptography*, Algorithm 14.42; Brent and
+/// Zimmermann §2.4.1), with `μ ≤ β^(2n) / m` of `n + 1` limbs: `q₁ = ⌊t / β^(n−1)⌋`,
+/// `q₃ = ⌊q₁ μ / β^(n+1)⌋`, then `t − q₃ m`, which is at least 0, less `m` while it is at least `m`
+/// (at most twice when `μ` is the floor and `m`'s top limb is nonzero). `mw` is `m` in `2n + 2`
+/// limbs; `q` and `w` are buffers of `2n + 2` limbs, and `scratch` of `4n + 4`.
+#[total]
+fn barrett_into(out: &mut [u64], t: &[u64], mu: &[u64], mw: &[u64], q: &mut [u64], w: &mut [u64], scratch: &mut [u64])
+    requires nonempty { 1 ≤ length out.old }
+    requires shape { length t.now ≡ 2 * length out.old }
+    requires mu_shape { length mu.now ≡ length out.old + 1 }
+    requires mw_shape { length mw.now ≡ 2 * length out.old + 2 }
+    requires q_shape { length q.old ≡ 2 * length out.old + 2 }
+    requires w_shape { length w.old ≡ 2 * length out.old + 2 }
+    requires scratch_shape { length scratch.old ≡ 4 * length out.old + 4 }
+    requires positive { 0 < value mw.now }
+    requires fits { value mw.now < 2 ^ (64 * length out.old) }
+    requires reciprocal { value mu.now * value mw.now ≤ 2 ^ (64 * (2 * length out.old)) }
+    ensures small { value out.new < value mw.now }
+    ensures congruent { value out.new ≡ value t.now % value mw.now }
+{
+    let n = out.len();
+    product(q, &t[n - 1..], mu, scratch, false);
+    product(w, &q[n + 1..], &mw[..n + 1], scratch, false);
+    copy_into(q, t);
+    let (d, _) = scratch.split_at_mut(2 * n + 2);
+    let borrow = sub_n(d, q, w);
+    while !less_than(d, mw) {
+        sub_n(q, d, mw);
+        copy_into(d, q);
+    }
+    copy_into(out, &d[..n]);
+}
+
+/// `a ^ e mod m` for an even `m` of `n` limbs: right-to-left binary exponentiation, each product
+/// by `limbs_product::product` and reduced by `barrett_into`, with `μ = ⌊(β^(2n) − 1) / m⌋` found
+/// once by division and every buffer allocated once.
+#[total]
+fn pow_even(m: &Natural, limbs: &[u64], a: &Natural, e: &Natural) -> Natural
+    requires { value limbs.now ≡ m.now }
+    requires positive { 0 < m.now }
+    requires top { 2 ^ (64 * (length limbs.now - 1)) ≤ value limbs.now }
+    requires fits { value limbs.now < 2 ^ (64 * length limbs.now) }
+    requires below { a.now < m.now }
+    ensures { result ≡ a.now ^ e.now % m.now }
+{
+    let n = limbs.len();
+    let full = Natural::from_owned_limbs_asc(vec![18446744073709551615u64; 2 * n]);
+    let mu = pad(&(&full / m), n + 1);
+    let mut mw = vec![0u64; 2 * n + 2];
+    copy_into(&mut mw, limbs);
+    let mut r = pad(&(&Natural::Small(1) % m), n);
+    let mut b = pad(a, n);
+    let mut t = vec![0u64; 2 * n];
+    let mut q = vec![0u64; 2 * n + 2];
+    let mut w = vec![0u64; 2 * n + 2];
+    let mut scratch = vec![0u64; 4 * n + 4];
+    // `r b^k ≡ a^e` with `k = e / 2^i`.
+    let s = e.significant_bits();
+    let mut i: u128 = 0;
+    while i < s {
+        if e.bit_at(i) {
+            product(&mut t, &r, &b, &mut scratch, false);
+            barrett_into(&mut r, &t, &mu, &mw, &mut q, &mut w, &mut scratch);
+        }
+        i += 1;
+        if i < s {
+            product(&mut t, &b, &b, &mut scratch, true);
+            barrett_into(&mut b, &t, &mu, &mw, &mut q, &mut w, &mut scratch);
+        }
+    }
+    Natural::from_owned_limbs_asc(r)
 }
 
 /// The sliding window's width for an exponent of `s` bits, as Azurite's `slidingWindowSize`: wider

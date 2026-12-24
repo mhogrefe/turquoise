@@ -1312,4 +1312,20 @@ the Toom-3 notes:
   another call; its three answers were `div_dc`'s with the fact names renamed by a script
   (`div_dc-top` to `div_barrett-top`, and so on), and they proved on the first run. The same
   worked for `div_mod`'s answers from `div_mod_classic`'s (`deref` steps renumbered).
-
+- **Barrett's reduction needs one inequality.** As for `div_dc`, correctness needs only that the
+  estimate is not too large, `q₃ m ≤ t`, from `β^(n+1) q₃ ≤ q₁ μ`, `μ m ≤ β^(2n)` and
+  `β^(n−1) q₁ ≤ t` by multiplying out and cancelling `β^(n+1)` (`barrett-upper`, ten lines). The
+  correction loop then ends by the measure `value d`; "at most two corrections" is never stated.
+- **`grind_qf` has no type inside `ap`.** `ap value (grind_qf (way.X.ensures.after))` is refused
+  for an implicit `{y}`. State each buffer's `before` and `after` as a typed `let` first. For
+  `pow_even`'s loop, with six buffers through two branches, a Python script wrote those `let`s and
+  the length chains; the answer proved on the first run after that.
+- **Planted bugs meet the typed `let`s first.** With answers written as typed steps, a wrong value
+  is refused at the step that restates it (`expected … ≡ 1 % m, found … ≡ m % m`). That is a real
+  refusal, but to see the gap the bug opens, also rename what the bug renamed: changing a loop's
+  condition from `!less_than(d, mw)` to `less_than(mw, d)` renames the loop `loop-mw`, and with
+  the proof renamed to match, the refusal is the exit's `d < m`, which the loop no longer gives.
+- **`git stash` leaves new files behind.** To time the old code, `git stash` kept the untracked
+  `proofs/Barrett.antt` on disk, and the build refused a file that no `mod` line names; the bench
+  then ran the stale new binary, which looked like no change. Move new files aside too, and check
+  the build's exit status before reading a timing.
