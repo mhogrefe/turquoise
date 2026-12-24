@@ -5,7 +5,7 @@
 //! types: the quotient rounds toward zero and the remainder takes the dividend's sign.
 //! `div_round` rounds by any mode, whose meaning is `specs.Rounding.round_div_ℤ`.
 
-use base::arithmetic::DivRem;
+use base::arithmetic::{CeilingDivMod, CeilingMod, DivMod, DivRem, Mod, SaturatingSub};
 use base::rounding::{DivExact, DivRound, RoundingMode};
 use core::cmp::Ordering;
 use core::ops::{Div, Rem};
@@ -45,6 +45,43 @@ impl Integer {
     {
         let (q, r) = (&self.abs).div_rem(&other.abs);
         (Integer::from_sign_and_abs(self.sign == other.sign, q), Integer::from_sign_and_abs(self.sign, r))
+    }
+
+    /// The quotient rounded down, and the remainder, which is zero or has the divisor's sign.
+    fn div_mod_ref(&self, other: &Integer) -> (Integer, Integer)
+        ensures quotient { result.0 ≡ specs.Rounding.floor_quotient self.now other.now }
+        ensures remainder { result.1 ≡ specs.Rounding.floor_remainder self.now other.now }
+        ensures nonzero { other.now ≢ pos 0 }
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        let (q, r) = (&self.abs).div_rem(&other.abs);
+        if self.sign == other.sign {
+            (Integer::from(q), Integer::from_sign_and_abs(other.sign, r))
+        } else if r == Natural::Small(0) {
+            (Integer::from_sign_and_abs(false, q), Integer::from(r))
+        } else {
+            let rest = (&other.abs).saturating_sub(&r);
+            (Integer::from_sign_and_abs(false, q + Natural::Small(1)), Integer::from_sign_and_abs(other.sign, rest))
+        }
+    }
+
+    /// The quotient rounded up, and the remainder, which is zero or has the divisor's opposite
+    /// sign.
+    fn ceiling_div_mod_ref(&self, other: &Integer) -> (Integer, Integer)
+        ensures quotient { result.0 ≡ specs.Rounding.ceiling_quotient self.now other.now }
+        ensures remainder { result.1 ≡ specs.Rounding.ceiling_remainder self.now other.now }
+        ensures nonzero { other.now ≢ pos 0 }
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        let (q, r) = (&self.abs).div_rem(&other.abs);
+        if self.sign != other.sign {
+            (Integer::from_sign_and_abs(false, q), Integer::from_sign_and_abs(self.sign, r))
+        } else if r == Natural::Small(0) {
+            (Integer::from(q), Integer::from(r))
+        } else {
+            let rest = (&other.abs).saturating_sub(&r);
+            (Integer::from(q + Natural::Small(1)), Integer::from_sign_and_abs(!other.sign, rest))
+        }
     }
 
     /// The quotient rounded by `rm`, and how it compares with the exact quotient.
@@ -201,5 +238,128 @@ impl DivExact<Integer> for Integer {
     {
         let q = self.abs.div_exact(&other.abs);
         Integer::from_sign_and_abs(self.sign == other.sign, q)
+    }
+}
+
+/// The remainder of division that rounds down: zero or the divisor's sign. Panics if `other` is
+/// zero.
+impl<'a, 'b> Mod<&'b Integer> for &'a Integer {
+    type Output = Integer;
+
+    ghost mod_gives = { λ a b result. (b.now ≢ pos 0) × (result ≡ specs.Rounding.floor_remainder a.now b.now) };
+
+    fn mod_op(self, other: &'b Integer) -> Integer
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.div_mod_ref(other).1
+    }
+}
+
+impl Mod<Integer> for Integer {
+    type Output = Integer;
+
+    ghost mod_gives = { λ a b result. (b ≢ pos 0) × (result ≡ specs.Rounding.floor_remainder a b) };
+
+    fn mod_op(self, other: Integer) -> Integer
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.div_mod_ref(&other).1
+    }
+}
+
+/// The quotient rounded down and `Mod`'s remainder. Panics if `other` is zero.
+impl<'a, 'b> DivMod<&'b Integer> for &'a Integer {
+    type DivOutput = Integer;
+    type ModOutput = Integer;
+
+    ghost div_mod_gives = {
+        λ a b quotient remainder.
+            (b.now ≢ pos 0) × (quotient ≡ specs.Rounding.floor_quotient a.now b.now)
+            × (remainder ≡ specs.Rounding.floor_remainder a.now b.now)
+    };
+
+    fn div_mod(self, other: &'b Integer) -> (Integer, Integer)
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.div_mod_ref(other)
+    }
+}
+
+impl DivMod<Integer> for Integer {
+    type DivOutput = Integer;
+    type ModOutput = Integer;
+
+    ghost div_mod_gives = {
+        λ a b quotient remainder.
+            (b ≢ pos 0) × (quotient ≡ specs.Rounding.floor_quotient a b) × (remainder ≡ specs.Rounding.floor_remainder a b)
+    };
+
+    fn div_mod(self, other: Integer) -> (Integer, Integer)
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.div_mod_ref(&other)
+    }
+}
+
+/// The remainder of division that rounds up: zero or the divisor's opposite sign. Panics if
+/// `other` is zero.
+impl<'a, 'b> CeilingMod<&'b Integer> for &'a Integer {
+    type Output = Integer;
+
+    ghost ceiling_mod_gives = {
+        λ a b result. (b.now ≢ pos 0) × (result ≡ specs.Rounding.ceiling_remainder a.now b.now)
+    };
+
+    fn ceiling_mod(self, other: &'b Integer) -> Integer
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.ceiling_div_mod_ref(other).1
+    }
+}
+
+impl CeilingMod<Integer> for Integer {
+    type Output = Integer;
+
+    ghost ceiling_mod_gives = { λ a b result. (b ≢ pos 0) × (result ≡ specs.Rounding.ceiling_remainder a b) };
+
+    fn ceiling_mod(self, other: Integer) -> Integer
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.ceiling_div_mod_ref(&other).1
+    }
+}
+
+/// The quotient rounded up and `CeilingMod`'s remainder. Panics if `other` is zero.
+impl<'a, 'b> CeilingDivMod<&'b Integer> for &'a Integer {
+    type DivOutput = Integer;
+    type ModOutput = Integer;
+
+    ghost ceiling_div_mod_gives = {
+        λ a b quotient remainder.
+            (b.now ≢ pos 0) × (quotient ≡ specs.Rounding.ceiling_quotient a.now b.now)
+            × (remainder ≡ specs.Rounding.ceiling_remainder a.now b.now)
+    };
+
+    fn ceiling_div_mod(self, other: &'b Integer) -> (Integer, Integer)
+        panics_only_if { other.now ≡ pos 0 }
+    {
+        self.ceiling_div_mod_ref(other)
+    }
+}
+
+impl CeilingDivMod<Integer> for Integer {
+    type DivOutput = Integer;
+    type ModOutput = Integer;
+
+    ghost ceiling_div_mod_gives = {
+        λ a b quotient remainder.
+            (b ≢ pos 0) × (quotient ≡ specs.Rounding.ceiling_quotient a b)
+            × (remainder ≡ specs.Rounding.ceiling_remainder a b)
+    };
+
+    fn ceiling_div_mod(self, other: Integer) -> (Integer, Integer)
+        panics_only_if { other ≡ pos 0 }
+    {
+        self.ceiling_div_mod_ref(&other)
     }
 }

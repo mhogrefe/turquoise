@@ -1012,6 +1012,12 @@ the Toom-3 notes:
 - **Rounding a signed quotient is rounding its magnitude in a swapped mode.** `specs.Rounding`
   defines `round_div_ℤ` by sign and magnitude, with Floor and Ceiling swapped for a negative
   quotient, so `base`'s `round_div` and `Natural`'s `div_round` and `shr_round` do the work.
+- **The remainder identity came free.** `floor_remainder a b = a -ℤ b *ℤ floor_quotient a b`,
+  computed from `Natural`'s truncated `div_rem` with a correction, proved by the default tactic
+  with no lemma; planted bugs in the correction were refused.
+- **No mixed comparison traits.** Rattle's `PartialEq` and `PartialOrd` compare a type only with
+  itself, so `Integer` against `Natural` is `eq_natural` and `cmp_natural`, with contracts in
+  `int_cmp`. A ghost block can bring in a module alias: `ghost { use Rattle.core.specs.Traits.Cmp as cmp };`.
 - **A spec named `Impls.antt` is found by its name.** Declaring `pub mod Impls` in `specs/Lib.antt`
   fails with "there is no such module"; leave it out, as `natural` does.
 - **A crate's proofs cannot be imported by another crate, so give the other crate a contract.**
