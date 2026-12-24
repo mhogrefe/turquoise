@@ -413,6 +413,11 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   the caller showed both. Unproved fast paths with no contract can be rewritten freely, but a
   hand answer for an overflow goal keeps them in shape: keep the expression the answer names
   (`2 * half - 1`), or drop the answer and its import with the goal.
+- **An offset loop proves as the plain one over a suffix.** `shr_bits_in_place_from` (limb `i`
+  from limbs `s + i` and `s + i + 1`) took `shr_bits_in_place`'s invariant with the entry limbs
+  replaced by `D = drop s E`, plus "limbs from `i` up are as on entry" for the reads ahead of the
+  writes; `get_or-drop` turns a read at `s + i` into `get_or D i`, and the old answers carried
+  over with that one change.
 - **A new `break` renumbers the goals after it.** Adding an exit to `half_round` turned
   `loop-fuel-preserved` into `-preserved-2`, and the answers had to move with it. Prefer
   `continue` with a state that ends the loop (here `x = y`) when the exit's state is already
