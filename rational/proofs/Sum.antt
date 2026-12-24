@@ -1,0 +1,186 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Sums of fractions in lowest terms (Knuth, TAOCP §4.5.1): with `g = gcd(b, d)`,
+-- `t = ±a·(d/g) ± c·(b/g)` and `g₂ = gcd(t, g)`, the sum is `(t/g₂) / ((b/g)·(d/g₂))`, in lowest
+-- terms.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌, ◌∣◌
+from Rattle.rational.specs.Value use signed_fraction, signed_int as si
+from Rattle.rational.crate.proofs.Arith use coprime-dvd-left, coprime-dvd-right, coprime-mul-right, coprime-of,
+    coprime-symm, div-dvd, left-pos, mul-pos, quot-pos, signed-eq
+from Rattle.rational.crate.proofs.Value use gcd-pos, signed-zero
+from native.Gcd use Coprime, Coprime-div-gcd, Coprime-iff_gcd-eq-one, dvd_of_Coprime, gcd, gcd-dvd_left, gcd-dvd_right
+from native.Nat use dvd-add, dvd-mul_left, dvd-mul_right, dvd-mul_left_of_dvd, dvd-sub, dvd_trans, mul-div_cancel', mul-div_cancel_left, mod-eq-zero_of_dvd, mul_assoc, mul_comm
+from native.Int use linear, neg, neg-mul, neg_of_nat, of_nat, of_nat-mul, ring_laws
+use native.Int as Z
+from native.Rat use add-fraction, fraction, fraction-eq_iff
+use native.Rat as Q
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+
+pub si-mul : (s : Bool) (x y : ℕ) → si s (x * y) ≡ si s x Z.* of_nat y
+si-mul true x y = of_nat-mul x y
+si-mul false x y = ap neg (of_nat-mul x y) ∙ sym (neg-mul (of_nat x) (of_nat y))
+
+-- The identity behind the value: with `g₂·T = A·D + C·B` and `G·D = g₂·E`.
+pub ring-step : (A C T G B D E G2 : Z.ℤ) → G2 Z.* T ≡ A Z.* D Z.+ C Z.* B → G Z.* D ≡ G2 Z.* E
+    → (A Z.* (G Z.* D) Z.+ C Z.* (G Z.* B)) Z.* (B Z.* E) ≡ T Z.* ((G Z.* B) Z.* (G Z.* D))
+ring-step A C T G B D E G2 h k =
+    let s1 : (A Z.* (G Z.* D) Z.+ C Z.* (G Z.* B)) Z.* (B Z.* E) ≡ G Z.* B Z.* E Z.* (A Z.* D Z.+ C Z.* B) =
+        simp ring_laws in
+    let s2 : G Z.* B Z.* E Z.* (G2 Z.* T) ≡ T Z.* (G Z.* B) Z.* (G2 Z.* E) = simp ring_laws in
+    let s3 : T Z.* (G Z.* B) Z.* (G Z.* D) ≡ T Z.* ((G Z.* B) Z.* (G Z.* D)) = simp ring_laws in
+    s1 ∙ ap (λ u. G Z.* B Z.* E Z.* u) (sym h) ∙ s2 ∙ ap (λ u. T Z.* (G Z.* B) Z.* u) (sym k) ∙ s3
+
+-- The value, with the parts named: `b = g·b'`, `d = g·d'`, `t = g₂·t'`, `d = g₂·e`.
+pub add-value : (sx sy ts : Bool) (a c g b' d' g2 t' e : ℕ) → 0 < g * b' → 0 < g * d' → 0 < b' * e
+    → g * d' ≡ g2 * e
+    → si ts (g2 * t') ≡ si sx (a * d') Z.+ si sy (c * b')
+    → signed_fraction sx a (g * b') Q.+ signed_fraction sy c (g * d') ≡ signed_fraction ts t' (b' * e)
+add-value sx sy ts a c g b' d' g2 t' e pb pd pe hd hs =
+    let A = si sx a in
+    let C = si sy c in
+    let T = si ts t' in
+    let h : of_nat g2 Z.* T ≡ A Z.* of_nat d' Z.+ C Z.* of_nat b' =
+        let l : si ts (g2 * t') ≡ of_nat g2 Z.* T = ap (si ts) (mul_comm g2 t') ∙ si-mul ts t' g2 ∙ Z.mul_comm T (of_nat g2) in
+        sym l ∙ hs ∙ ap (λ u. u Z.+ si sy (c * b')) (si-mul sx a d') ∙ ap (λ u. A Z.* of_nat d' Z.+ u) (si-mul sy c b') in
+    let k : of_nat g Z.* of_nat d' ≡ of_nat g2 Z.* of_nat e = sym (of_nat-mul g d') ∙ ap of_nat hd ∙ of_nat-mul g2 e in
+    let r = ring-step A C T (of_nat g) (of_nat b') (of_nat d') (of_nat e) (of_nat g2) h k in
+    let r' : (A Z.* of_nat (g * d') Z.+ C Z.* of_nat (g * b')) Z.* of_nat (b' * e)
+        ≡ T Z.* of_nat (g * b' * (g * d')) =
+        rw (of_nat-mul g d', of_nat-mul g b', of_nat-mul b' e, of_nat-mul (g * b') (g * d'), of_nat-mul g b', of_nat-mul g d') r in
+    add-fraction A C pb pd ∙ (fraction-eq_iff _ T (mul-pos _ _ pb pd) pe).1 r'
+
+-- ---- Lowest terms
+
+-- How a signed sum's magnitude `t` stands to the magnitudes `X` and `Y`.
+abbrev Rel : ℕ → ℕ → ℕ → Type 0
+Rel t X Y = (t ≡ X + Y) ⊎ ((X ≡ t + Y) ⊎ (Y ≡ t + X))
+
+pub three-way : (sx sy ts : Bool) (t X Y : ℕ) → si ts t ≡ si sx X Z.+ si sy Y → Rel t X Y
+three-way true true true t X Y h = inl (omega (linear, h))
+three-way true true false t X Y h = inl (omega (linear, h))
+three-way false false true t X Y h = inl (omega (linear, h))
+three-way false false false t X Y h = inl (omega (linear, h))
+three-way true false true t X Y h = inr (inl (omega (linear, h)))
+three-way true false false t X Y h = inr (inr (omega (linear, h)))
+three-way false true true t X Y h = inr (inr (omega (linear, h)))
+three-way false true false t X Y h = inr (inl (omega (linear, h)))
+
+pub rel-swap : (t X Y : ℕ) → Rel t X Y → Rel t Y X
+rel-swap t X Y (inl e) = inl (omega e)
+rel-swap t X Y (inr (inl e)) = inr (inr e)
+rel-swap t X Y (inr (inr e)) = inr (inl e)
+
+-- A common divisor of `t` and `Y` divides `X`.
+pub dvd-third : (k t X Y : ℕ) → Rel t X Y → k ∣ t → k ∣ Y → k ∣ X
+dvd-third k t X Y (inl e) kt kY = subst (λ u. k ∣ u) (omega e) (dvd-sub k kt kY)
+dvd-third k t X Y (inr (inl e)) kt kY = subst (λ u. k ∣ u) (sym e) (dvd-add k kt kY)
+dvd-third k t X Y (inr (inr e)) kt kY = subst (λ u. k ∣ u) (omega e) (dvd-sub k kY kt)
+
+-- `t' ⊥ b'`, from `a ⊥ g·b'`, `b' ⊥ d'` and the sum.
+pub coprime-side : (a b' d' c g g2 t t' : ℕ) → t ≡ g2 * t' → Rel t (a * d') (c * b')
+    → Coprime a (g * b') → Coprime b' d' → Coprime t' b'
+coprime-side a b' d' c g g2 t t' et r hab hbd k k1 k2 =
+    let kt : k ∣ t = subst (λ u. k ∣ u) (sym et) (dvd-mul_left_of_dvd k k1 g2) in
+    let kY : k ∣ c * b' = dvd-mul_left_of_dvd k k2 c in
+    let kX : k ∣ a * d' = dvd-third k t (a * d') (c * b') r kt kY in
+    let ka : Coprime a k = coprime-dvd-right a (g * b') k (dvd-mul_left_of_dvd k k2 g) hab in
+    hbd k k2 (dvd_of_Coprime a k d' ka kX)
+
+pub add-coprime : (a b' c d' g g2 h t t' : ℕ) → t ≡ g2 * t' → Rel t (a * d') (c * b')
+    → Coprime a (g * b') → Coprime c (g * d') → Coprime b' d' → Coprime t' h
+    → Coprime t' (b' * (d' * h))
+add-coprime a b' c d' g g2 h t t' et r hab hcd hbd hth =
+    let tb = coprime-side a b' d' c g g2 t t' et r hab hbd in
+    let td = coprime-side c d' b' a g g2 t t' et (rel-swap t (a * d') (c * b') r) hcd (coprime-symm b' d' hbd) in
+    coprime-mul-right t' b' (d' * h) tb (coprime-mul-right t' d' h td hth)
+
+-- ---- In the code's terms: `g = gcd b d`, `g₂ = gcd t g`
+
+abbrev gg : ℕ → ℕ → ℕ
+gg b d = gcd b d
+
+pub g2-dvd-d : (t b d : ℕ) → gcd t (gcd b d) ∣ d
+g2-dvd-d t b d = dvd_trans (gcd t (gcd b d)) (gcd-dvd_right t (gcd b d)) (gcd-dvd_right b d)
+
+pub add-den-pos : (t b d : ℕ) → 0 < b → 0 < d → 0 < b / gcd b d * (d / gcd t (gcd b d))
+add-den-pos t b d pb pd =
+    mul-pos _ _ (left-pos b d pb) (quot-pos _ d (mul-div_cancel' _ (g2-dvd-d t b d)) pd)
+
+pub add-value-gcd : (sx sy ts : Bool) (a b c d t : ℕ) → 0 < b → 0 < d
+    → si ts t ≡ si sx (a * (d / gcd b d)) Z.+ si sy (c * (b / gcd b d))
+    → signed_fraction sx a b Q.+ signed_fraction sy c d
+      ≡ signed_fraction ts (t / gcd t (gcd b d)) (b / gcd b d * (d / gcd t (gcd b d)))
+add-value-gcd sx sy ts a b c d t pb pd hs =
+    let g = gcd b d in
+    let g2 = gcd t g in
+    let eb : g * (b / g) ≡ b = mul-div_cancel' g (gcd-dvd_left b d) in
+    let ed : g * (d / g) ≡ d = mul-div_cancel' g (gcd-dvd_right b d) in
+    let et : g2 * (t / g2) ≡ t = mul-div_cancel' g2 (gcd-dvd_left t g) in
+    let ee : g2 * (d / g2) ≡ d = mul-div_cancel' g2 (g2-dvd-d t b d) in
+    let hs' : si ts (g2 * (t / g2)) ≡ si sx (a * (d / g)) Z.+ si sy (c * (b / g)) = ap (si ts) et ∙ hs in
+    let v = add-value sx sy ts a c g (b / g) (d / g) g2 (t / g2) (d / g2)
+        (subst (λ u. 0 < u) (sym eb) pb) (subst (λ u. 0 < u) (sym ed) pd) (add-den-pos t b d pb pd)
+        (ed ∙ sym ee) hs' in
+    ap (λ B. signed_fraction sx a B Q.+ signed_fraction sy c d) (sym eb)
+      ∙ ap (λ D. signed_fraction sx a (g * (b / g)) Q.+ signed_fraction sy c D) (sym ed) ∙ v
+
+pub add-reduced-gcd : (sx sy ts : Bool) (a b c d t : ℕ) → 0 < b → 0 < d → 0 < t
+    → gcd a b ≡ 1 → gcd c d ≡ 1
+    → si ts t ≡ si sx (a * (d / gcd b d)) Z.+ si sy (c * (b / gcd b d))
+    → gcd (t / gcd t (gcd b d)) (b / gcd b d * (d / gcd t (gcd b d))) ≡ 1
+add-reduced-gcd sx sy ts a b c d t pb pd pt gab gcd' hs =
+    let g = gcd b d in
+    let g2 = gcd t g in
+    let eb : g * (b / g) ≡ b = mul-div_cancel' g (gcd-dvd_left b d) in
+    let ed : g * (d / g) ≡ d = mul-div_cancel' g (gcd-dvd_right b d) in
+    let et : g2 * (t / g2) ≡ t = mul-div_cancel' g2 (gcd-dvd_left t g) in
+    let eg : g2 * (g / g2) ≡ g = mul-div_cancel' g2 (gcd-dvd_right t g) in
+    let pg : 0 < g = gcd-pos b d pd in
+    let pg2 : 0 < g2 = quot-pos' t g pg in
+    -- `d / g₂ = (d / g) · (g / g₂)`
+    let de : d / g2 ≡ d / g * (g / g2) =
+        let w : g2 * (g / g2 * (d / g)) ≡ d = sym (mul_assoc g2 (g / g2) (d / g)) ∙ ap (λ u. u * (d / g)) eg ∙ ed in
+        ap (λ u. u / g2) (sym w) ∙ mul-div_cancel_left (g / g2 * (d / g)) pg2 ∙ mul_comm (g / g2) (d / g) in
+    let r = three-way sx sy ts t (a * (d / g)) (c * (b / g)) hs in
+    let hab : Coprime a (g * (b / g)) = subst (λ u. Coprime a u) (sym eb) (coprime-of a b gab) in
+    let hcd : Coprime c (g * (d / g)) = subst (λ u. Coprime c u) (sym ed) (coprime-of c d gcd') in
+    let co = add-coprime a (b / g) c (d / g) g g2 (g / g2) t (t / g2) (sym et) r hab hcd
+        (Coprime-div-gcd b d pd) (Coprime-div-gcd t g pg) in
+    let co' : Coprime (t / g2) (b / g * (d / g2)) =
+        subst (λ u. Coprime (t / g2) (b / g * u)) (sym de) co in
+    (Coprime-iff_gcd-eq-one _ _).0 co'
+  where
+    quot-pos' : (t g : ℕ) → 0 < g → 0 < gcd t g
+    quot-pos' t g p = let e = mul-div_cancel' (gcd t g) (gcd-dvd_right t g) in grind (e, p)
+
+-- A sum of zero is `0 / 1`.
+pub add-zero-gcd : (sx sy ts : Bool) (a b c d : ℕ) → 0 < b → 0 < d
+    → si ts 0 ≡ si sx (a * (d / gcd b d)) Z.+ si sy (c * (b / gcd b d))
+    → signed_fraction sx a b Q.+ signed_fraction sy c d ≡ signed_fraction true 0 1
+add-zero-gcd sx sy ts a b c d pb pd hs =
+    let v = add-value-gcd sx sy ts a b c d 0 pb pd hs in
+    let z : 0 / gcd 0 (gcd b d) ≡ 0 = omega in
+    v ∙ ap (λ n. signed_fraction ts n (b / gcd b d * (d / gcd 0 (gcd b d)))) z
+      ∙ signed-eq ts 0 _ 0 1 (add-den-pos 0 b d pb pd) (omega) (omega) ∙ signed-zero ts true 1
+
+-- ---- Signed magnitudes
+
+pub si-add : (s : Bool) (x y : ℕ) → si s (x + y) ≡ si s x Z.+ si s y
+si-add true x y = omega linear
+si-add false x y = omega linear
+
+pub si-sub : (s : Bool) (x y : ℕ) → y ≤ x → si s (x - y) ≡ si s x Z.+ si (not s) y
+si-sub true x y h = omega (linear, h)
+si-sub false x y h = omega (linear, h)
+
+pub si-sub' : (s : Bool) (x y : ℕ) → x < y → si (not s) (y - x) ≡ si s x Z.+ si (not s) y
+si-sub' true x y h = omega (linear, h)
+si-sub' false x y h = omega (linear, h)
+
+pub g2-mod-d : (t b d : ℕ) → d % gcd t (gcd b d) ≡ 0
+g2-mod-d t b d = mod-eq-zero_of_dvd _ (g2-dvd-d t b d)

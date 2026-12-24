@@ -1068,6 +1068,20 @@ the Toom-3 notes:
   does the case analysis on `nat_cmp`; the tactic then proved those returns unaided. The bit-length
   screen needed `significant_bits` to promise `result ≤ 2 ^ 70`, so sums of bit counts don't
   overflow a `u128`.
+- **Arithmetic proved almost entirely from the rule set.** With the ℚ facts stated at the shape
+  the code produces (`mul-signed`, `cross-value`, `cross-reduced`, `add-value-gcd`,
+  `add-reduced-gcd`, `inv-signed`, `abs-signed`, …) in `default_tactic`, every `Mul`, `Div`, `Add`,
+  `Sub`, `Neg`, `abs` and `reciprocal` goal closed without a hand answer. State such lemmas over
+  `gcd b d`, `b / gcd b d` as the code computes them, not over fresh variables, and keep a variable
+  form (`add-value`) underneath.
+- **`simp ring_laws` proves ring identities in `native.Int`.** The sum's value came down to
+  `(A·(G·D) + C·(G·B))·(B·E) = T·((G·B)·(G·D))` given `g₂·T = A·D + C·B` and `G·D = g₂·E`; three
+  `simp ring_laws` steps and two `ap`s (`ring-step`, `proofs/Sum.antt`). `omega linear` does not
+  read products of two variables, and `sign` must be rewritten (`sign_of_pos`) before it reads it.
+- **Coprimality from its definition is short.** `Coprime m n` is `(k) → k ∣ m → k ∣ n → k ≡ 1`, so
+  symmetry, divisors and products are one-liners with `dvd_trans` and `dvd_of_Coprime`. Knuth's
+  lowest-terms argument for sums needed the three ways a signed sum's magnitude stands to the two
+  terms (`Rel`, `three-way`, by `omega linear` per sign case).
 - **`omega` takes a list.** `omega linear (k)` is refused; write `omega (linear, k)` under a typed
   `let`.
 

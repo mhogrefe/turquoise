@@ -1,0 +1,241 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Arithmetic on `Rational`. Products and quotients follow Knuth (TAOCP §4.5.1), as Azurite's
+//! `AzRat.mul` does: the GCDs of the cross pairs are divided out before multiplying, which leaves
+//! the result in lowest terms with two GCDs of the operands' parts and no GCD of the products.
+
+use core::ops::{Add, Div, Mul, Neg, Sub};
+
+use base::arithmetic::{Gcd, SaturatingSub};
+use base::rounding::DivExact;
+use natural::Natural;
+
+use crate::Rational;
+
+ghost { from native.Gcd use gcd };
+ghost { use native.Rat as Q };
+ghost { use native.Int as Z };
+
+impl Rational {
+    /// Zero, as `0 / 1`.
+    #[total]
+    pub fn zero() -> Rational
+        ensures { result ≡ specs.Value.signed_fraction true 0 1 }
+    {
+        Rational { sign: true, num: Natural::Small(0), den: Natural::Small(1) }
+    }
+
+    /// `±(a · c) / (b · d)` in lowest terms, for nonzero `a / b` and `c / d` in lowest terms.
+    /// With `g₁ = gcd(a, d)` and `g₂ = gcd(b, c)`, it is `(a/g₁ · c/g₂) / (b/g₂ · d/g₁)`.
+    #[total]
+    fn mul_parts(sign: bool, a: &Natural, b: &Natural, c: &Natural, d: &Natural) -> Rational
+        requires { 0 < a.now }
+        requires { 0 < b.now }
+        requires { 0 < c.now }
+        requires { 0 < d.now }
+        requires { gcd a.now b.now ≡ 1 }
+        requires { gcd c.now d.now ≡ 1 }
+        ensures { result ≡ specs.Value.signed_fraction sign (a.now * c.now) (b.now * d.now) }
+    {
+        let g1 = a.gcd(d);
+        let g2 = b.gcd(c);
+        let num = &a.div_exact(&g1) * &c.div_exact(&g2);
+        let den = &b.div_exact(&g2) * &d.div_exact(&g1);
+        Rational { sign, num, den }
+    }
+
+    /// The absolute value.
+    #[total]
+    pub fn abs(&self) -> Rational
+        ensures { result ≡ Q.abs self.now }
+    {
+        Rational { sign: true, num: self.num.clone(), den: self.den.clone() }
+    }
+
+    /// `1 / self`. Panics if `self` is zero.
+    pub fn reciprocal(&self) -> Rational
+        ensures { result ≡ Q.inv self.now }
+        panics_only_if { self.now ≡ specs.Value.signed_fraction true 0 1 }
+        total_if { ⊤ }
+    {
+        if self.num == Natural::Small(0) {
+            panic!("division by zero");
+        }
+        Rational { sign: self.sign, num: self.den.clone(), den: self.num.clone() }
+    }
+}
+
+/// `±x ± y`, as a sign and a magnitude: the sum of the magnitudes when the signs agree, and
+/// otherwise the larger less the smaller, with the larger one's sign.
+#[total]
+fn signed_sum(sx: bool, x: Natural, sy: bool, y: Natural) -> (bool, Natural)
+    ensures {
+        specs.Value.signed_int result.0 result.1
+            ≡ specs.Value.signed_int sx x Z.+ specs.Value.signed_int sy y
+    }
+{
+    if sx == sy {
+        return (sx, x + y);
+    }
+    if x >= y {
+        (sx, x.saturating_sub(y))
+    } else {
+        (sy, y.saturating_sub(x))
+    }
+}
+
+impl Rational {
+    /// `±(a / b) ± (c / d)` in lowest terms, for `a / b` and `c / d` in lowest terms, after Knuth
+    /// (TAOCP §4.5.1) and Azurite's `AzRat.add`: with `g = gcd(b, d)` and
+    /// `t = ±a·(d/g) ± c·(b/g)`, and `g₂ = gcd(t, g)`, it is `(t/g₂) / ((b/g)·(d/g₂))`. The GCDs are
+    /// of the denominators and of `t` with `g`, never of the full products.
+    #[total]
+    fn add_parts(sx: bool, a: &Natural, b: &Natural, sy: bool, c: &Natural, d: &Natural) -> Rational
+        requires { 0 < b.now }
+        requires { 0 < d.now }
+        requires { gcd a.now b.now ≡ 1 }
+        requires { gcd c.now d.now ≡ 1 }
+        ensures {
+            result ≡ specs.Value.signed_fraction sx a.now b.now Q.+ specs.Value.signed_fraction sy c.now d.now
+        }
+    {
+        let g = b.gcd(d);
+        let b1 = b.div_exact(&g);
+        let d1 = d.div_exact(&g);
+        let (sign, t) = signed_sum(sx, a * &d1, sy, c * &b1);
+        if t == Natural::Small(0) {
+            return Rational::zero();
+        }
+        let g2 = (&t).gcd(&g);
+        let num = (&t).div_exact(&g2);
+        let den = &b1 * &d.div_exact(&g2);
+        Rational { sign, num, den }
+    }
+}
+
+impl<'a, 'b> Add<&'b Rational> for &'a Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a.now Q.+ b.now };
+
+    #[total]
+    fn add(self, other: &'b Rational) -> Rational {
+        Rational::add_parts(self.sign, &self.num, &self.den, other.sign, &other.num, &other.den)
+    }
+}
+
+impl Add<Rational> for Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a Q.+ b };
+
+    #[total]
+    fn add(self, other: Rational) -> Rational {
+        &self + &other
+    }
+}
+
+impl<'a, 'b> Sub<&'b Rational> for &'a Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a.now Q.+ Q.neg b.now };
+
+    #[total]
+    fn sub(self, other: &'b Rational) -> Rational {
+        Rational::add_parts(self.sign, &self.num, &self.den, !other.sign, &other.num, &other.den)
+    }
+}
+
+impl Sub<Rational> for Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a Q.+ Q.neg b };
+
+    #[total]
+    fn sub(self, other: Rational) -> Rational {
+        &self - &other
+    }
+}
+
+impl Neg for Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a result. result ≡ Q.neg a };
+
+    #[total]
+    fn neg(self) -> Rational {
+        if self.num == Natural::Small(0) {
+            return self;
+        }
+        Rational { sign: !self.sign, num: self.num, den: self.den }
+    }
+}
+
+impl<'a> Neg for &'a Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a result. result ≡ Q.neg a.now };
+
+    #[total]
+    fn neg(self) -> Rational {
+        Rational { sign: !self.sign || self.num == Natural::Small(0), num: self.num.clone(), den: self.den.clone() }
+    }
+}
+
+impl<'a, 'b> Mul<&'b Rational> for &'a Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a.now Q.* b.now };
+
+    #[total]
+    fn mul(self, other: &'b Rational) -> Rational {
+        if self.num == Natural::Small(0) || other.num == Natural::Small(0) {
+            return Rational::zero();
+        }
+        Rational::mul_parts(self.sign == other.sign, &self.num, &self.den, &other.num, &other.den)
+    }
+}
+
+impl Mul<Rational> for Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a Q.* b };
+
+    #[total]
+    fn mul(self, other: Rational) -> Rational {
+        &self * &other
+    }
+}
+
+impl<'a, 'b> Div<&'b Rational> for &'a Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a.now Q.* Q.inv b.now };
+
+    fn div(self, other: &'b Rational) -> Rational
+        panics_only_if { other.now ≡ specs.Value.signed_fraction true 0 1 }
+        total_if { ⊤ }
+    {
+        if other.num == Natural::Small(0) {
+            panic!("division by zero");
+        }
+        if self.num == Natural::Small(0) {
+            return Rational::zero();
+        }
+        Rational::mul_parts(self.sign == other.sign, &self.num, &self.den, &other.den, &other.num)
+    }
+}
+
+impl Div<Rational> for Rational {
+    type Output = Rational;
+
+    ghost gives = { λ a b result. result ≡ a Q.* Q.inv b };
+
+    fn div(self, other: Rational) -> Rational
+        panics_only_if { other ≡ specs.Value.signed_fraction true 0 1 }
+        total_if { ⊤ }
+    {
+        &self / &other
+    }
+}
