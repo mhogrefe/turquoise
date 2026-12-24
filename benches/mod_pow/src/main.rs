@@ -1,0 +1,83 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Times `Modulus::pow` and `Modulus::mul` with an odd modulus of `n` limbs, and base, factors and
+//! exponent of `n` limbs below it: best of three, in nanoseconds per call, with a checksum that
+//! keeps the work from being optimized away. Unproved: the modulus has its top bit set and the
+//! other numbers have theirs clear, which `pow`'s and `mul`'s preconditions need, but no proof says so. The numbers come from the same xorshift seed as those
+//! of the Malachite harness kept beside the results in `docs/ALGORITHMS.md`.
+
+use modular::Modulus;
+use natural::Natural;
+use std::time::Instant;
+
+fn next(state: &mut u64) -> u64 {
+    // xorshift64
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn limbs(state: &mut u64, n: usize) -> Vec<u64> {
+    let mut xs = Vec::with_capacity(n);
+    for _ in 0..n {
+        xs.push(next(state));
+    }
+    xs
+}
+
+fn main() {
+    let all: Vec<usize> = vec![1, 2, 4, 8, 16, 32, 64];
+    let lengths: Vec<usize> = match std::env::args().nth(1) {
+        Some(n) => vec![n.parse().unwrap()],
+        None => all,
+    };
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut checksum: u64 = 0;
+    println!("{:>6} {:>14} {:>14}", "limbs", "ns/pow", "ns/mul");
+    for &n in lengths.iter() {
+        let mut ms = limbs(&mut state, n);
+        ms[0] |= 1;
+        ms[n - 1] |= 1u64 << 63;
+        let m = Natural::from_owned_limbs_asc(ms);
+        let mut top = limbs(&mut state, n);
+        top[n - 1] >>= 1;
+        let a = Natural::from_owned_limbs_asc(top);
+        let mut other = limbs(&mut state, n);
+        other[n - 1] >>= 1;
+        let b = Natural::from_owned_limbs_asc(other);
+        let e = Natural::from_owned_limbs_asc(limbs(&mut state, n));
+        let modulus = Modulus::new(m);
+        let rounds = core::cmp::max(3usize, 4096 / (n * n * n));
+        let mut best = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..rounds {
+                let p = modulus.pow(&a, &e);
+                checksum = checksum.wrapping_add(p.limb_count() as u64);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+            if ns < best {
+                best = ns;
+            }
+        }
+        let mul_rounds = core::cmp::max(64usize, (1usize << 22) / (n * n));
+        let mut best_mul = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..mul_rounds {
+                let p = modulus.mul(&a, &b);
+                checksum = checksum.wrapping_add(p.limb_count() as u64);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / mul_rounds as f64;
+            if ns < best_mul {
+                best_mul = ns;
+            }
+        }
+        println!("{:>6} {:>14.0} {:>14.0}", n, best, best_mul);
+    }
+    println!("checksum {}", checksum);
+}

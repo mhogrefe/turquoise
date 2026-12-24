@@ -13,7 +13,9 @@ Newton–Barrett) with rounding and exact forms, powers, GCD (binary, with a sub
 conversion. `Integer` has comparison, conversions, addition, subtraction, multiplication,
 truncating, floor, ceiling, rounded and exact division, shifts, bitwise logic, powers and string conversion. `Rational` has
 its representation (lowest terms, as Rattle's ℚ), construction, its parts, comparisons and
-arithmetic (negation, absolute value, reciprocal, sums, differences, products and quotients). `Float` is not started.
+arithmetic (negation, absolute value, reciprocal, sums, differences, products and quotients). A `Modulus`
+has reduction, sums, differences, negation, products, squares and powers modulo a fixed `Natural`, on
+reduced arguments (a plain first version; Montgomery's form is next). `Float` is not started.
 
 ## Performance
 

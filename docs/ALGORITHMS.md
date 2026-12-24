@@ -259,3 +259,17 @@ each number has one representation; contracts see Rattle's ℚ (`native.Rat`).
 | `Add`, `Sub` | Knuth's sum (§4.5.1, as Azurite's `AzRat.add`): `g = gcd(b, d)`, `t = ±a·(d/g) ± c·(b/g)` (`signed_sum`), zero if `t = 0`, else `g₂ = gcd(t, g)` and `(t/g₂) / ((b/g)·(d/g₂))`. When `g = 1` (random denominators: about 61% of the time) the result is `(a·d ± c·b) / (b·d)`, already reduced: no exact divisions and no second gcd (`add-value-one`, `add-reduced-one`, `add-zero-one` in `rational/proofs/Sum.antt`). `Sub` adds the negation | one gcd of the denominators and one of `t` with `g`, two exact divisions, three products; for `g = 1`, the gcd and three products | 9 | 2.3–2.7× faster than reducing `(a·d + c·b) / (b·d)` by one gcd from 2 limbs up (256 limbs: 0.46 ms against 1.21 ms), after `Natural`'s gcd learned the unbalanced step (`gcd(t, g)` with `g` usually 1 had cost as much as a balanced gcd). The `g = 1` path (2026-12-24) took 1, 2, 4, 16 limbs from 445, 723, 1,723, 8,443 ns to 228, 535, 1,407, 7,978 ns, and 256 limbs from 369 to 362 µs (the benchmark's own column, its operands of mixed `g`). Zero operands are not short-circuited. |
 | `reduce` (internal) | `gcd(n, d)`, then `div_exact` of both | as `Natural`'s gcd and exact division | 3 | Used where no cheaper form is known; Knuth's forms for sums and products (§4.5.1) take GCDs of smaller numbers. |
 
+## `modular`
+
+A `Modulus` holds a positive modulus `m` (a ghost invariant); contracts see it as a number of ℕ. Its
+methods take `Natural`s below `m`, which each caller proves (`requires`), and return them reduced.
+This is the plain first version, on `Natural`'s own operations, kept as the oracle for the fast
+one.
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `new`, `modulus` | Move or clone `m` | O(n) | 0 or 1 | — |
+| `reduce` | `a % m` | as division | as division | — |
+| `add`, `sub`, `neg` | One sum or difference, and at most one correction by `m` | O(n) | 1–2 | — |
+| `mul`, `square` | The product, then `% m` | M(n) + D(2n, n) | 3+ | The division recomputes its reciprocal every call; Montgomery's form or a Barrett reciprocal kept in the `Modulus` would not. 1 limb: 56 ns (Malachite 12), 4 limbs 155 ns (162), 16 limbs 801 ns (793), 64 limbs 9.27 µs (6.97). |
+| `pow` | Right-to-left binary exponentiation (`r · b ^ k ≡ a ^ e` kept while `k` halves, `pow-step` in `modular/proofs/Pow.antt`), each step a `mul` and a `square` | ~1.5 log₂ e products and reductions | many | `benches/mod_pow`, odd `n`-limb modulus, base and exponent: 1 limb 4.90 µs (Malachite 0.77), 2 limbs 26.1 µs (5.75), 4 limbs 72.0 µs (19.1), 16 limbs 1.30 ms (0.54), 64 limbs 53.4 ms (26.4). Next: Montgomery's form for odd moduli (no divisions in the loop), a left-to-right sliding window (as Azurite's `slidingWindowPow`; ~1.2 log₂ e products for these exponents), and Barrett's reciprocal for even moduli. |
