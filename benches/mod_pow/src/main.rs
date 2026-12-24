@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `Modulus::pow` and `Modulus::mul` with an odd modulus of `n` limbs, and base, factors and
-//! exponent of `n` limbs below it: best of three, in nanoseconds per call, with a checksum that
+//! exponent of `n` limbs below it (a second argument `pow` skips `mul`, for profiling): best of three, in nanoseconds per call, with a checksum that
 //! keeps the work from being optimized away. Unproved: the modulus has its top bit set and the
 //! other numbers have theirs clear, which `pow`'s and `mul`'s preconditions need, but no proof says so. The numbers come from the same xorshift seed as those
 //! of the Malachite harness kept beside the results in `docs/ALGORITHMS.md`.
@@ -64,7 +64,7 @@ fn main() {
                 best = ns;
             }
         }
-        let mul_rounds = core::cmp::max(64usize, (1usize << 22) / (n * n));
+        let mul_rounds = if std::env::args().nth(2).is_some() { 0 } else { core::cmp::max(64usize, (1usize << 22) / (n * n)) };
         let mut best_mul = f64::MAX;
         for _ in 0..3 {
             let start = Instant::now();
@@ -72,7 +72,7 @@ fn main() {
                 let p = modulus.mul(&a, &b);
                 checksum = checksum.wrapping_add(p.limb_count() as u64);
             }
-            let ns = start.elapsed().as_nanos() as f64 / mul_rounds as f64;
+            let ns = start.elapsed().as_nanos() as f64 / core::cmp::max(mul_rounds, 1) as f64;
             if ns < best_mul {
                 best_mul = ns;
             }

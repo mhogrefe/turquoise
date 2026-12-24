@@ -12,7 +12,8 @@ use std::marker::Model;
 use base::arithmetic::Square;
 use base::bits::BitAccess;
 use limbs_div::limb_inverse;
-use limbs_redc::redc;
+use limbs_product::{copy_into, product};
+use limbs_redc::redc_into;
 use natural::Natural;
 
 ghost { from Rattle.limbs_value.specs.Value use value };
@@ -168,36 +169,39 @@ fn pad(x: &Natural, n: usize) -> Vec<u64>
     v
 }
 
-/// Montgomery's product `x · y · 2^(−64n) mod m` of two reduced numbers of `n` limbs.
+/// `r = r · b · 2^(−64n) mod m`, Montgomery's product of two reduced numbers of `n` limbs, with
+/// the product formed in `t` (`2n` limbs) and `scratch` (`4n`): no allocation.
 #[total]
-fn mont_mul(x: &[u64], y: &[u64], m: &[u64], minv: u64) -> Vec<u64>
-    requires { length x.now ≡ length m.now }
-    requires { length y.now ≡ length m.now }
-    requires { value x.now < value m.now }
-    requires { value y.now < value m.now }
+fn mont_mul(r: &mut [u64], b: &[u64], t: &mut [u64], scratch: &mut [u64], m: &[u64], minv: u64)
+    requires { length r.old ≡ length m.now }
+    requires { length b.now ≡ length m.now }
+    requires { length t.old ≡ 2 * length m.now }
+    requires { 4 * length m.now ≤ length scratch.old }
+    requires { value r.old < value m.now }
+    requires { value b.now < value m.now }
     requires fits { value m.now < 2 ^ (64 * length m.now) }
     requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
-    ensures length { length result ≡ length m.now }
-    ensures small { value result < value m.now }
-    ensures congruent { value result * 2 ^ (64 * length m.now) % value m.now ≡ value x.now * value y.now % value m.now }
+    ensures small { value r.new < value m.now }
+    ensures congruent { value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value b.now % value m.now }
 {
-    let mut t = limbs_product::mul(x, y);
-    redc(&mut t, m, minv)
+    product(t, r, b, scratch, false);
+    redc_into(r, t, m, minv);
 }
 
-/// Montgomery's square `x² · 2^(−64n) mod m` of a reduced number of `n` limbs.
+/// `b = b² · 2^(−64n) mod m`, as `mont_mul`.
 #[total]
-fn mont_square(x: &[u64], m: &[u64], minv: u64) -> Vec<u64>
-    requires { length x.now ≡ length m.now }
-    requires { value x.now < value m.now }
+fn mont_square(b: &mut [u64], t: &mut [u64], scratch: &mut [u64], m: &[u64], minv: u64)
+    requires { length b.old ≡ length m.now }
+    requires { length t.old ≡ 2 * length m.now }
+    requires { 4 * length m.now ≤ length scratch.old }
+    requires { value b.old < value m.now }
     requires fits { value m.now < 2 ^ (64 * length m.now) }
     requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
-    ensures length { length result ≡ length m.now }
-    ensures small { value result < value m.now }
-    ensures congruent { value result * 2 ^ (64 * length m.now) % value m.now ≡ value x.now * value x.now % value m.now }
+    ensures small { value b.new < value m.now }
+    ensures congruent { value b.new * 2 ^ (64 * length m.now) % value m.now ≡ value b.old * value b.old % value m.now }
 {
-    let mut t = limbs_product::square(x);
-    redc(&mut t, m, minv)
+    product(t, b, b, scratch, true);
+    redc_into(b, t, m, minv);
 }
 
 /// `a ^ e mod m` for an odd `m` of `n` limbs, in Montgomery's form with `R = 2^(64n)`: `a R` and
@@ -220,18 +224,19 @@ fn pow_odd(m: &Natural, limbs: &[u64], minv: u64, a: &Natural, e: &Natural) -> N
     shifted.extend_from_slice(&a.to_limbs_asc());
     let mut r = pad(&(&Natural::from_owned_limbs_asc(one) % m), n);
     let mut b = pad(&(&Natural::from_owned_limbs_asc(shifted) % m), n);
+    let mut t = vec![0u64; 2 * n];
+    let mut scratch = vec![0u64; 4 * n];
     let mut k = e.clone();
     while k != Natural::Small(0) {
         if k.get_bit(0) {
-            r = mont_mul(&r, &b, limbs, minv);
+            mont_mul(&mut r, &b, &mut t, &mut scratch, limbs, minv);
         }
-        k = &k >> 1u64;
+        k >>= 1u64;
         if k != Natural::Small(0) {
-            b = mont_square(&b, limbs, minv);
+            mont_square(&mut b, &mut t, &mut scratch, limbs, minv);
         }
     }
-    while r.len() < 2 * n {
-        r.push(0);
-    }
-    Natural::from_owned_limbs_asc(redc(&mut r, limbs, minv))
+    copy_into(&mut t, &r);
+    redc_into(&mut r, &mut t, limbs, minv);
+    Natural::from_owned_limbs_asc(r)
 }

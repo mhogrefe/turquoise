@@ -6,17 +6,14 @@
 #![targets("x86_64-linux")]
 
 use limbs_asm::{add_mul_1, sub_n};
-use limbs_product::add_carry;
+use limbs_product::{add_carry, copy_into};
 
 ghost { from Rattle.limbs_value.specs.Value use value };
 ghost { from native.List use get_or };
 
 /// Montgomery's reduction of `t`, twice as long as the odd modulus `m` of `n` limbs, given
-/// `minv` with `m₀ · minv ≡ −1 (mod 2^64)`: the `x < m` with `x · 2^(64n) ≡ t (mod m)`. Each of the
-/// `n` rows adds the multiple `u · m · 2^(64i)`, with `u = t_i · minv mod 2^64`, that clears limb
-/// `i`; the carry out of the top is kept in `top`. What is left is `t + U m` over `2^(64n)`, below
-/// `2m` since `t < m · 2^(64n)` and `U < 2^(64n)`, and one subtraction of `m` reduces it: it is
-/// due exactly when its borrow equals `top`. `t` is overwritten.
+/// `minv` with `m₀ · minv ≡ −1 (mod 2^64)`: the `x < m` with `x · 2^(64n) ≡ t (mod m)`. `t` is
+/// overwritten. `redc_into` without a buffer.
 #[total]
 pub fn redc(t: &mut [u64], m: &[u64], minv: u64) -> Vec<u64>
     requires shape { length t.old ≡ 2 * length m.now }
@@ -25,6 +22,25 @@ pub fn redc(t: &mut [u64], m: &[u64], minv: u64) -> Vec<u64>
     ensures length { length result ≡ length m.now }
     ensures small { value result < value m.now }
     ensures congruent { value result * 2 ^ (64 * length m.now) % value m.now ≡ value t.old % value m.now }
+{
+    let mut out = vec![0u64; m.len()];
+    redc_into(&mut out, t, m, minv);
+    out
+}
+
+/// Montgomery's reduction of `t` into `out`, of `n` limbs: see `redc`. Each of the `n` rows adds
+/// the multiple `u · m · 2^(64i)`, with `u = t_i · minv mod 2^64`, that clears limb `i`; the carry
+/// out of the top is kept in `top`. What is left is `t + U m` over `2^(64n)`, below `2m` since
+/// `t < m · 2^(64n)` and `U < 2^(64n)`, and one subtraction of `m` reduces it: it is due exactly
+/// when its borrow equals `top`. `t` is overwritten. No allocation.
+#[total]
+pub fn redc_into(out: &mut [u64], t: &mut [u64], m: &[u64], minv: u64)
+    requires shape { length t.old ≡ 2 * length m.now }
+    requires out_shape { length out.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value t.old < value m.now * 2 ^ (64 * length m.now) }
+    ensures small { value out.new < value m.now }
+    ensures congruent { value out.new * 2 ^ (64 * length m.now) % value m.now ≡ value t.old % value m.now }
 {
     let n = m.len();
     let mut top: u64 = 0;
@@ -36,11 +52,8 @@ pub fn redc(t: &mut [u64], m: &[u64], minv: u64) -> Vec<u64>
         top += o;
         i += 1;
     }
-    let mut out = vec![0u64; n];
-    let borrow = sub_n(&mut out, &t[n..], m);
-    if borrow == top {
-        out
-    } else {
-        t[n..].to_vec()
+    let borrow = sub_n(out, &t[n..], m);
+    if borrow != top {
+        copy_into(out, &t[n..]);
     }
 }

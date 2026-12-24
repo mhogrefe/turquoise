@@ -431,6 +431,17 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   `&t[n..]` gives `index.result.now ≡ drop n t` the same way. `to_vec` gives `AreClones`, and
   `equal_clones` turns it into equality; `extend_from_slice` gives `Appends`, and `equal_appends`.
   A `Vec`'s limbs are below `2^64` by `limbs-of-items v known.ranges….v-facts.1`.
+- **Moving a `Vec` function onto a slice kept its proof.** `square` became `square_into(out: &mut
+  [u64], ..)`, and `redc` became `redc_into`; the invariants needed only `now.out` → `now.out.old`,
+  and the answers got shorter: a slice is written directly, with no `deref_mut` steps or
+  `has_elements` facts to join. The `Vec` versions, now a `resize` and a call, proved with no
+  answer. In the caller (`pow_odd`) the reverse holds: each call on a `Vec` adds a `deref_mut`
+  whose `before`/`after` give `result.old ≡ v` and `borrow….new ≡ result.new` (`grind_qf`), and
+  lengths come from `range-last_length`. A buffer kept across a loop needs its length in the
+  invariant.
+- **`>>=` and `>>` give differently named facts.** `k >>= 1` gives `known.shr_assign.ensures.value
+  : borrow-shr_assign.new ≡ k / 2` (no `2 ^ 1` to simplify), where `k = &k >> 1` gave `shr-k`.
+- **`A ⊎ B × C` is `A ⊎ (B × C)`.** Parenthesise a sum inside a product type.
 - **A callee's congruence restated once.** A contract written with `value m.now` and
   `length m.now` reaches the caller with those terms; one small lemma (`cong-at`) restates it with
   the caller's `M` and `n`, instead of rewriting inside `%` at each use.
