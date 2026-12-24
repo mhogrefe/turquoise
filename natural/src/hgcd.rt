@@ -380,32 +380,124 @@ fn hgcd_leaf(a: &Natural, b: &Natural, k: u64) -> (u64, Mat) {
     (total, Mat { a: signed_of(ma), b: signed_of(mb), c: signed_of(mc), d: signed_of(md) })
 }
 
-/// The half-binary GCD of `a` (odd) and `b` (even), of which the low `2k + 1` bits are read:
-/// `(j, R)` with `R (a, b) / 2 ^ (2j)` the two terms of the binary remainder sequence whose
-/// valuations straddle `k`. Below 64 the word sequence; above, two recursive calls on halves with
-/// one binary division between them. Unproved: `half_round` checks what it uses.
+/// `x − y`.
 #[total]
-fn hgcd(a: &Natural, b: &Natural, k: u64, fuel: u64) -> (u64, Mat) {
+fn sub(x: Signed, y: Signed) -> Signed {
+    add(x, negated(y, true))
+}
+
+/// Below this many limbs in an entry, `mat_mul`'s eight products; from it, Strassen's seven.
+const STRASSEN_LIMBS: u64 = 64;
+
+/// `S · T` by Strassen's seven products and eighteen sums, for large entries.
+#[total]
+fn mat_mul_strassen(s: &Mat, t: &Mat) -> Mat {
+    let m1 = mul(&add(copy(&s.a), copy(&s.d)), &add(copy(&t.a), copy(&t.d)));
+    let m2 = mul(&add(copy(&s.c), copy(&s.d)), &t.a);
+    let m3 = mul(&s.a, &sub(copy(&t.b), copy(&t.d)));
+    let m4 = mul(&s.d, &sub(copy(&t.c), copy(&t.a)));
+    let m5 = mul(&add(copy(&s.a), copy(&s.b)), &t.d);
+    let m6 = mul(&sub(copy(&s.c), copy(&s.a)), &add(copy(&t.a), copy(&t.b)));
+    let m7 = mul(&sub(copy(&s.b), copy(&s.d)), &add(copy(&t.c), copy(&t.d)));
+    Mat {
+        a: add(sub(add(copy(&m1), copy(&m4)), copy(&m5)), m7),
+        b: add(copy(&m3), copy(&m5)),
+        c: add(copy(&m2), m4),
+        d: add(add(sub(m1, m2), m3), m6),
+    }
+}
+
+/// `S · T`, choosing the method by the size of the entries.
+#[total]
+fn mat_mul_any(s: &Mat, t: &Mat) -> Mat {
+    if s.a.mag.limb_count() >= STRASSEN_LIMBS && t.a.mag.limb_count() >= STRASSEN_LIMBS
+        && s.d.mag.limb_count() >= STRASSEN_LIMBS && t.d.mag.limb_count() >= STRASSEN_LIMBS
+    {
+        mat_mul_strassen(s, t)
+    } else {
+        mat_mul(s, t)
+    }
+}
+
+/// `R (a, b) / 2 ^ (2j)`, as signs and magnitudes.
+#[total]
+fn reduced(r: &Mat, j: u64, a: &Natural, b: &Natural) -> (Signed, Signed) {
+    let first = combine(&r.a, &r.b, a, b);
+    let second = combine(&r.c, &r.d, a, b);
+    let s = 2 * j as u128;
+    (
+        Signed { neg: first.neg, mag: first.mag.shr_ref(s) },
+        Signed { neg: second.neg, mag: second.mag.shr_ref(s) },
+    )
+}
+
+/// The result of `hgcd`: the valuation `j`, the matrix `R`, and, when asked for, the pair
+/// `R (a, b) / 2 ^ (2j)`.
+#[derive(Drop)]
+struct Half {
+    j: u64,
+    r: Mat,
+    x: Signed,
+    y: Signed,
+}
+
+#[total]
+fn zero() -> Signed {
+    Signed { neg: false, mag: Natural::Small(0) }
+}
+
+/// A `Half` from a matrix, with its pair if `want`.
+#[total]
+fn half_of(j: u64, r: Mat, a: &Natural, b: &Natural, want: bool) -> Half {
+    if want {
+        let (x, y) = reduced(&r, j, a, b);
+        Half { j, r, x, y }
+    } else {
+        Half { j, r, x: zero(), y: zero() }
+    }
+}
+
+/// The half-binary GCD of `a` (odd) and `b` (even), of which the low `2k + 1` bits are read:
+/// `j` and `R` with `R (a, b) / 2 ^ (2j)` the two terms of the binary remainder sequence whose
+/// valuations straddle `k`, and, if `want`, that pair itself. Below 64 the word sequence, to
+/// `LEAF_BITS` the leaf; above, two recursive calls with one binary division between them.
+///
+/// Each recursive call returns its pair, so the low halves never pass through a product again:
+/// with `a = a₀ + 2 ^ M a₁` and `(a₀, b₀)` what the first call read, `R₁ (a, b) / 2 ^ (2j₁)` is
+/// its pair plus `2 ^ (M − 2j₁) R₁ (a₁, b₁)`, so only the high halves are multiplied; the same
+/// for the second call's matrix. Unproved: `half_round` checks what it uses.
+#[total]
+fn hgcd_rec(a: &Natural, b: &Natural, k: u64, fuel: u64, want: bool) -> Half {
     if fuel == 0 {
-        return (0, identity());
+        return half_of(0, identity(), a, b, want);
     }
     if k > 63 && k <= LEAF_BITS {
-        return hgcd_leaf(a, b, k);
+        let (j, r) = hgcd_leaf(a, b, k);
+        return half_of(j, r, a, b, want);
     }
     if k <= 63 {
         let mask: u128 = (1u128 << (2 * k + 1)).wrapping_sub(1);
         let (al, _) = a.low_u128();
         let (bl, _) = b.low_u128();
         let (j, (m11, m12, m21, m22)) = crate::gcd::word_sequence(al & mask, bl & mask, (1, 0, 0, 1), k);
-        return (j, Mat { a: from_word(m11), b: from_word(m12), c: from_word(m21), d: from_word(m22) });
+        let r = Mat { a: from_word(m11), b: from_word(m12), c: from_word(m21), d: from_word(m22) };
+        return half_of(j, r, a, b, want);
     }
     let k1 = k / 2;
     let m1 = 2 * k1 as u128 + 1;
-    let (j1, r) = hgcd(&low_bits(a, m1), &low_bits(b, m1), k1, fuel - 1);
-    let first = combine(&r.a, &r.b, a, b);
-    let second = combine(&r.c, &r.d, a, b);
-    let a2 = first.mag.shr_ref(2 * j1 as u128);
-    let b2 = second.mag.shr_ref(2 * j1 as u128);
+    let first_half = hgcd_rec(&low_bits(a, m1), &low_bits(b, m1), k1, fuel - 1, true);
+    let j1 = first_half.j;
+    let r = first_half.r;
+    if 2 * j1 as u128 >= m1 {
+        return half_of(0, identity(), a, b, want);
+    }
+    let up = (m1 - 2 * j1 as u128) as u64;
+    let a_high = a.shr_ref(m1);
+    let b_high = b.shr_ref(m1);
+    let first = add(first_half.x, shifted(&combine(&r.a, &r.b, &a_high, &b_high), up));
+    let second = add(first_half.y, shifted(&combine(&r.c, &r.d, &a_high, &b_high), up));
+    let a2 = first.mag;
+    let b2 = second.mag;
     let r = Mat {
         a: negated(r.a, first.neg),
         b: negated(r.b, first.neg),
@@ -413,11 +505,16 @@ fn hgcd(a: &Natural, b: &Natural, k: u64, fuel: u64) -> (u64, Mat) {
         d: negated(r.d, second.neg),
     };
     let j0 = match b2.trailing_zeros() {
-        None => return (j1, r),
+        None => {
+            let x = Signed { neg: false, mag: a2 };
+            return Half { j: j1, r, x, y: zero() };
+        }
         Some(t) => t,
     };
     if j0 > 62 || j1 as u128 + j0 > k as u128 {
-        return (j1, r);
+        let x = Signed { neg: false, mag: a2 };
+        let y = Signed { neg: false, mag: b2 };
+        return Half { j: j1, r, x, y };
     }
     let j0 = j0 as u64;
     let b3 = b2.shr_ref(j0 as u128);
@@ -427,14 +524,36 @@ fn hgcd(a: &Natural, b: &Natural, k: u64, fuel: u64) -> (u64, Mat) {
     let c = sum.mag.shr_ref(j0 as u128);
     let k2 = k - j1 - j0;
     let m2 = 2 * k2 as u128 + 1;
-    let (js, s) = hgcd(&low_bits(&b3, m2), &low_bits(&c, m2), k2, fuel - 1);
+    let second_half = hgcd_rec(&low_bits(&b3, m2), &low_bits(&c, m2), k2, fuel - 1, want);
+    let js = second_half.j;
+    let s = second_half.r;
     let t = Mat {
         a: shifted(&r.c, j0),
         b: shifted(&r.d, j0),
         c: negated(add(shifted(&r.a, j0), mul(&q, &r.c)), sum.neg),
         d: negated(add(shifted(&r.b, j0), mul(&q, &r.d)), sum.neg),
     };
-    (j1.wrapping_add(j0).wrapping_add(js), mat_mul(&s, &t))
+    let j = j1.wrapping_add(j0).wrapping_add(js);
+    let product = mat_mul_any(&s, &t);
+    if !want {
+        return Half { j, r: product, x: zero(), y: zero() };
+    }
+    if 2 * js as u128 >= m2 || m2 > 4611686018427387904 {
+        return half_of(j, product, a, b, true);
+    }
+    let up2 = (m2 - 2 * js as u128) as u64;
+    let b3_high = b3.shr_ref(m2);
+    let c_high = c.shr_ref(m2);
+    let x = add(second_half.x, shifted(&combine(&s.a, &s.b, &b3_high, &c_high), up2));
+    let y = add(second_half.y, shifted(&combine(&s.c, &s.d, &b3_high, &c_high), up2));
+    Half { j, r: product, x, y }
+}
+
+/// `hgcd_rec` without the pair, for `half_round`, which applies the matrix itself.
+#[total]
+fn hgcd(a: &Natural, b: &Natural, k: u64, fuel: u64) -> (u64, Mat) {
+    let h = hgcd_rec(a, b, k, fuel, false);
+    (h.j, h.r)
 }
 
 /// Numbers of more limbs than this, both of them, go through `half_round` before the word rounds.

@@ -403,6 +403,10 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   the facts (`if-limb_count-gt64`), so retuning renames them and breaks every answer that cites
   them. `is_long(x)`, a `#[total]` function with no contract, puts the constant out of the names:
   tuning `HALF_GCD_LIMBS` from 64 to 640 changed nothing in `proofs/`.
+- **To change an unproved function's shape, keep its name as a wrapper.** `hgcd` began to return
+  its reduced pair (`Half`); the recursion became `hgcd_rec`, and `hgcd` stayed as a wrapper with
+  the old type, so `half_round`'s facts (`hgcd-j`) and their answers were untouched. A recursive
+  function's size, `hgcd-hgcd_rec-size`, takes every argument, the new `want` included.
 - **A new `break` renumbers the goals after it.** Adding an exit to `half_round` turned
   `loop-fuel-preserved` into `-preserved-2`, and the answers had to move with it. Prefer
   `continue` with a state that ends the loop (here `x = y`) when the exit's state is already
