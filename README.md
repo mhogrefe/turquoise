@@ -11,8 +11,9 @@ addition, subtraction, shifts, bitwise logic, multiplication and squaring (schoo
 Toom-3, Toom-4 and a small-prime transform), division (schoolbook, Burnikel–Ziegler and
 Newton–Barrett) with rounding and exact forms, powers, GCD and LCM, square roots, and string
 conversion. `Integer` has comparison, conversions, addition, subtraction, multiplication,
-truncating, floor, ceiling, rounded and exact division, shifts, bitwise logic, powers and string conversion. `Rational` and
-`Float` are not started.
+truncating, floor, ceiling, rounded and exact division, shifts, bitwise logic, powers and string conversion. `Rational` has
+its representation (lowest terms, as Rattle's ℚ), construction and its parts; its arithmetic is
+next. `Float` is not started.
 
 ## Performance
 

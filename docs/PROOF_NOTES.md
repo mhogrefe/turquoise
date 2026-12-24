@@ -1038,6 +1038,22 @@ the Toom-3 notes:
 - **A literal equation needs its type.** `let k : 45 ≡ 43 = cc …` cannot tell what type the
   numerals have; write `◌≡◌ {A = ℕ} 45 43`.
 
+## Rational
+
+- **Rattle's ℚ is built on another ℤ.** `native.Rat` uses `native.Int` (a quotient type), while
+  `Integer` is modelled on `RattleIntegers`' `pos`/`negsuc`. `specs.Value.to_int` carries one to
+  the other; `neg_succ m ≡ neg_of_nat (suc m)` is `omega linear`, with `linear` from `native.Int`
+  (`native.Int.Parts` is private).
+- **A struct's value is linked to its fields by `known.fields_of-self.is`.** Without it, a goal
+  about `self.now` does not see the model of the fields.
+- **`#[total]` also promises no panic.** On a function with `panics_only_if` it is refused ("says
+  twice when it ends, or when it may panic"); write `total_if { ⊤ }` beside it. `natural` and
+  `integer` had left their panicking wrappers (division by zero) partial, so no total function could
+  call them; they now say `total_if { ⊤ }`.
+- **The invariants of lowest terms came from lemmas in the rule set.** With `gcd-pos`,
+  `gcd-mod-left`, `reduced-gcd` and `den-pos` there, the tactic proved `reduce`'s three invariants;
+  only its value (`fraction-eq_iff` on cross products) was answered by hand.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A

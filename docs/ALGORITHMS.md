@@ -241,3 +241,14 @@ each operation is one or two `Natural` operations and a sign.
 | Conversions to primitive types | `Natural::low_u128` of the magnitude, negated mod `2^128` for a negative value, then `base`'s helpers | O(1) | 0 | — |
 | `Display`, `FromStr` | `Natural::decimal_string` with `pad_integral` for the sign; reading strips a `-` and calls `Natural::from_numeral`, else `Natural`'s `FromStr` | as `Natural` | as `Natural` | — |
 
+## `rational`
+
+A `Rational` is a sign, a numerator and a positive denominator in lowest terms (ghost invariants), so
+each number has one representation; contracts see Rattle's ℚ (`native.Rat`).
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `numerator`, `denominator` | Clone the part | O(n) | 1 | — |
+| `From<Natural>`, `From<Integer>` | Denominator 1 | O(1) | 0 | — |
+| `reduce` (internal) | `gcd(n, d)`, then `div_exact` of both | as `Natural`'s gcd and exact division | 3 | Used where no cheaper form is known; Knuth's forms for sums and products (§4.5.1) take GCDs of smaller numbers. |
+
