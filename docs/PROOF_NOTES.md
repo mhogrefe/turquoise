@@ -1053,6 +1053,23 @@ the Toom-3 notes:
 - **The invariants of lowest terms came from lemmas in the rule set.** With `gcd-pos`,
   `gcd-mod-left`, `reduced-gcd` and `den-pos` there, the tactic proved `reduce`'s three invariants;
   only its value (`fraction-eq_iff` on cross products) was answered by hand.
+- **A crate's proofs can't name one another across `Impls`.** `proofs/Impls.antt` could not import
+  `crate.proofs.Order` ("no such module"), so ℚ's total order (`rat_total`) lives in
+  `specs/Order.antt`, a spec module both may import. `core`'s `by_less` is not public: restated
+  there, three `grind only` lines.
+- **ℚ's order is `T (leb x y)`; Rattle's comparisons are `ltb`.** Four steps join them, under
+  `unfolding ◌≤◌`: `le-true`, `true-le`, `ltb-lt`, `lt-ltb` (`specs/Order.antt`). With those, the
+  order of signed fractions is `fraction-<_iff` plus `of_nat-mul`/`neg-mul` and `omega linear`.
+- **Equality by fields needed uniqueness of lowest terms.** `canonical` (`proofs/Order.antt`): `den`
+  and `num` of a reduced `signed_fraction` give back its parts (`den-signed`, `num-signed`), and the
+  sign follows from the numerator's integer unless it is zero.
+- **The comparison screens are ℕ lemmas with a case split for `grind`.** `screen-one` and
+  `screen-parts` hand `grind` four monotonicity facts (`le-lt` instances) and `mul_comm`, and it
+  does the case analysis on `nat_cmp`; the tactic then proved those returns unaided. The bit-length
+  screen needed `significant_bits` to promise `result ≤ 2 ^ 70`, so sums of bit counts don't
+  overflow a `u128`.
+- **`omega` takes a list.** `omega linear (k)` is refused; write `omega (linear, k)` under a typed
+  `let`.
 
 ## Practice
 

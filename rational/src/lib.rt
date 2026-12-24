@@ -6,6 +6,7 @@
 
 #![targets("x86_64-linux")]
 
+use core::cmp::Ordering;
 use std::marker::Model;
 
 use base::arithmetic::Gcd;
@@ -14,7 +15,9 @@ use integer::Integer;
 use natural::Natural;
 
 ghost { from native.Gcd use gcd };
-ghost { from native.Rat use den, nat, num, of_int, ℚ };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from native.Rat use den, fraction, nat, num, of_int, ℚ };
+ghost { from native.Int use of_nat };
 
 /// A rational number: its sign (`true` for zero and above), and its magnitude as a fraction in
 /// lowest terms with a positive denominator. Zero is `0 / 1` and never negative, so each number has
@@ -66,6 +69,18 @@ impl Rational {
         let sign = sign || num == Natural::Small(0);
         Rational { sign, num, den }
     }
+
+    /// `n / d`, in lowest terms. Panics if `d` is zero.
+    pub fn from_naturals(n: Natural, d: Natural) -> Rational
+        ensures { result ≡ fraction (of_nat n) d }
+        panics_only_if { d ≡ 0 }
+        total_if { ⊤ }
+    {
+        if d == Natural::Small(0) {
+            panic!("division by zero");
+        }
+        Rational::reduce(true, n, d)
+    }
 }
 
 impl From<Natural> for Rational {
@@ -93,5 +108,82 @@ impl Clone for Rational {
     #[total]
     fn clone(&self) -> Rational {
         Rational { sign: self.sign, num: self.num.clone(), den: self.den.clone() }
+    }
+}
+
+/// Two numbers are equal just when their representations are, since each number has one.
+impl PartialEq for Rational {
+    #[total]
+    fn eq(&self, other: &Rational) -> bool {
+        self.sign == other.sign && self.num == other.num && self.den == other.den
+    }
+}
+
+impl Eq for Rational {}
+
+impl PartialOrd for Rational {
+    #[total]
+    fn partial_cmp(&self, other: &Rational) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Rational {
+    /// `a / b` against `c / d`, for positive `b` and `d`: `a · d` against `c · b`. After Azurite's
+    /// `AzRat.cmp`, cheap tests come first and multiplication last: each side against 1, then
+    /// numerators and denominators pointing one way, then bit lengths.
+    #[total]
+    fn cmp_magnitudes(a: &Natural, b: &Natural, c: &Natural, d: &Natural) -> Ordering
+        requires { 0 < b.now }
+        requires { 0 < d.now }
+        ensures { result ≡ nat_cmp (a.now * d.now) (c.now * b.now) }
+    {
+        if let Natural::Small(x) = a {
+            if let Natural::Small(y) = b {
+                if let Natural::Small(z) = c {
+                    if let Natural::Small(w) = d {
+                        return ((*x as u128) * (*w as u128)).cmp(&((*z as u128) * (*y as u128)));
+                    }
+                }
+            }
+        }
+        if *a == Natural::Small(0) || *c == Natural::Small(0) {
+            return (a * d).cmp(&(c * b));
+        }
+        let ab = a.cmp(b);
+        let cd = c.cmp(d);
+        if ab != cd {
+            return ab.cmp(&cd);
+        }
+        let ac = a.cmp(c);
+        let bd = b.cmp(d);
+        if ac != bd {
+            return ac.cmp(&bd);
+        }
+        if ac == Ordering::Equal {
+            return Ordering::Equal;
+        }
+        let left = a.significant_bits() + d.significant_bits();
+        let right = c.significant_bits() + b.significant_bits();
+        if left >= right + 2 {
+            return Ordering::Greater;
+        }
+        if right >= left + 2 {
+            return Ordering::Less;
+        }
+        (a * d).cmp(&(c * b))
+    }
+}
+
+/// A negative number is below every other. Two of one sign compare by magnitude, reversed for
+/// two negatives.
+impl Ord for Rational {
+    #[total]
+    fn cmp(&self, other: &Rational) -> Ordering {
+        if self.sign != other.sign {
+            return if self.sign { Ordering::Greater } else { Ordering::Less };
+        }
+        let order = Rational::cmp_magnitudes(&self.num, &self.den, &other.num, &other.den);
+        if self.sign { order } else { order.reverse() }
     }
 }

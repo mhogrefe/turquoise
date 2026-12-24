@@ -250,5 +250,8 @@ each number has one representation; contracts see Rattle's ℚ (`native.Rat`).
 |---|---|---|---|---|
 | `numerator`, `denominator` | Clone the part | O(n) | 1 | — |
 | `From<Natural>`, `From<Integer>` | Denominator 1 | O(1) | 0 | — |
+| `from_naturals` | `reduce` | as `reduce` | 3 | — |
+| `==` | Compare the three fields (lowest terms make the representation unique) | O(n) | 0 | — |
+| `cmp` | Signs; then, for one sign, `cmp_magnitudes` (reversed for negatives). After Azurite's `AzRat.cmp`, `a/b` against `c/d` is tried by cheap screens before multiplying: all four one limb → `u128` products; each side against 1; numerators and denominators pointing one way; bit lengths of `a·d` and `c·b` apart by 2 or more; else `a·d` against `c·b` | O(n) when a screen decides, else two products | 0 or 2 | Random fractions of equal lengths: half the time of the bare cross product (1024 limbs: 76 µs against 167 µs); about a third still reach the products. Pairs that pass every screen (`a/b` against `(a+1)/(b+1)`) cost the products plus ~20 ns at 2–4 limbs. Faster: compare `a·d` and `c·b` from the top limbs with an error bound, falling back to full products only when the bound fails, as almost never for random input; and a lighter path for 2–4 limbs. |
 | `reduce` (internal) | `gcd(n, d)`, then `div_exact` of both | as `Natural`'s gcd and exact division | 3 | Used where no cheaper form is known; Knuth's forms for sums and products (§4.5.1) take GCDs of smaller numbers. |
 
