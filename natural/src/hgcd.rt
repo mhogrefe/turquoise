@@ -1,0 +1,376 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The half-binary GCD (Brent–Zimmermann §1.6.3, Algorithm 1.22; Stehlé–Zimmermann 2004), as in
+//! Azurite's `halfBinaryGcd`: a cofactor matrix for about half the bits of a pair is computed
+//! recursively from the low bits alone, so a GCD costs `O(M(n) log² n)` instead of `O(n²)`.
+//!
+//! Nothing in the recursion is proved, and nothing needs to be. `half_round` applies each matrix
+//! only through exact divisions by powers of 2, which it checks, so every odd common divisor of
+//! the inputs divides every pair it reaches; at the end it accepts the GCD of the last pair only
+//! after checking that it divides both inputs. Then it is their GCD, whatever the matrices were.
+
+use crate::Natural;
+
+ghost { from native.Gcd use gcd };
+
+/// An integer as a sign and a magnitude: an entry of a cofactor matrix.
+#[derive(Drop)]
+struct Signed {
+    neg: bool,
+    mag: Natural,
+}
+
+/// A 2 × 2 matrix `[a, b; c, d]` of `Signed` entries.
+#[derive(Drop)]
+struct Mat {
+    a: Signed,
+    b: Signed,
+    c: Signed,
+    d: Signed,
+}
+
+#[total]
+fn copy(x: &Signed) -> Signed {
+    Signed { neg: x.neg, mag: x.mag.clone() }
+}
+
+#[total]
+fn negated(x: Signed, flip: bool) -> Signed {
+    Signed { neg: x.neg != flip, mag: x.mag }
+}
+
+#[total]
+fn add(x: Signed, y: Signed) -> Signed {
+    if x.neg == y.neg {
+        return Signed { neg: x.neg, mag: x.mag + y.mag };
+    }
+    if x.mag >= y.mag {
+        Signed { neg: x.neg, mag: Natural::difference(x.mag, y.mag) }
+    } else {
+        Signed { neg: y.neg, mag: Natural::difference(y.mag, x.mag) }
+    }
+}
+
+#[total]
+fn mul(x: &Signed, y: &Signed) -> Signed {
+    Signed { neg: x.neg != y.neg, mag: &x.mag * &y.mag }
+}
+
+#[total]
+fn shifted(x: &Signed, bits: u64) -> Signed {
+    Signed { neg: x.neg, mag: x.mag.shl_ref(bits) }
+}
+
+/// `S · T`.
+#[total]
+fn mat_mul(s: &Mat, t: &Mat) -> Mat {
+    Mat {
+        a: add(mul(&s.a, &t.a), mul(&s.b, &t.c)),
+        b: add(mul(&s.a, &t.b), mul(&s.b, &t.d)),
+        c: add(mul(&s.c, &t.a), mul(&s.d, &t.c)),
+        d: add(mul(&s.c, &t.b), mul(&s.d, &t.d)),
+    }
+}
+
+#[total]
+fn identity() -> Mat {
+    Mat {
+        a: Signed { neg: false, mag: Natural::Small(1) },
+        b: Signed { neg: false, mag: Natural::Small(0) },
+        c: Signed { neg: false, mag: Natural::Small(0) },
+        d: Signed { neg: false, mag: Natural::Small(1) },
+    }
+}
+
+/// A `u64` read as a two's complement `i64`.
+#[total]
+fn from_word(m: u64) -> Signed {
+    if m >> 63 == 0 {
+        Signed { neg: false, mag: Natural::Small(m) }
+    } else {
+        Signed { neg: true, mag: Natural::Small(m.wrapping_neg()) }
+    }
+}
+
+/// The low word.
+#[total]
+fn low_word(x: &Natural) -> u64 {
+    match x {
+        Natural::Small(v) => *v,
+        Natural::Large { limbs, .. } => {
+            if limbs.len() == 0 { 0 } else { limbs[0] }
+        }
+    }
+}
+
+/// `x mod 2 ^ m`.
+#[total]
+fn low_bits(x: &Natural, m: u128) -> Natural {
+    match x {
+        Natural::Small(v) => {
+            if m >= 64 {
+                return Natural::Small(*v);
+            }
+            let bits = (m % 64) as u64;
+            Natural::Small(*v & (1u64 << bits).wrapping_sub(1))
+        }
+        Natural::Large { limbs, .. } => {
+            let full = m / 64;
+            let rest = (m % 64) as u64;
+            let len = limbs.len();
+            if full >= len as u128 {
+                return x.clone();
+            }
+            let count = full as usize;
+            let mut out: Vec<u64> = Vec::with_capacity(count + 1);
+            let mut i: usize = 0;
+            while i < count {
+                out.push(limbs[i]);
+                i += 1;
+            }
+            if rest > 0 {
+                out.push(limbs[count] & (1u64 << rest).wrapping_sub(1));
+            }
+            Natural::from_owned_limbs_asc(out)
+        }
+    }
+}
+
+/// `e1 · x + e2 · y`, as a sign and a magnitude.
+#[total]
+fn combine(e1: &Signed, e2: &Signed, x: &Natural, y: &Natural) -> Signed
+    ensures { (g : ℕ) → x.now % g ≡ 0 → y.now % g ≡ 0 → result.mag % g ≡ 0 }
+{
+    let p = &e1.mag * x;
+    let q = &e2.mag * y;
+    if e1.neg == e2.neg {
+        return Signed { neg: e1.neg, mag: p + q };
+    }
+    if p >= q {
+        Signed { neg: e1.neg, mag: Natural::difference(p, q) }
+    } else {
+        Signed { neg: e2.neg, mag: Natural::difference(q, p) }
+    }
+}
+
+/// `x / 2 ^ s` when the division is exact.
+#[total]
+fn shr_exact(x: &Natural, s: u128) -> Option<Natural>
+    ensures { (r : ℕ) → result ≡ Some r → x.now ≡ r * 2 ^ s }
+{
+    match x.trailing_zeros() {
+        None => Some(Natural::Small(0)),
+        Some(t) => {
+            if t >= s { Some(x.shr_ref(s)) } else { None }
+        }
+    }
+}
+
+/// The quotient of the binary division of `a` by an odd `b` at `j₀ ≤ 62` (Algorithm 1.21): `q`
+/// with `q ≡ −a / b (mod 2 ^ (j₀ + 1))` and `|q| ≤ 2 ^ j₀`, so that `a + q b` gains `j₀ + 1`
+/// trailing zeros when `a` is odd.
+#[total]
+fn binary_quotient(a: &Natural, b: &Natural, j0: u64) -> Signed
+    requires { j0 ≤ 62 }
+{
+    let half: u64 = 1 << j0;
+    let whole = half.wrapping_mul(2);
+    let t = 0u64.wrapping_sub(low_word(a)).wrapping_mul(crate::gcd::inverse_odd(low_word(b), j0 + 1)) & whole.wrapping_sub(1);
+    if t < half {
+        Signed { neg: false, mag: Natural::Small(t) }
+    } else {
+        Signed { neg: true, mag: Natural::Small(whole.wrapping_sub(t)) }
+    }
+}
+
+/// Below this `k`, `hgcd` runs word steps one after another instead of recursing.
+const LEAF_BITS: u64 = 1024;
+
+/// The quadratic base case of `hgcd`: word steps of the remainder sequence one after another, each
+/// on the low 128 bits of the current pair, applied to the pair with one-limb products, and
+/// multiplied into the matrix, until the valuations reach `k` or a step makes no progress.
+#[total]
+fn hgcd_leaf(a: &Natural, b: &Natural, k: u64) -> (u64, Mat) {
+    let mut x = a.clone();
+    let mut y = b.clone();
+    let mut r = identity();
+    let mut total: u64 = 0;
+    let mut steps: u64 = 0;
+    while steps < 4096 && total < k {
+        steps += 1;
+        let (xl, _) = x.low_u128();
+        let (yl, _) = y.low_u128();
+        let left = k - total;
+        let limit = if left < 63 { left } else { 63 };
+        let (j, (m11, m12, m21, m22)) = crate::gcd::word_sequence(xl, yl, (1, 0, 0, 1), limit);
+        if j == 0 || j > 63 {
+            break;
+        }
+        let m = Mat { a: from_word(m11), b: from_word(m12), c: from_word(m21), d: from_word(m22) };
+        let first = combine(&m.a, &m.b, &x, &y);
+        let second = combine(&m.c, &m.d, &x, &y);
+        let m = Mat {
+            a: negated(m.a, first.neg),
+            b: negated(m.b, first.neg),
+            c: negated(m.c, second.neg),
+            d: negated(m.d, second.neg),
+        };
+        x = first.mag.shr_ref(2 * j as u128);
+        y = second.mag.shr_ref(2 * j as u128);
+        r = mat_mul(&m, &r);
+        total = total.wrapping_add(j);
+    }
+    (total, r)
+}
+
+/// The half-binary GCD of `a` (odd) and `b` (even), of which the low `2k + 1` bits are read:
+/// `(j, R)` with `R (a, b) / 2 ^ (2j)` the two terms of the binary remainder sequence whose
+/// valuations straddle `k`. Below 64 the word sequence; above, two recursive calls on halves with
+/// one binary division between them. Unproved: `half_round` checks what it uses.
+#[total]
+fn hgcd(a: &Natural, b: &Natural, k: u64, fuel: u64) -> (u64, Mat) {
+    if fuel == 0 {
+        return (0, identity());
+    }
+    if k > 63 && k <= LEAF_BITS {
+        return hgcd_leaf(a, b, k);
+    }
+    if k <= 63 {
+        let mask: u128 = (1u128 << (2 * k + 1)).wrapping_sub(1);
+        let (al, _) = a.low_u128();
+        let (bl, _) = b.low_u128();
+        let (j, (m11, m12, m21, m22)) = crate::gcd::word_sequence(al & mask, bl & mask, (1, 0, 0, 1), k);
+        return (j, Mat { a: from_word(m11), b: from_word(m12), c: from_word(m21), d: from_word(m22) });
+    }
+    let k1 = k / 2;
+    let m1 = 2 * k1 as u128 + 1;
+    let (j1, r) = hgcd(&low_bits(a, m1), &low_bits(b, m1), k1, fuel - 1);
+    let first = combine(&r.a, &r.b, a, b);
+    let second = combine(&r.c, &r.d, a, b);
+    let a2 = first.mag.shr_ref(2 * j1 as u128);
+    let b2 = second.mag.shr_ref(2 * j1 as u128);
+    let r = Mat {
+        a: negated(r.a, first.neg),
+        b: negated(r.b, first.neg),
+        c: negated(r.c, second.neg),
+        d: negated(r.d, second.neg),
+    };
+    let j0 = match b2.trailing_zeros() {
+        None => return (j1, r),
+        Some(t) => t,
+    };
+    if j0 > 62 || j1 as u128 + j0 > k as u128 {
+        return (j1, r);
+    }
+    let j0 = j0 as u64;
+    let b3 = b2.shr_ref(j0 as u128);
+    let q = binary_quotient(&a2, &b3, j0);
+    let one = Signed { neg: false, mag: Natural::Small(1) };
+    let sum = combine(&one, &q, &a2, &b3);
+    let c = sum.mag.shr_ref(j0 as u128);
+    let k2 = k - j1 - j0;
+    let m2 = 2 * k2 as u128 + 1;
+    let (js, s) = hgcd(&low_bits(&b3, m2), &low_bits(&c, m2), k2, fuel - 1);
+    let t = Mat {
+        a: shifted(&r.c, j0),
+        b: shifted(&r.d, j0),
+        c: negated(add(shifted(&r.a, j0), mul(&q, &r.c)), sum.neg),
+        d: negated(add(shifted(&r.b, j0), mul(&q, &r.d)), sum.neg),
+    };
+    (j1.wrapping_add(j0).wrapping_add(js), mat_mul(&s, &t))
+}
+
+/// Numbers of more limbs than this, both of them, go through `half_round` before the word rounds.
+const HALF_GCD_LIMBS: u64 = 640;
+
+/// Whether `x` is long enough for `half_round`. A function, so that the threshold can be tuned
+/// without renaming the facts that the proofs cite.
+#[total]
+pub(crate) fn is_long(x: &Natural) -> bool {
+    x.limb_count() > HALF_GCD_LIMBS
+}
+
+impl Natural {
+    /// The GCD of two odd numbers by rounds of the half-binary GCD, or `None`. Each round pairs the odd `x` with the even
+    /// `x + y`, computes `hgcd` on the low `n + 1` bits for `k = n / 2`, applies its matrix with
+    /// exact divisions by `2 ^ (2j)`, and takes one binary division; the pair loses about half its
+    /// bits. Every odd common divisor of `a` and `b` divides each pair (the invariant), and the
+    /// GCD `g` of the last pair, from `gcd_binary`, is returned only if it divides `a` and `b`.
+    #[total]
+    pub(crate) fn half_round(a: &Natural, b: &Natural) -> Option<Natural>
+        requires odd_a { a.now % 2 ≡ 1 }
+        requires odd_b { b.now % 2 ≡ 1 }
+        ensures { (g : ℕ) → result ≡ Some g → g ≡ gcd a.now b.now }
+    {
+        let mut x = a.clone();
+        let mut y = b.clone();
+        let mut fuel: u64 = 64;
+        while fuel > 0 && x != y && is_long(&x) && is_long(&y) {
+            fuel -= 1;
+            let even = &x + &y;
+            let bx = x.significant_bits();
+            let be = even.significant_bits();
+            let n = if bx > be { bx } else { be };
+            if n > 4611686018427387904 {
+                break;
+            }
+            let k = (n / 2) as u64;
+            let m = 2 * k as u128 + 1;
+            let (j, r) = hgcd(&low_bits(&x, m), &low_bits(&even, m), k, 64);
+            if j == 0 || j > 1152921504606846976 {
+                break;
+            }
+            let first = combine(&r.a, &r.b, &x, &even);
+            let second = combine(&r.c, &r.d, &x, &even);
+            let a1 = match shr_exact(&first.mag, 2 * j as u128) {
+                Some(v) => v,
+                None => break,
+            };
+            let b1 = match shr_exact(&second.mag, 2 * j as u128) {
+                Some(v) => v,
+                None => break,
+            };
+            let j0 = match b1.trailing_zeros() {
+                Some(t) => t,
+                None => {
+                    let o = a1.odd_part();
+                    x = o.clone();
+                    y = o;
+                    continue;
+                }
+            };
+            let b3 = b1.odd_part();
+            if j0 > 62 {
+                x = a1.odd_part();
+                y = b3;
+                continue;
+            }
+            let q = binary_quotient(&a1, &b3, j0 as u64);
+            let one = Signed { neg: false, mag: Natural::Small(1) };
+            let sum = combine(&one, &q, &a1, &b3);
+            let c = match shr_exact(&sum.mag, j0) {
+                Some(v) => v,
+                None => break,
+            };
+            let c = c.odd_part();
+            if c == Natural::Small(0) {
+                x = b3.clone();
+                y = b3;
+            } else {
+                x = b3;
+                y = c;
+            }
+        }
+        let g = x.gcd_binary(&y);
+        if g == Natural::Small(0) {
+            return None;
+        }
+        let (_, ra) = a.div_rem_ref(&g);
+        let (_, rb) = b.div_rem_ref(&g);
+        if ra != Natural::Small(0) || rb != Natural::Small(0) {
+            return None;
+        }
+        Some(g)
+    }
+}

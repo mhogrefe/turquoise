@@ -30,7 +30,7 @@ fn magnitude(m: u64) -> u64 {
 /// `j₀ + 1` bits, and `j₀` is 2 on average, so most calls take no step or one.
 #[total]
 #[inline]
-fn inverse_odd(b: u64, bits: u64) -> u64
+pub(crate) fn inverse_odd(b: u64, bits: u64) -> u64
     requires { bits ≤ 64 }
 {
     let mut x = b;
@@ -85,12 +85,12 @@ fn gcd_odd_u128(x: u128, y: u128) -> u128
 /// `halfBinaryGcdWord`) on the low 128 bits of an odd `x` and an even `y`: each step takes
 /// `j₀ = ν(y)`, `y' = y / 2 ^ j₀`, the quotient `q ≡ −x / y' (mod 2 ^ (j₀ + 1))` with
 /// `|q| ≤ 2 ^ j₀`, and moves to `(y', (x + q y') / 2 ^ j₀)`, while the total `j` stays at most
-/// 63, so the 127 bits read stay meaningful. The cofactor matrix starts at `m` and is kept in
+/// 63 and at most `k`, so the bits read stay meaningful. The cofactor matrix starts at `m` and is kept in
 /// two's complement `u64`s, multiplied on the left by `[0, 2 ^ j₀; 2 ^ j₀, q]` each step; a step
 /// is taken only while every entry is at most `2 ^ (61 − j₀)`, so the wrapping arithmetic is
 /// exact. Nothing here is proved: `word_round` checks the matrix it returns.
 #[total]
-fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64)) -> (u64, (u64, u64, u64, u64)) {
+pub(crate) fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64), k: u64) -> (u64, (u64, u64, u64, u64)) {
     let (mut m11, mut m12, mut m21, mut m22) = m;
     let mut x = x;
     let mut y = y;
@@ -102,7 +102,7 @@ fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64)) -> (u64, (u64, u64, 
             break;
         }
         let j0 = y.trailing_zeros() as u64;
-        if j0 == 0 || j0 > 61 || j + j0 > 63 {
+        if j0 == 0 || j0 > 61 || j + j0 > 63 || j + j0 > k {
             break;
         }
         let bound: u64 = 1 << (61 - j0);
@@ -192,7 +192,7 @@ impl Natural {
 
     /// `|x − y|`.
     #[total]
-    fn difference(x: Natural, y: Natural) -> Natural
+    pub(crate) fn difference(x: Natural, y: Natural) -> Natural
         ensures { (result + y ≡ x) ⊎ (result + x ≡ y) }
     {
         if x >= y { x.sub_owned(&y) } else { y.sub_owned(&x) }
@@ -241,7 +241,7 @@ impl Natural {
         let (bl, _) = b.low_u128();
         let difference = al.wrapping_sub(bl);
         let (y, sign) = if difference & 3 == 2 { (difference, u64::MAX) } else { (al.wrapping_add(bl), 1) };
-        let (j, (m11, m12, m21, m22)) = word_sequence(al, y, (1, 0, 1, sign));
+        let (j, (m11, m12, m21, m22)) = word_sequence(al, y, (1, 0, 1, sign), 63);
         if j == 0 || j > 63 {
             return None;
         }
@@ -279,7 +279,7 @@ impl Natural {
     /// from the larger in place and shift out the difference's trailing zeros; the common power
     /// of 2 goes back at the end.
     #[total]
-    fn gcd_balanced(&self, other: &Natural) -> Natural
+    pub(crate) fn gcd_binary(&self, other: &Natural) -> Natural
         ensures { result ≡ gcd self.now other.now }
     {
         let zx = match self.trailing_zeros() {
@@ -329,6 +329,33 @@ impl Natural {
             }
         }
         a.shl_parts((k / 64) as usize, (k % 64) as u64)
+    }
+
+    /// The GCD of two numbers of about one size: by `half_round` (`hgcd.rt`) when both are long,
+    /// after taking out the common power of 2, else (or if it declines) by `gcd_binary`.
+    #[total]
+    fn gcd_balanced(&self, other: &Natural) -> Natural
+        ensures { result ≡ gcd self.now other.now }
+    {
+        if crate::hgcd::is_long(self) && crate::hgcd::is_long(other) {
+            let zx = match self.trailing_zeros() {
+                None => return other.clone(),
+                Some(z) => z,
+            };
+            let zy = match other.trailing_zeros() {
+                None => return self.clone(),
+                Some(z) => z,
+            };
+            let k = if zx < zy { zx } else { zy };
+            // `2 ^ k` divides `self`, so `k` is below `64 * count`, and `k / 64` fits a `usize`.
+            let count = self.limb_count();
+            let a = self >> zx;
+            let b = other >> zy;
+            if let Some(g) = Natural::half_round(&a, &b) {
+                return g.shl_parts((k / 64) as usize, (k % 64) as u64);
+            }
+        }
+        self.gcd_binary(other)
     }
 
     /// The GCD. When one number is more than a limb longer than the other, nonzero one, it is

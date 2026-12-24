@@ -392,6 +392,22 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   conversion term that can't be written in AnTT; the `if` gives two plain branches.
 - **A tuple-valued `if` is one branch in the facts** (`value-field-0-is`, `value-field-1-is`), so
   one lemma over a disjunction serves every loop that uses the same select (`select-step`).
+- **The half-GCD needed no proof of its recursion, only of what it keeps.** `hgcd` (MCA Algorithm
+  1.22) is unproved: the matrices it returns are applied with `combine`, exact shifts are checked
+  (`shr_exact` returns `None` when the trailing zeros are too few), and `half_round`'s loop keeps
+  one invariant: every odd common divisor of the inputs divides the pair. At the end it checks that
+  the GCD `g` of the pair divides both inputs (two remainders); then `gcd a b ∣ g` by the invariant
+  and `g ∣ gcd a b` by the check, and `dvd_antisymm` gives equality (`final-gcd` in
+  `natural/proofs/Half.antt`). The check costs two divisions per GCD, nothing next to the rounds.
+- **A threshold behind a function keeps the answers stable.** A constant in a loop's condition names
+  the facts (`if-limb_count-gt64`), so retuning renames them and breaks every answer that cites
+  them. `is_long(x)`, a `#[total]` function with no contract, puts the constant out of the names:
+  tuning `HALF_GCD_LIMBS` from 64 to 640 changed nothing in `proofs/`.
+- **A new `break` renumbers the goals after it.** Adding an exit to `half_round` turned
+  `loop-fuel-preserved` into `-preserved-2`, and the answers had to move with it. Prefer
+  `continue` with a state that ends the loop (here `x = y`) when the exit's state is already
+  in the invariant's form: the answer is then one more `-preserved` goal, written like the others,
+  and the after-loop facts stay the loop's own state.
 
 ## Digits
 

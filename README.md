@@ -9,7 +9,7 @@ public function proved to compute its mathematical specification.
 Status: early, and everything built so far is proved. `Natural` has comparison, conversions,
 addition, subtraction, shifts, bitwise logic, multiplication and squaring (schoolbook, Karatsuba,
 Toom-3, Toom-4 and a small-prime transform), division (schoolbook, Burnikel–Ziegler and
-Newton–Barrett) with rounding and exact forms, powers, GCD and LCM, square roots, and string
+Newton–Barrett) with rounding and exact forms, powers, GCD (binary, with a subquadratic half-GCD above 640 limbs) and LCM, square roots, and string
 conversion. `Integer` has comparison, conversions, addition, subtraction, multiplication,
 truncating, floor, ceiling, rounded and exact division, shifts, bitwise logic, powers and string conversion. `Rational` has
 its representation (lowest terms, as Rattle's ℚ), construction, its parts, comparisons and
