@@ -15,8 +15,9 @@ truncating, floor, ceiling, rounded and exact division, shifts, bitwise logic, p
 its representation (lowest terms, as Rattle's ℚ), construction, its parts, comparisons and
 arithmetic (negation, absolute value, reciprocal, sums, differences, products and quotients). A `Modulus`
 has reduction, sums, differences, negation, products, squares and powers modulo a fixed `Natural`, on
-reduced arguments, with Montgomery's form and a sliding window for powers modulo an odd number, and Barrett's
-reduction (a division by a reciprocal at one word) for powers modulo an even one. `Float` is not started.
+reduced arguments, with Montgomery's form and a sliding window for powers modulo an odd number, and for powers
+modulo an even one the Chinese remainder theorem over its odd part and its power of 2 (at one
+word, a division by a reciprocal). `Float` is not started.
 
 ## Performance
 

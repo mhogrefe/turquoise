@@ -3,7 +3,7 @@
 
 //! Times `Modulus::pow` and `Modulus::mul` with an odd modulus of `n` limbs, and base, factors and
 //! exponent of `n` limbs below it (a second argument `pow` skips `mul`, for profiling): best of three, in nanoseconds per call, with a checksum that
-//! keeps the work from being optimized away; then even moduli of the same lengths, and a one-word modulus with exponents of 16 and 256
+//! keeps the work from being optimized away; then even moduli of the same lengths, even moduli whose low half is zero, and a one-word modulus with exponents of 16 and 256
 //! limbs. Proved, so that the machine-code kernels run: the base
 //! and factors go through `reduce`, whose contract gives `pow`'s and `mul`'s preconditions. The numbers come from the same xorshift seed as those
 //! of the Malachite harness kept beside the results in `docs/ALGORITHMS.md`.
@@ -92,6 +92,40 @@ fn main() {
         for &n in [1usize, 2, 4, 8, 16, 32, 64].iter() {
             let mut ms = limbs(&mut state, n);
             ms[0] &= !1u64;
+            ms[n - 1] |= 1u64 << 63;
+            let m = Natural::from_owned_limbs_asc(ms);
+            let mut top = limbs(&mut state, n);
+            top[n - 1] >>= 1;
+            let a = Natural::from_owned_limbs_asc(top);
+            let e = Natural::from_owned_limbs_asc(limbs(&mut state, n));
+            if m.limb_count() == 0 {
+                continue;
+            }
+            let modulus = Modulus::new(m);
+            let a = modulus.reduce(&a);
+            let rounds = core::cmp::max(3usize, 4096 / (n * n * n));
+            let mut best = f64::MAX;
+            for _ in 0..3 {
+                let start = Instant::now();
+                for _ in 0..rounds {
+                    let p = modulus.pow(&a, &e);
+                    checksum = checksum.wrapping_add(p.limb_count() as u64);
+                }
+                let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+                if ns < best {
+                    best = ns;
+                }
+            }
+            println!("{:>6} {:>14.0}", n, best);
+        }
+        // Even moduli whose low half is zero, so that `2^k` is half of `m`.
+        println!("{:>6} {:>14}", "half", "ns/pow");
+        for &n in [2usize, 4, 16, 64].iter() {
+            let mut ms = limbs(&mut state, n);
+            for x in ms.iter_mut().take(n / 2) {
+                *x = 0;
+            }
+            ms[n / 2] |= 1;
             ms[n - 1] |= 1u64 << 63;
             let m = Natural::from_owned_limbs_asc(ms);
             let mut top = limbs(&mut state, n);

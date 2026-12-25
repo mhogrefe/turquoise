@@ -1,0 +1,84 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The Chinese remainder theorem for `m = P m′`, `P = 2^k`: from `y mod P` and `y mod m′`, with
+-- `P·inv ≡ 1 (mod m′)`, `y` itself when `y < m`; and the inverse of `2^k` as a power of
+-- `(m′ + 1) / 2`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌∣◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use div-add-mod, div-add-mod', mod-lt, mod-eq_of_lt, mod-add-mod, add-mul-mod_self_left, add-mod_right, add-mod_left,
+    mod-mul-mod, mul-mod-mod, mod-mod_of_dvd, dvd-mul_right, pow-add, mul_comm, mul_assoc, pow-suc, pow-zero, mul-lt-mul_of_pos_right, mul-le-mul_right
+from Rattle.modular.crate.proofs.Pow use mul-pow, pow-mod-base
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List
+from native.Bits use two-pow-le-two-pow
+from native.List use take, drop
+from Rattle.limbs_value.specs.Value use value, AreLimbs
+from Rattle.limbs_value.specs.Lemmas.Value use value-take-drop, value-take-lt
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub one-pow : (k : ℕ) → 1 ^ k ≡ 1
+one-pow zero = pow-zero 1
+one-pow (suc k) = pow-suc 1 k ∙ omega (one-pow k)
+
+pub crt-join : (y P mo r1 r2 inv : ℕ) → 0 < P → 1 < mo → y < P * mo → y % P ≡ r2 → y % mo ≡ r1 → P * inv % mo ≡ 1
+    → r2 + ((r1 + mo - r2 % mo) % mo * inv % mo) * P ≡ y
+crt-join y P mo r1 r2 inv pp mp lt e2 e1 ie =
+    let q = y / P in
+    let ys : y ≡ r2 + P * q = omega (div-add-mod y P, e2) in
+    let ql : q < mo =
+        let cases : (q < mo) ⊎ (mo ≤ q) = omega in
+        elim cases [
+          inl l ↦ l
+        | inr g ↦ absurd (omega (ys, lt, mul-le-mul_right {m = mo} {n = q} P g, mul_comm q P, mul_comm mo P))
+        ] in
+    let u = r2 % mo in
+    let ul : u < mo = mod-lt r2 (omega mp) in
+    let v = P * q in
+    let s1 : (u + v) % mo ≡ r1 = mod-add-mod r2 mo v ∙ ap (λ t. t % mo) (sym ys) ∙ e1 in
+    let c = (u + v) / mo in
+    let s2 : u + v ≡ mo * c + r1 = omega (div-add-mod (u + v) mo, s1) in
+    let D = r1 + mo - u in
+    let s3 : D + mo * c ≡ v + mo = omega (s2, ul) in
+    let dv : D % mo ≡ v % mo = sym (add-mul-mod_self_left D mo c) ∙ ap (λ t. t % mo) s3 ∙ add-mod_right v mo in
+    let re : P * q * inv ≡ q * (P * inv) = mul_comm (P * q) inv ∙ grind (mul_comm, mul_assoc) in
+    let one : q * 1 ≡ q = omega in
+    let t1 : D % mo * inv % mo ≡ q =
+        ap (λ x. x * inv % mo) dv ∙ mod-mul-mod v inv mo ∙ ap (λ x. x % mo) re ∙ sym (mul-mod-mod q (P * inv) mo)
+          ∙ ap (λ x. q * x % mo) ie ∙ ap (λ x. x % mo) one ∙ mod-eq_of_lt ql in
+    omega (ys, ap (λ x. x * P) t1, mul_comm q P)
+
+pub half-inverse : (mo h k : ℕ) → mo % 2 ≡ 1 → 1 < mo → h ≡ mo / 2 + 1 → 2 ^ k * (h ^ k % mo) % mo ≡ 1
+half-inverse mo h k odd mp he =
+    let th : 2 * h ≡ mo + 1 = omega (div-add-mod mo 2, odd, he) in
+    let base : (mo + 1) % mo ≡ 1 = add-mod_left mo 1 ∙ mod-eq_of_lt mp in
+    mul-mod-mod (2 ^ k) (h ^ k) mo ∙ ap (λ x. x % mo) (sym (mul-pow 2 h k)) ∙ ap (λ x. x ^ k % mo) th
+      ∙ sym (pow-mod-base (mo + 1) k mo) ∙ ap (λ x. x ^ k % mo) base ∙ ap (λ x. x % mo) (one-pow k) ∙ mod-eq_of_lt mp
+
+pub pow2-dvd : (k j : ℕ) → k ≤ j → 2 ^ k ∣ 2 ^ j
+pow2-dvd k j le =
+    let e : 2 ^ j ≡ 2 ^ k * 2 ^ (j - k) = ap (λ t. 2 ^ t) (omega le) ∙ pow-add 2 k (j - k) in
+    subst (λ x. 2 ^ k ∣ x) (sym e) (dvd-mul_right (2 ^ k) (2 ^ (j - k)))
+
+-- `y mod a` from `y mod b`, for `a` a power of 2 below another.
+pub mod-pow2-down : (y k j : ℕ) → k ≤ j → y % 2 ^ j % 2 ^ k ≡ y % 2 ^ k
+mod-pow2-down y k j le = mod-mod_of_dvd (2 ^ k) y (pow2-dvd k j le)
+
+-- The low `j` limbs are the value modulo `β^j`.
+pub value-take-mod : (j : ℕ) (xs : List ℕ) → AreLimbs xs → value (take j xs) ≡ value xs % 2 ^ (64 * j)
+value-take-mod j xs al =
+    let W = 2 ^ (64 * j) in
+    let lt = value-take-lt j xs al in
+    sym (ap (λ v. v % W) (value-take-drop j xs) ∙ add-mul-mod_self_left (value (take j xs)) W (value (drop j xs)) ∙ mod-eq_of_lt lt)
+
+-- A positive multiple of `2^k` below `2^(64 n)` has `k < 64 n`.
+pub pow2-below : (M k n : ℕ) → 0 < M → M % 2 ^ k ≡ 0 → M < 2 ^ (64 * n) → (2 ^ k ≤ M) × (k < 64 * n)
+pow2-below M k n pos z lt =
+    let q = M / 2 ^ k in
+    let sp : M ≡ 2 ^ k * q = omega (div-add-mod M (2 ^ k), z) in
+    let q1 : 1 ≤ q =
+        let cases : (q ≡ 0) ⊎ (1 ≤ q) = omega in
+        elim cases [ inl z ↦ absurd (omega (sp, pos, ap (λ v. 2 ^ k * v) z)) | inr o ↦ o ] in
+    let le : 2 ^ k ≤ M = omega (sp, mul-le-mul_right {m = 1} {n = q} (2 ^ k) q1, mul_comm q (2 ^ k)) in
+    let cases : (k < 64 * n) ⊎ (64 * n ≤ k) = omega in
+    (le, elim cases [ inl l ↦ l | inr g ↦ absurd (omega (le, lt, two-pow-le-two-pow (64 * n) k g)) ])

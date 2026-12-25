@@ -133,7 +133,7 @@ impl Modulus {
 
     /// `a ^ e mod m`: for an odd `m` Montgomery's form (`pow_word` for one word, `pow_odd` with a
     /// sliding window for more), and for an even `m` a division by a reciprocal for one word
-    /// (`pow_word_even`) and Barrett's reduction for more (`pow_even`).
+    /// (`pow_word_even`) and the Chinese remainder theorem for more (`pow_crt`).
     #[total]
     pub fn pow(&self, a: &Natural, e: &Natural) -> Natural
         requires { a.now < self.now }
@@ -148,7 +148,7 @@ impl Modulus {
         if self.limbs.len() == 1 {
             return Natural::Small(pow_word_even(self.limbs[0], word(a, self.limbs[0]), e));
         }
-        pow_even(&self.m, &self.limbs, a, e)
+        pow_crt(&self.m, &self.limbs, a, e)
     }
 }
 
@@ -348,6 +348,125 @@ fn pow_word(m: u64, minv: u64, a: u64, e: &Natural) -> u64
     redc_word(r, 0, m, minv)
 }
 
+/// The low word of `a`.
+#[total]
+fn low_word(a: &Natural) -> u64
+    ensures { result ≡ a.now % 2 ^ 64 }
+{
+    match a {
+        Natural::Small(x) => *x,
+        Natural::Large { limbs, .. } => limbs[0],
+    }
+}
+
+/// `x mod 2^k`, as `x − ⌊x / 2^k⌋ 2^k`.
+#[total]
+fn low_bits(x: &Natural, k: u128) -> Natural
+    requires { k / 64 < 2 ^ 64 }
+    ensures { result ≡ x.now % 2 ^ k }
+{
+    let high = (x >> k).shl_parts((k / 64) as usize, (k % 64) as u64);
+    x - &high
+}
+
+/// `a ^ e mod 2^64`, right to left by wrapping products.
+#[total]
+fn pow_wrapping(a: u64, e: &Natural) -> u64
+    ensures { result ≡ a ^ e.now % 2 ^ 64 }
+{
+    let mut r = 1u64;
+    let mut b = a;
+    let s = e.significant_bits();
+    let mut i: u128 = 0;
+    while i < s {
+        if e.bit_at(i) {
+            r = r.wrapping_mul(b);
+        }
+        i += 1;
+        if i < s {
+            b = b.wrapping_mul(b);
+        }
+    }
+    r
+}
+
+/// `a ^ e mod 2^k` for `k ≤ 64 n`, `n` the length of `limbs`, which only bounds `k`: for `k ≤ 64`
+/// by `pow_wrapping`, else right to left on `j = ⌈k / 64⌉` limbs, each product cut to its low `j`,
+/// and the result to `k` bits.
+#[total]
+fn pow_low(a: &Natural, e: &Natural, k: u128, limbs: &[u64]) -> Natural
+    requires { k ≤ 64 * length limbs.now }
+    ensures { result ≡ a.now ^ e.now % 2 ^ k }
+{
+    if k <= 64 {
+        let w = Natural::from(pow_wrapping(low_word(a), e));
+        return low_bits(&w, k);
+    }
+    let j = ((k + 63) / 64) as usize;
+    let low = low_bits(a, 64 * j as u128);
+    let mut b = pad(&low, j);
+    let mut r = pad(&Natural::from(1u64), j);
+    let mut t = vec![0u64; 2 * j];
+    let mut scratch = vec![0u64; 4 * j];
+    let s = e.significant_bits();
+    let mut i: u128 = 0;
+    while i < s {
+        if e.bit_at(i) {
+            product(&mut t, &r, &b, &mut scratch, false);
+            copy_into(&mut r, &t[..j]);
+        }
+        i += 1;
+        if i < s {
+            product(&mut t, &b, &b, &mut scratch, true);
+            copy_into(&mut b, &t[..j]);
+        }
+    }
+    low_bits(&Natural::from_owned_limbs_asc(r), k)
+}
+
+/// `a ^ e mod m` for an odd `m`: `pow_word` for one word, `pow_odd` for more.
+#[total]
+fn pow_odd_any(m: &Natural, a: &Natural, e: &Natural) -> Natural
+    requires odd { m.now % 2 ≡ 1 }
+    requires { a.now < m.now }
+    ensures { result ≡ a.now ^ e.now % m.now }
+{
+    let limbs = m.to_limbs_asc();
+    let minv = 0u64.wrapping_sub(limb_inverse(limbs[0]));
+    if limbs.len() == 1 {
+        return Natural::Small(pow_word(limbs[0], minv, word(a, limbs[0]), e));
+    }
+    pow_odd(m, &limbs, minv, a, e)
+}
+
+/// `a ^ e mod m` for an even `m` by the Chinese remainder theorem: `m = 2^k m′` with `m′` odd,
+/// `r₂ = a^e mod 2^k` (`pow_low`), `r₁ = a^e mod m′` (`pow_odd_any`), then
+/// `r₂ + 2^k (((r₁ − r₂) 2^(−k)) mod m′)`, with `2^(−k) mod m′ = ((m′ + 1) / 2)^k mod m′`.
+#[total]
+fn pow_crt(m: &Natural, limbs: &[u64], a: &Natural, e: &Natural) -> Natural
+    requires { value limbs.now ≡ m.now }
+    requires fits { value limbs.now < 2 ^ (64 * length limbs.now) }
+    requires positive { 0 < m.now }
+    requires { a.now < m.now }
+    ensures { result ≡ a.now ^ e.now % m.now }
+{
+    let k = match m.trailing_zeros() {
+        Some(z) => z,
+        None => 0,
+    };
+    let odd = m >> k;
+    let r2 = pow_low(a, e, k, limbs);
+    if odd.significant_bits() == 1 {
+        return r2;
+    }
+    let r1 = pow_odd_any(&odd, &(a % &odd), e);
+    let half = &(&odd >> 1u128) + &Natural::from(1u64);
+    let inv = pow_odd_any(&odd, &half, &Natural::from(k));
+    let d = &(&(&r1 + &odd) - &(&r2 % &odd)) % &odd;
+    let t = &(&d * &inv) % &odd;
+    &r2 + &t.shl_parts((k / 64) as usize, (k % 64) as u64)
+}
+
 /// `x y mod m` for `x, y < m`, given `d = m 2^z` with its top bit set and `d`'s reciprocal: the
 /// product shifted by `z` is divided by `d` (Möller–Granlund's division of two words by one,
 /// `div_2_by_1`), and the remainder, which is `2^z (x y mod m)`, shifted back.
@@ -398,7 +517,8 @@ fn pow_word_even(m: u64, a: u64, e: &Natural) -> u64
 /// Zimmermann §2.4.1), with `μ ≤ β^(2n) / m` of `n + 1` limbs: `q₁ = ⌊t / β^(n−1)⌋`,
 /// `q₃ = ⌊q₁ μ / β^(n+1)⌋`, then `t − q₃ m`, which is at least 0, less `m` while it is at least `m`
 /// (at most twice when `μ` is the floor and `m`'s top limb is nonzero). `mw` is `m` in `2n + 2`
-/// limbs; `q` and `w` are buffers of `2n + 2` limbs, and `scratch` of `4n + 4`.
+/// limbs; `q` and `w` are buffers of `2n + 2` limbs, and `scratch` of `4n + 4`. Powers modulo an even
+/// `m` used it until `pow_crt` replaced it; it has no caller now, and is kept for `mul` and `square`.
 #[total]
 fn barrett_into(out: &mut [u64], t: &[u64], mu: &[u64], mw: &[u64], q: &mut [u64], w: &mut [u64], scratch: &mut [u64])
     requires nonempty { 1 ≤ length out.old }
@@ -425,46 +545,6 @@ fn barrett_into(out: &mut [u64], t: &[u64], mu: &[u64], mw: &[u64], q: &mut [u64
         copy_into(d, q);
     }
     copy_into(out, &d[..n]);
-}
-
-/// `a ^ e mod m` for an even `m` of `n` limbs: right-to-left binary exponentiation, each product
-/// by `limbs_product::product` and reduced by `barrett_into`, with `μ = ⌊(β^(2n) − 1) / m⌋` found
-/// once by division and every buffer allocated once.
-#[total]
-fn pow_even(m: &Natural, limbs: &[u64], a: &Natural, e: &Natural) -> Natural
-    requires { value limbs.now ≡ m.now }
-    requires positive { 0 < m.now }
-    requires top { 2 ^ (64 * (length limbs.now - 1)) ≤ value limbs.now }
-    requires fits { value limbs.now < 2 ^ (64 * length limbs.now) }
-    requires below { a.now < m.now }
-    ensures { result ≡ a.now ^ e.now % m.now }
-{
-    let n = limbs.len();
-    let full = Natural::from_owned_limbs_asc(vec![18446744073709551615u64; 2 * n]);
-    let mu = pad(&(&full / m), n + 1);
-    let mut mw = vec![0u64; 2 * n + 2];
-    copy_into(&mut mw, limbs);
-    let mut r = pad(&(&Natural::Small(1) % m), n);
-    let mut b = pad(a, n);
-    let mut t = vec![0u64; 2 * n];
-    let mut q = vec![0u64; 2 * n + 2];
-    let mut w = vec![0u64; 2 * n + 2];
-    let mut scratch = vec![0u64; 4 * n + 4];
-    // `r b^k ≡ a^e` with `k = e / 2^i`.
-    let s = e.significant_bits();
-    let mut i: u128 = 0;
-    while i < s {
-        if e.bit_at(i) {
-            product(&mut t, &r, &b, &mut scratch, false);
-            barrett_into(&mut r, &t, &mu, &mw, &mut q, &mut w, &mut scratch);
-        }
-        i += 1;
-        if i < s {
-            product(&mut t, &b, &b, &mut scratch, true);
-            barrett_into(&mut b, &t, &mu, &mw, &mut q, &mut w, &mut scratch);
-        }
-    }
-    Natural::from_owned_limbs_asc(r)
 }
 
 /// The sliding window's width for an exponent of `s` bits, as Azurite's `slidingWindowSize`: wider

@@ -1329,3 +1329,13 @@ the Toom-3 notes:
   `proofs/Barrett.antt` on disk, and the build refused a file that no `mod` line names; the bench
   then ran the stale new binary, which looked like no change. Move new files aside too, and check
   the build's exit status before reading a timing.
+- **The Chinese remainder theorem without coprimality.** For `m = 2^k m′`, `crt-join` recovers
+  `q = ⌊y / 2^k⌋` as `((r₁ − r₂) inv) mod m′` from `2^k inv ≡ 1` and `q < m′`, by `mod-add-mod`,
+  `add-mul-mod_self_left` and `mod-mul-mod`; no gcd or divisibility of a product is needed. The
+  inverse of `2^k` modulo an odd `m′` is `((m′ + 1)/2)^k`, a power the odd path already computes,
+  so neither code nor proof needs an extended Euclid.
+- **`address_space` is `2^64`, and a slice says only `2 · length < 2^64`.** A buffer of `4j + 4`
+  limbs, `j` computed rather than a length, can't be shown to fit. `product` needs a scratch of
+  just `4j`, which the earlier `vec!` of `2j` bounds; size buffers to what the callee requires.
+- **`omega` takes a product with a quotient as one unknown.** Given `O ≡ M / P`, it does not see
+  `P * O` as `P * (M / P)`; pass `ap (λ v. P * v) ov`. The same held for `2^k * q` with `q ≡ 0`.
