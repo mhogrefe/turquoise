@@ -1227,6 +1227,14 @@ the Toom-3 notes:
   twice with renamed facts (a short script generated it). Pass `omega only (…)` each row's facts,
   so that it does not search the other row's. Two `ensures` clauses are two goals, answered by
   `f-returns` and `f-returns-clause-unnamed-2`.
+- **Writing by index proves as easily as pushing, and runs faster.** With exact-length outputs
+  (`length o ≡ n + 1` required), the invariant is on `value (take i o)`, and the step is one
+  lemma: `take (suc i) (set o i v)` is `take i o` plus `v` at weight `i` (`take-set-suc-mul`, from
+  `take-set_of_le` and `get_or-set_same`). At the end `take_of_length-le` drops the `take`. The
+  caller sizes a `Vec` with `resize_with_copies`, whose length the tactic works out alone; the
+  call then goes through `deref_mut`, so the callee's `o.new` is `deref_mut.result.new`, tied
+  back by `deref_mut.ensures.after`. An exact length beats `≥`: with `≥` the final `take` no
+  longer drops.
 - **A caller can guess its callee's fact names.** A `&mut` argument's new value is
   `borrow-CALL.new`, then `borrow-CALL-2.new` for the second; a guarded result is
   `known.CALL.ensures.value (known.if-not-CALL.is)`. Writing them before the field list was
