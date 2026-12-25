@@ -11,7 +11,7 @@ use std::marker::Model;
 
 use base::arithmetic::Square;
 use base::bits::BitAccess;
-use limbs_div::{div_2_by_1, limb_inverse, reciprocal};
+use limbs_div::{div_2_by_1, div_3_by_2, limb_inverse, reciprocal, reciprocal_3_by_2};
 use limbs_asm::sub_n;
 use limbs_product::{copy_into, less_than, product, product_low};
 use limbs_redc::redc_into;
@@ -20,25 +20,37 @@ use natural::Natural;
 ghost { from Rattle.limbs_value.specs.Value use value };
 ghost { from native.List use get_or };
 
-/// A positive modulus `m`, with its limbs and, for an odd `m`, the constant `−m⁻¹ mod 2^64` of
-/// Montgomery's reduction.
+/// A positive modulus `m`, with its limbs; for an odd `m`, the constant `−m⁻¹ mod 2^64` of
+/// Montgomery's reduction; and for `m` of one or two words, `m 2^shift` with its top bit set and
+/// that number's reciprocal (`norm`, `shift`, `rec`), for division by `div_2_by_1` or `div_3_by_2`.
 #[derive(Drop)]
 pub struct Modulus {
     m: Natural,
     limbs: Vec<u64>,
     minv: u64,
     odd: bool,
+    norm: u128,
+    shift: u32,
+    rec: u64,
     ghost positive: { 0 < m },
     ghost limbs_are: { value limbs ≡ m },
     ghost limbs_fit: { value limbs < 2 ^ (64 * length limbs) },
     ghost limbs_top: { 2 ^ (64 * (length limbs - 1)) ≤ m },
     ghost odd_is: { odd ≡ true → m % 2 ≡ 1 },
     ghost inverse: { odd ≡ true → (get_or limbs 0 0 * minv + 1) % 2 ^ 64 ≡ 0 },
+    ghost one_word: {
+        length limbs ≡ 1 → (2 ^ 63 ≤ norm) × (norm < 2 ^ 64) × (norm ≡ m * 2 ^ shift)
+            × (rec ≡ (2 ^ 128 - 1) / norm - 2 ^ 64)
+    },
+    ghost two_words: {
+        length limbs ≡ 2 → (2 ^ 127 ≤ norm) × (norm ≡ m * 2 ^ shift)
+            × ((2 ^ 64 + rec) * norm < 2 ^ 192) × (2 ^ 192 ≤ (2 ^ 64 + rec + 1) * norm)
+    },
 }
 
 impl Model for Modulus {
     ghost Value = { ℕ };
-    ghost Modulus = { λ m limbs minv odd. m };
+    ghost Modulus = { λ m limbs minv odd norm shift rec. m };
 }
 
 impl Modulus {
@@ -51,7 +63,8 @@ impl Modulus {
         let limbs = m.to_limbs_asc();
         let odd = limbs[0] % 2 == 1;
         let minv = if odd { 0u64.wrapping_sub(limb_inverse(limbs[0])) } else { 0 };
-        Modulus { m, limbs, minv, odd }
+        let (norm, shift, rec) = normalized(&limbs);
+        Modulus { m, limbs, minv, odd, norm, shift, rec }
     }
 
     /// The modulus.
@@ -112,22 +125,43 @@ impl Modulus {
         }
     }
 
-    /// `a · b mod m`.
+    /// `a · b mod m`: for one word `mul_word_even`, for two `mul_two`, both dividing by the
+    /// stored reciprocal; for more, the product divided by `m`.
     #[total]
     pub fn mul(&self, a: &Natural, b: &Natural) -> Natural
         requires { a.now < self.now }
         requires { b.now < self.now }
         ensures { result ≡ a.now * b.now % self.now }
     {
+        let n = self.limbs.len();
+        if n == 1 {
+            let m = self.limbs[0];
+            return Natural::Small(mul_word_even(word(a, m), word(b, m), m, self.norm as u64, self.rec, self.shift));
+        }
+        if n == 2 {
+            let m = word_pair(&self.limbs);
+            return Natural::from_u128(mul_two(a.low_u128().0, b.low_u128().0, m, self.norm, self.rec, self.shift));
+        }
         &(a * b) % &self.m
     }
 
-    /// `a² mod m`.
+    /// `a² mod m`, as `mul` for one or two words; for more, the square divided by `m`.
     #[total]
     pub fn square(&self, a: &Natural) -> Natural
         requires { a.now < self.now }
         ensures { result ≡ a.now * a.now % self.now }
     {
+        let n = self.limbs.len();
+        if n == 1 {
+            let m = self.limbs[0];
+            let x = word(a, m);
+            return Natural::Small(mul_word_even(x, x, m, self.norm as u64, self.rec, self.shift));
+        }
+        if n == 2 {
+            let m = word_pair(&self.limbs);
+            let x = a.low_u128().0;
+            return Natural::from_u128(mul_two(x, x, m, self.norm, self.rec, self.shift));
+        }
         &a.square() % &self.m
     }
 
@@ -150,6 +184,68 @@ impl Modulus {
         }
         pow_crt(&self.m, &self.limbs, a, e)
     }
+}
+
+/// For `m` of one or two words, `m 2^z` with `z` the leading zeros of its top word, so that its
+/// top bit is set, with `z` and that number's reciprocal: `reciprocal` for one word,
+/// `reciprocal_3_by_2` for two. Zeros for longer `m`.
+#[total]
+fn normalized(limbs: &[u64]) -> (u128, u32, u64)
+    ensures one {
+        length limbs.now ≡ 1 → 0 < value limbs.now → (2 ^ 63 ≤ result.0) × (result.0 < 2 ^ 64)
+            × (result.0 ≡ value limbs.now * 2 ^ result.1) × (result.2 ≡ (2 ^ 128 - 1) / result.0 - 2 ^ 64)
+    }
+    ensures two {
+        length limbs.now ≡ 2 → 2 ^ 64 ≤ value limbs.now → (2 ^ 127 ≤ result.0)
+            × (result.0 ≡ value limbs.now * 2 ^ result.1)
+            × ((2 ^ 64 + result.2) * result.0 < 2 ^ 192) × (2 ^ 192 ≤ (2 ^ 64 + result.2 + 1) * result.0)
+    }
+{
+    if limbs.len() == 1 {
+        if limbs[0] != 0 {
+            let z = limbs[0].leading_zeros();
+            let d = limbs[0] << z;
+            return (d as u128, z, reciprocal(d));
+        }
+    }
+    if limbs.len() == 2 {
+        if limbs[1] != 0 {
+            let z = limbs[1].leading_zeros();
+            let d = word_pair(limbs) << z;
+            return (d, z, reciprocal_3_by_2((d >> 64) as u64, (d % (1u128 << 64)) as u64));
+        }
+    }
+    (0, 0, 0)
+}
+
+/// The number of two limbs.
+#[total]
+fn word_pair(limbs: &[u64]) -> u128
+    requires { length limbs.now ≡ 2 }
+    ensures { result ≡ value limbs.now }
+{
+    ((limbs[1] as u128) << 64) + limbs[0] as u128
+}
+
+/// `x y mod m` for `x, y < m < 2^128`, given `d = m 2^z` with its top bit set and `d`'s
+/// reciprocal `v` for `div_3_by_2`: the four words of `(x 2^z) y` divided by `d` in two steps of
+/// three words by two, and the remainder, which is `2^z (x y mod m)`, shifted back.
+#[total]
+fn mul_two(x: u128, y: u128, m: u128, d: u128, v: u64, z: u32) -> u128
+    requires normal { 2 ^ 127 ≤ d }
+    requires shifted { d ≡ m * 2 ^ z }
+    requires below { (2 ^ 64 + v) * d < 2 ^ 192 }
+    requires above { 2 ^ 192 ≤ (2 ^ 64 + v + 1) * d }
+    requires { x < m }
+    requires { y < m }
+    ensures { result ≡ x * y % m }
+{
+    let (lo, hi) = (x << z).carrying_mul(y, 0);
+    let d1 = (d >> 64) as u64;
+    let d0 = (d % (1u128 << 64)) as u64;
+    let (_, r1, r0) = div_3_by_2((hi >> 64) as u64, (hi % (1u128 << 64)) as u64, (lo >> 64) as u64, d1, d0, v);
+    let (_, s1, s0) = div_3_by_2(r1, r0, (lo % (1u128 << 64)) as u64, d1, d0, v);
+    (((s1 as u128) << 64) + s0 as u128) >> z
 }
 
 /// `x` as exactly `n` limbs, zeros above its own.

@@ -1114,6 +1114,25 @@ the Toom-3 notes:
   `ys` is; its small-square branch must call `mul_low(out, xs, xs)`, and the planted
   `mul_low(out, xs, ys)` was refused.
 
+## Modulus: one and two words
+
+- **A `<<` on a fixed width wraps; its goal is only the shift's size.** `(x << z)` on a `u128`
+  asks `z < 128` and gives `x 2^z % 2^128`; the proof drops the `%` by `mod-eq_of_lt` from
+  `x 2^z < m 2^z = d < 2^128`.
+- **`u128::carrying_mul` gives the four words of a 128-bit product** (`lo + hi 2^128 ≡ x y`), so
+  a two-word modular product needs no hand-written 2×2 schoolbook.
+- **A helper cannot take `known`**: each goal's record is its own type. State the shared step
+  over plain numbers (`two-shifted` takes the list, the limb, `z`, `w`, `d` and their facts) and
+  call it from each answer.
+- **The step's `IsItem` turns into `get_or` by `cc`** with `get_elem?-eq-get_or L 0 {n = i}`.
+- **A misleading refusal: `LeadingZeros 64` against `(natural 64)`.** A planted bug that read
+  the wrong limb was refused with this message; the real difference, two lines on, was
+  `element-limbs` against `element-limbs-2`. Read the whole expected and found types.
+- **The default tactic closed the call preconditions** in `Modulus::mul` and `square`
+  (`word`'s bound, `mul_word_even`'s and `mul_two`'s normal, shifted and reciprocal clauses) from
+  the struct's invariants, and `div_3_by_2`'s inside `mul_two`; only `normalized` and `mul_two`'s
+  arithmetic needed answers.
+
 ## Integer
 
 - **Sign and magnitude, with zero never negative, needs almost no proof.** With the invariant as

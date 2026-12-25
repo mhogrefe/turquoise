@@ -1,0 +1,93 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Moduli of one or two words: the value of a short list of limbs, two words normalized by the
+-- leading zeros of the top one, and the remainder of a product of two words by two steps of
+-- three words by two.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use mod-eq_of_lt, add-mul, mul-add, mul-le-mul_right, mul-lt-mul_of_pos_right, mul_assoc, mul_comm,
+    mul_left_comm, pow-add, mul-add-mod_self_right, mul-div_cancel
+from Rattle.limbs_value.specs.Value use value
+from std.List use List, [], ◌∷◌
+from native.List use get_or, length
+from native.Bits use two-pow-pos, two-pow-le-two-pow
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.modular.crate.proofs.Barrett use lt-cancel-r, shifted-mod, normalize, shift-bound
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub value-one : (L : List ℕ) → length L ≡ 1 → value L ≡ get_or L 0 0
+value-one [] e = absurd (omega e)
+value-one (a ∷ []) _ = omega
+value-one (a ∷ b ∷ r) e = absurd (omega e)
+
+pub value-two : (L : List ℕ) → length L ≡ 2 → value L ≡ get_or L 0 0 + 2 ^ 64 * get_or L 1 0
+value-two [] e = absurd (omega e)
+value-two (a ∷ []) e = absurd (omega e)
+value-two (a ∷ b ∷ []) _ = omega
+value-two (a ∷ b ∷ c ∷ r) e = absurd (omega e)
+
+-- Two words `l0 + 2^64 l1`, shifted by the leading zeros of `l1`, have their top bit set.
+pub two-normal : (l0 l1 z : ℕ) → l0 < 2 ^ 64 → l1 * 2 ^ z < 2 ^ 64 → 2 ^ 63 ≤ l1 * 2 ^ z → z < 64
+    → ((l0 + 2 ^ 64 * l1) * 2 ^ z < 2 ^ 128) × (2 ^ 127 ≤ (l0 + 2 ^ 64 * l1) * 2 ^ z)
+two-normal l0 l1 z a b c zl =
+    let C = 2 ^ z in
+    let K = 2 ^ (64 - z) in
+    let cp : 0 < C = two-pow-pos z in
+    let ez : 64 - z + z ≡ 64 = omega zl in
+    let kc : K * C ≡ 2 ^ 64 = sym (pow-add 2 (64 - z) z) ∙ ap (λ e. 2 ^ e) ez in
+    let lt : l1 < K = lt-cancel-r C l1 K (omega (b, kc)) in
+    let le : (l1 + 1) * C ≤ K * C = mul-le-mul_right C (omega lt) in
+    let l0c : l0 * C < 2 ^ 64 * C = mul-lt-mul_of_pos_right a cp in
+    let ring : (l0 + 2 ^ 64 * l1) * C ≡ l0 * C + 2 ^ 64 * (l1 * C) = grind (add-mul, mul_assoc) in
+    let ring2 : 2 ^ 64 * C + 2 ^ 64 * (l1 * C) ≡ 2 ^ 64 * ((l1 + 1) * C) = grind (add-mul, mul-add, mul_comm, mul_assoc) in
+    let top : 2 ^ 64 * ((l1 + 1) * C) ≤ 2 ^ 64 * 2 ^ 64 = mul-le-mul_left' {m = (l1 + 1) * C} {n = 2 ^ 64} (omega (le, kc)) in
+    let low : 2 ^ 64 * 2 ^ 63 ≤ 2 ^ 64 * (l1 * C) = mul-le-mul_left' {m = 2 ^ 63} {n = l1 * C} c in
+    (omega (ring, ring2, top, l0c), omega (ring, low))
+  where
+    mul-le-mul_left' : {m n : ℕ} → m ≤ n → 2 ^ 64 * m ≤ 2 ^ 64 * n
+    mul-le-mul_left' h = grind (h, mul_comm, mul-le-mul_right (2 ^ 64) h)
+
+-- The remainder of `P = x y 2^z` by `d = m 2^z`, taken in two steps of three words by two, is
+-- `2^z (x y mod m)`, so shifting it back gives `x y mod m`.
+pub two-steps : (x y m d C P lo hi q R q' S : ℕ) → 0 < m → 0 < C → d ≡ m * C → P ≡ x * C * y
+    → lo + hi * 2 ^ 128 ≡ P
+    → q * d + R ≡ (hi / 2 ^ 64 * 2 ^ 64 + hi % 2 ^ 64) * 2 ^ 64 + lo / 2 ^ 64
+    → q' * d + S ≡ R * 2 ^ 64 + lo % 2 ^ 64
+    → S < d → S / C ≡ x * y % m
+two-steps x y m d C P lo hi q R q' S mp cp dv pv lh s1 s2 sl =
+    let hs : hi / 2 ^ 64 * 2 ^ 64 + hi % 2 ^ 64 ≡ hi = omega in
+    let ls : lo / 2 ^ 64 * 2 ^ 64 + lo % 2 ^ 64 ≡ lo = omega in
+    let e1 : q * d + R ≡ hi * 2 ^ 64 + lo / 2 ^ 64 = s1 ∙ ap (λ v. v * 2 ^ 64 + lo / 2 ^ 64) hs in
+    let whole : P ≡ (q * 2 ^ 64 + q') * d + S =
+        let a : P ≡ (hi * 2 ^ 64 + lo / 2 ^ 64) * 2 ^ 64 + lo % 2 ^ 64 = sym lh ∙ grind (ls, add-mul, mul_assoc, mul_comm) in
+        let b : (hi * 2 ^ 64 + lo / 2 ^ 64) * 2 ^ 64 + lo % 2 ^ 64 ≡ (q * d + R) * 2 ^ 64 + lo % 2 ^ 64 = ap (λ v. v * 2 ^ 64 + lo % 2 ^ 64) (sym e1) in
+        a ∙ b ∙ grind (s2, add-mul, mul_assoc, mul_comm, mul_left_comm) in
+    let pm : P % d ≡ S = ap (λ v. v % d) whole ∙ mul-add-mod_self_right (q * 2 ^ 64 + q') d S ∙ mod-eq_of_lt sl in
+    let sh : x * y * C % (m * C) ≡ x * y % m * C = shifted-mod (x * y) m C mp cp in
+    let pc : P ≡ x * y * C = pv ∙ grind (mul_assoc, mul_comm, mul_left_comm) in
+    let sv : S ≡ x * y % m * C = sym pm ∙ ap (λ v. v % d) pc ∙ ap (λ v. x * y * C % v) dv ∙ sh in
+    ap (λ v. v / C) sv ∙ mul-div_cancel (x * y % m) cp
+
+-- Two limbs `l0, l1` with `l1 > 0`, read as `w`, shifted by the leading zeros `z` of `l1`.
+pub two-shifted : (L : List ℕ) (l1 z w d : ℕ) → length L ≡ 2 → get_or L 0 0 < 2 ^ 64 → l1 ≡ get_or L 1 0
+    → LeadingZeros 64 l1 z → 0 < l1 → w ≡ value L → d ≡ w * 2 ^ z % 2 ^ 128
+    → (d ≡ value L * 2 ^ z) × (2 ^ 127 ≤ d)
+two-shifted L l1 z w d l2 l0 g1 zeros pos wv dv =
+    let nm = normalize l1 z zeros pos in
+    let zb : z < 64 = shift-bound l1 (l1 * 2 ^ z) z pos (λ _. l1 * 2 ^ z) nm.0 in
+    let v2 : value L ≡ get_or L 0 0 + 2 ^ 64 * get_or L 1 0 = value-two L l2 in
+    let v2' : value L ≡ get_or L 0 0 + 2 ^ 64 * l1 = v2 ∙ ap (λ v. get_or L 0 0 + 2 ^ 64 * v) (sym g1) in
+    let tn = two-normal (get_or L 0 0) l1 z l0 nm.0 nm.1 zb in
+    let ex : value L * 2 ^ z < 2 ^ 128 = omega (ap (λ v. v * 2 ^ z) v2', tn.0) in
+    let dd : d ≡ value L * 2 ^ z = dv ∙ ap (λ v. v * 2 ^ z % 2 ^ 128) wv ∙ mod-eq_of_lt ex in
+    (dd, omega (dd, ap (λ v. v * 2 ^ z) v2', tn.1))
+
+pub shift-bound128 : (m d z : ℕ) → 0 < m → d ≡ m * 2 ^ z → d < 2 ^ 128 → z < 128
+shift-bound128 m d z pos e lt =
+    let cases : (z < 128) ⊎ (128 ≤ z) = omega in
+    elim cases [
+      inl s ↦ s
+    | inr g ↦ absurd (omega (e, lt, two-pow-le-two-pow 128 z g, mul-le-mul_right {m = 1} {n = m} (2 ^ z) (omega pos)))
+    ]

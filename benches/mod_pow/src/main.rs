@@ -1,7 +1,7 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Times `Modulus::pow` and `Modulus::mul` with an odd modulus of `n` limbs, and base, factors and
+//! Times `Modulus::pow`, `Modulus::mul` and `Modulus::square` (each checked against the product reduced) with an odd modulus of `n` limbs, and base, factors and
 //! exponent of `n` limbs below it (a second argument `pow` skips `mul`, for profiling): best of three, in nanoseconds per call, with a checksum that
 //! keeps the work from being optimized away; then even moduli of the same lengths, even moduli whose low half is zero, and a one-word modulus with exponents of 16 and 256
 //! limbs. Proved, so that the machine-code kernels run: the base
@@ -38,7 +38,7 @@ fn main() {
     };
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut checksum: u64 = 0;
-    println!("{:>6} {:>14} {:>14}", "limbs", "ns/pow", "ns/mul");
+    println!("{:>6} {:>14} {:>14} {:>14}", "limbs", "ns/pow", "ns/mul", "ns/square");
     for &n in lengths.iter() {
         let mut ms = limbs(&mut state, n);
         ms[0] |= 1;
@@ -84,7 +84,22 @@ fn main() {
                 best_mul = ns;
             }
         }
-        println!("{:>6} {:>14.0} {:>14.0}", n, best, best_mul);
+        let mut best_square = f64::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for _ in 0..mul_rounds {
+                let p = modulus.square(&a);
+                checksum = checksum.wrapping_add(p.limb_count() as u64);
+            }
+            let ns = start.elapsed().as_nanos() as f64 / core::cmp::max(mul_rounds, 1) as f64;
+            if ns < best_square {
+                best_square = ns;
+            }
+        }
+        if modulus.mul(&a, &b) != modulus.reduce(&(&a * &b)) || modulus.square(&a) != modulus.reduce(&(&a * &a)) {
+            println!("MISMATCH at {} limbs", n);
+        }
+        println!("{:>6} {:>14.0} {:>14.0} {:>14.0}", n, best, best_mul, best_square);
     }
     if std::env::args().nth(1).is_none() {
         // Even moduli of `n` limbs.
