@@ -138,7 +138,7 @@ Done (2026-12-25):
   (an exact zero is `+0`; rounding a float keeps a zero's sign).
 
 - `limbs/float` (crate `limbs_float`), **the limb-level core**, begun: `round(xs, b, p, rm)`
-  rounds a number of exactly `b > p` bits to an aligned significand of `⌈p/64⌉` limbs, with a
+  rounds a number of exactly `b ≥ p` bits to an aligned significand of `⌈p/64⌉` limbs, with a
   `carry` flag (the rounding reached `2^p`: the significand is `2^(64l−1)` and the exponent rises
   by one) and the `Ordering`, all proved against `round_div rm N 2^(b−p)`; `widen(xs, b, p)` is the
   exact case `b ≤ p`. The mode is the caller's, already mirrored for a negative sign. It never sees
@@ -146,9 +146,11 @@ Done (2026-12-25):
 
 Next, in order:
 
-1. **Use the core**: `BigExponentFloat`'s `round_shifted` and `from_float_prec_round` call `round`
-   and `widen` on the significand's limbs instead of `shr_round` plus `<< pad`, with a lemma from
-   `round`'s contract to `rounds-div`'s; then the same for `Float`, with a word exponent.
+1. **Use the core further**: `BigExponentFloat`'s `round_shifted` now calls `round` (through
+   `round_significand`, whose contract has the shapes `code-carry` and `code-plain` take), 15–50%
+   faster (`benches/float_round`). Left: `widen` for the exact branches, Exact decided from the
+   core's `Ordering`, and `Float`'s paths with a word exponent instead of going through
+   `BigExponentFloat` and `fit_range`.
 2. **Shifts for `Float`**, through `fit_range`, and Azurite's `clampReal` as a lemma (the range
    rules stated on the real value).
 

@@ -1668,4 +1668,12 @@ the Toom-3 notes:
   index or a wrong constant instead.
 - **A copied proof transfers with the receiver renamed.** `Natural::shr_round_up`'s answer proved
   `limbs_float::round_up` once `known.args.self.now` was replaced by `value known.args.xs.now`.
+- **Shape a helper's contract to the lemmas its caller already uses.** `round_significand` ensures
+  the significand as `cond carry (r / 2^1 · 2^pad) (r · 2^pad)`, the forms `code-carry` and
+  `code-plain` were written for `shr_round`'s code, so `round_shifted`'s three answers kept their
+  structure; only the facts feeding them changed (`b = p + shift` by one `prove!`).
+- **Back up files under distinct names.** Saving `big_exponent_float/proofs/Lib.antt` and
+  `limbs/float/proofs/Lib.antt` into one folder kept only the second; the "restore" then checked
+  with `cmp` against the same overwritten copy and passed. Name backups by path, and compare a
+  restore with `git diff` as well.
 

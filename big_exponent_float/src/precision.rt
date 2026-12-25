@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Rounding a float to another precision (Azurite's `setPrecRound`). A finite value is
-//! `m · 2^(e - w)` with the `w`-bit significand `m` in `[2^(w-1), 2^w)`. To fewer bits `p`, one
-//! rounded shift of `m` by `w - p` bits rounds `m / 2^(w - p)`, which lies in `[2^(p-1), 2^p)`, and
-//! a carry to `2^p` is halved (`lemmas/Bridge.antt`). To as many bits or more, `m` is shifted left
-//! to the new width, and the value is kept exactly.
+//! `m · 2^(e - w)` with the `w`-bit significand `m` in `[2^(w-1), 2^w)`. To fewer bits `p`, the
+//! limb-level core (`limbs_float::round`) rounds `m / 2^(w - p)`, which lies in `[2^(p-1), 2^p)`,
+//! straight to an aligned significand, and a carry to `2^p` raises the exponent
+//! (`lemmas/Bridge.antt`). To as many bits or more, `m` is shifted left to the new width, and the
+//! value is kept exactly.
 
 use core::cmp::Ordering;
 
-use base::rounding::{RoundingMode, ShrRound};
+use base::rounding::RoundingMode;
 use integer::Integer;
 use natural::Natural;
 
@@ -21,6 +22,35 @@ ghost { from reals.Field.CompleteField use rat };
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
 ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+
+/// `m`, of exactly `b ≥ prec` bits, rounded to `prec` bits by `rm` as a significand (the low
+/// `pad` bits zero), by the limb-level core on `m`'s limbs; whether the rounding carried to
+/// `2^prec`, in which case the significand is that of `2^(prec-1)`; and how `r · 2^(b - prec)`
+/// compares with `m`, for `r` the rounded number.
+#[total]
+fn round_significand(m: &Natural, b: u128, prec: u64, rm: RoundingMode) -> (Natural, bool, Ordering)
+    requires prec_pos { 1 ≤ prec }
+    requires at_least { prec ≤ b }
+    requires low { 2 ^ (b - 1) ≤ m.now }
+    requires high { m.now < 2 ^ b }
+    ensures carry { result.1 ≡ eqb (round_div rm m.now (2 ^ (b - prec))) (2 ^ prec) }
+    ensures significand {
+        result.0 ≡ cond result.1 (round_div rm m.now (2 ^ (b - prec)) / 2 ^ 1 * 2 ^ ((64 - prec % 64) % 64))
+            (round_div rm m.now (2 ^ (b - prec)) * 2 ^ ((64 - prec % 64) % 64))
+    }
+    ensures order { result.2 ≡ nat_cmp (round_div rm m.now (2 ^ (b - prec)) * 2 ^ (b - prec)) m.now }
+{
+    let (limbs, carry, o) = match m {
+        Natural::Small(x) => {
+            let xs = [*x];
+            limbs_float::round(&xs, b, prec, rm)
+        }
+        Natural::Large { limbs, .. } => limbs_float::round(limbs, b, prec, rm),
+    };
+    (Natural::from_owned_limbs_asc(limbs), carry, o)
+}
 
 impl BigExponentFloat {
     /// `±(m / 2^shift) · 2^(exponent - prec)` rounded to `prec` bits by `rm`, for
@@ -46,16 +76,14 @@ impl BigExponentFloat {
             }
         }
         let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
-        let (r, o) = m.shr_round(shift, y_rm);
-        let pad = (64 - prec % 64) % 64;
-        let carry = r.significant_bits() > prec as u128;
+        let b = m.significant_bits();
+        prove! { b ≡ prec + shift };
+        let (significand, carry, o) = round_significand(&m, b, prec, y_rm);
         let o = if sign { o } else { o.reverse() };
         if carry {
-            let significand = (r >> 1u64) << pad;
             let exponent = exponent + Integer::from(1u64);
             (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
         } else {
-            let significand = r << pad;
             (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
         }
     }
