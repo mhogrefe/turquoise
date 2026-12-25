@@ -1653,3 +1653,19 @@ the Toom-3 notes:
   just `4j`, which the earlier `vec!` of `2j` bounds; size buffers to what the callee requires.
 - **`omega` takes a product with a quotient as one unknown.** Given `O ≡ M / P`, it does not see
   `P * O` as `P * (M / P)`; pass `ap (λ v. P * v) ov`. The same held for `2^k * q` with `q ≡ 0`.
+- **Cut a rounding into steps with their own contracts.** `limbs_float::round` first had one body
+  of shift, mask, truncate, increment and carry, and left a dozen goals mixing `deref_mut`
+  chains with arithmetic. Split into `floor_shifted`, `clear_low_bits` and `set_top`, each with a
+  two-line contract, the answers became short, and `round` itself needed only the arithmetic
+  (`round-bounds`, `round-step`). One lemma, `take-fits`, serves every truncation: a number in
+  `[2^(64l − 1), 2^(64l))` has at least `l` limbs, and `take l` keeps it, so a callee that
+  promises no length (`limbs_shift::shr`) needs none.
+- **`(p + 63) / 64` overflows a `u64` `p`.** The goal `p + 63 < 2^64` is real: compute it in
+  `u128`.
+- **Planted bugs must keep the branch structure.** Negating a condition (`bit_at(..)` to
+  `!bit_at(..)`) renames its facts (`if-not-bit_at`), and making two arms equal renamed the join;
+  both refusals named a missing field, which says nothing about the contract. Plant a wrong bit
+  index or a wrong constant instead.
+- **A copied proof transfers with the receiver renamed.** `Natural::shr_round_up`'s answer proved
+  `limbs_float::round_up` once `known.args.self.now` was replaced by `value known.args.xs.now`.
+

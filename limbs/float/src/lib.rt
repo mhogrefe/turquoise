@@ -1,0 +1,168 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The limb-level core of the floats: significands as limb slices, with no exponent. `round`
+//! rounds a number of `b` bits to `p` bits and returns the significand aligned to whole limbs
+//! (`⌈p/64⌉` of them, the low `64⌈p/64⌉ - p` bits zero), whether the rounding carried to `2^p`
+//! (the exponent's one adjustment) and how the result compares: one shift, one allocation.
+
+#![targets("x86_64-linux")]
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.Bits use test_bit };
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+
+/// Bit `index` of the number.
+#[total]
+pub fn bit_at(xs: &[u64], index: u128) -> bool
+    ensures { result ≡ test_bit (value xs.now) index }
+{
+    let i = index / 64;
+    if i >= xs.len() as u128 {
+        false
+    } else {
+        (xs[i as usize] >> ((index % 64) as u64)) & 1 == 1
+    }
+}
+
+/// Whether `value / 2 ^ bits` is exact, and whether rounding it by `rm` takes the floor plus one.
+/// Only bits are read. `Exact` takes the floor: its callers have proved that the shift is exact.
+#[total]
+pub fn round_up(xs: &[u64], bits: u128, rm: RoundingMode) -> (bool, bool)
+    ensures exact { result.0 ≡ eqb (value xs.now % 2 ^ bits) 0 }
+    ensures up { round_div rm (value xs.now) (2 ^ bits) ≡ value xs.now / 2 ^ bits + cond result.1 1 0 }
+    ensures sides { result.0 ≡ true → result.1 ≡ false }
+{
+    if limbs_shift::divisible_by_power_of_two(xs, bits) {
+        return (true, false);
+    }
+    match rm {
+        RoundingMode::Down => (false, false),
+        RoundingMode::Floor => (false, false),
+        RoundingMode::Up => (false, true),
+        RoundingMode::Ceiling => (false, true),
+        RoundingMode::Nearest => {
+            // The shift isn't exact, so `bits` is positive. Bit `bits - 1` says whether the
+            // remainder is at least half, the bits below it whether it is more, and bit `bits`,
+            // the quotient's lowest, settles a tie.
+            if !bit_at(xs, bits - 1) {
+                (false, false)
+            } else if !limbs_shift::divisible_by_power_of_two(xs, bits - 1) || bit_at(xs, bits) {
+                (false, true)
+            } else {
+                (false, false)
+            }
+        }
+        RoundingMode::Exact => (false, false),
+    }
+}
+
+/// A number of `b ≤ p` bits as a significand of precision `p`: shifted up to `⌈p/64⌉` whole limbs,
+/// exactly.
+#[total]
+pub fn widen(xs: &[u64], b: u128, p: u64) -> Vec<u64>
+    requires bits_pos { 1 ≤ b }
+    requires shorter { b ≤ p }
+    requires below { value xs.now < 2 ^ b }
+    requires needed { 2 ^ (b - 1) ≤ value xs.now }
+    ensures value { value result ≡ value xs.now * 2 ^ (64 * ((p + 63) / 64) - b) }
+    ensures length { length result ≡ (p + 63) / 64 }
+{
+    let l = ((p as u128 + 63) / 64) as usize;
+    let width = 64 * l as u128;
+    let mut ys = limbs_shift::shl(xs, (width - b) as u64);
+    ys.truncate(l);
+    ys
+}
+
+/// Clears the low `bits` bits, for `bits < 64`: they lie in the lowest limb.
+#[total]
+pub fn clear_low_bits(xs: &mut [u64], bits: u64)
+    requires nonempty { 1 ≤ length xs.old }
+    requires short { bits < 64 }
+    ensures value { value xs.new ≡ value xs.old / 2 ^ bits * 2 ^ bits }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let low = xs[0] & ((1u64 << bits) - 1);
+    xs[0] -= low;
+}
+
+/// A zero of `n ≥ 1` limbs made `2^(64n - 1)`: the significand of a carry to the next power of 2.
+#[total]
+pub fn set_top(xs: &mut [u64])
+    requires nonempty { 1 ≤ length xs.old }
+    requires zero { value xs.old ≡ 0 }
+    ensures value { value xs.new ≡ 2 ^ (64 * length xs.old - 1) }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let n = xs.len();
+    xs[n - 1] = 1u64 << 63;
+}
+
+/// `⌊N / 2^t⌋ · 2^pad` in `l` limbs, for a number `N` that puts it in `[2^(64l - 1), 2^(64l))`: one
+/// shift of `xs`, right or left, the bits below `pad` cleared, and the limbs above `l` dropped.
+#[total]
+pub fn floor_shifted(xs: &[u64], t: u128, pad: u64, l: usize) -> Vec<u64>
+    requires short { pad < 64 }
+    requires low { 2 ^ (64 * l - 1) ≤ value xs.now / 2 ^ t * 2 ^ pad }
+    requires high { value xs.now / 2 ^ t * 2 ^ pad < 2 ^ (64 * l) }
+    requires nonempty { 1 ≤ l }
+    ensures value { value result ≡ value xs.now / 2 ^ t * 2 ^ pad }
+    ensures length { length result ≡ l }
+{
+    let mut ys = if t >= pad as u128 {
+        limbs_shift::shr(xs, t - pad as u128)
+    } else {
+        limbs_shift::shl(xs, (pad as u128 - t) as u64)
+    };
+    clear_low_bits(&mut ys, pad);
+    ys.truncate(l);
+    ys
+}
+
+/// A number of `b > p` bits rounded to `p` bits by `rm`, as a significand: `⌈p/64⌉` limbs, the low
+/// `64⌈p/64⌉ - p` bits zero. Also whether the rounding carried to `2^p`, in which case the
+/// significand is `2^(p-1)` and the exponent must rise by one, and how the rounded number compares
+/// with the exact one. One shift of `xs` puts the kept bits in place, the bits below are cleared,
+/// and the rounding adds one at the lowest kept bit.
+#[total]
+pub fn round(xs: &[u64], b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, Ordering)
+    requires prec_pos { 1 ≤ p }
+    requires longer { p < b }
+    requires below { value xs.now < 2 ^ b }
+    requires needed { 2 ^ (b - 1) ≤ value xs.now }
+    ensures length { length result.0 ≡ (p + 63) / 64 }
+    ensures carry { result.1 ≡ eqb (round_div rm (value xs.now) (2 ^ (b - p))) (2 ^ p) }
+    ensures value {
+        value result.0 ≡ cond result.1 (2 ^ (64 * ((p + 63) / 64) - 1))
+            (round_div rm (value xs.now) (2 ^ (b - p)) * 2 ^ (64 * ((p + 63) / 64) - p))
+    }
+    ensures order {
+        result.2 ≡ nat_cmp (round_div rm (value xs.now) (2 ^ (b - p)) * 2 ^ (b - p)) (value xs.now)
+    }
+{
+    let l = ((p as u128 + 63) / 64) as usize;
+    let pad = (64 - p % 64) % 64;
+    let t = b - p as u128;
+    let (exact, up) = round_up(xs, t, rm);
+    let mut ys = floor_shifted(xs, t, pad, l);
+    let mut carry = false;
+    if up {
+        carry = limbs_add::add_limb_in_place(&mut ys, 1u64 << pad);
+        if carry {
+            set_top(&mut ys);
+        }
+    }
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (ys, carry, o)
+}
