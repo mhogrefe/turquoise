@@ -1419,6 +1419,23 @@ the Toom-3 notes:
 - **`neg` on ℚ comes in two spellings.** `native.Rat`'s `Q.neg` and `neg ⦃ℚ_field⦄` are the same
   only after `unfolding Q.neg neg reals.Field.RatField.ℚ_field`. A lemma stated with `Q.neg`
   (`rat-negQ`, `negQ-neg`) under that line lets the rest use `rat-neg` and `neg-neg` at ℚ.
+- **No cumulativity: a relation's cases must share one level.** `RoundsVal` is a `Σ` over `Ext R`
+  (level `ℓ`) for a number but a path between floats (level 0) for NaN, so the exact cases end in
+  `× Unit {ℓ}`. `Compares Equal` is stated as two `≤ₑ` rather than a path in `Ext R`, which keeps
+  `Compares` in `Type 0` beside the `<ₑ` cases.
+- **Constructor clashes by a tag.** For the 25 cases of `to_val-unique`, a local
+  `abbrev tag : Option (Ext R) → ℕ` (NaN 0, `-∞` 1, a number 2, `+∞` 3) refutes every pair of
+  kinds by `absurd (omega (ap tag ev))`; only zero against finite, and finite against finite, need
+  an argument.
+- **Uniqueness of a dyadic representation in ℕ.** After `nat-pow2` and `frac-eq-inv`, two values
+  `m · 2^y` and `n · 2^z` become `m · 2^A = n · 2^B` in ℕ (`A`, `B` sums of the exponents' parts).
+  With `m, n ∈ [2^(w−1), 2^w)`, `A < B` would make the right side at least `2^w · 2^A`
+  (`scaled-unique`), and `eq_of_parts` turns `A = B` back into equal exponents.
+- **Check that `bazel build` checks the new file.** A build that ends in seconds after `.dev` runs
+  may be all cache hits. Planting a bug and building again showed the check covers the new lemmas.
+- **A backup must be taken before the first edit.** A planted-bug script that ran `sed` on the
+  backup path restored the bug; compare the restored file with the intended text, not only with the
+  backup.
 - **`rw` doesn't see through `scaled`.** `rw (scaled-is a k) b` fails when `b` mentions
   `scaled`'s unfolded form; `subst (λ w. … ≤ w) (scaled-is a k) b` names the spot.
 

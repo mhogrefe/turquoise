@@ -6,7 +6,8 @@ Status: milestone 2 under way, 2026-12-25. Crates `big_exponent_float` and `floa
   absolute value;
 - exact conversion from `Natural` and `Integer`, at the least precision that holds the number, as
   Malachite documents (Azurite's `ofAzNat` used the bit length; its author is changing it to match);
-- the rounding target `float_set p`, and the binade lemmas: rounding in every mode, for either sign.
+- the rounding target `float_set p`, and the binade lemmas: rounding in every mode, for either sign;
+- the specification helpers `RoundsVal` and `LiftsVal`, and the uniqueness of their answers.
 
 ## Goal
 
@@ -90,16 +91,23 @@ Done (2026-12-25):
     floors of every real. It also wants `Symmetric`, whose tie rule would mean classifying every
     neighbouring pair of floats. Base's `floor-neg` and `ceiling-neg` now come as `floor-neg-of`
     and `ceiling-neg-of`, which need only closure under negation (`float-has-neg`).
+- `specs/Lift.antt`, **the specification helpers**, Azurite's by name, generic over the ordered
+  field: `RoundsVal p mode v (x, o)` (`roundVal`: NaN and the infinities exact; for a number `r`,
+  `x`'s value is the rounding of `r` to `float_set p`, a finite nonzero `x` has precision `p`, and
+  `o` compares the two), `LiftsVal`, `LiftsVal0`, `LiftsVal2`, `LiftsVal3` and `LiftsE`.
+- `lemmas/Unique.antt`: `rounds_val-unique`, so `RoundsVal` has at most one answer among valid
+  floats, and a contract stated with it is as strong as an equality. It rests on `to_val-unique`
+  (a valid float of precision `p` is determined by its value) and `finite-inj` (a finite value
+  determines sign, exponent and significand).
 
 Next, in order:
 
-1. **`RoundsVal`, `LiftsVal` and friends** on top: a result float whose value is the rounding,
-   whose precision is `p`, and an `Ordering` matching the comparison; uniqueness from base's
-   `rounds-unique` and the uniqueness of a float's representation at a precision.
-2. **Code: from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`): one rounded division
-   of the scaled numerator by the denominator, a carry to `2^p` halved; contract by the binade lemmas.
-3. **`set_prec_round`**, by `shr_round` of the significand (the binade lemmas again, with `y` an integer).
-4. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
+1. **Code: from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`): one rounded division
+   of the scaled numerator by the denominator, a carry to `2^p` halved; contract `RoundsVal`, by the
+   binade lemmas. First a bridge lemma: the float built from the rounded natural `r` and the scale
+   `k` (with the carry case `r = 2^p` moved to the next exponent) satisfies `RoundsNum`.
+2. **`set_prec_round`**, by `shr_round` of the significand (the binade lemmas again, with `y` an integer).
+3. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
 
 ## Special functions
 

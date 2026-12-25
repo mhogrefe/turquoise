@@ -1,0 +1,213 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A valid float of a given precision is determined by its value, and so `RoundsVal` has at most
+-- one answer among valid floats: a contract stated with it is as strong as an equality.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ℤ, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌≤◌ as ◌≤ℚ◌, ◌<◌ as ◌<ℚ◌
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use mul-le-mul, mul-lt-mul_of_pos_right, mul_assoc, mul_comm, pow-add, pow-suc
+from Rattle.big_exponent_float.specs.Value use Aligned, BigFloat, Valid, finite, finite_value, infinity, nan, pow2, signed,
+    to_val, width, zero
+from Rattle.big_exponent_float.specs.Lift use AtPrec, Compares, RoundsVal
+from Rattle.big_exponent_float.specs.Target use float_set
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from Rattle.base.specs.Lemmas.RoundingTarget use le_of_lt, lt-le-false, rounds-unique
+from Rattle.base.types use rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from reals.Field.CompleteField use OrderedField, rat
+from reals.Field.FieldLaws use rat_reflects
+from reals.Field.Size use ≤_of_≡
+from std.Option use Option, none, some
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq-inv, frac-lt, nat-pow2, neg-nonpos, negQ-neg, negQ-zero, pow2-pos
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `m · X = n · X` with `X > 0` gives `m = n`.
+pub cancel-pos : (m n X : ℕ) → 0 < X → m * X ≡ n * X → m ≡ n
+cancel-pos m n X xp e =
+    let cases : (m < n) ⊎ (n < m) ⊎ (m ≡ n) = omega in
+    elim cases [
+      inl lt ↦ absurd (omega (e, mul-lt-mul_of_pos_right {m = m} {n = n} {k = X} lt xp))
+    | inr rest ↦ elim rest [
+        inl gt ↦ absurd (omega (e, mul-lt-mul_of_pos_right {m = n} {n = m} {k = X} gt xp))
+      | inr eq ↦ eq
+      ]
+    ]
+
+-- `m · 2^A < n · 2^B` when `A < B` and `m, n ∈ [2^(w-1), 2^w)`.
+gap : (w m n A B : ℕ) → 1 ≤ w → m < 2 ^ w → 2 ^ (w - 1) ≤ n → A < B → m * 2 ^ A < n * 2 ^ B
+gap w m n A B one mh nl lt =
+    let d = B - A in
+    let bd : B ≡ A + d = omega in
+    let pb : 2 ^ B ≡ 2 ^ A * 2 ^ d = ap (λ x. 2 ^ x) bd ∙ pow-add 2 A d in
+    let two : 2 ^ 1 ≤ 2 ^ d = two-pow-le-two-pow 1 d omega in
+    let wd : w ≡ suc (w - 1) = omega in
+    let ww : 2 ^ w ≡ 2 ^ (w - 1) * 2 = ap (λ x. 2 ^ x) wd ∙ pow-suc 2 (w - 1) in
+    let big : 2 ^ (w - 1) * 2 ^ 1 ≤ n * 2 ^ d = mul-le-mul nl two in
+    let lt2 : m * 2 ^ A < n * 2 ^ d * 2 ^ A =
+        mul-lt-mul_of_pos_right {m = m} {n = n * 2 ^ d} {k = 2 ^ A} (omega (mh, big, ww)) (two-pow-pos A) in
+    let e2 : n * 2 ^ B ≡ n * 2 ^ d * 2 ^ A =
+        ap (λ x. n * x) (pb ∙ mul_comm (2 ^ A) (2 ^ d)) ∙ sym (mul_assoc n (2 ^ d) (2 ^ A)) in
+    omega (lt2, e2)
+
+-- `m · 2^A = n · 2^B` with `m, n ∈ [2^(w-1), 2^w)` forces `A = B` and `m = n`.
+pub scaled-unique : (w m n A B : ℕ) → 1 ≤ w → 2 ^ (w - 1) ≤ m → m < 2 ^ w → 2 ^ (w - 1) ≤ n → n < 2 ^ w
+    → m * 2 ^ A ≡ n * 2 ^ B → (A ≡ B) × (m ≡ n)
+scaled-unique w m n A B one ml mh nl nh e =
+    let cases : (A < B) ⊎ (B < A) ⊎ (A ≡ B) = omega in
+    let ab : A ≡ B = elim cases [
+        inl lt ↦ absurd (omega (e, gap w m n A B one mh nl lt))
+      | inr rest ↦ elim rest [
+          inl gt ↦ absurd (omega (e, gap w n m B A one nh ml gt))
+        | inr eq ↦ eq
+        ]
+      ] in
+    (ab, cancel-pos m n (2 ^ A) (two-pow-pos A) (e ∙ ap (λ x. n * 2 ^ x) (sym ab)))
+
+-- Signs of positive numbers are unique.
+sign-split : (s t : Bool) (v w : ℚ) → Q.𝟘 <ℚ v → Q.𝟘 <ℚ w → signed s v ≡ signed t w → (s ≡ t) × (v ≡ w)
+sign-split true true v w vp wp e = (refl, e)
+sign-split false false v w vp wp e = (refl, sym (negQ-neg v) ∙ ap Q.neg e ∙ negQ-neg w)
+sign-split true false v w vp wp e =
+    absurd (vp (subst (λ t. t ≤ℚ Q.𝟘) (sym e) (neg-nonpos w (Q.total w Q.𝟘 wp))))
+sign-split false true v w vp wp e =
+    absurd (wp (subst (λ t. t ≤ℚ Q.𝟘) e (neg-nonpos v (Q.total v Q.𝟘 vp))))
+
+nat-pos : (m : ℕ) → 0 < m → Q.𝟘 <ℚ nat m
+nat-pos m h = frac-lt 0 1 m 1 omega omega omega
+
+-- The parts of `e - W`.
+sub-parts : (e : ℤ) (W : ℕ) → (positive_part (e -ℤ pos W) ≡ positive_part e - (negative_part e + W))
+    × (negative_part (e -ℤ pos W) ≡ negative_part e + W - positive_part e)
+sub-parts e W =
+    let a = positive_part-add e (neg_ℤ (pos W)) in
+    let b = negative_part-add e (neg_ℤ (pos W)) in
+    let c = positive_part-neg (pos W) in
+    let d = negative_part-neg (pos W) in
+    (omega (a, c, d), omega (b, c, d))
+
+-- **A finite float's value determines its sign, exponent and significand** at a precision.
+pub finite-inj : (s t : Bool) (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n
+    → finite_value s e p m ≡ finite_value t f p n → (s ≡ t) × (e ≡ f) × (m ≡ n)
+finite-inj s t e f p m n am an ev =
+    let W = width p in
+    let y = e -ℤ pos W in
+    let z = f -ℤ pos W in
+    let one : 1 ≤ W = omega am.0 in
+    let mp : 0 < m = omega (am.1, two-pow-pos (W - 1)) in
+    let np : 0 < n = omega (an.1, two-pow-pos (W - 1)) in
+    let vp = Q.mul-pos (nat m) (pow2 y) (nat-pos m mp) (pow2-pos y) in
+    let wp = Q.mul-pos (nat n) (pow2 z) (nat-pos n np) (pow2-pos z) in
+    let sv = sign-split s t _ _ vp wp ev in
+    let fr = frac-eq-inv _ _ _ _ (two-pow-pos _) (two-pow-pos _) (sym (nat-pow2 m y) ∙ sv.1 ∙ nat-pow2 n z) in
+    let A = positive_part y + negative_part z in
+    let B = positive_part z + negative_part y in
+    let ea : m * 2 ^ positive_part y * 2 ^ negative_part z ≡ m * 2 ^ A =
+        mul_assoc m _ _ ∙ ap (λ x. m * x) (sym (pow-add 2 (positive_part y) (negative_part z))) in
+    let eb : n * 2 ^ positive_part z * 2 ^ negative_part y ≡ n * 2 ^ B =
+        mul_assoc n _ _ ∙ ap (λ x. n * x) (sym (pow-add 2 (positive_part z) (negative_part y))) in
+    let su = scaled-unique W m n A B one am.1 am.2 an.1 an.2 (sym ea ∙ fr ∙ eb) in
+    let py = sub-parts e W in
+    let pz = sub-parts f W in
+    let ef : e ≡ f = eq_of_parts e f (omega (su.0, py.0, py.1, pz.0, pz.1)) in
+    (sv.0, ef, su.1)
+
+signed-zero : (s : Bool) (v : ℚ) → Q.𝟘 <ℚ v → signed s v ≡ Q.𝟘 → ⊥
+signed-zero true v vp z = vp (subst (λ t. t ≤ℚ Q.𝟘) (sym z) (Q.≤_refl Q.𝟘))
+signed-zero false v vp z =
+    let vz : v ≡ Q.𝟘 = sym (negQ-neg v) ∙ ap Q.neg z ∙ negQ-zero in
+    vp (subst (λ t. t ≤ℚ Q.𝟘) (sym vz) (Q.≤_refl Q.𝟘))
+
+-- A finite float is not zero.
+pub finite-nonzero : (s : Bool) (e : ℤ) (p m : ℕ) → Aligned p m → finite_value s e p m ≡ Q.𝟘 → ⊥
+finite-nonzero s e p m am z =
+    let y = e -ℤ pos (width p) in
+    let mp : 0 < m = omega (am.1, two-pow-pos (width p - 1)) in
+    let vp = Q.mul-pos (nat m) (pow2 y) (nat-pos m mp) (pow2-pos y) in
+    signed-zero s _ vp z
+
+-- Two finite floats of precision `p` with one value are one float.
+finite-eq : (p : ℕ) (s t : Bool) (e f : ℤ) (q r m n : ℕ) → Aligned q m → Aligned r n → q ≡ p → r ≡ p
+    → finite_value s e q m ≡ finite_value t f r n → finite s e q m ≡ finite t f r n
+finite-eq p s t e f q r m n va vb qa qb ev =
+    let rq : r ≡ q = qb ∙ sym qa in
+    let vb' : Aligned q n = subst (λ k. Aligned k n) rq vb in
+    let ev' : finite_value s e q m ≡ finite_value t f q n = ev ∙ ap (λ k. finite_value t f k n) rq in
+    let u = finite-inj s t e f q m n va vb' ev' in
+    rw (u.0, u.1, u.2, rq) refl
+
+-- Which kind of value: NaN, `-∞`, a number, `+∞`.
+abbrev tag {ℓ} : {R : Type ℓ} → Option (Ext R) → ℕ
+tag none = 0
+tag (some bot) = 1
+tag (some (fin _)) = 2
+tag (some top) = 3
+
+some-inj {ℓ} : {A : Type ℓ} (a b : A) → some a ≡ some b → a ≡ b
+some-inj a b e = ap (λ o. elim o [ none ↦ a | some c ↦ c ]) e
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  fin-inj : (a b : R) → fin a ≡ fin b → a ≡ b
+  fin-inj a b e = ap (λ s. elim s [ bot ↦ a | fin t ↦ t | top ↦ a ]) e
+
+  rat-inj : (a b : ℚ) → rat {R = R} a ≡ rat b → a ≡ b
+  rat-inj a b e = Q.≤_antisymm a b (rat_reflects R a b (≤_of_≡ _ _ e)) (rat_reflects R b a (≤_of_≡ _ _ (sym e)))
+
+  -- **A valid float of precision `p` is determined by its value.**
+  pub to_val-unique : (p : ℕ) (x y : BigFloat) → Valid x → Valid y → AtPrec p x → AtPrec p y
+      → to_val {R = R} x ≡ to_val y → x ≡ y
+  to_val-unique p nan nan va vb qa qb ev = refl
+  to_val-unique p nan (infinity true) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p nan (infinity false) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p nan zero va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p nan (finite t f r n) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity true) nan va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity true) (infinity true) va vb qa qb ev = refl
+  to_val-unique p (infinity true) (infinity false) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity true) zero va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity true) (finite t f r n) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity false) nan va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity false) (infinity true) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity false) (infinity false) va vb qa qb ev = refl
+  to_val-unique p (infinity false) zero va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (infinity false) (finite t f r n) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p zero nan va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p zero (infinity true) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p zero (infinity false) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p zero zero va vb qa qb ev = refl
+  to_val-unique p zero (finite t f r n) va vb qa qb ev = absurd (finite-nonzero t f r n vb (sym (rat-inj _ _ (fin-inj _ _ (some-inj _ _ ev)))))
+  to_val-unique p (finite s e q m) nan va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (finite s e q m) (infinity true) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (finite s e q m) (infinity false) va vb qa qb ev = absurd (omega (ap tag ev))
+  to_val-unique p (finite s e q m) zero va vb qa qb ev = absurd (finite-nonzero s e q m va (rat-inj _ _ (fin-inj _ _ (some-inj _ _ ev))))
+  to_val-unique p (finite s e q m) (finite t f r n) va vb qa qb ev = finite-eq p s t e f q r m n va vb qa qb (rat-inj _ _ (fin-inj _ _ (some-inj _ _ ev)))
+
+  -- The ordering is determined by the rounded value and the number.
+  pub compares-unique : (o o' : Ordering) (s : Ext R) (r : R) → Compares o s r → Compares o' s r → o ≡ o'
+  compares-unique Less Less s r a b = refl
+  compares-unique Equal Equal s r a b = refl
+  compares-unique Greater Greater s r a b = refl
+  compares-unique Less Equal s r a b = absurd (lt-le-false s (fin r) a b.1)
+  compares-unique Equal Less s r a b = absurd (lt-le-false s (fin r) b a.1)
+  compares-unique Less Greater s r a b = absurd (lt-le-false s (fin r) a (le_of_lt (fin r) s b))
+  compares-unique Greater Less s r a b = absurd (lt-le-false s (fin r) b (le_of_lt (fin r) s a))
+  compares-unique Equal Greater s r a b = absurd (lt-le-false (fin r) s b a.0)
+  compares-unique Greater Equal s r a b = absurd (lt-le-false (fin r) s a b.0)
+
+  -- **`RoundsVal` has at most one answer among valid floats.**
+  pub rounds_val-unique : (p : ℕ) (mode : rounding-RoundingMode) (v : Option (Ext R)) (a b : BigFloat × Ordering)
+      → RoundsVal p mode v a → RoundsVal p mode v b → Valid a.0 → Valid b.0 → (a.0 ≡ b.0) × (a.1 ≡ b.1)
+  rounds_val-unique p mode none a b ha hb va vb = (ha.0 ∙ sym hb.0, ha.1 ∙ sym hb.1)
+  rounds_val-unique p mode (some bot) a b ha hb va vb = (ha.0 ∙ sym hb.0, ha.1 ∙ sym hb.1)
+  rounds_val-unique p mode (some top) a b ha hb va vb = (ha.0 ∙ sym hb.0, ha.1 ∙ sym hb.1)
+  rounds_val-unique p mode (some (fin r)) a b ha hb va vb =
+      let su : ha.0 ≡ hb.0 = rounds-unique (float_set p) mode r ha.0 hb.0 ha.1 hb.1 in
+      ( to_val-unique p a.0 b.0 va vb ha.3 hb.3 (ha.2 ∙ ap some su ∙ sym hb.2)
+      , compares-unique a.1 b.1 hb.0 r (subst (λ s. Compares a.1 s r) su ha.4) hb.4 )
