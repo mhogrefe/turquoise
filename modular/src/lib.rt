@@ -300,7 +300,10 @@ fn mul_two(x: u128, y: u128, m: u128, d: u128, v: u64, z: u32) -> u128
 /// half-step divides one remainder by the other and adds the quotient times the other's cofactor
 /// to its own, so the roles alternate and nothing is subtracted. The last nonzero remainder is the
 /// gcd: if it is 1, its cofactor (negated, for `neg`) is the inverse; otherwise it divides `a` and
-/// `m` and there is none.
+/// `m` and there is none. Each turn first tries Lehmer's step (Knuth, TAOCP 4.5.2, Algorithm L):
+/// a matrix `[A, B; C, D]` with `AD − BC = 1` from the top words (`lehmer_matrix`) gives
+/// `pos′ = A pos − B neg` and `neg′ = D neg − C pos`, kept only if `0 ≤ pos′ < neg′ < neg`, which
+/// is checked, so the matrix's quotients need not be right for the result to be.
 #[total]
 fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
     requires positive { 0 < m.now }
@@ -313,6 +316,33 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
     let mut tpos = Natural::Small(1);
     let mut tneg = Natural::Small(0);
     while pos != Natural::Small(0) {
+        // Lehmer's step: a matrix from the top words, applied to the remainders and the
+        // cofactors at once, if the results are a valid smaller pair; else one turn of Euclid.
+        let (x, y, exact) = top_words(&pos, &neg);
+        let (ma, mb, mc, md) = lehmer_matrix(x, y, exact);
+        if mb != 0 || mc != 0 {
+            let ap = &pos * &Natural::Small(ma);
+            let bn = &neg * &Natural::Small(mb);
+            let dn = &neg * &Natural::Small(md);
+            let cp = &pos * &Natural::Small(mc);
+            if ap >= bn {
+                if dn >= cp {
+                    let p2 = &ap - &bn;
+                    let n2 = &dn - &cp;
+                    if p2 < n2 {
+                        if n2 < neg {
+                            let tp2 = &(&tpos * &Natural::Small(ma)) + &(&tneg * &Natural::Small(mb));
+                            let tn2 = &(&tneg * &Natural::Small(md)) + &(&tpos * &Natural::Small(mc));
+                            pos = p2;
+                            neg = n2;
+                            tpos = tp2;
+                            tneg = tn2;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
         let (q, r) = (&neg).div_rem(&pos);
         neg = r;
         tneg = &tneg + &(&q * &tpos);
@@ -330,6 +360,97 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
         return Some(&(m - &(&tneg % m)) % m);
     }
     None
+}
+
+/// The top 64 bits of `neg` and the bits of `pos` at the same places, and whether they are the
+/// whole numbers. Anything is correct here: `inverse_euclid` checks what the matrix gives.
+#[total]
+fn top_words(pos: &Natural, neg: &Natural) -> (u64, u64, bool) {
+    match neg {
+        Natural::Small(y) => match pos {
+            Natural::Small(x) => (*x, *y, true),
+            Natural::Large { .. } => (0, 0, false),
+        },
+        Natural::Large { limbs, .. } => {
+            let n = limbs.len();
+            if n < 2 {
+                return (0, 0, false);
+            }
+            let hi = limbs[n - 1];
+            let lo = limbs[n - 2];
+            let (phi, plo) = match pos {
+                Natural::Small(x) => {
+                    if n == 2 { (0, *x) } else { (0, 0) }
+                }
+                Natural::Large { limbs: ps, .. } => {
+                    let k = ps.len();
+                    let h = if k >= n { ps[n - 1] } else { 0 };
+                    let l = if k + 1 >= n && n - 2 < k { ps[n - 2] } else { 0 };
+                    (h, l)
+                }
+            };
+            let s = hi.leading_zeros();
+            if s == 0 {
+                return (phi, hi, false);
+            }
+            if s >= 64 {
+                return (0, 0, false);
+            }
+            ((phi << s) | (plo >> (64 - s)), (hi << s) | (lo >> (64 - s)), false)
+        }
+    }
+}
+
+/// A matrix `[A, B; C, D]` of Lehmer's method for words `x ≤ y` standing for `pos` and `neg`:
+/// Euclid's half-steps on `x` and `y`, the simulated `pos = A x − B y` and `neg = D y − C x`,
+/// stopped before a quotient may differ from the full numbers' (Jebelean's condition, made
+/// stricter: a new remainder at least the sum of its row, and its drop at least both rows'
+/// sums), before an entry passes a word, and, for exact words, before a remainder reaches 0.
+/// `AD − BC = 1` throughout.
+#[total]
+fn lehmer_matrix(x: u64, y: u64, exact: bool) -> (u64, u64, u64, u64)
+    ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
+{
+    let w: u128 = 1u128 << 64;
+    let mut a: u128 = 1;
+    let mut b: u128 = 0;
+    let mut c: u128 = 0;
+    let mut d: u128 = 1;
+    let mut p = x as u128;
+    let mut n = y as u128;
+    while p != 0 {
+        let q = n / p;
+        let r = n % p;
+        let c2 = c + q * a;
+        let d2 = d + q * b;
+        if c2 >= w || d2 >= w || r == 0 {
+            break;
+        }
+        if !exact {
+            if r < c2 + d2 || n - r < c2 + d2 + a + b {
+                break;
+            }
+        }
+        n = r;
+        c = c2;
+        d = d2;
+        let q2 = p / n;
+        let r2 = p % n;
+        let a2 = a + q2 * c;
+        let b2 = b + q2 * d;
+        if a2 >= w || b2 >= w || r2 == 0 {
+            break;
+        }
+        if !exact {
+            if r2 < a2 + b2 || p - r2 < a2 + b2 + c + d {
+                break;
+            }
+        }
+        p = r2;
+        a = a2;
+        b = b2;
+    }
+    (a as u64, b as u64, c as u64, d as u64)
 }
 
 /// `inverse_euclid` in a word: the same loop on `u64`s. The cofactors fit, since

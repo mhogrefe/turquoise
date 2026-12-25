@@ -1164,6 +1164,18 @@ the Toom-3 notes:
 - **`Natural` equality is an `abbrev` chain** (`is_eq (nat_cmp x y)`, `by_tests` on `ltb`), so
   `grind_qf (known.eq.ensures.value, known.if-eq.is)` turns a `==` test into `x ≡ 1` or `x ≢ 0`.
 - **`Some y ≡ Some x` gives `y ≡ x` by `cc`.**
+- **Lehmer's step without proving Jebelean's condition.** The matrix's only contract is
+  `AD − BC = 1`; the step is kept only if `pos′ < neg′ < neg`, and `Natural` subtraction's
+  contract already gives `B neg ≤ A pos`. Then three ring lemmas carry the invariant
+  (`mat-pos`, `mat-neg`, and `mat-back`: `D pos′ + B neg′ = pos`, `C pos′ + A neg′ = neg`), and
+  the stopping rule matters only for speed. The default tactic proved `lehmer_matrix` itself,
+  determinant included, and the panic-freedom of `top_words`, which has no contract.
+- **A `continue` renames the loop step that follows it.** The plain turn's
+  `loop-pos-preserved` became `loop-pos-preserved-2`, its `mul` steps `mul-2` and `mul-3`; the
+  answer moved over by renaming.
+- **A `<` between `Natural`s arrives as a match on `partial_cmp`.** Its `inl` arm has
+  `in-Some-…` and `in-Less-…`; `grind_qf` with those and the `partial_cmp` ensures gives the
+  inequality, and the other arm contradicts the `if`.
 
 ## Integer
 
