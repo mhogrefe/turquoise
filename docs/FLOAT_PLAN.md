@@ -1,9 +1,12 @@
 # Plan: binary floating point
 
-Status: milestone 1 under way, 2026-12-26: crates `big_exponent_float` and `float` have the
-representation, the model and value, the special values, classification, negation, absolute value,
-and exact conversion from `Natural` and `Integer`, at the least precision that holds the number,
-as Malachite documents (Azurite's `ofAzNat` used the bit length; its author is changing it to match).
+Status: milestone 2 under way, 2026-12-25. Crates `big_exponent_float` and `float` have:
+
+- the representation, the model and value, the special values, classification, negation and
+  absolute value;
+- exact conversion from `Natural` and `Integer`, at the least precision that holds the number, as
+  Malachite documents (Azurite's `ofAzNat` used the bit length; its author is changing it to match);
+- the rounding target `float_set p`, and the binade lemmas: rounding in every mode, for either sign.
 
 ## Goal
 
@@ -68,29 +71,35 @@ and the overflow and underflow rules, and Malachite is timed and compared as a b
 
 ## Milestone 2 in detail
 
-Done (2026-12-26): `lemmas/Dyadic.antt` (fractions of naturals and `pow2` with integer exponents in
-ℚ: products, equality and order by cross-multiplying, `pow2-add`, `pow2-le`) and `specs/Target.antt`
-(`float_set p : Target R`, Azurite's `floatSet p`: `±∞` and numbers equal to `rat q` for a float
-value `q` of precision `p`; ties to the even coordinate on the neighbors' common scale).
+Done (2026-12-25):
+
+- `lemmas/Dyadic.antt`: fractions of naturals and `pow2` with integer exponents in ℚ (products,
+  equality and order by cross-multiplying, `pow2-add`, `pow2-le`), and where a float value lies
+  against a binade's scale `2^k` (`on-scale`, `below-scale`, `top-scaled`, `tie-coord`).
+- `specs/Target.antt`: `float_set p : Target R`, Azurite's `floatSet p`: `±∞` and numbers equal to
+  `rat q` for a float value `q` of precision `p`; ties to the even coordinate on the neighbors'
+  common scale.
+- `lemmas/Binade.antt`, **the binade lemmas** (Azurite's `val_round_precisionSet`, for `x ≠ 0`).
+  Constructively there is no `⌊log₂ |x|⌋` of a real, so the binade is a hypothesis, which code
+  always has. For `x = y · 2^k` with `2^(p−1) ≤ y < 2^p`, `rounds-binade` gives
+  `Rounds (float_set p) m x (fin (r · 2^k))` from `Rounds naturals-or-bot m y (fin r)` in every
+  mode; `rounds-binade-neg` gives `Rounds (float_set p) (negate m) (−x) (fin (−r · 2^k))`. The
+  ceiling may be `2^p · 2^k`, a float of the next binade. With base's `rounds-natural` this is
+  `round_div` of the scaled numerator directly.
+  - The negatives are proved directly. Base's `rounds-neg` wants a `RoundingTarget`, which needs
+    floors of every real. It also wants `Symmetric`, whose tie rule would mean classifying every
+    neighbouring pair of floats. Base's `floor-neg` and `ceiling-neg` now come as `floor-neg-of`
+    and `ceiling-neg-of`, which need only closure under negation (`float-has-neg`).
 
 Next, in order:
 
-1. **The binade lemmas** (Azurite's `val_round_precisionSet`, for `x ≠ 0`). Constructively there
-   is no `⌊log₂ |x|⌋` of a real, so the binade is a hypothesis, which code always has: for `x > 0`
-   with `x = y · 2^k` and `2^(p−1) ≤ y < 2^p`, the floor of `x` in `float_set p` is `2^k` times
-   the floor of `y` in base's `naturals-or-bot`, and likewise the ceiling (which may be `2^p · 2^k`,
-   a float of the next binade), Nearest with its tie rule, and so every mode: `Rounds (float_set p)
-   m x (fin (2^k · r))` from `Rounds naturals-or-bot m y (fin r)`. With base's `rounds-natural`
-   this gives `round_div` of the scaled numerator directly. Negative `x` by the mirror lemmas,
-   proved directly rather than through `rounds-neg`, which wants a `RoundingTarget` (floors of every
-   real, which needs the binade of every real). Estimate: the largest proof of the milestone.
-2. **`RoundsVal`, `LiftsVal` and friends** on top: a result float whose value is the rounding,
+1. **`RoundsVal`, `LiftsVal` and friends** on top: a result float whose value is the rounding,
    whose precision is `p`, and an `Ordering` matching the comparison; uniqueness from base's
    `rounds-unique` and the uniqueness of a float's representation at a precision.
-3. **Code: from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`): one rounded division
-   of the scaled numerator by the denominator, a carry to `2^p` halved; contract by step 1.
-4. **`set_prec_round`**, by `shr_round` of the significand (step 1 again, with `y` an integer).
-5. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
+2. **Code: from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`): one rounded division
+   of the scaled numerator by the denominator, a carry to `2^p` halved; contract by the binade lemmas.
+3. **`set_prec_round`**, by `shr_round` of the significand (the binade lemmas again, with `y` an integer).
+4. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
 
 ## Special functions
 

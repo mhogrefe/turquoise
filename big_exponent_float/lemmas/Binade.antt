@@ -1,0 +1,567 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rounding in a binade, after Azurite's `val_round_precisionSet`: for `x = y · 2^k` with
+-- `2^(p-1) ≤ y < 2^p`, the floats of precision `p` around `x` are `2^k` times the naturals around
+-- `y`, so rounding `x` to `float_set p` is rounding `y` to the naturals and scaling back.
+-- Constructively a real has no `⌊log₂ x⌋`, so the binade is a hypothesis; code always knows it.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from RattleIntegers.Integer use negative_part, pos, positive_part, ℤ, ◌+ℤ◌, ◌≤ℤ◌, ◌<ℤ◌
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Field.CompleteField use OrderedField, neg, ◌+◌, rat, whole, 𝟘, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use add_mono, add-neg, zero-add, mul_comm, ≤_antisymm, rat_reflects, mul-lt-mul, mul-pos, ≤_of_<, <_of_<_of_≤, not-lt_of_≤, rat-mul, rat-pos, rat_mono, ≤_of_not-lt, ≤_refl, ≤_trans,
+    <_of_≤_of_<
+from reals.Field.Strict use lt_of_mul-lt-mul
+from reals.Field.Size use eq-zero_of_neg, mul-sub, whole_mono, ≤_of_≡
+from reals.Field.RatField use rat-neg, ℚ_field
+from Rattle.base.specs.Lemmas.RoundingTarget use nearest-floor-or-ceiling
+from Rattle.base.specs.Lemmas.RoundingSymmetric use above-neg, below-neg, ceiling-neg-of, floor-neg-of, neg-le, neg-neg
+from Rattle.base.specs.Lemmas.RoundingNat use is-whole-self, is-whole-unique, whole-reflect-le, whole-reflect-lt
+from Rattle.base.specs.RoundingTarget use negate, negₑ, Ext, IsCeiling, IsFloor, IsWhole, NearestOf, Rounds, TieOf, above, below, bot, fin, naturals-or-bot, top, ◌≤ₑ◌
+from Rattle.big_exponent_float.specs.Value use pow2, signed
+from Rattle.big_exponent_float.specs.Target use IsFloatValue, Same, float-high, float_set, is-float, scaled
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use below-scale, frac-lt, tie-coord, on-scale, pow2-pos, top-scaled
+from native.Bits use two-pow-lt-two-pow, two-pow-pos
+from std.Bool use Bool, false, not, true
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `neg x ≤ 0` for `x ≥ 0`, in ℚ.
+neg-nonpos : (x : ℚ) → Q.𝟘 ≤ℚ x → Q.neg x ≤ℚ Q.𝟘
+neg-nonpos x h =
+    let a = Q.add_mono Q.𝟘 x (Q.neg x) h in
+    rw (Q.add_comm Q.𝟘 (Q.neg x), Q.add-zero (Q.neg x), Q.add-neg x) at a
+
+-- `m · 2^j ≥ 0`.
+scaled-nonneg : (m : ℕ) (j : ℤ) → Q.𝟘 ≤ℚ nat m *ℚ pow2 j
+scaled-nonneg m j = Q.mul_nonneg (nat m) (pow2 j) (Q.//_nonneg m 1) (Q.total (pow2 j) Q.𝟘 (pow2-pos j))
+
+-- Integer exponents compare.
+cmp : (k j : ℤ) → (k ≤ℤ j) ⊎ (j <ℤ k)
+cmp k j =
+    let c : (positive_part k +ℕ negative_part j ≤ℕ positive_part j +ℕ negative_part k)
+          ⊎ (suc (positive_part j +ℕ negative_part k) ≤ℕ positive_part k +ℕ negative_part j) = omega in
+    elim c [ inl h ↦ inl (record { by_parts = h }) | inr h ↦ inr (record { by_parts = h }) ]
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  mul-le-pos : (x y z : R) → 𝟘 < z → x ≤ y → x * z ≤ y * z
+  mul-le-pos x y z zp le = ≤_of_not-lt (x * z) (y * z) (λ lt. not-lt_of_≤ x y le (lt_of_mul-lt-mul y x z zp lt))
+
+  le-cancel : (x y z : R) → 𝟘 < z → x * z ≤ y * z → x ≤ y
+  le-cancel x y z zp le = ≤_of_not-lt x y (λ lt. not-lt_of_≤ (x * z) (y * z) le (mul-lt-mul y x z zp lt))
+
+  pub scaled-is : (N : ℕ) (k : ℤ) → scaled {R = R} N k ≡ whole N * rat (pow2 k)
+  scaled-is N k = rat-mul (nat N) (pow2 k)
+
+  -- The facts the floor lemma works from.
+  record Setting (p f : ℕ) (k : ℤ) (x y : R) : Type ℓ where
+    one : 1 ≤ℕ p
+    xe : x ≡ y * rat (pow2 k)
+    lof : 2 ^ (p -ℕ 1) ≤ℕ f
+    fl : IsFloor naturals-or-bot y (fin (whole f))
+
+  -- A positive float value below `x` is at most the scaled floor.
+  pos-below : (p f m : ℕ) (k j : ℤ) (x y z : R) → Setting p f k x y → m <ℕ 2 ^ p
+      → Same z (rat (nat m *ℚ pow2 j)) → z ≤ x → z ≤ scaled f k
+  pos-below p f m k j x y z S mlt same zx =
+      let u = rat {R = R} (pow2 k) in
+      let up : 𝟘 < u = rat-pos R (pow2 k) (pow2-pos k) in
+      elim (cmp k j) [
+        inl kj ↦
+          let N = m *ℕ 2 ^ (positive_part j +ℕ negative_part k -ℕ (positive_part k +ℕ negative_part j)) in
+          let e : rat {R = R} (nat m *ℚ pow2 j) ≡ whole N * u = ap rat (on-scale m k j kj) ∙ scaled-is N k in
+          let qx : whole N * u ≤ y * u = subst (λ w. w ≤ y * u) e (subst (λ w. rat (nat m *ℚ pow2 j) ≤ w) S.xe (≤_trans _ _ _ same.1 zx)) in
+          let ny : whole N ≤ y = le-cancel _ _ u up qx in
+          let nf : whole N ≤ whole f = S.fl.2 (fin (whole N)) (N, is-whole-self N) ny in
+          ≤_trans _ _ _ same.0 (rw (e, scaled-is f k) (mul-le-pos _ _ u up nf))
+      | inr jk ↦
+          let b = rat_mono R _ _ (below-scale p m k j S.one mlt jk) in
+          let c : whole {R = R} (2 ^ (p -ℕ 1)) * u ≤ whole f * u = mul-le-pos _ _ u up (whole_mono R (2 ^ (p -ℕ 1)) f S.lof) in
+          ≤_trans _ _ _ same.0 (≤_trans _ _ _ b (rw (scaled-is (2 ^ (p -ℕ 1)) k, scaled-is f k) c))
+      ]
+
+  zero-le-scaled : (f : ℕ) (k : ℤ) → 𝟘 ≤ scaled {R = R} f k
+  zero-le-scaled f k = rat_mono R _ _ (scaled-nonneg f k)
+
+  signed-below : (p f : ℕ) (k : ℤ) (x y z : R) → Setting p f k x y → (s : Bool) (m : ℕ) (j : ℤ) → m <ℕ 2 ^ p
+      → Same z (rat (signed s (nat m *ℚ pow2 j))) → z ≤ x → z ≤ scaled f k
+  signed-below p f k x y z S true m j mlt same zx = pos-below p f m k j x y z S mlt same zx
+  signed-below p f k x y z S false m j mlt same zx =
+      ≤_trans _ _ _ same.0 (≤_trans _ _ _ (rat_mono R _ _ (neg-nonpos _ (scaled-nonneg m j))) (zero-le-scaled f k))
+
+  -- Any member of the target at or below `x` is at most the scaled floor.
+  member-below : (p f : ℕ) (k : ℤ) (x y : R) → Setting p f k x y
+      → (t : Ext R) → is-float p t → t ≤ₑ fin x → t ≤ₑ fin (scaled f k)
+  member-below p f k x y S bot _ _ = tt
+  member-below p f k x y S top _ h = absurd h
+  member-below p f k x y S (fin z) mem zx =
+      let q = mem.0 in
+      let same : Same z (rat q) = mem.2 in
+      elim mem.1 [
+        inl q0 ↦ ≤_trans _ _ _ (subst (λ r. z ≤ rat r) q0 same.0) (zero-le-scaled f k)
+      | inr w ↦ signed-below p f k x y z S w.0 w.1 w.2 w.4 (subst (λ r. Same z (rat r)) w.5 same) zx
+      ]
+
+  -- The floor in a binade: `2^k` times the floor of `y` in the naturals.
+  pub floor-binade : (p : ℕ) (k : ℤ) (x y : R) (f : ℕ) → 1 ≤ℕ p → x ≡ y * rat (pow2 k)
+      → whole (2 ^ (p -ℕ 1)) ≤ y → y < whole (2 ^ p)
+      → IsFloor naturals-or-bot y (fin (whole f))
+      → IsFloor (float_set p) x (fin (scaled f k))
+  floor-binade p k x y f one xe lo hi fl =
+      let u = rat {R = R} (pow2 k) in
+      let up : 𝟘 < u = rat-pos R (pow2 k) (pow2-pos k) in
+      let fy : whole f ≤ y = fl.1 in
+      let lof : 2 ^ (p -ℕ 1) ≤ℕ f =
+          whole-reflect-le _ _ (fl.2 (fin (whole (2 ^ (p -ℕ 1)))) (2 ^ (p -ℕ 1), is-whole-self _) lo) in
+      let hif : f <ℕ 2 ^ p = whole-reflect-lt _ _ (<_of_≤_of_< _ _ _ fy hi) in
+      let fpos : 0 <ℕ f = omega (lof, two-pow-pos (p -ℕ 1)) in
+      let mem : is-float p (fin (scaled {R = R} f k)) =
+          (nat f *ℚ pow2 k, inr (true, f, k, fpos, hif, refl), (≤_refl _, ≤_refl _)) in
+      let below : scaled f k ≤ x = subst (λ w. scaled f k ≤ w) (sym xe) (rw (scaled-is f k) (mul-le-pos _ _ u up fy)) in
+      let S : Setting p f k x y = record { one = one; xe = xe; lof = lof; fl = fl } in
+      (mem, below, member-below p f k x y S)
+
+  whole-pos : (n : ℕ) → 0 <ℕ n → 𝟘 < whole {R = R} n
+  whole-pos n h = rat-pos R (nat n) (frac-lt 0 1 n 1 omega omega omega)
+
+  -- The facts the ceiling lemma works from.
+  record CSetting (p c : ℕ) (k : ℤ) (x y : R) : Type ℓ where
+    one : 1 ≤ℕ p
+    xe : x ≡ y * rat (pow2 k)
+    lo : whole (2 ^ (p -ℕ 1)) ≤ y
+    cl : IsCeiling naturals-or-bot y (fin (whole c))
+
+  -- A positive float value at or above `x` is at least the scaled ceiling.
+  pos-above : (p c m : ℕ) (k j : ℤ) (x y z : R) → CSetting p c k x y → m <ℕ 2 ^ p
+      → Same z (rat (nat m *ℚ pow2 j)) → x ≤ z → scaled c k ≤ z
+  pos-above p c m k j x y z S mlt same xz =
+      let u = rat {R = R} (pow2 k) in
+      let up : 𝟘 < u = rat-pos R (pow2 k) (pow2-pos k) in
+      let yz : y * u ≤ rat (nat m *ℚ pow2 j) = subst (λ w. w ≤ rat (nat m *ℚ pow2 j)) S.xe (≤_trans _ _ _ xz same.0) in
+      elim (cmp k j) [
+        inl kj ↦
+          let N = m *ℕ 2 ^ (positive_part j +ℕ negative_part k -ℕ (positive_part k +ℕ negative_part j)) in
+          let e : rat {R = R} (nat m *ℚ pow2 j) ≡ whole N * u = ap rat (on-scale m k j kj) ∙ scaled-is N k in
+          let yn : y ≤ whole N = le-cancel _ _ u up (subst (λ w. y * u ≤ w) e yz) in
+          let cn : whole c ≤ whole N = S.cl.2 (fin (whole N)) (N, is-whole-self N) yn in
+          ≤_trans _ _ _ (rw (e, scaled-is c k) (mul-le-pos _ _ u up cn)) same.1
+      | inr jk ↦
+          let a = 2 ^ (p -ℕ 1) in
+          let b = rat_mono R _ _ (below-scale p m k j S.one mlt jk) in
+          let ya : y * u ≤ whole a * u = ≤_trans _ _ _ yz (subst (λ w. rat (nat m *ℚ pow2 j) ≤ w) (scaled-is a k) b) in
+          let ca : whole c ≤ whole a = S.cl.2 (fin (whole a)) (a, is-whole-self a) (le-cancel _ _ u up ya) in
+          let cx : scaled c k ≤ x = subst (λ w. scaled c k ≤ w) (sym S.xe)
+              (rw (scaled-is c k) (mul-le-pos _ _ u up (≤_trans _ _ _ ca S.lo))) in
+          ≤_trans _ _ _ cx xz
+      ]
+
+  -- `x` is positive.
+  pos-of : (p : ℕ) (k : ℤ) (x y : R) → x ≡ y * rat (pow2 k) → whole (2 ^ (p -ℕ 1)) ≤ y → 𝟘 < x
+  pos-of p k x y xe lo =
+      let yp : 𝟘 < y = <_of_<_of_≤ _ _ _ (whole-pos (2 ^ (p -ℕ 1)) (two-pow-pos (p -ℕ 1))) lo in
+      subst (λ w. 𝟘 < w) (sym xe) (mul-pos y (rat (pow2 k)) yp (rat-pos R (pow2 k) (pow2-pos k)))
+
+  x-pos : (p c : ℕ) (k : ℤ) (x y : R) → CSetting p c k x y → 𝟘 < x
+  x-pos p c k x y S = pos-of p k x y S.xe S.lo
+
+  signed-above : (p c : ℕ) (k : ℤ) (x y z : R) → CSetting p c k x y → (s : Bool) (m : ℕ) (j : ℤ) → m <ℕ 2 ^ p
+      → Same z (rat (signed s (nat m *ℚ pow2 j))) → x ≤ z → scaled c k ≤ z
+  signed-above p c k x y z S true m j mlt same xz = pos-above p c m k j x y z S mlt same xz
+  signed-above p c k x y z S false m j mlt same xz =
+      let zn : z ≤ 𝟘 = ≤_trans _ _ _ same.0 (rat_mono R _ _ (neg-nonpos _ (scaled-nonneg m j))) in
+      absurd (not-lt_of_≤ x 𝟘 (≤_trans _ _ _ xz zn) (x-pos p c k x y S))
+
+  -- Any member of the target at or above `x` is at least the scaled ceiling.
+  member-above : (p c : ℕ) (k : ℤ) (x y : R) → CSetting p c k x y
+      → (t : Ext R) → is-float p t → fin x ≤ₑ t → fin (scaled c k) ≤ₑ t
+  member-above p c k x y S bot _ h = absurd h
+  member-above p c k x y S top _ _ = tt
+  member-above p c k x y S (fin z) mem xz =
+      let q = mem.0 in
+      let same : Same z (rat q) = mem.2 in
+      elim mem.1 [
+        inl q0 ↦ absurd (not-lt_of_≤ x 𝟘 (≤_trans _ _ _ xz (subst (λ r. z ≤ rat r) q0 same.0)) (x-pos p c k x y S))
+      | inr w ↦ signed-above p c k x y z S w.0 w.1 w.2 w.4 (subst (λ r. Same z (rat r)) w.5 same) xz
+      ]
+
+  -- A natural in `[2^(p-1), 2^p]`, scaled, is a member (`2^p · 2^k` as `2^(p-1) · 2^(k+1)`).
+  member-upto : (p c : ℕ) (k : ℤ) → 2 ^ (p -ℕ 1) ≤ℕ c → c ≤ℕ 2 ^ p → 1 ≤ℕ p → is-float p (fin (scaled {R = R} c k))
+  member-upto p c k clo ctop one =
+      let cases : (c <ℕ 2 ^ p) ⊎ (c ≡ 2 ^ p) = omega in
+      elim cases [
+        inl lt ↦ (nat c *ℚ pow2 k, inr (true, c, k, omega (clo, two-pow-pos (p -ℕ 1)), lt, refl), (≤_refl _, ≤_refl _))
+      | inr eq ↦
+          let t : nat c *ℚ pow2 k ≡ nat (2 ^ (p -ℕ 1)) *ℚ pow2 (k +ℤ pos 1) = ap (λ v. nat v *ℚ pow2 k) eq ∙ top-scaled p k one in
+          ( nat (2 ^ (p -ℕ 1)) *ℚ pow2 (k +ℤ pos 1)
+          , inr (true, 2 ^ (p -ℕ 1), k +ℤ pos 1, two-pow-pos (p -ℕ 1), two-pow-lt-two-pow _ _ omega, refl)
+          , (≤_of_≡ _ _ (ap rat t), ≤_of_≡ _ _ (ap rat (sym t))) )
+      ]
+
+  -- The ceiling in a binade: `2^k` times the ceiling of `y` in the naturals (which may be `2^p`).
+  pub ceiling-binade : (p : ℕ) (k : ℤ) (x y : R) (c : ℕ) → 1 ≤ℕ p → x ≡ y * rat (pow2 k)
+      → whole (2 ^ (p -ℕ 1)) ≤ y → y < whole (2 ^ p)
+      → IsCeiling naturals-or-bot y (fin (whole c))
+      → IsCeiling (float_set p) x (fin (scaled c k))
+  ceiling-binade p k x y c one xe lo hi cl =
+      let u = rat {R = R} (pow2 k) in
+      let up : 𝟘 < u = rat-pos R (pow2 k) (pow2-pos k) in
+      let yc : y ≤ whole c = cl.1 in
+      let ctop : c ≤ℕ 2 ^ p = whole-reflect-le _ _ (cl.2 (fin (whole (2 ^ p))) (2 ^ p, is-whole-self _) (≤_of_< _ _ hi)) in
+      let alo : whole (2 ^ (p -ℕ 1)) ≤ whole {R = R} c = ≤_trans _ _ _ lo yc in
+      let clo : 2 ^ (p -ℕ 1) ≤ℕ c = whole-reflect-le _ _ alo in
+      let mem : is-float p (fin (scaled {R = R} c k)) = member-upto p c k clo ctop one in
+      let above : x ≤ scaled c k = subst (λ w. w ≤ scaled c k) (sym xe) (rw (scaled-is c k) (mul-le-pos _ _ u up yc)) in
+      let S : CSetting p c k x y = record { one = one; xe = xe; lo = lo; cl = cl } in
+      (mem, above, member-above p c k x y S)
+
+  fin-inj : (a b : R) → fin a ≡ fin b → a ≡ b
+  fin-inj a b e = ap (λ s. elim s [ bot ↦ a | fin t ↦ t | top ↦ a ]) e
+
+  -- A natural in the binade, scaled, is a member.
+  member-scaled : (p j : ℕ) (k : ℤ) → 2 ^ (p -ℕ 1) ≤ℕ j → j <ℕ 2 ^ p → 1 ≤ℕ p → is-float p (fin (scaled {R = R} j k))
+  member-scaled p j k lo hi one =
+      (nat j *ℚ pow2 k, inr (true, j, k, omega (lo, two-pow-pos (p -ℕ 1)), hi, refl), (≤_refl _, ≤_refl _))
+
+  y-nonneg : (p : ℕ) (y : R) → whole (2 ^ (p -ℕ 1)) ≤ y → 𝟘 ≤ y
+  y-nonneg p y lo = ≤_trans _ _ _ (whole_mono R 0 (2 ^ (p -ℕ 1)) omega) lo
+
+  -- In a binade, the floor and the ceiling of `y` in the naturals are naturals.
+  floor-whole : (p : ℕ) (y : R) (F : Ext R) → whole (2 ^ (p -ℕ 1)) ≤ y → IsFloor naturals-or-bot y F
+      → (f : ℕ) × (F ≡ fin (whole f))
+  floor-whole p y bot lo fl = absurd (fl.2 (fin (whole (2 ^ (p -ℕ 1)))) (2 ^ (p -ℕ 1), is-whole-self _) lo)
+  floor-whole p y (fin a) lo fl = (fl.0.0, ap fin (≤_antisymm a (whole fl.0.0) fl.0.1.0 fl.0.1.1))
+  floor-whole p y top lo fl = absurd fl.0
+
+  ceiling-whole : (y : R) (C : Ext R) → IsCeiling naturals-or-bot y C → (c : ℕ) × (C ≡ fin (whole c))
+  ceiling-whole y bot cl = absurd cl.1
+  ceiling-whole y (fin a) cl = (cl.0.0, ap fin (≤_antisymm a (whole cl.0.0) cl.0.1.0 cl.0.1.1))
+  ceiling-whole y top cl = absurd cl.0
+
+  -- `(a - b) · u = a·u - b·u`.
+  sub-mul : (a b u : R) → (a - b) * u ≡ a * u - b * u
+  sub-mul a b u = mul_comm (a - b) u ∙ mul-sub u a b ∙ rw (mul_comm u a, mul_comm u b) refl
+
+  -- Scaled naturals that are equal came from equal naturals.
+  scale-eq : (a b : ℕ) (k : ℤ) → fin (whole {R = R} a) ≡ fin (whole b) → fin (scaled {R = R} a k) ≡ fin (scaled b k)
+  scale-eq a b k e =
+      ap fin (scaled-is a k ∙ ap (λ w. w * rat (pow2 k)) (fin-inj _ _ e) ∙ sym (scaled-is b k))
+
+  -- Cancel a positive factor from an equation.
+  eq-cancel : (a b u : R) → 𝟘 < u → a * u ≡ b * u → a ≡ b
+  eq-cancel a b u up e = ≤_antisymm a b (le-cancel a b u up (≤_of_≡ _ _ e)) (le-cancel b a u up (≤_of_≡ _ _ (sym e)))
+
+  -- The ceiling is the floor or the next natural.
+  floor-ceiling-step : (y : R) (f c : ℕ) → IsFloor naturals-or-bot y (fin (whole f))
+      → IsCeiling naturals-or-bot y (fin (whole c)) → (c ≡ f) ⊎ (c ≡ suc f)
+  floor-ceiling-step y f c fl cl =
+      let fc : f ≤ℕ c = whole-reflect-le f c (≤_trans _ _ _ fl.1 cl.1) in
+      let ynext : y ≤ whole (suc f) = ≤_of_not-lt y (whole (suc f)) (λ lt.
+          let le = fl.2 (fin (whole (suc f))) (suc f, is-whole-self _) (≤_of_< _ _ lt) in
+          absurd (omega (whole-reflect-le (suc f) f le))) in
+      let cn : c ≤ℕ suc f = whole-reflect-le c (suc f) (cl.2 (fin (whole (suc f))) (suc f, is-whole-self _) ynext) in
+      omega
+
+  -- `Same (rat a) (rat b)` is `a ≡ b`.
+  same-rat : (a b : ℚ) → Same (rat {R = R} a) (rat b) → a ≡ b
+  same-rat a b sm = Q.≤_antisymm a b (rat_reflects R a b sm.0) (rat_reflects R b a sm.1)
+
+  neg-nonpos-R : (x : R) → 𝟘 ≤ x → neg x ≤ 𝟘
+  neg-nonpos-R x h =
+      subst (λ w. w ≤ 𝟘) (zero-add (neg x)) (subst (λ w. 𝟘 + neg x ≤ w) (add-neg x) (add_mono R 𝟘 x (neg x) h))
+
+  -- A float tie between `f · 2^k` and `(f + 1) · 2^k` taken upward has `f` odd.
+  high-odd : (p f : ℕ) (k : ℤ) → 2 ^ (p -ℕ 1) ≤ℕ f → 1 ≤ℕ p
+      → float-high {R = R} (scaled f k) (scaled (suc f) k) → f % 2 ≡ 1
+  high-odd p f k lof one h =
+      let g = h.0 in
+      let j = h.1 in
+      elim h.2 [
+        inl w ↦
+          let e1 = same-rat _ _ w.0 in
+          let e2 = same-rat _ _ w.1 in
+          let fg : f ≡ g = tie-coord f g k j e1 e2 in
+          rw fg w.2
+      | inr w ↦
+          let fpos : 𝟘 < scaled {R = R} f k = rw (scaled-is f k) (mul-pos _ _ (whole-pos f (omega (lof, two-pow-pos (p -ℕ 1)))) (rat-pos R (pow2 k) (pow2-pos k))) in
+          let neg0 : neg (scaled {R = R} (suc g) j) ≤ 𝟘 = neg-nonpos-R _ (zero-le-scaled (suc g) j) in
+          absurd (not-lt_of_≤ (scaled f k) 𝟘 (≤_trans _ _ _ w.0.0 neg0) fpos)
+      ]
+
+  -- An odd `f`: the float tie between `f · 2^k` and `(f + 1) · 2^k` is taken upward.
+  odd-high : (f : ℕ) (k : ℤ) → f % 2 ≡ 1 → float-high {R = R} (scaled f k) (scaled (suc f) k)
+  odd-high f k odd = (f, k, inl ((≤_refl _, ≤_refl _), (≤_refl _, ≤_refl _), odd))
+
+  -- The naturals' rule for ties at `whole f`.
+  nat-high-iff : (f : ℕ) → ((k : ℕ) × IsWhole (whole {R = R} f) k × (k % 2 ≡ 1)) → f % 2 ≡ 1
+  nat-high-iff f h = rw (is-whole-unique (whole f) f h.0 (is-whole-self f) h.1) h.2
+
+  -- The tie rule carries over.
+  tie-binade : (p f c r : ℕ) (k : ℤ) → 2 ^ (p -ℕ 1) ≤ℕ f → 1 ≤ℕ p → (c ≡ f) ⊎ (c ≡ suc f)
+      → TieOf naturals-or-bot (fin (whole {R = R} f)) (fin (whole c)) (fin (whole r))
+      → TieOf (float_set p) (fin (scaled {R = R} f k)) (fin (scaled c k)) (fin (scaled r k))
+  tie-binade p f c r k lof one step t =
+      let par : (f % 2 ≡ 1) ⊎ (f % 2 ≡ 0) = omega in
+      elim step [
+        inl cf ↦
+          let same : fin (whole {R = R} r) ≡ fin (whole f) = elim par [
+              inl odd ↦ t.0 (f, is-whole-self f, odd) ∙ ap (λ v. fin (whole v)) cf
+            | inr even ↦ t.1 (λ h. absurd (omega (nat-high-iff f h, even)))
+            ] in
+          let sf = scale-eq r f k same in
+          (λ _. sf ∙ ap (λ v. fin (scaled v k)) (sym cf), λ _. sf)
+      | inr cs ↦
+          ( λ h. let odd = high-odd p f k lof one (subst (λ v. float-high (scaled f k) (scaled v k)) cs h) in
+                 scale-eq r c k (t.0 (f, is-whole-self f, odd))
+          , λ nh. elim par [
+              inl odd ↦ absurd (nh (subst (λ v. float-high (scaled f k) (scaled v k)) (sym cs) (odd-high f k odd)))
+            | inr even ↦ scale-eq r f k (t.1 (λ h. absurd (omega (nat-high-iff f h, even))))
+            ] )
+      ]
+
+  whole-eq : (a b : ℕ) → fin (whole {R = R} a) ≡ fin (whole b) → a ≡ b
+  whole-eq a b e =
+      let w = fin-inj _ _ e in
+      omega (whole-reflect-le a b (≤_of_≡ _ _ w), whole-reflect-le b a (≤_of_≡ _ _ (sym w)))
+
+  -- The nearest natural is the floor or the ceiling, so its scaling is a member.
+  nearest-mem : (p : ℕ) (k : ℤ) (x y : R) (r f c : ℕ) → 1 ≤ℕ p → x ≡ y * rat (pow2 k)
+      → whole (2 ^ (p -ℕ 1)) ≤ y → y < whole (2 ^ p)
+      → IsFloor naturals-or-bot y (fin (whole f)) → IsCeiling naturals-or-bot y (fin (whole c))
+      → NearestOf naturals-or-bot y (fin (whole f)) (fin (whole c)) (fin (whole r))
+      → is-float p (fin (scaled {R = R} r k))
+  nearest-mem p k x y r f c one xe lo hi fl cl n =
+      let F' = floor-binade p k x y f one xe lo hi fl in
+      let C' = ceiling-binade p k x y c one xe lo hi cl in
+      let d : (r ≡ f) ⊎ (r ≡ c) ⊎ ((r ≡ f → ⊥) × (r ≡ c → ⊥)) = omega in
+      elim d [
+          inl rf ↦ subst (λ v. is-float p (fin (scaled v k))) (sym rf) F'.0
+        | inr rest ↦ elim rest [
+            inl rc ↦ subst (λ v. is-float p (fin (scaled v k))) (sym rc) C'.0
+          | inr ne ↦ absurd (nearest-floor-or-ceiling naturals-or-bot y _ _ _ n (λ e. elim e [
+                inl a ↦ ne.0 (whole-eq r f a)
+              | inr b ↦ ne.1 (whole-eq r c b)
+              ]))
+          ]
+        ]
+
+  -- Round to nearest in a binade, from the naturals' floor, ceiling and nearest.
+  nearest-binade : (p : ℕ) (k : ℤ) (x y : R) (r f c : ℕ) → 1 ≤ℕ p → x ≡ y * rat (pow2 k)
+      → whole (2 ^ (p -ℕ 1)) ≤ y → y < whole (2 ^ p)
+      → IsFloor naturals-or-bot y (fin (whole f)) → IsCeiling naturals-or-bot y (fin (whole c))
+      → NearestOf naturals-or-bot y (fin (whole f)) (fin (whole c)) (fin (whole r))
+      → Rounds (float_set p) Nearest x (fin (scaled r k))
+  nearest-binade p k x y r f c one xe lo hi fl cl n =
+      let u = rat {R = R} (pow2 k) in
+      let up : 𝟘 < u = rat-pos R (pow2 k) (pow2-pos k) in
+      let F' = floor-binade p k x y f one xe lo hi fl in
+      let C' = ceiling-binade p k x y c one xe lo hi cl in
+      let step = floor-ceiling-step y f c fl cl in
+      let lof : 2 ^ (p -ℕ 1) ≤ℕ f =
+          whole-reflect-le _ _ (fl.2 (fin (whole (2 ^ (p -ℕ 1)))) (2 ^ (p -ℕ 1), is-whole-self _) lo) in
+      let dl : x - scaled f k ≡ (y - whole f) * u =
+          ap (λ w. w - scaled f k) xe ∙ ap (λ w. y * u - w) (scaled-is f k) ∙ sym (sub-mul y (whole f) u) in
+      let dr : scaled c k - x ≡ (whole c - y) * u =
+          ap (λ w. scaled c k - w) xe ∙ ap (λ w. w - y * u) (scaled-is c k) ∙ sym (sub-mul (whole c) y u) in
+      let mem = nearest-mem p k x y r f c one xe lo hi fl cl n in
+      let near : NearestOf (float_set p) x (fin (scaled f k)) (fin (scaled c k)) (fin (scaled r k)) =
+        ( λ lt.
+            let a : (y - whole f) * u < (whole c - y) * u =
+                subst (λ w. w < (whole c - y) * u) dl (subst (λ w. x - scaled f k < w) dr lt) in
+            scale-eq r f k (n.0 (lt_of_mul-lt-mul _ _ u up a))
+        , λ lt.
+            let a : (whole c - y) * u < (y - whole f) * u =
+                subst (λ w. w < (y - whole f) * u) dr (subst (λ w. scaled c k - x < w) dl lt) in
+            scale-eq r c k (n.1 (lt_of_mul-lt-mul _ _ u up a))
+        , λ e.
+            let a : (y - whole f) * u ≡ (whole c - y) * u = sym dl ∙ fin-inj _ _ e ∙ dr in
+            tie-binade p f c r k lof one step (n.2 (ap fin (eq-cancel _ _ u up a)))
+        ) in
+      (mem, fin (scaled f k), fin (scaled c k), F', C', near)
+
+  -- Rounding in a binade, in every mode.
+  pub rounds-binade : (m : rounding-RoundingMode) (p : ℕ) (k : ℤ) (x y : R) (r : ℕ) → 1 ≤ℕ p
+      → x ≡ y * rat (pow2 k) → whole (2 ^ (p -ℕ 1)) ≤ y → y < whole (2 ^ p)
+      → Rounds naturals-or-bot m y (fin (whole r)) → Rounds (float_set p) m x (fin (scaled r k))
+  rounds-binade Floor p k x y r one xe lo hi h = floor-binade p k x y r one xe lo hi h
+  rounds-binade Ceiling p k x y r one xe lo hi h = ceiling-binade p k x y r one xe lo hi h
+  rounds-binade Down p k x y r one xe lo hi h =
+      let fl = floor-binade p k x y r one xe lo hi (h.1 (y-nonneg p y lo)) in
+      (fl.0, λ _. fl, λ xn. absurd (not-lt_of_≤ 𝟘 x (≤_of_< _ _ (pos-of p k x y xe lo)) xn))
+  rounds-binade Up p k x y r one xe lo hi h =
+      let cl = ceiling-binade p k x y r one xe lo hi (h.1 (y-nonneg p y lo)) in
+      (cl.0, λ _. cl, λ xn. absurd (not-lt_of_≤ 𝟘 x (≤_of_< _ _ (pos-of p k x y xe lo)) xn))
+  rounds-binade Exact p k x y r one xe lo hi h =
+      let ry : whole r ≡ y = fin-inj _ _ h.1 in
+      let rlo : 2 ^ (p -ℕ 1) ≤ℕ r = whole-reflect-le _ _ (subst (λ w. whole (2 ^ (p -ℕ 1)) ≤ w) (sym ry) lo) in
+      let rhi : r <ℕ 2 ^ p = whole-reflect-lt _ _ (subst (λ w. w < whole (2 ^ p)) (sym ry) hi) in
+      let sx : scaled r k ≡ x = scaled-is r k ∙ ap (λ w. w * rat (pow2 k)) ry ∙ sym xe in
+      (subst (λ w. is-float p (fin w)) sx (member-scaled p r k rlo rhi one), ap fin sx)
+  rounds-binade Nearest p k x y r one xe lo hi h =
+      let F = h.1 in
+      let C = h.2 in
+      let fw = floor-whole p y F lo h.3 in
+      let cw = ceiling-whole y C h.4 in
+      let fl = subst (λ G. IsFloor naturals-or-bot y G) fw.1 h.3 in
+      let cl = subst (λ G. IsCeiling naturals-or-bot y G) cw.1 h.4 in
+      let n0 = subst (λ G. NearestOf naturals-or-bot y G C (fin (whole r))) fw.1 h.5 in
+      let n = subst (λ G. NearestOf naturals-or-bot y (fin (whole fw.0)) G (fin (whole r))) cw.1 n0 in
+      nearest-binade p k x y r fw.0 cw.0 one xe lo hi fl cl n
+
+  -- ---- Negatives
+
+  rat-negQ : (q : ℚ) → rat {R = R} (Q.neg q) ≡ neg (rat q)
+  unfolding Q.neg neg reals.Field.RatField.ℚ_field
+  rat-negQ q = rat-neg R q
+
+  negQ-neg : (q : ℚ) → Q.neg (Q.neg q) ≡ q
+  unfolding Q.neg neg reals.Field.RatField.ℚ_field
+  negQ-neg q = neg-neg {R = ℚ} ⦃𝓕 = ℚ_field⦄ q
+
+  negQ-zero : Q.neg Q.𝟘 ≡ Q.𝟘
+  unfolding Q.neg Q.◌//◌
+  negQ-zero = refl
+
+  neg-signed : (s : Bool) (v : ℚ) → Q.neg (signed s v) ≡ signed (not s) v
+  neg-signed true v = refl
+  neg-signed false v = negQ-neg v
+
+  neg-value : (p : ℕ) (q : ℚ) → IsFloatValue p q → IsFloatValue p (Q.neg q)
+  neg-value p q (inl e) = inl (ap Q.neg e ∙ negQ-zero)
+  neg-value p q (inr w) = inr (not w.0, w.1, w.2, w.3, w.4, ap Q.neg w.5 ∙ neg-signed w.0 _)
+
+  neg-same : (a b : R) → Same a b → Same (neg a) (neg b)
+  neg-same a b sm = (neg-le b a sm.1, neg-le a b sm.0)
+
+  unneg-same : (a b : R) → Same (neg a) (neg b) → Same a b
+  unneg-same a b sm =
+      let t = neg-same _ _ sm in
+      (subst (λ w. w ≤ b) (neg-neg a) (subst (λ w. neg (neg a) ≤ w) (neg-neg b) t.0),
+       subst (λ w. b ≤ w) (neg-neg a) (subst (λ w. w ≤ neg (neg a)) (neg-neg b) t.1))
+
+  -- The floats of precision `p` are closed under negation.
+  pub float-has-neg : (p : ℕ) (s : Ext R) → is-float p s → is-float p (negₑ s)
+  float-has-neg p bot _ = tt
+  float-has-neg p top _ = tt
+  float-has-neg p (fin x) mem =
+      (Q.neg mem.0, neg-value p mem.0 mem.1, subst (λ w. Same (neg x) w) (sym (rat-negQ mem.0)) (neg-same _ _ mem.2))
+
+  scaled-pos : (f : ℕ) (k : ℤ) → 0 <ℕ f → 𝟘 < scaled {R = R} f k
+  scaled-pos f k fp = rw (scaled-is f k) (mul-pos _ _ (whole-pos f fp) (rat-pos R (pow2 k) (pow2-pos k)))
+
+  not-nonneg-neg : (x : R) → 𝟘 < x → 𝟘 ≤ neg x → ⊥
+  not-nonneg-neg x xp zn =
+      let e : neg x ≡ 𝟘 = ≤_antisymm _ _ (neg-nonpos-R x (≤_of_< _ _ xp)) zn in
+      not-lt_of_≤ x 𝟘 (≤_of_≡ _ _ (eq-zero_of_neg x e)) xp
+
+  -- A float tie between `-(f + 1) · 2^k` and `-f · 2^k` taken upward has `f` even.
+  neg-high-even : (f : ℕ) (k : ℤ) → float-high {R = R} (neg (scaled (suc f) k)) (neg (scaled f k)) → f % 2 ≡ 0
+  neg-high-even f k h =
+      let g = h.0 in
+      let j = h.1 in
+      elim h.2 [
+        inl w ↦
+          let zn : 𝟘 ≤ neg (scaled {R = R} (suc f) k) = ≤_trans _ _ _ (zero-le-scaled g j) w.0.1 in
+          absurd (not-nonneg-neg _ (scaled-pos (suc f) k omega) zn)
+      | inr w ↦
+          let e2 = same-rat _ _ (unneg-same _ _ w.0) in
+          let e1 = same-rat _ _ (unneg-same _ _ w.1) in
+          let fg : f ≡ g = tie-coord f g k j e1 e2 in
+          rw fg w.2
+      ]
+
+  even-neg-high : (f : ℕ) (k : ℤ) → f % 2 ≡ 0 → float-high {R = R} (neg (scaled (suc f) k)) (neg (scaled f k))
+  even-neg-high f k even = (f, k, inr ((≤_refl _, ≤_refl _), (≤_refl _, ≤_refl _), even))
+
+  -- The tie rule, mirrored.
+  tie-binade-neg : (p f c r : ℕ) (k : ℤ) → (c ≡ f) ⊎ (c ≡ suc f)
+      → TieOf naturals-or-bot (fin (whole {R = R} f)) (fin (whole c)) (fin (whole r))
+      → TieOf (float_set p) (fin (neg (scaled {R = R} c k))) (fin (neg (scaled f k))) (fin (neg (scaled r k)))
+  tie-binade-neg p f c r k step t =
+      let par : (f % 2 ≡ 1) ⊎ (f % 2 ≡ 0) = omega in
+      elim step [
+        inl cf ↦
+          let same : fin (whole {R = R} r) ≡ fin (whole f) = elim par [
+              inl odd ↦ t.0 (f, is-whole-self f, odd) ∙ ap (λ v. fin (whole v)) cf
+            | inr even ↦ t.1 (λ h. absurd (omega (nat-high-iff f h, even)))
+            ] in
+          let sf = ap negₑ (scale-eq r f k same) in
+          (λ _. sf, λ _. sf ∙ ap (λ v. fin (neg (scaled v k))) (sym cf))
+      | inr cs ↦
+          ( λ h. let even = neg-high-even f k (subst (λ v. float-high (neg (scaled v k)) (neg (scaled f k))) cs h) in
+                 ap negₑ (scale-eq r f k (t.1 (λ g. absurd (omega (nat-high-iff f g, even)))))
+          , λ nh. elim par [
+              inl odd ↦ ap negₑ (scale-eq r c k (t.0 (f, is-whole-self f, odd)))
+            | inr even ↦ absurd (nh (subst (λ v. float-high (neg (scaled v k)) (neg (scaled f k))) (sym cs) (even-neg-high f k even)))
+            ] )
+      ]
+
+  -- Round to nearest for `-x` in a binade.
+  nearest-binade-neg : (p : ℕ) (k : ℤ) (x y : R) (r f c : ℕ) → 1 ≤ℕ p → x ≡ y * rat (pow2 k)
+      → whole (2 ^ (p -ℕ 1)) ≤ y → y < whole (2 ^ p)
+      → IsFloor naturals-or-bot y (fin (whole f)) → IsCeiling naturals-or-bot y (fin (whole c))
+      → NearestOf naturals-or-bot y (fin (whole f)) (fin (whole c)) (fin (whole r))
+      → Rounds (float_set p) Nearest (neg x) (fin (neg (scaled r k)))
+  nearest-binade-neg p k x y r f c one xe lo hi fl cl n =
+      let u = rat {R = R} (pow2 k) in
+      let up : 𝟘 < u = rat-pos R (pow2 k) (pow2-pos k) in
+      let hn = float-has-neg p in
+      let F' = floor-binade p k x y f one xe lo hi fl in
+      let C' = ceiling-binade p k x y c one xe lo hi cl in
+      let step = floor-ceiling-step y f c fl cl in
+      let dl : x - scaled f k ≡ (y - whole f) * u =
+          ap (λ w. w - scaled f k) xe ∙ ap (λ w. y * u - w) (scaled-is f k) ∙ sym (sub-mul y (whole f) u) in
+      let dr : scaled c k - x ≡ (whole c - y) * u =
+          ap (λ w. scaled c k - w) xe ∙ ap (λ w. w - y * u) (scaled-is c k) ∙ sym (sub-mul (whole c) y u) in
+      let dC : neg x - neg (scaled c k) ≡ (whole c - y) * u = fin-inj _ _ (below-neg x (fin (scaled c k))) ∙ dr in
+      let dF : neg (scaled f k) - neg x ≡ (y - whole f) * u = fin-inj _ _ (above-neg (fin (scaled f k)) x) ∙ dl in
+      let near : NearestOf (float_set p) (neg x) (fin (neg (scaled c k))) (fin (neg (scaled f k))) (fin (neg (scaled r k))) =
+        ( λ lt.
+            let a : (whole c - y) * u < (y - whole f) * u =
+                subst (λ w. w < (y - whole f) * u) dC (subst (λ w. neg x - neg (scaled c k) < w) dF lt) in
+            ap negₑ (scale-eq r c k (n.1 (lt_of_mul-lt-mul _ _ u up a)))
+        , λ lt.
+            let a : (y - whole f) * u < (whole c - y) * u =
+                subst (λ w. w < (whole c - y) * u) dF (subst (λ w. neg (scaled f k) - neg x < w) dC lt) in
+            ap negₑ (scale-eq r f k (n.0 (lt_of_mul-lt-mul _ _ u up a)))
+        , λ e.
+            let a : (y - whole f) * u ≡ (whole c - y) * u = sym dF ∙ sym (fin-inj _ _ e) ∙ dC in
+            tie-binade-neg p f c r k step (n.2 (ap fin (eq-cancel _ _ u up a)))
+        ) in
+      ( hn (fin (scaled r k)) (nearest-mem p k x y r f c one xe lo hi fl cl n), fin (neg (scaled c k)), fin (neg (scaled f k))
+      , floor-neg-of (float_set p) hn x (fin (scaled c k)) C', ceiling-neg-of (float_set p) hn x (fin (scaled f k)) F', near )
+
+  -- **Rounding `-x` in a binade**: the negated scaling of the naturals' rounding of `y` by the
+  -- mirrored mode.
+  pub rounds-binade-neg : (m : rounding-RoundingMode) (p : ℕ) (k : ℤ) (x y : R) (r : ℕ) → 1 ≤ℕ p
+      → x ≡ y * rat (pow2 k) → whole (2 ^ (p -ℕ 1)) ≤ y → y < whole (2 ^ p)
+      → Rounds naturals-or-bot m y (fin (whole r)) → Rounds (float_set p) (negate m) (neg x) (fin (neg (scaled r k)))
+  rounds-binade-neg Floor p k x y r one xe lo hi h =
+      ceiling-neg-of (float_set p) (float-has-neg p) x (fin (scaled r k)) (floor-binade p k x y r one xe lo hi h)
+  rounds-binade-neg Ceiling p k x y r one xe lo hi h =
+      floor-neg-of (float_set p) (float-has-neg p) x (fin (scaled r k)) (ceiling-binade p k x y r one xe lo hi h)
+  rounds-binade-neg Exact p k x y r one xe lo hi h =
+      let e = rounds-binade Exact p k x y r one xe lo hi h in
+      (float-has-neg p (fin x) e.0, ap negₑ e.1)
+  rounds-binade-neg Down p k x y r one xe lo hi h =
+      let e = rounds-binade Down p k x y r one xe lo hi h in
+      let xp = pos-of p k x y xe lo in
+      ( float-has-neg p (fin (scaled r k)) e.0, λ zn. absurd (not-nonneg-neg x xp zn)
+      , λ _. ceiling-neg-of (float_set p) (float-has-neg p) x (fin (scaled r k)) (e.1 (≤_of_< _ _ xp)) )
+  rounds-binade-neg Up p k x y r one xe lo hi h =
+      let e = rounds-binade Up p k x y r one xe lo hi h in
+      let xp = pos-of p k x y xe lo in
+      ( float-has-neg p (fin (scaled r k)) e.0, λ zn. absurd (not-nonneg-neg x xp zn)
+      , λ _. floor-neg-of (float_set p) (float-has-neg p) x (fin (scaled r k)) (e.1 (≤_of_< _ _ xp)) )
+  rounds-binade-neg Nearest p k x y r one xe lo hi h =
+      let F = h.1 in
+      let C = h.2 in
+      let fw = floor-whole p y F lo h.3 in
+      let cw = ceiling-whole y C h.4 in
+      let fl = subst (λ G. IsFloor naturals-or-bot y G) fw.1 h.3 in
+      let cl = subst (λ G. IsCeiling naturals-or-bot y G) cw.1 h.4 in
+      let n0 = subst (λ G. NearestOf naturals-or-bot y G C (fin (whole r))) fw.1 h.5 in
+      let n = subst (λ G. NearestOf naturals-or-bot y (fin (whole fw.0)) G (fin (whole r))) cw.1 n0 in
+      nearest-binade-neg p k x y r fw.0 cw.0 one xe lo hi fl cl n

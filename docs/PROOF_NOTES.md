@@ -1397,6 +1397,30 @@ the Toom-3 notes:
 - **Lemmas that another crate needs go in `lemmas/`.** `bits-log2`, `aligned-shift` and
   `nonzero-facts` (`big_exponent_float/lemmas/Significand.antt`) take only numbers, no `known`
   record, so `float` answers its `from_natural` with the same three lemmas.
+- **The binade is a hypothesis, and rounding in it reduces to the naturals.** A real has no
+  `⌊log₂ x⌋` constructively, so `rounds-binade` (`lemmas/Binade.antt`) takes
+  `x ≡ y · 2^k` and `2^(p−1) ≤ y < 2^p` as arguments and gets every mode from base's
+  `naturals-or-bot`. A float value `m · 2^j` below `x` is either on the scale `2^k` (`j ≥ k`:
+  `on-scale` writes it as `N · 2^k`) or at most `2^(p−1) · 2^k` (`j < k`: `below-scale`); both are
+  ℚ facts proved by cross-multiplying, and only the cancelling of `2^k` happens in the field.
+- **Comparing reals is not deciding them.** The Nearest case can't ask which of `x − F` and `C − x`
+  is smaller. Each case of `NearestOf` is an implication, so each is carried over separately:
+  scale the distances by `2^k` and cancel (`lt_of_mul-lt-mul`, `eq-cancel`). Which natural `r` is
+  the result is decidable, since `r`, `f` and `c` are natural numbers: `omega` splits `r ≡ f`,
+  `r ≡ c` or neither, and base's `nearest-floor-or-ceiling` refutes the third.
+- **A tie's coordinate is unique.** On `f · 2^k` and `(f + 1) · 2^k`, `float-high` may name other
+  coordinates `g` and `j`; `tie-coord` shows `g = f` by cross-multiplying both equations: the
+  difference gives `2^k`'s two forms equal, and cancelling gives `f = g`.
+- **A symmetric target is more than the negatives need.** Base's `rounds-neg` takes `RoundingTarget`
+  and `Symmetric`; `high_neg` would mean classifying every neighbouring pair of floats. In a binade
+  the floor and the ceiling are known, so the mirrored tie is proved directly
+  (`tie-binade-neg`), and the floors and ceilings go through `floor-neg-of` and `ceiling-neg-of`,
+  which need only closure under negation.
+- **`neg` on ℚ comes in two spellings.** `native.Rat`'s `Q.neg` and `neg ⦃ℚ_field⦄` are the same
+  only after `unfolding Q.neg neg reals.Field.RatField.ℚ_field`. A lemma stated with `Q.neg`
+  (`rat-negQ`, `negQ-neg`) under that line lets the rest use `rat-neg` and `neg-neg` at ℚ.
+- **`rw` doesn't see through `scaled`.** `rw (scaled-is a k) b` fails when `b` mentions
+  `scaled`'s unfolded form; `subst (λ w. … ≤ w) (scaled-is a k) b` names the spot.
 
 ## Practice
 
