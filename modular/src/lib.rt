@@ -463,21 +463,70 @@ fn top_pair(p: &[u64], n: &[u64]) -> (u64, u64) {
     ((phi << s) | (plo >> (64 - s)), (hi << s) | (lo >> (64 - s)))
 }
 
-/// From this many limbs of `neg` up, `lehmer_limbs` simulates on 128-bit words: half the passes
-/// over the limbs, but each quotient costs more in `u128`s, so it pays only for long numbers
-/// (tuned on the average inverse of 16 bases in `benches/mod_pow`).
-const LEHMER_TWO_THRESHOLD: usize = 16;
+/// Two one-word steps of Lehmer's method composed into one matrix, for `n` of three limbs or
+/// more: the matrix of the top words, then that matrix applied to the top three limbs of `p` and
+/// `n` (far more precise than the top word needs) and a second matrix from the top words of the
+/// result, then their product. This gives about the progress of a two-word step, so half the
+/// passes over the limbs, at the price of one-word quotients. Where the second step cannot be
+/// taken, or the product would not fit in words, it gives the first matrix alone; either way the
+/// caller's checks decide whether the matrix applies.
+#[total]
+fn step_matrix_composed(p: &[u64], n: &[u64]) -> (u64, u64, u64, u64)
+    ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
+{
+    let k = n.len();
+    let (x, y) = top_pair(p, n);
+    let (a1, b1, c1, d1) = lehmer_matrix(x, y, false);
+    if b1 == 0 && c1 == 0 {
+        return (a1, b1, c1, d1);
+    }
+    if k < 3 || p.len() > k {
+        return (a1, b1, c1, d1);
+    }
+    let lo = k - 3;
+    let n3 = &n[lo..k];
+    let p3 = if p.len() > lo { &p[lo..p.len()] } else { &n[0..0] };
+    let mut u = [0u64; 4];
+    let mut v = [0u64; 4];
+    if !matrix_sub_into(&mut u, &mut v, p3, n3, a1, b1, c1, d1) {
+        return (a1, b1, c1, d1);
+    }
+    let mut l = 4;
+    while l > 0 && v[l - 1] == 0 {
+        l -= 1;
+    }
+    let (x2, y2) = top_pair(&u[0..l], &v[0..l]);
+    let (a2, b2, c2, d2) = lehmer_matrix(x2, y2, false);
+    let (aa, ah) = a2.carrying_mul(a1, 0);
+    let (ab, bh) = b2.carrying_mul(c1, 0);
+    let (ba, ch) = a2.carrying_mul(b1, 0);
+    let (bb, dh) = b2.carrying_mul(d1, 0);
+    let (ca, eh) = c2.carrying_mul(a1, 0);
+    let (cb, fh) = d2.carrying_mul(c1, 0);
+    let (da, gh) = c2.carrying_mul(b1, 0);
+    let (db, hh) = d2.carrying_mul(d1, 0);
+    if ah != 0 || bh != 0 || ch != 0 || dh != 0 || eh != 0 || fh != 0 || gh != 0 || hh != 0 {
+        return (a1, b1, c1, d1);
+    }
+    let (a, e1) = aa.carrying_add(ab, false);
+    let (b, e2) = ba.carrying_add(bb, false);
+    let (c, e3) = ca.carrying_add(cb, false);
+    let (d, e4) = da.carrying_add(db, false);
+    if e1 || e2 || e3 || e4 {
+        return (a1, b1, c1, d1);
+    }
+    (a, b, c, d)
+}
 
-/// The matrix of one step of `lehmer_limbs`: from the top 128 bits of long numbers, the top 64
-/// bits of shorter ones, and the exact numbers once `n` has one limb.
+/// The matrix of one step of `lehmer_limbs`: two one-word steps composed from three limbs up, one
+/// from the top 64 bits at two limbs, and the exact numbers once `n` has one limb.
 #[total]
 fn step_matrix(p: &[u64], n: &[u64]) -> (u64, u64, u64, u64)
     ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
 {
     let k = n.len();
-    if k >= LEHMER_TWO_THRESHOLD {
-        let (x, y) = top_pair_two(p, n);
-        return lehmer_matrix_two(x, y);
+    if k >= 3 {
+        return step_matrix_composed(p, n);
     }
     if k >= 2 {
         let (x, y) = top_pair(p, n);
@@ -488,83 +537,6 @@ fn step_matrix(p: &[u64], n: &[u64]) -> (u64, u64, u64, u64)
     }
     let x = if p.len() > 0 { p[0] } else { 0 };
     lehmer_matrix(x, n[0], true)
-}
-
-/// `top_pair` with 128 bits: the top 128 bits of `n` (trimmed, at least three limbs) and the bits
-/// of `p` at the same places.
-#[total]
-fn top_pair_two(p: &[u64], n: &[u64]) -> (u128, u128) {
-    let k = n.len();
-    if k < 3 {
-        return (0, 0);
-    }
-    let y = word_pair_at(n, k - 2);
-    let x = if p.len() >= k { word_pair_at(p, k - 2) } else if p.len() == k - 1 { p[k - 2] as u128 } else { 0 };
-    let below = n[k - 3];
-    let pbelow = if p.len() >= k - 2 { p[k - 3] } else { 0 };
-    let s = n[k - 1].leading_zeros();
-    if s == 0 {
-        return (x, y);
-    }
-    if s >= 64 {
-        return (0, 0);
-    }
-    ((x << s) | (pbelow >> (64 - s)) as u128, (y << s) | (below >> (64 - s)) as u128)
-}
-
-/// Limbs `i` and `i + 1` of `xs` as one `u128`.
-#[total]
-fn word_pair_at(xs: &[u64], i: usize) -> u128 {
-    if i >= xs.len() || xs.len() - i < 2 {
-        return 0;
-    }
-    xs[i] as u128 | (xs[i + 1] as u128) << 64
-}
-
-/// `lehmer_matrix` on 128-bit words, entries still below `2^64`: about twice the turns of one
-/// word, so half the passes over the limbs. A quotient of `2^64` or more ends it, since the entry
-/// it multiplies would pass a word.
-#[inline(never)]
-#[total]
-fn lehmer_matrix_two(x: u128, y: u128) -> (u64, u64, u64, u64)
-    ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
-{
-    let mut a: u64 = 1;
-    let mut b: u64 = 0;
-    let mut c: u64 = 0;
-    let mut d: u64 = 1;
-    let mut p = x;
-    let mut n = y;
-    while p != 0 {
-        let (q, r) = div_small_two(n, p);
-        if q >> 64 != 0 || r == 0 {
-            break;
-        }
-        let (c2, c_hi) = (q as u64).carrying_mul(a, c);
-        let (d2, d_hi) = (q as u64).carrying_mul(b, d);
-        if c_hi != 0 || d_hi != 0 {
-            break;
-        }
-        let (q2, r2) = div_small_two(p, r);
-        if q2 >> 64 != 0 {
-            break;
-        }
-        let (a2, a_hi) = (q2 as u64).carrying_mul(c2, a);
-        let (b2, b_hi) = (q2 as u64).carrying_mul(d2, b);
-        if a_hi != 0 || b_hi != 0 {
-            break;
-        }
-        if r2 < b2 as u128 || r - r2 < a2 as u128 + c2 as u128 {
-            break;
-        }
-        p = r2;
-        n = r;
-        a = a2;
-        b = b2;
-        c = c2;
-        d = d2;
-    }
-    (a, b, c, d)
 }
 
 /// `x · u − y · v` if `y · v ≤ x · u`, else `None` (or `None` when they are equal and `y` is the

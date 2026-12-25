@@ -1217,6 +1217,17 @@ the Toom-3 notes:
 - **`Natural` comparisons through references lose their contract.** In the bench, `x < &mm` and
   `x.cmp(&mm)` on an iterator's `&Natural` gave results without `ensures`; restructuring so that
   the precondition came from `reduce` itself was simpler than proving the guard.
+- **A ring identity goes through `omega` once its products are given as facts.** The
+  determinant of a product of two matrices (`compose-det`) is a degree-4 identity; `omega`
+  multiplies out and treats monomials as unknowns, so it proves it from the hypotheses
+  multiplied by the right factors (`ap (λ t. t * (a1 * d1)) h2` and two others), with no ring
+  solver. In the function, each entry is first shown equal to its sum of products from the
+  `carrying_mul` and `carrying_add` facts and their `if` guards (`grind` per entry), then `rw`
+  turns the lemma into the goal.
+- **A contract of only what the caller's checks need makes approximation free.** The composed
+  step computes its second matrix from an approximation of the new remainders; since
+  `step_matrix` promises only the determinant and `lehmer_limbs` checks the result, no proof
+  about the approximation was needed.
 - **A benchmark that repeats its input trains the branch predictor.** Timing one base many
   times let the predictor learn that base's sequence of Euclid quotients, so a chain of
   subtraction tests looked three times cheaper than a division; on new bases, each inverted once,

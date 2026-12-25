@@ -1,7 +1,7 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Times `Modulus::pow`, `Modulus::mul`, `Modulus::square` (each checked against the product reduced) and `Modulus::inverse` (checked by a product; once on the base, averaged over 16 bases, and on many new bases each inverted once) with an odd modulus of `n` limbs, and base, factors and
+//! Times `Modulus::pow`, `Modulus::mul`, `Modulus::square` (each checked against the product reduced) and `Modulus::inverse` (checked by a product; once on the base, averaged over 16 bases, and on many new bases each inverted once; with a third argument, only the last, untimed, for a profiler) with an odd modulus of `n` limbs, and base, factors and
 //! exponent of `n` limbs below it (a second argument `pow` skips `mul`, for profiling): best of three, in nanoseconds per call, with a checksum that
 //! keeps the work from being optimized away; then even moduli of the same lengths, even moduli whose low half is zero, and a one-word modulus with exponents of 16 and 256
 //! limbs. Proved, so that the machine-code kernels run: the base
@@ -61,6 +61,19 @@ fn main() {
         // Already reduced, but `reduce` says so in its contract, which `pow` and `mul` need.
         let a = modulus.reduce(&a);
         let b = modulus.reduce(&b);
+        if std::env::args().nth(3).is_some() {
+            // Only inverses of new bases, each once, for a profiler: `mod_pow N x fresh`.
+            let count = core::cmp::max(4096usize, (1usize << 24) / (n * n));
+            for _ in 0..count {
+                let mut t = limbs(&mut state16, n);
+                t[n - 1] >>= 1;
+                let x = modulus.reduce(&Natural::from_owned_limbs_asc(t));
+                if let Some(y) = modulus.inverse(&x) {
+                    checksum = checksum.wrapping_add(y.limb_count() as u64);
+                }
+            }
+            continue;
+        }
         let rounds = core::cmp::max(3usize, 4096 / (n * n * n));
         let mut best = f64::MAX;
         for _ in 0..3 {
