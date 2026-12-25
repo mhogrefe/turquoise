@@ -37,6 +37,7 @@ pub struct Modulus {
     ghost limbs_fit: { value limbs < 2 ^ (64 * length limbs) },
     ghost limbs_top: { 2 ^ (64 * (length limbs - 1)) ≤ m },
     ghost odd_is: { odd ≡ true → m % 2 ≡ 1 },
+    ghost even_is: { odd ≡ false → m % 2 ≡ 0 },
     ghost inverse: { odd ≡ true → (get_or limbs 0 0 * minv + 1) % 2 ^ 64 ≡ 0 },
     ghost one_word: {
         length limbs ≡ 1 → (2 ^ 63 ≤ norm) × (norm < 2 ^ 64) × (norm ≡ m * 2 ^ shift)
@@ -165,8 +166,8 @@ impl Modulus {
         &a.square() % &self.m
     }
 
-    /// `a ^ e mod m`: for an odd `m` Montgomery's form (`pow_word` for one word, `pow_odd` with a
-    /// sliding window for more), and for an even `m` a division by a reciprocal for one word
+    /// `a ^ e mod m`: for an odd `m` Montgomery's form (`pow_word` for one word, `pow_two` for two,
+    /// `pow_odd` with a sliding window for more), and for an even `m` a division by a reciprocal for one word
     /// (`pow_word_even`) and the Chinese remainder theorem for more (`pow_crt`).
     #[total]
     pub fn pow(&self, a: &Natural, e: &Natural) -> Natural
@@ -174,15 +175,35 @@ impl Modulus {
         ensures { result ≡ a.now ^ e.now % self.now }
     {
         if self.odd {
-            if self.limbs.len() == 1 {
-                return Natural::Small(pow_word(self.limbs[0], self.minv, word(a, self.limbs[0]), e));
-            }
-            return pow_odd(&self.m, &self.limbs, self.minv, a, e);
+            return self.pow_odd_modulus(a, e);
         }
         if self.limbs.len() == 1 {
             return Natural::Small(pow_word_even(self.limbs[0], word(a, self.limbs[0]), e));
         }
         pow_crt(&self.m, &self.limbs, a, e)
+    }
+
+    /// `a ^ e mod m` for an odd `m`: `pow_word` for one word, `pow_two` for two, `pow_odd` with a
+    /// sliding window for more.
+    #[total]
+    fn pow_odd_modulus(&self, a: &Natural, e: &Natural) -> Natural
+        requires odd { self.now % 2 ≡ 1 }
+        requires { a.now < self.now }
+        ensures { result ≡ a.now ^ e.now % self.now }
+    {
+        if !self.odd {
+            // Never: `even_is`.
+            return Natural::Small(0);
+        }
+        if self.limbs.len() == 1 {
+            return Natural::Small(pow_word(self.limbs[0], self.minv, word(a, self.limbs[0]), e));
+        }
+        if self.limbs.len() == 2 {
+            let m = word_pair(&self.limbs);
+            let minv = inverse_two(m, self.minv);
+            return Natural::from_u128(pow_two(m, minv, a.low_u128().0, e, self.norm, self.rec, self.shift));
+        }
+        pow_odd(&self.m, &self.limbs, self.minv, a, e)
     }
 }
 
@@ -444,6 +465,79 @@ fn pow_word(m: u64, minv: u64, a: u64, e: &Natural) -> u64
     redc_word(r, 0, m, minv)
 }
 
+/// `−m⁻¹ mod 2^128` from `−m⁻¹ mod 2^64` by one Newton step: `n₁ = n₀ (2 + m n₀)`, since
+/// `m n₁ + 1 = (m n₀ + 1)²`.
+#[total]
+fn inverse_two(m: u128, minv: u64) -> u128
+    requires { (m * minv + 1) % 2 ^ 64 ≡ 0 }
+    ensures { (m * result + 1) % 2 ^ 128 ≡ 0 }
+{
+    let n0 = minv as u128;
+    n0.wrapping_mul(m.wrapping_mul(n0).wrapping_add(2))
+}
+
+/// `redc_word` in two words: Montgomery's reduction of the four-word `t = lo + 2^128 hi < m · 2^128`,
+/// for `m · minv ≡ −1 (mod 2^128)`, the `x < m` with `x · 2^128 ≡ t (mod m)`.
+#[total]
+fn redc_two(lo: u128, hi: u128, m: u128, minv: u128) -> u128
+    requires inverse { (m * minv + 1) % 2 ^ 128 ≡ 0 }
+    requires below { lo + 2 ^ 128 * hi < m * 2 ^ 128 }
+    ensures small { result < m }
+    ensures congruent { result * 2 ^ 128 % m ≡ (lo + 2 ^ 128 * hi) % m }
+{
+    let u = lo.wrapping_mul(minv);
+    let (_, high) = u.carrying_mul_add(m, 0, lo);
+    let (s, c) = high.overflowing_add(hi);
+    if c || s >= m {
+        s.wrapping_sub(m)
+    } else {
+        s
+    }
+}
+
+/// Montgomery's product `x · y · 2^(−128) mod m` of two numbers of two words below `m`.
+#[total]
+fn mont_two(x: u128, y: u128, m: u128, minv: u128) -> u128
+    requires inverse { (m * minv + 1) % 2 ^ 128 ≡ 0 }
+    requires { x < m }
+    requires { y < m }
+    ensures small { result < m }
+    ensures congruent { result * 2 ^ 128 % m ≡ x * y % m }
+{
+    let (lo, hi) = x.carrying_mul_add(y, 0, 0);
+    redc_two(lo, hi, m, minv)
+}
+
+/// `a ^ e mod m` for an odd `m` of two words: `pow_word` with `R = 2^128`. `R mod m` is
+/// `(2^128 − m) mod m`, and `a R mod m` is `mul_two(a, R mod m)`, by the stored reciprocal.
+#[total]
+fn pow_two(m: u128, minv: u128, a: u128, e: &Natural, d: u128, v: u64, z: u32) -> u128
+    requires odd { m % 2 ≡ 1 }
+    requires inverse { (m * minv + 1) % 2 ^ 128 ≡ 0 }
+    requires normal { 2 ^ 127 ≤ d }
+    requires shifted { d ≡ m * 2 ^ z }
+    requires below { (2 ^ 64 + v) * d < 2 ^ 192 }
+    requires above { 2 ^ 192 ≤ (2 ^ 64 + v + 1) * d }
+    requires { a < m }
+    ensures { result ≡ a ^ e.now % m }
+{
+    let mut r = 0u128.wrapping_sub(m) % m;
+    let mut b = mul_two(a, r, m, d, v, z);
+    // `r b^k ≡ a^e R^(k+1)` with `k = e / 2^i`, as in `pow_word`.
+    let s = e.significant_bits();
+    let mut i: u128 = 0;
+    while i < s {
+        if e.bit_at(i) {
+            r = mont_two(r, b, m, minv);
+        }
+        i += 1;
+        if i < s {
+            b = mont_two(b, b, m, minv);
+        }
+    }
+    redc_two(r, 0, m, minv)
+}
+
 /// The low word of `a`.
 #[total]
 fn low_word(a: &Natural) -> u64
@@ -521,19 +615,15 @@ fn pow_low(a: &Natural, e: &Natural, k: u128, limbs: &[u64]) -> Natural
     low_bits(&Natural::from_owned_limbs_asc(r), k)
 }
 
-/// `a ^ e mod m` for an odd `m`: `pow_word` for one word, `pow_odd` for more.
+/// `a ^ e mod m` for an odd `m`, by a `Modulus` made for it: `pow_word` for one word, `pow_two`
+/// for two, `pow_odd` for more.
 #[total]
 fn pow_odd_any(m: &Natural, a: &Natural, e: &Natural) -> Natural
     requires odd { m.now % 2 ≡ 1 }
     requires { a.now < m.now }
     ensures { result ≡ a.now ^ e.now % m.now }
 {
-    let limbs = m.to_limbs_asc();
-    let minv = 0u64.wrapping_sub(limb_inverse(limbs[0]));
-    if limbs.len() == 1 {
-        return Natural::Small(pow_word(limbs[0], minv, word(a, limbs[0]), e));
-    }
-    pow_odd(m, &limbs, minv, a, e)
+    Modulus::new(m.clone()).pow_odd_modulus(a, e)
 }
 
 /// `a ^ e mod m` for an even `m` by the Chinese remainder theorem: `m = 2^k m′` with `m′` odd,

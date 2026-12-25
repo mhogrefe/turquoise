@@ -1133,6 +1133,19 @@ the Toom-3 notes:
   the struct's invariants, and `div_3_by_2`'s inside `mul_two`; only `normalized` and `mul_two`'s
   arithmetic needed answers.
 
+- **Montgomery's lemmas over a base `B` carry to any width.** `word-low`, `word-high` and
+  `word-final` were stated for a general `B`, so `redc_two`'s answers are `redc_word`'s with
+  `2 ^ 64` replaced by `2 ^ 128`, and `pow_two`'s are `pow_word`'s with the step names changed.
+- **Newton's step for `−m⁻¹` without subtraction.** `n₁ = n₀ (2 + m n₀)` gives
+  `m n₁ + 1 = (m n₀ + 1)²` in ℕ; the wrapped operations become three `div-add-mod` equations,
+  and `newton` adds them up as `T = (m n₁ + 1) + 2^128 K`.
+- **A call back into the type's own method is recursion.** `pow_odd_any` calling
+  `Modulus::pow` made `pow → pow_crt → pow_odd_any → pow` a cycle that needs a size. The odd
+  branch moved into a private method `pow_odd_modulus`, called by both.
+- **A branch that cannot run still needs code; an invariant makes it provable.** The method
+  requires `m` odd but dispatches on the stored `odd` flag, so the `false` case returns 0, and
+  a new invariant `even_is : odd ≡ false → m % 2 ≡ 0` let the default tactic close it.
+
 ## Integer
 
 - **Sign and magnitude, with zero never negative, needs almost no proof.** With the invariant as
