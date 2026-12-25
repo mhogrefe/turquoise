@@ -1217,6 +1217,11 @@ the Toom-3 notes:
 - **`Natural` comparisons through references lose their contract.** In the bench, `x < &mm` and
   `x.cmp(&mm)` on an iterator's `&Natural` gave results without `ensures`; restructuring so that
   the precondition came from `reduce` itself was simpler than proving the guard.
+- **A benchmark that repeats its input trains the branch predictor.** Timing one base many
+  times let the predictor learn that base's sequence of Euclid quotients, so a chain of
+  subtraction tests looked three times cheaper than a division; on new bases, each inverted once,
+  the chain was a third slower. Time fresh inputs whenever the code branches on the data, and
+  re-check earlier tuning that used repeated inputs (the chain to 6 below was such a mistake).
 - **Measure the cost model before choosing it.** A division seemed cheaper than the branches
   of a subtraction chain on this CPU; measured, plain division was twice as slow at one limb,
   and the best chain went to quotient 6, not 2. The contract `q p + r ≡ n`, `r < p` covers
