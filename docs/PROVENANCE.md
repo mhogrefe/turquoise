@@ -36,6 +36,10 @@ What is always fine:
 - Timing GMP as a black box (asked for by the author, 2026-12-21): the system's `libgmp.so` is
   called through its documented public functions (`mpz_init`, `mpz_import`, `mpz_gcd`, declared
   by hand since the header is not installed); its source is not read.
+- Timing MPFR and malachite-float as black boxes (asked for by the author, 2026-12-25): the
+  system's `libmpfr.so` through `mpfr_init2` and `mpfr_set_z`, and malachite-float 0.14 through
+  `Float::from_natural_prec_round`, from a harness outside the repository; neither's source is
+  read.
 
 ### Cleared Malachite material
 

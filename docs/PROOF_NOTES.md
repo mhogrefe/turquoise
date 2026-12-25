@@ -1676,4 +1676,12 @@ the Toom-3 notes:
   `limbs/float/proofs/Lib.antt` into one folder kept only the second; the "restore" then checked
   with `cmp` against the same overwritten copy and passed. Name backups by path, and compare a
   restore with `git diff` as well.
+- **Exactness comes with the comparison.** Once a rounding returns `o ≡ nat_cmp (r · D) N`, Exact
+  needs no divisibility test: `Equal` gives `r · D ≡ N`, so `N % D ≡ 0` (`cmp-equal-mod`), and a
+  float value forces `Equal` by `round-exact` and `exact-order` (`exact-cmp`). `Less ≡ Equal` is
+  refuted by `grind_qf`, not `cc`, and `nat-less` needs its level written, `nat-less {0}`.
+- **Read the callee before calling a cost a cost.** Two "known costs" listed for the floats were
+  not: `from_owned_limbs_asc` stops at the first nonzero limb from the top, which an aligned
+  significand's top limb is, and `Natural`'s owned `<<` shifts in its own buffer, so the core's
+  allocating `widen` would have been slower.
 

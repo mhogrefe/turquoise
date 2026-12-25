@@ -146,11 +146,11 @@ Done (2026-12-25):
 
 Next, in order:
 
-1. **Use the core further**: `BigExponentFloat`'s `round_shifted` now calls `round` (through
-   `round_significand`, whose contract has the shapes `code-carry` and `code-plain` take), 15–50%
-   faster (`benches/float_round`). Left: `widen` for the exact branches, Exact decided from the
-   core's `Ordering`, and `Float`'s paths with a word exponent instead of going through
-   `BigExponentFloat` and `fit_range`.
+1. **Use the core further**: `BigExponentFloat`'s `round_shifted` calls `round` (through
+   `round_significand`), and Exact is decided from the core's `Ordering`. Measured against
+   Malachite and MPFR (ALGORITHMS, `from_float_prec_round`): behind MPFR by 2× on short results
+   and 5× on long ones. Next: a one-limb fast path, a faster `limbs_shift::shr`, then `Float`'s
+   paths with a word exponent instead of going through `BigExponentFloat` and `fit_range`.
 2. **Shifts for `Float`**, through `fit_range`, and Azurite's `clampReal` as a lemma (the range
    rules stated on the real value).
 

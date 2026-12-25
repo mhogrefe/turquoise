@@ -54,7 +54,12 @@ from native.Bool use eqb
 
 from native.Nat use pow-suc
 from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
-from Rattle.core.specs.Traits.Cmp use nat_cmp
+from Rattle.core.specs.Traits.Cmp use nat_cmp, Less, Greater
+from Rattle.core.specs.Derive.Paths use nat-less, nat-greater
+from native.Nat use mul-mod_left
+from Rattle.base.specs.Lemmas.Rounding use round-exact, exact-order
+from Rattle.base.types use rounding-RoundingMode
+from Rattle.big_exponent_float.crate.needs use precision-impl-BigExponentFloat-round_shifted-panic!abort-allowed-goal
 from std.Logic use ◌≢◌
 from std.Bool use Bool
 from Rattle.big_exponent_float.crate.needs use precision-round_significand-returns-clause-significand-goal, precision-impl-BigExponentFloat-round_shifted-prove-goal,
@@ -469,20 +474,6 @@ conversion-impl-BigExponentFloat-from_rational_prec_round-returns known =
 
 -- `round_shifted`: one rounded shift of `m` by `shift` bits, and the bridge's float.
 
-pub precision-impl-BigExponentFloat-round_shifted-panic!abort-allowed {𝓁} : precision-impl-BigExponentFloat-round_shifted-panic!abort-allowed-goal {𝓁}
-precision-impl-BigExponentFloat-round_shifted-panic!abort-allowed known _ =
-    let s = known.args.sign in
-    let e = known.args.exponent in
-    let m = known.args.m in
-    let p = known.args.prec in
-    let rm = known.args.rm in
-    let one : 1 ≤ p = known.requires.prec_pos in
-    let D = 2 ^ known.args.shift in
-    let dp : 0 < D = two-pow-pos known.args.shift in
-    let nd : m % D ≡ 0 → ⊥ = λ z. absurd (grind (z, known.divisible_by_power_of_two.ensures.value,
-        known.if-not-divisible_by_power_of_two.is)) in
-    (known.in-Exact.is, λ f. nd (member-divides {R = ℝ} s m D p (e -ℤ pos p) one dp known.requires.low known.requires.high f))
-
 -- `from_float_prec_round`: to as many bits or more, the significand is widened; to fewer, rounded.
 
 pub precision-impl-BigExponentFloat-from_float_prec_round-invariant_of-result {𝓁} : precision-impl-BigExponentFloat-from_float_prec_round-invariant_of-result-goal {𝓁}
@@ -776,6 +767,21 @@ precision-impl-BigExponentFloat-round_shifted-prove known =
     bits-of-binade known.args.m known.args.prec known.args.shift known.significant_bits-b.result known.requires.prec_pos
         known.requires.low known.requires.high known.significant_bits-b.ensures.below known.significant_bits-b.ensures.needed
 
+-- The core's comparison is `Equal` exactly when the shift is exact.
+cmp-equal-mod : (r D m : ℕ) → nat_cmp (r * D) m ≡ Equal → m % D ≡ 0
+cmp-equal-mod r D m h =
+    let cases : (r * D < m) ⊎ ((m < r * D) ⊎ (r * D ≡ m)) = omega in
+    elim cases [
+      inl lt ↦ let bad : Less ≡ Equal = sym (nat-less {0} {x = r * D} {y = m} lt) ∙ h in grind_qf (bad)
+    | inr c ↦ elim c [
+        inl gt ↦ let bad : Greater ≡ Equal = sym (nat-greater {0} {x = r * D} {y = m} gt) ∙ h in grind_qf (bad)
+      | inr e ↦ ap (λ n. n % D) (sym e) ∙ mul-mod_left r D
+      ]
+    ]
+
+exact-cmp : (rm : rounding-RoundingMode) (m D : ℕ) → m % D ≡ 0 → nat_cmp (round_div rm m D * D) m ≡ Equal
+exact-cmp rm m D z = ap (λ q. nat_cmp (q * D) m) (round-exact rm m D z) ∙ exact-order m D z
+
 -- `round_shifted`: the core's significand, with `r` the rounded number and `b = p + shift`.
 
 pub precision-impl-BigExponentFloat-round_shifted-invariant_of-result {𝓁} : precision-impl-BigExponentFloat-round_shifted-invariant_of-result-goal {𝓁}
@@ -872,7 +878,7 @@ precision-impl-BigExponentFloat-round_shifted-returns known =
       | inr v ↦ rw v.if-sign.is (v.y_rm-is ∙ v.mirror-y_rm.ensures.value)
       ] in
     let ex : rm ≡ Exact → m % D ≡ 0 = elim known.after-match-rm.branch [
-        inl v ↦ λ _. grind (v.divisible_by_power_of_two.ensures.value, v.if-not-divisible_by_power_of_two.is)
+        inl v ↦ λ _. cmp-equal-mod r D m (sym ord-e ∙ v.in-Equal.is)
       | inr v ↦ λ c. absurd (grind_qf (c, v.in_default.is))
       ] in
     let al2 = allows-mirror s rm ym m D ye ex in
@@ -907,3 +913,36 @@ precision-impl-BigExponentFloat-round_shifted-returns known =
     let X = rat {R = ℝ} (scaled_value s m D k) in
     subst (λ a. RoundsNum {R = ℝ} p rm X a known.if-carry.value.1) (sym fe)
       (subst (λ c. RoundsNum {R = ℝ} p rm X (of_rounded s k p r) c) (sym fo) rd.0)
+
+pub precision-impl-BigExponentFloat-round_shifted-panic!abort-allowed {𝓁} : precision-impl-BigExponentFloat-round_shifted-panic!abort-allowed-goal {𝓁}
+precision-impl-BigExponentFloat-round_shifted-panic!abort-allowed known _ =
+    let s = known.args.sign in
+    let e = known.args.exponent in
+    let m = known.args.m in
+    let p = known.args.prec in
+    let rm = known.args.rm in
+    let one : 1 ≤ p = known.requires.prec_pos in
+    let D = 2 ^ known.args.shift in
+    let dp : 0 < D = two-pow-pos known.args.shift in
+    let ym = known.if-sign.y_rm in
+    let k = e -ℤ pos p in
+    let b = known.significant_bits-b.result in
+    let be : b ≡ p + known.args.shift = known.prove in
+    let bs : b - p ≡ known.args.shift = omega be in
+    let R = known.round_significand-significand in
+    let rs = R.result in
+    let r = round_div ym m D in
+    let r-eq : round_div ym m (2 ^ (b - p)) ≡ r = ap (λ x. round_div ym m (2 ^ x)) bs in
+    let carry-e : rs.1 ≡ eqb r (2 ^ p) = R.ensures.carry ∙ ap (λ x. eqb x (2 ^ p)) r-eq in
+    let sig-e : rs.0 ≡ cond rs.1 (r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (r * 2 ^ ((64 - p % 64) % 64)) =
+        R.ensures.significand ∙ ap (λ x. cond rs.1 (x / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (x * 2 ^ ((64 - p % 64) % 64))) r-eq in
+    let ord-e : rs.2 ≡ nat_cmp (r * D) m =
+        R.ensures.order ∙ ap (λ t. nat_cmp (round_div ym m (2 ^ t) * 2 ^ t) m) bs in
+    let bd = round_div-binade ym m D p dp known.requires.low known.requires.high in
+    let nd : m % D ≡ 0 → ⊥ = λ z.
+        let eq : rs.2 ≡ Equal = ord-e ∙ exact-cmp ym m D z in
+        elim known.in_default-o.is [
+          inl l ↦ grind_qf (l.is, eq)
+        | inr g ↦ grind_qf (g.is, eq)
+        ] in
+    (known.in-Exact.is, λ f. nd (member-divides {R = ℝ} s m D p (e -ℤ pos p) one dp known.requires.low known.requires.high f))
