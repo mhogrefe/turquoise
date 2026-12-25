@@ -17,8 +17,49 @@ use crate::BigExponentFloat;
 
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { from Rattle.base.types use Exact };
 
 impl BigExponentFloat {
+    /// `±(m / 2^shift) · 2^(exponent - prec)` rounded to `prec` bits by `rm`, for
+    /// `m / 2^shift ∈ [2^(prec-1), 2^prec)`: one rounded shift of `m`, in the mode mirrored for a
+    /// negative sign, and a carry to `2^prec` halved.
+    pub(crate) fn round_shifted<level l>(sign: bool, exponent: Integer, m: Natural, shift: u128, prec: u64, rm: RoundingMode)
+        -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires low { 2 ^ (prec - 1) * 2 ^ shift ≤ m }
+        requires high { m < 2 ^ prec * 2 ^ shift }
+        ensures {
+            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign m (2 ^ shift) (exponent -ℤ pos prec))) result.0 result.1
+        }
+        panics_only_if {
+            (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign m (2 ^ shift) (exponent -ℤ pos prec)))) → ⊥)
+        }
+        total_if { ⊤ }
+    {
+        if let RoundingMode::Exact = rm {
+            if !m.divisible_by_power_of_two(shift) {
+                panic!("inexact");
+            }
+        }
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        let (r, o) = m.shr_round(shift, y_rm);
+        let pad = (64 - prec % 64) % 64;
+        let carry = r.significant_bits() > prec as u128;
+        let o = if sign { o } else { o.reverse() };
+        if carry {
+            let significand = (r >> 1u64) << pad;
+            let exponent = exponent + Integer::from(1u64);
+            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+        } else {
+            let significand = r << pad;
+            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+        }
+    }
+
     /// `x` rounded to `prec` bits by `rm`, and how the result compares with `x`. NaN, the
     /// infinities and zero are kept. Malachite's `Float::from_float_prec_round`.
     pub fn from_float_prec_round<level l>(x: BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
@@ -40,24 +81,7 @@ impl BigExponentFloat {
                         Ordering::Equal,
                     );
                 }
-                let bits = old_width - prec as u128;
-                if let RoundingMode::Exact = rm {
-                    if !significand.divisible_by_power_of_two(bits) {
-                        panic!("inexact");
-                    }
-                }
-                let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
-                let (r, o) = significand.shr_round(bits, y_rm);
-                let carry = r.significant_bits() > prec as u128;
-                let o = if sign { o } else { o.reverse() };
-                if carry {
-                    let significand = (r >> 1u64) << pad;
-                    let exponent = exponent + Integer::from(1u64);
-                    (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
-                } else {
-                    let significand = r << pad;
-                    (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
-                }
+                BigExponentFloat::round_shifted(sign, exponent, significand, old_width - prec as u128, prec, rm)
             }
             other => (other, Ordering::Equal),
         }

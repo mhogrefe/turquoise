@@ -121,6 +121,13 @@ Done (2026-12-25):
   `N = m`, `D = 2^(w − p)` to `rounds-div` (`lemmas/Precision.antt`'s `value-shr`,
   `aligned-binade`), so a rounded shift replaces the division; to more, `rounds_num-widen`.
 
+- `from_natural_prec_round` and `from_integer_prec_round` (`src/conversion.rt`), by one shift at
+  the magnitude's bit length; contract `RoundsVal (some (fin (rat v)))` with `v` the number
+  (`specs/Convert.antt`'s `int_value` for an integer). The rounding branch of all three is
+  `round_shifted` (`src/precision.rt`), whose contract is `rounds-div`'s.
+- `x << k` and `x >> k` for every primitive integer `k` (`src/shift.rt`): `shift_by`, exact, with
+  `to_val-shift_by` for the value, `x · 2^k`.
+
 Next, in order:
 
 1. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.

@@ -1472,6 +1472,14 @@ the Toom-3 notes:
   `place.new ≡ value`, so `set_prec_round` moves the float out, calls the owned function and
   stores the result back, and its tactic proved it with no answer by hand.
 
+- **Two integer types.** An `Integer`'s model is RattleIntegers' `ℤ`, not native.Int's, so
+  native.Rat's `of_int` does not take it. A contract states an integer's rational as
+  `signed (leb_ℤ (pos 0) z) (nat (magnitude z))` (`int_value`), which matches what the code
+  computes, and the tactic proved `from_integer_prec_round` with no answer by hand.
+- **An early `return` renames the join's facts.** With the widening arm returning early, the other
+  arms of `match x` lost the `-x` suffix (`in_default-x` became `in_default`). After changing
+  control flow, read the facts again before reusing an answer.
+
 
 ## Practice
 
