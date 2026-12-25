@@ -106,14 +106,19 @@ Done (2026-12-25):
   rounding of `y` with comparison `o`, it satisfies `RoundsNum p mode x … o` and is valid;
   `rounds_num-of_rounded-neg` gives `−x` by `negate mode`, with `reversed o`.
 
+- `src/conversion.rt`, **from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`),
+  `from_rational_prec_round`. Its contract is `RoundsVal {R = ℝ} p rm (some (fin (rat q)))`, over
+  the Dedekind reals, so the function is level-polymorphic (`<level l> … where l >= 1`). It panics
+  only on Exact for a value that is no float, or when `p` or a bit length of `q` reaches `2^62`
+  (`specs/Convert.antt`, `from_rational_panics`). Two private steps: `round_scaled` brings
+  `N/D` into one binade, and `round_in_binade` divides once and builds the float, proved by
+  `lemmas/Convert.antt`'s `rounds-div` (base's `rounds-natural`, then the bridge) and
+  `member-divides` (a float in the binade has `D | N`: it is its own floor, `⌊N/D⌋ · 2^k`).
+
 Next, in order:
 
-1. **Code: from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`): one rounded division
-   of the scaled numerator by the denominator, a carry to `2^p` halved; contract `RoundsVal`, by the
-   bridge (`rounds_num-of_rounded`): the code builds `of_rounded`, and its proof gives the bridge
-   the binade facts of `y = |q| / 2^k` and the rounding of `y` from base's `rounds-natural`.
-2. **`set_prec_round`**, by `shr_round` of the significand (the binade lemmas again, with `y` an integer).
-3. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
+1. **`set_prec_round`**, by `shr_round` of the significand (the binade lemmas again, with `y` an integer).
+2. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
 
 ## Special functions
 

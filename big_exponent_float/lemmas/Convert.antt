@@ -1,0 +1,360 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The rounding of `±(N / D) · 2^k` for `N / D` in the binade `[2^(p-1), 2^p)`: one rounded
+-- division of `N` by `D` and the bridge's float (`round_in_binade` in `src/conversion.rt`).
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌ as ◌<ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from RattleIntegers.Integer use ℤ
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+from native.Bool use eqb, ltb
+from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Nat use div-add-mod', mod-lt, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_left, mul-lt-mul_of_pos_right, mul_assoc, mul_comm, pow-add
+from Rattle.big_exponent_float.specs.Lemmas.Significand use aligned-shift
+from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+from native.Nat use pow-suc
+from Rattle.big_exponent_float.specs.Value use Aligned, Valid, finite, pow2, signed, zero
+from Rattle.big_exponent_float.specs.Lift use Compares, RoundsNum
+from Rattle.big_exponent_float.specs.Convert use scaled_value
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-lt, frac-mul, negQ-zero, pow2-add, pow2-frac, pow2-pos
+from Rattle.rational.specs.Value use signed_fraction
+from native.Rat use fraction-of_nat, neg-fraction
+from native.Int use of_nat
+from Rattle.big_exponent_float.specs.Lemmas.Binade use eq-cancel, fin-inj, float-has-neg, floor-binade, le-cancel, rat-negQ, scaled-is, whole-pos
+from Rattle.big_exponent_float.specs.Lemmas.Bridge use of_rounded, pad, rounded-bounds, rounds_num-of_rounded, rounds_num-of_rounded-neg
+from Rattle.base.specs.RoundingTarget use Rounds, fin, naturals-or-bot, negate
+from Rattle.base.specs.Rounding use allows_round, round_div
+from Rattle.base.specs.Lemmas.RoundingNat use floor-natural, rounds-natural, whole-reflect-le
+from Rattle.base.specs.Lemmas.RoundingTarget use floor-of-mem, floor-unique, rounds-of-mem
+from Rattle.base.specs.Lemmas.RoundingSymmetric use neg-neg
+from Rattle.big_exponent_float.specs.Target use float_set, is-float, scaled
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, nat_cmp, reversed
+from reals.Field.CompleteField use OrderedField, neg, rat, whole, ◌*◌ as ◌*ᵣ◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, mul-lt-mul, rat-lt, rat-pos, rat-mul, rat_mono, ≤_of_<
+from reals.Field.Strict use lt_of_mul-lt-mul
+from reals.Field.Size use ≤_of_≡
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub negate-negate : (m : rounding-RoundingMode) → negate (negate m) ≡ m
+negate-negate Floor = refl
+negate-negate Ceiling = refl
+negate-negate Down = refl
+negate-negate Up = refl
+negate-negate Nearest = refl
+negate-negate Exact = refl
+
+-- `N / D · D = N`.
+div-mul : (N D : ℕ) → 0 <ℕ D → N // D *ℚ nat D ≡ nat N
+div-mul N D dp = frac-mul N D D 1 ∙ frac-eq (N * D) (D * 1) N 1 omega omega omega
+
+-- The three cases of a comparison of naturals.
+cmp-cases : (a b : ℕ) → ((a <ℕ b) × (nat_cmp a b ≡ Less)) ⊎ ((a ≡ b) × (nat_cmp a b ≡ Equal)) ⊎ ((b <ℕ a) × (nat_cmp a b ≡ Greater))
+cmp-cases a b =
+    let c : (a <ℕ b) ⊎ (a ≡ b) ⊎ (b <ℕ a) = omega in
+    elim c [
+      inl lt ↦ let e : ltb a b ≡ true = grind in inl (lt, rw e refl)
+    | inr rest ↦ elim rest [
+        inl eq ↦
+          let e1 : ltb a b ≡ false = grind in
+          let e2 : ltb b a ≡ false = grind in
+          inr (inl (eq, rw (e1, e2) refl))
+      | inr gt ↦
+          let e1 : ltb a b ≡ false = grind in
+          let e2 : ltb b a ≡ true = grind in
+          inr (inr (gt, rw (e1, e2) refl))
+      ]
+    ]
+
+-- `(k + p) + 1 = k + (p + 1)`.
+plus-one : (k : ℤ) (p : ℕ) → (k +ℤ pos p) +ℤ pos 1 ≡ k +ℤ pos (suc p)
+plus-one k p =
+    let a1 = positive_part-add k (pos p) in
+    let b1 = negative_part-add k (pos p) in
+    let a2 = positive_part-add (k +ℤ pos p) (pos 1) in
+    let b2 = negative_part-add (k +ℤ pos p) (pos 1) in
+    let a3 = positive_part-add k (pos (suc p)) in
+    let b3 = negative_part-add k (pos (suc p)) in
+    eq_of_parts _ _ (omega (a1, b1, a2, b2, a3, b3))
+
+-- Doubling the denominator and raising the exponent keep the value.
+pub scaled_value-double : (s : Bool) (N D : ℕ) (k : ℤ) → 0 <ℕ D
+    → scaled_value s N (D * 2 ^ 1) (k +ℤ pos 1) ≡ scaled_value s N D k
+scaled_value-double s N D k dp =
+    let a : N // (D * 2 ^ 1) *ℚ nat 2 ≡ N // D =
+        frac-mul N (D * 2 ^ 1) 2 1 ∙ frac-eq (N * 2) (D * 2 ^ 1 * 1) N D omega omega omega in
+    let e : N // (D * 2 ^ 1) *ℚ pow2 (k +ℤ pos 1) ≡ N // D *ℚ pow2 k =
+        ap (λ t. N // (D * 2 ^ 1) *ℚ t) (pow2-add k (pos 1) ∙ Q.mul_comm (pow2 k) (nat 2))
+          ∙ sym (Q.mul_assoc (N // (D * 2 ^ 1)) (nat 2) (pow2 k)) ∙ ap (λ t. t *ℚ pow2 k) a in
+    ap (signed s) e
+
+-- A rational's value as a signed quotient.
+pub sf-signed : (s : Bool) (n d : ℕ) → signed_fraction s n d ≡ signed s (n // d)
+sf-signed true n d = fraction-of_nat n d
+sf-signed false n d = sym (neg-fraction (of_nat n) d) ∙ ap Q.neg (fraction-of_nat n d)
+
+-- Zero is zero, whatever its sign.
+pub sf-zero : (s : Bool) (d : ℕ) → 0 <ℕ d → signed_fraction s 0 d ≡ Q.𝟘
+sf-zero s d dp =
+    let z : 0 // d ≡ Q.𝟘 = frac-eq 0 d 0 1 dp omega omega in
+    sf-signed s 0 d ∙ ap (signed s) z ∙ zero-signed s
+  where
+    zero-signed : (s : Bool) → signed s Q.𝟘 ≡ Q.𝟘
+    zero-signed true = refl
+    zero-signed false = negQ-zero
+
+-- **Scaling the numerator and denominator by the parts of `2^k`** keeps `±n / d`.
+pub value-shift : (s : Bool) (n d : ℕ) (k : ℤ) → 0 <ℕ d
+    → scaled_value s (n * 2 ^ negative_part k) (d * 2 ^ positive_part k) k ≡ signed_fraction s n d
+value-shift s n d k dp =
+    let a = negative_part k in
+    let b = positive_part k in
+    let X = 2 ^ a * 2 ^ b in
+    let e1 : n * 2 ^ a * 2 ^ b ≡ n * X = mul_assoc n (2 ^ a) (2 ^ b) in
+    let e2 : d * 2 ^ b * 2 ^ a ≡ d * X = mul_assoc d (2 ^ b) (2 ^ a) ∙ ap (λ t. d * t) (mul_comm (2 ^ b) (2 ^ a)) in
+    let cr : n * X * d ≡ n * (d * X) = mul_assoc n X d ∙ ap (λ t. n * t) (mul_comm X d) in
+    let xp : 0 <ℕ X = rw (← pow-add 2 a b) (two-pow-pos (a + b)) in
+    let core : (n * 2 ^ a) // (d * 2 ^ b) *ℚ pow2 k ≡ n // d =
+        ap (λ t. (n * 2 ^ a) // (d * 2 ^ b) *ℚ t) (pow2-frac k)
+          ∙ frac-mul (n * 2 ^ a) (d * 2 ^ b) (2 ^ b) (2 ^ a)
+          ∙ frac-eq (n * 2 ^ a * 2 ^ b) (d * 2 ^ b * 2 ^ a) n d (omega (e2, mul-lt-mul_of_pos_right {m = 0} {n = d} {k = X} dp xp)) dp (rw (e1, e2) cr) in
+    ap (signed s) core ∙ sym (sf-signed s n d)
+
+-- The exponent's parts: `bn + ⌊-k⌋₊ = bd + p + ⌊k⌋₊` for `k = bn - bd - p`.
+pub k-parts : (bn bd p : ℕ) (k : ℤ) → k ≡ (pos bn -ℤ pos bd) -ℤ pos p → bn + negative_part k ≡ bd + p + positive_part k
+k-parts bn bd p k ke =
+    let t = pos bn -ℤ pos bd in
+    let a1 = positive_part-add (pos bn) (neg_ℤ (pos bd)) in
+    let b1 = negative_part-add (pos bn) (neg_ℤ (pos bd)) in
+    let a2 = positive_part-add t (neg_ℤ (pos p)) in
+    let b2 = negative_part-add t (neg_ℤ (pos p)) in
+    let c1 = positive_part-neg (pos bd) in
+    let d1 = negative_part-neg (pos bd) in
+    let c2 = positive_part-neg (pos p) in
+    let d2 = negative_part-neg (pos p) in
+    rw ke (omega (a1, b1, a2, b2, c1, d1, c2, d2))
+
+-- **The bit lengths put the shifted quotient in `[2^(p-1), 2^(p+1))`.**
+pub bits-binade : (n d bn bd p a b : ℕ) → 1 ≤ℕ p → 0 <ℕ bn → 0 <ℕ bd → n <ℕ 2 ^ bn → 2 ^ (bn - 1) ≤ℕ n
+    → d <ℕ 2 ^ bd → 2 ^ (bd - 1) ≤ℕ d → bn + a ≡ bd + p + b
+    → (2 ^ (p - 1) * (d * 2 ^ b) ≤ℕ n * 2 ^ a) × (n * 2 ^ a <ℕ 2 ^ (p + 1) * (d * 2 ^ b))
+bits-binade n d bn bd p a b one bnp bdp nh nl dh dl e =
+    let A = bn + a in
+    let B = bd + b in
+    let o1 : A - 1 ≡ bn - 1 + a = omega in
+    let o2 : B - 1 ≡ bd - 1 + b = omega in
+    let o3 : A - 1 ≡ p - 1 + B = omega in
+    let o4 : A ≡ p + 1 + (B - 1) = omega in
+    let pa1 : 2 ^ (A - 1) ≡ 2 ^ (bn - 1) * 2 ^ a = ap (λ x. 2 ^ x) o1 ∙ pow-add 2 (bn - 1) a in
+    let pa : 2 ^ A ≡ 2 ^ bn * 2 ^ a = pow-add 2 bn a in
+    let pb1 : 2 ^ (B - 1) ≡ 2 ^ (bd - 1) * 2 ^ b = ap (λ x. 2 ^ x) o2 ∙ pow-add 2 (bd - 1) b in
+    let pb : 2 ^ B ≡ 2 ^ bd * 2 ^ b = pow-add 2 bd b in
+    let nlo : 2 ^ (A - 1) ≤ℕ n * 2 ^ a = rw pa1 (mul-le-mul_right (2 ^ a) nl) in
+    let nhi : n * 2 ^ a <ℕ 2 ^ A = rw pa (mul-lt-mul_of_pos_right nh (two-pow-pos a)) in
+    let dlo : 2 ^ (B - 1) ≤ℕ d * 2 ^ b = rw pb1 (mul-le-mul_right (2 ^ b) dl) in
+    let dhi : d * 2 ^ b <ℕ 2 ^ B = rw pb (mul-lt-mul_of_pos_right dh (two-pow-pos b)) in
+    let q1 : 2 ^ (A - 1) ≡ 2 ^ (p - 1) * 2 ^ B = ap (λ x. 2 ^ x) o3 ∙ pow-add 2 (p - 1) B in
+    let q2 : 2 ^ A ≡ 2 ^ (p + 1) * 2 ^ (B - 1) = ap (λ x. 2 ^ x) o4 ∙ pow-add 2 (p + 1) (B - 1) in
+    let lo : 2 ^ (p - 1) * (d * 2 ^ b) <ℕ 2 ^ (p - 1) * 2 ^ B = mul-lt-mul_of_pos_left dhi (two-pow-pos (p - 1)) in
+    let hi : 2 ^ (p + 1) * 2 ^ (B - 1) ≤ℕ 2 ^ (p + 1) * (d * 2 ^ b) = mul-le-mul_left (2 ^ (p + 1)) dlo in
+    (omega (lo, q1, nlo), omega (nhi, q2, hi))
+
+-- A quotient rounded by any mode is the floor or one more.
+round_div-near : (m : rounding-RoundingMode) (N D : ℕ) → (N / D ≤ℕ round_div m N D) × (round_div m N D ≤ℕ N / D + 1)
+round_div-near Down N D = (omega, omega)
+round_div-near Floor N D = (omega, omega)
+round_div-near Exact N D = (omega, omega)
+round_div-near Up N D = grind
+round_div-near Ceiling N D = grind
+round_div-near Nearest N D = grind
+
+-- `a · D < b · D` gives `a < b`.
+lt-cancel : (a b D : ℕ) → a * D <ℕ b * D → a <ℕ b
+lt-cancel a b D h =
+    let c : (a <ℕ b) ⊎ (b ≤ℕ a) = omega in
+    elim c [ inl lt ↦ lt | inr ge ↦ absurd (omega (h, mul-le-mul_right {m = b} {n = a} D ge)) ]
+
+-- **The rounded quotient in the binade** is in `[2^(p-1), 2^p]`.
+pub round_div-binade : (m : rounding-RoundingMode) (N D p : ℕ) → 0 <ℕ D → 2 ^ (p - 1) * D ≤ℕ N → N <ℕ 2 ^ p * D
+    → (2 ^ (p - 1) ≤ℕ round_div m N D) × (round_div m N D ≤ℕ 2 ^ p)
+round_div-binade m N D p dp lo hi =
+    let q = N / D in
+    let dm : q * D + N % D ≡ N = div-add-mod' N D in
+    let ml : N % D <ℕ D = mod-lt N dp in
+    let sq : (q + 1) * D ≡ q * D + D = omega in
+    let a : 2 ^ (p - 1) <ℕ q + 1 = lt-cancel (2 ^ (p - 1)) (q + 1) D (omega (lo, dm, ml, sq)) in
+    let b : q <ℕ 2 ^ p = lt-cancel q (2 ^ p) D (omega (hi, dm)) in
+    let nr = round_div-near m N D in
+    (omega (a, nr.0), omega (b, nr.1))
+
+-- The code's significand in its two branches is aligned.
+pub code-aligned-carry : (p r b m : ℕ) → 1 ≤ℕ p → r ≤ℕ 2 ^ p → p <ℕ b → 2 ^ (b - 1) ≤ℕ r
+    → m ≡ r / 2 ^ 1 * 2 ^ pad p → Aligned p m
+code-aligned-carry p r b m one hi pb lo me =
+    let rp : r ≡ 2 ^ p = omega (hi, two-pow-le-two-pow p (b - 1) omega, lo) in
+    let ps : suc (p - 1) ≡ p = omega in
+    let tp : 2 ^ p ≡ 2 ^ (p - 1) * 2 = ap (λ x. 2 ^ x) (sym ps) ∙ pow-suc 2 (p - 1) in
+    let half : r / 2 ^ 1 ≡ 2 ^ (p - 1) = omega (rp, tp) in
+    subst (λ v. Aligned p v) (sym (me ∙ ap (λ v. v * 2 ^ pad p) half))
+      (aligned-shift (2 ^ (p - 1)) p one (two-pow-lt-two-pow (p - 1) p omega) omega)
+
+pub code-aligned-plain : (p r b m : ℕ) → 1 ≤ℕ p → 2 ^ (p - 1) ≤ℕ r → r <ℕ 2 ^ b → b ≤ℕ p
+    → m ≡ r * 2 ^ pad p → Aligned p m
+code-aligned-plain p r b m one lo hi bp me =
+    subst (λ v. Aligned p v) (sym me) (aligned-shift r p one (omega (hi, two-pow-le-two-pow b p bp)) lo)
+
+-- The code's float in its two branches is `of_rounded`.
+pub code-carry : (s : Bool) (k e : ℤ) (p r b m : ℕ) → 1 ≤ℕ p → r ≤ℕ 2 ^ p → p <ℕ b → 2 ^ (b - 1) ≤ℕ r
+    → m ≡ r / 2 ^ 1 * 2 ^ pad p → e ≡ (k +ℤ pos p) +ℤ pos 1 → finite s e p m ≡ of_rounded s k p r
+code-carry s k e p r b m one hi pb lo me ee =
+    let rp : r ≡ 2 ^ p = omega (hi, two-pow-le-two-pow p (b - 1) omega, lo) in
+    let ez : eqb r (2 ^ p) ≡ true = grind in
+    let ps : suc (p - 1) ≡ p = omega in
+    let tp : 2 ^ p ≡ 2 ^ (p - 1) * 2 = ap (λ x. 2 ^ x) (sym ps) ∙ pow-suc 2 (p - 1) in
+    let half : r / 2 ^ 1 ≡ 2 ^ (p - 1) = omega (rp, tp) in
+    rw (ez, me, half, ee, plus-one k p) refl
+
+pub code-plain : (s : Bool) (k e : ℤ) (p r b m : ℕ) → r <ℕ 2 ^ b → b ≤ℕ p
+    → m ≡ r * 2 ^ pad p → e ≡ k +ℤ pos p → finite s e p m ≡ of_rounded s k p r
+code-plain s k e p r b m hi bp me ee =
+    let lt : r <ℕ 2 ^ p = omega (hi, two-pow-le-two-pow b p bp) in
+    let ez : eqb r (2 ^ p) ≡ false = grind in
+    rw (ez, me, ee) refl
+
+-- Dividing in the mode for the magnitude is allowed: Exact only after the test of divisibility.
+pub allows-mirror : (s : Bool) (rm ym : rounding-RoundingMode) (N D : ℕ) → ym ≡ cond s rm (negate rm)
+    → (rm ≡ Exact → N % D ≡ 0) → allows_round ym N D
+allows-mirror true Floor ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror true Ceiling ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror true Down ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror true Up ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror true Nearest ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror true Exact ym N D ye h = subst (λ m. allows_round m N D) (sym ye) (h refl)
+allows-mirror false Floor ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror false Ceiling ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror false Down ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror false Up ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror false Nearest ym N D ye h = subst (λ m. allows_round m N D) (sym ye) tt
+allows-mirror false Exact ym N D ye h = subst (λ m. allows_round m N D) (sym ye) (h refl)
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  whole-mul : (a b : ℕ) → whole {R = R} (a * b) ≡ whole a *ᵣ whole b
+  whole-mul a b = ap rat (Q.nat-mul a b) ∙ rat-mul (nat a) (nat b)
+
+  whole-lt : (a b : ℕ) → a <ℕ b → whole {R = R} a < whole b
+  whole-lt a b h = (rat-lt R (nat a) (nat b)).0 (frac-lt a 1 b 1 omega omega omega)
+
+  whole-le : (a b : ℕ) → a ≤ℕ b → whole {R = R} a ≤ whole b
+  whole-le a b h = rat_mono R _ _ (frac-le-nat a b h)
+    where
+      frac-le-nat : (a b : ℕ) → a ≤ℕ b → nat a Q.≤ nat b
+      frac-le-nat a b h = Q.nat_mono a b h
+
+  -- The comparison of `r · D` with `N` is that of `r` with `N / D`.
+  compares-div : (r N D : ℕ) (y : R) → 0 <ℕ D → y *ᵣ whole D ≡ whole N → Compares (nat_cmp (r * D) N) (fin (whole r)) y
+  compares-div r N D y dp yd =
+      let wd = whole-pos D dp in
+      elim (cmp-cases (r * D) N) [
+        inl lt ↦
+          let a : whole r *ᵣ whole D < y *ᵣ whole D = subst (λ w. whole r *ᵣ whole D < w) (sym yd)
+              (subst (λ w. w < whole N) (whole-mul r D) (whole-lt (r * D) N lt.0)) in
+          rw lt.1 (lt_of_mul-lt-mul _ _ _ wd a)
+      | inr rest ↦ elim rest [
+          inl eq ↦
+            let a : whole r *ᵣ whole D ≡ y *ᵣ whole D = sym (whole-mul r D) ∙ ap whole eq.0 ∙ sym yd in
+            let e = eq-cancel _ _ _ wd a in
+            rw eq.1 (≤_of_≡ _ _ e, ≤_of_≡ _ _ (sym e))
+        | inr gt ↦
+            let a : y *ᵣ whole D < whole r *ᵣ whole D = subst (λ w. y *ᵣ whole D < w) (whole-mul r D)
+                (subst (λ w. w < whole (r * D)) (sym yd) (whole-lt N (r * D) gt.0)) in
+            rw gt.1 (lt_of_mul-lt-mul _ _ _ wd a)
+        ]
+      ]
+
+  -- `y = N / D` times `D` is `N`, and `y` is in the binade.
+  pub div-binade : (N D p : ℕ) → 0 <ℕ D → 2 ^ (p - 1) * D ≤ℕ N → N <ℕ 2 ^ p * D
+      → (rat {R = R} (N // D) *ᵣ whole D ≡ whole N) × (whole (2 ^ (p - 1)) ≤ rat {R = R} (N // D))
+        × (rat {R = R} (N // D) < whole (2 ^ p))
+  div-binade N D p dp lo hi =
+      let y = rat {R = R} (N // D) in
+      let wd = whole-pos D dp in
+      let yd : y *ᵣ whole D ≡ whole N = sym (rat-mul (N // D) (nat D)) ∙ ap rat (div-mul N D dp) in
+      let lo' : whole (2 ^ (p - 1)) ≤ y = le-cancel _ _ _ wd
+          (subst (λ w. whole (2 ^ (p - 1)) *ᵣ whole D ≤ w) (sym yd)
+            (subst (λ w. w ≤ whole N) (whole-mul _ _) (whole-le _ _ lo))) in
+      let hi' : y < whole (2 ^ p) = lt_of_mul-lt-mul _ _ _ wd
+          (subst (λ w. w < whole (2 ^ p) *ᵣ whole D) (sym yd)
+            (subst (λ w. whole N < w) (whole-mul _ _) (whole-lt _ _ hi))) in
+      (yd, lo', hi')
+
+  -- **A float of precision `p` in the binade has `D | N`**: it is its own floor, which is
+  -- `2^k ⌊N / D⌋`.
+  pub member-divides : (s : Bool) (N D p : ℕ) (k : ℤ) → 1 ≤ℕ p → 0 <ℕ D → 2 ^ (p - 1) * D ≤ℕ N → N <ℕ 2 ^ p * D
+      → is-float {R = R} p (fin (rat (scaled_value s N D k))) → N % D ≡ 0
+  member-divides s N D p k one dp lo hi m =
+      let v = (N // D) *ℚ pow2 k in
+      let y = rat {R = R} (N // D) in
+      let u = rat {R = R} (pow2 k) in
+      let bs = div-binade N D p dp lo hi in
+      let xe : rat {R = R} v ≡ y *ᵣ u = rat-mul _ _ in
+      let mv : is-float {R = R} p (fin (rat v)) = positive-member s v m in
+      let fl = floor-binade p k (rat v) y (N / D) one xe bs.1 bs.2 (floor-natural N D y dp bs.0) in
+      let same : fin (rat {R = R} v) ≡ fin (scaled (N / D) k) = floor-unique (float_set p) (rat v) _ _ (floor-of-mem (float_set p) (rat v) mv) fl in
+      let a : y *ᵣ u ≡ whole (N / D) *ᵣ u = sym xe ∙ fin-inj _ _ same ∙ scaled-is (N / D) k in
+      let yf : y ≡ whole (N / D) = eq-cancel _ _ _ (rat-pos R (pow2 k) (pow2-pos k)) a in
+      let w : whole {R = R} (N / D * D) ≡ whole N = whole-mul _ _ ∙ ap (λ t. t *ᵣ whole D) (sym yf) ∙ bs.0 in
+      let nd : N / D * D ≡ N = omega (whole-reflect-le _ _ (≤_of_≡ _ _ w), whole-reflect-le _ _ (≤_of_≡ _ _ (sym w))) in
+      omega (nd, div-add-mod' N D)
+    where
+      positive-member : (s : Bool) (v : ℚ) → is-float {R = R} p (fin (rat (signed s v))) → is-float {R = R} p (fin (rat v))
+      positive-member true v m = m
+      positive-member false v m =
+          let n = float-has-neg p (fin (rat (Q.neg v))) m in
+          subst (λ t. is-float {R = R} p (fin t)) (ap neg (rat-negQ v) ∙ neg-neg (rat v)) n
+
+  -- **Zero rounds to zero**, exactly.
+  pub rounds_num-zero : (p : ℕ) (rm : rounding-RoundingMode) (q : ℚ) → q ≡ Q.𝟘 → RoundsNum {R = R} p rm (rat q) zero Equal
+  rounds_num-zero p rm q qz =
+      let x = rat {R = R} q in
+      let mem : is-float {R = R} p (fin x) = (q, inl qz, (≤_refl x, ≤_refl x)) in
+      ( fin x, rounds-of-mem (float_set p) rm x mem, ap (λ t. some (fin (rat t))) (sym qz), tt, (≤_refl x, ≤_refl x) )
+
+  -- The rounding of `±q` from that of `y` in the naturals, for `q = y · 2^k`.
+  sign-case : (s : Bool) (p : ℕ) (k : ℤ) (rm ym : rounding-RoundingMode) (y : R) (q : ℚ) (r : ℕ) (o : Ordering)
+      → 1 ≤ℕ p → rat q ≡ y *ᵣ rat (pow2 k) → whole (2 ^ (p - 1)) ≤ y → y < whole (2 ^ p)
+      → ym ≡ cond s rm (negate rm) → Rounds naturals-or-bot ym y (fin (whole r)) → Compares o (fin (whole r)) y
+      → RoundsNum {R = R} p rm (rat (signed s q)) (of_rounded s k p r) (cond s o (reversed o)) × Valid (of_rounded s k p r)
+  sign-case true p k rm ym y q r o one xe lo hi ye rnd c =
+      rounds_num-of_rounded rm p k (rat q) y r o one xe lo hi (subst (λ m. Rounds naturals-or-bot m y (fin (whole r))) ye rnd) c
+  sign-case false p k rm ym y q r o one xe lo hi ye rnd c =
+      let b = rounds_num-of_rounded-neg ym p k (rat q) y r o one xe lo hi rnd c in
+      let mm : negate ym ≡ rm = ap negate ye ∙ negate-negate rm in
+      let b' = subst (λ m. RoundsNum {R = R} p m (neg (rat q)) (of_rounded false k p r) (reversed o) × Valid (of_rounded false k p r)) mm b in
+      subst (λ v. RoundsNum {R = R} p rm v (of_rounded false k p r) (reversed o) × Valid (of_rounded false k p r)) (sym (rat-negQ q)) b'
+
+  -- **Rounding in the binade from one division**, for either sign.
+  pub rounds-div : (s : Bool) (N D p : ℕ) (k : ℤ) (rm ym : rounding-RoundingMode) (r : ℕ) (o : Ordering)
+      → 1 ≤ℕ p → 0 <ℕ D → 2 ^ (p - 1) * D ≤ℕ N → N <ℕ 2 ^ p * D
+      → ym ≡ cond s rm (negate rm) → allows_round ym N D → r ≡ round_div ym N D → o ≡ nat_cmp (r * D) N
+      → RoundsNum {R = R} p rm (rat (scaled_value s N D k)) (of_rounded s k p r) (cond s o (reversed o))
+        × Valid (of_rounded s k p r) × (2 ^ (p - 1) ≤ℕ r) × (r ≤ℕ 2 ^ p)
+  rounds-div s N D p k rm ym r o one dp lo hi ye al re oe =
+      let u = rat {R = R} (pow2 k) in
+      let y = rat {R = R} (N // D) in
+      let bs = div-binade N D p dp lo hi in
+      let yd = bs.0 in
+      let lo' = bs.1 in
+      let hi' = bs.2 in
+      let xe : rat {R = R} ((N // D) *ℚ pow2 k) ≡ y *ᵣ u = rat-mul _ _ in
+      let rnd : Rounds naturals-or-bot ym y (fin (whole r)) =
+          subst (λ v. Rounds naturals-or-bot ym y (fin (whole v))) (sym re) (rounds-natural ym N D y dp yd al) in
+      let c : Compares o (fin (whole r)) y = subst (λ v. Compares v (fin (whole r)) y) (sym oe) (compares-div r N D y dp yd) in
+      let sc = sign-case s p k rm ym y ((N // D) *ℚ pow2 k) r o one xe lo' hi' ye rnd c in
+      let bd = rounded-bounds ym p y r lo' hi' rnd in
+      (sc.0, sc.1, bd.0, bd.1)

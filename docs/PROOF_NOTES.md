@@ -1447,6 +1447,22 @@ the Toom-3 notes:
   backup.
 - **`rw` doesn't see through `scaled`.** `rw (scaled-is a k) b` fails when `b` mentions
   `scaled`'s unfolded form; `subst (λ w. … ≤ w) (scaled-is a k) b` names the spot.
+- **A contract over ℝ needs a level.** `ℝ` lives in `Type 1`, so a clause that names it is refused
+  ("in a universe above the logic's level") until the function binds `<level l>` with
+  `where l >= 1, logic l`; its callers and lemmas then pass `{R = ℝ}`.
+- **A callee's `requires` is no fact for the caller.** `div_round`'s `allows_round` had to be
+  proved at the call (`allows-mirror`, by cases on the mode and sign), not read from
+  `at-div_round-r-requires`, which only records where the call is.
+- **A branch join lists both arms' facts, so prove each arm and rewrite by `value-is`.** For a
+  tuple result, `subst (λ t. P t.0 t.1) (sym w.value-is)` carries the arm's `ensures` to the join.
+- **Bounds on `round_div` in ℕ, not through `Rounds`.** `round_div m N D` is `N / D` or one more
+  (`round_div-near`, `omega` or `grind` per mode); with `div-add-mod'` this puts it in
+  `[2^(p−1), 2^p]` for `N/D` in the binade (`round_div-binade`), which the significand's
+  `Aligned` needs. Redoing the real-number derivation for it would have been far longer.
+- **A planted bug can be refused for the wrong reason.** Removing `o.reverse()` or the call to
+  `mirror` changed which facts exist (no `if-sign-2`), so the refusal said nothing of the proof.
+  Plant bugs that keep the code's shape: reverse on the wrong side, mirror on the wrong side.
+
 
 ## Practice
 

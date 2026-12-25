@@ -1,0 +1,134 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conversion from `Rational`, rounded to a precision by a mode (Azurite's `ofAzRatRound`,
+//! derived here from the binade lemmas). The magnitude `n / d` is scaled by a power of 2 into
+//! `[2^(p-1), 2^p)`, rounded to a natural number by one division, and the result is that natural
+//! times the power of 2 (`lemmas/Bridge.antt`).
+
+use core::cmp::Ordering;
+
+use base::rounding::{DivRound, RoundingMode};
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin, negate };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+ghost { from RattleIntegers.Integer use negsuc };
+ghost { from Rattle.base.types use Exact };
+
+impl BigExponentFloat {
+    /// The rounding mode for the magnitude of a negative number: Floor and Ceiling swap.
+    #[total]
+    fn mirror(rm: RoundingMode) -> RoundingMode
+        ensures { result ≡ negate rm }
+    {
+        match rm {
+            RoundingMode::Floor => RoundingMode::Ceiling,
+            RoundingMode::Ceiling => RoundingMode::Floor,
+            other => other,
+        }
+    }
+
+    /// `±(num / den) · 2^k` rounded to `prec` bits by `rm`, for `num / den ∈ [2^(prec-1), 2^prec)`:
+    /// one rounded division of the magnitude, in the mode mirrored for a negative sign.
+    fn round_in_binade<level l>(sign: bool, num: &Natural, den: &Natural, k: i128, prec: u64, rm: RoundingMode)
+        -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires prec_small { prec < 2 ^ 62 }
+        requires low { 2 ^ (prec - 1) * den.now ≤ num.now }
+        requires high { num.now < 2 ^ prec * den.now }
+        requires k_small { (negsuc (2 ^ 100) <ℤ k) × (k <ℤ pos (2 ^ 100)) }
+        ensures {
+            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k)) result.0 result.1
+        }
+        panics_only_if {
+            (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign num.now den.now k))) → ⊥)
+        }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        if let RoundingMode::Exact = rm {
+            if num % den != Natural::Small(0) {
+                panic!("the value is not exactly representable at this precision");
+            }
+        }
+        let (r, o) = num.div_round(den, y_rm);
+        let pad = (64 - prec % 64) % 64;
+        let carry = r.significant_bits() > prec as u128;
+        let o = if sign { o } else { o.reverse() };
+        if carry {
+            let significand = (r >> 1u64) << pad;
+            let exponent = Integer::from(k + prec as i128 + 1);
+            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+        } else {
+            let significand = r << pad;
+            let exponent = Integer::from(k + prec as i128);
+            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+        }
+    }
+
+    /// As `round_in_binade`, for `num / den ∈ [2^(prec-1), 2^(prec+1))`: one comparison decides
+    /// whether to halve the quotient.
+    fn round_scaled<level l>(sign: bool, num: &Natural, den: &Natural, k: i128, prec: u64, rm: RoundingMode)
+        -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires prec_small { prec < 2 ^ 62 }
+        requires low { 2 ^ (prec - 1) * den.now ≤ num.now }
+        requires high { num.now < 2 ^ (prec + 1) * den.now }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        ensures {
+            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k)) result.0 result.1
+        }
+        panics_only_if {
+            (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign num.now den.now k))) → ⊥)
+        }
+        total_if { ⊤ }
+    {
+        let top = den << prec;
+        if num >= &top {
+            let doubled = den << 1u64;
+            BigExponentFloat::round_in_binade(sign, num, &doubled, k + 1, prec, rm)
+        } else {
+            BigExponentFloat::round_in_binade(sign, num, den, k, prec, rm)
+        }
+    }
+
+    /// `q` rounded to `prec` bits by `rm`, and how the result compares with `q`. Panics if `rm` is
+    /// `Exact` and `q` is not a float of precision `prec`, or if `prec` or the bit length of `q`'s
+    /// numerator or denominator is `2^62` or more.
+    pub fn from_rational_prec_round<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now))) result }
+        panics_only_if { specs.Convert.from_rational_panics prec rm q.now }
+        total_if { ⊤ }
+    {
+        let (sign, n, d) = q.sign_and_parts_ref();
+        let bn = n.significant_bits();
+        if bn == 0 {
+            return (BigExponentFloat::Zero, Ordering::Equal);
+        }
+        let bd = d.significant_bits();
+        if bn >= 1u128 << 62 || bd >= 1u128 << 62 || prec >= 1u64 << 62 {
+            panic!("a precision or a bit length of 2 ^ 62 or more");
+        }
+        let k = bn as i128 - bd as i128 - prec as i128;
+        if k >= 0 {
+            let den = d << (k as u128);
+            BigExponentFloat::round_scaled(sign, n, &den, k, prec, rm)
+        } else {
+            let num = n << ((-k) as u128);
+            BigExponentFloat::round_scaled(sign, &num, d, k, prec, rm)
+        }
+    }
+}
