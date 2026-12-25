@@ -9,7 +9,7 @@
 
 use std::marker::Model;
 
-use base::arithmetic::Square;
+use base::arithmetic::{DivRem, Square};
 use base::bits::BitAccess;
 use limbs_div::{div_2_by_1, div_3_by_2, limb_inverse, reciprocal, reciprocal_3_by_2};
 use limbs_asm::sub_n;
@@ -166,6 +166,32 @@ impl Modulus {
         &a.square() % &self.m
     }
 
+    /// The inverse of `a` modulo `m`: the `x < m` with `a x ≡ 1 (mod m)`, or `None` if there is
+    /// none (when `a` and `m` have a common factor). By `inverse_word` or `inverse_two_words` for
+    /// one or two words, else `inverse_euclid`.
+    #[total]
+    pub fn inverse(&self, a: &Natural) -> Option<Natural>
+        requires { a.now < self.now }
+        ensures some { (x : ℕ) → result ≡ Some x → (x < self.now) × (a.now * x % self.now ≡ 1 % self.now) }
+        ensures none { result ≡ None → (x : ℕ) → a.now * x % self.now ≢ 1 % self.now }
+    {
+        if self.limbs.len() == 1 {
+            let m = self.limbs[0];
+            return match inverse_word(word(a, m), m) {
+                Some(x) => Some(Natural::Small(x)),
+                None => None,
+            };
+        }
+        if self.limbs.len() == 2 {
+            let m = word_pair(&self.limbs);
+            return match inverse_two_words(a.low_u128().0, m) {
+                Some(x) => Some(Natural::from_u128(x)),
+                None => None,
+            };
+        }
+        inverse_euclid(a, &self.m)
+    }
+
     /// `a ^ e mod m`: for an odd `m` Montgomery's form (`pow_word` for one word, `pow_two` for two,
     /// `pow_odd` with a sliding window for more), and for an even `m` a division by a reciprocal for one word
     /// (`pow_word_even`) and the Chinese remainder theorem for more (`pow_crt`).
@@ -267,6 +293,108 @@ fn mul_two(x: u128, y: u128, m: u128, d: u128, v: u64, z: u32) -> u128
     let (_, r1, r0) = div_3_by_2((hi >> 64) as u64, (hi % (1u128 << 64)) as u64, (lo >> 64) as u64, d1, d0, v);
     let (_, s1, s0) = div_3_by_2(r1, r0, (lo % (1u128 << 64)) as u64, d1, d0, v);
     (((s1 as u128) << 64) + s0 as u128) >> z
+}
+
+/// The inverse of `a` modulo `m`, by Euclid's algorithm with cofactors kept natural (Knuth, TAOCP
+/// 4.5.2, Algorithm X, the signs dropped): `tpos · a ≡ pos` and `tneg · a + neg ≡ 0 (mod m)`. Each
+/// half-step divides one remainder by the other and adds the quotient times the other's cofactor
+/// to its own, so the roles alternate and nothing is subtracted. The last nonzero remainder is the
+/// gcd: if it is 1, its cofactor (negated, for `neg`) is the inverse; otherwise it divides `a` and
+/// `m` and there is none.
+#[total]
+fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
+    requires positive { 0 < m.now }
+    requires { a.now < m.now }
+    ensures some { (x : ℕ) → result ≡ Some x → (x < m.now) × (a.now * x % m.now ≡ 1 % m.now) }
+    ensures none { result ≡ None → (x : ℕ) → a.now * x % m.now ≢ 1 % m.now }
+{
+    let mut pos = a.clone();
+    let mut neg = m.clone();
+    let mut tpos = Natural::Small(1);
+    let mut tneg = Natural::Small(0);
+    while pos != Natural::Small(0) {
+        let (q, r) = (&neg).div_rem(&pos);
+        neg = r;
+        tneg = &tneg + &(&q * &tpos);
+        if neg == Natural::Small(0) {
+            if pos == Natural::Small(1) {
+                return Some(&tpos % m);
+            }
+            return None;
+        }
+        let (q2, r2) = (&pos).div_rem(&neg);
+        pos = r2;
+        tpos = &tpos + &(&q2 * &tneg);
+    }
+    if neg == Natural::Small(1) {
+        return Some(&(m - &(&tneg % m)) % m);
+    }
+    None
+}
+
+/// `inverse_euclid` in a word: the same loop on `u64`s. The cofactors fit, since
+/// `tpos · neg + tneg · pos = m` throughout (the continuant identity), so neither passes `m`.
+#[total]
+fn inverse_word(a: u64, m: u64) -> Option<u64>
+    requires positive { 0 < m }
+    requires { a < m }
+    ensures some { (x : ℕ) → result ≡ Some x → (x < m) × (a * x % m ≡ 1 % m) }
+    ensures none { result ≡ None → (x : ℕ) → a * x % m ≢ 1 % m }
+{
+    let mut pos = a;
+    let mut neg = m;
+    let mut tpos: u64 = 1;
+    let mut tneg: u64 = 0;
+    while pos != 0 {
+        let q = neg / pos;
+        neg = neg % pos;
+        tneg += q * tpos;
+        if neg == 0 {
+            if pos == 1 {
+                return Some(tpos % m);
+            }
+            return None;
+        }
+        let q2 = pos / neg;
+        pos = pos % neg;
+        tpos += q2 * tneg;
+    }
+    if neg == 1 {
+        return Some((m - tneg % m) % m);
+    }
+    None
+}
+
+/// `inverse_word` on `u128`s, for `m` of two words.
+#[total]
+fn inverse_two_words(a: u128, m: u128) -> Option<u128>
+    requires positive { 0 < m }
+    requires { a < m }
+    ensures some { (x : ℕ) → result ≡ Some x → (x < m) × (a * x % m ≡ 1 % m) }
+    ensures none { result ≡ None → (x : ℕ) → a * x % m ≢ 1 % m }
+{
+    let mut pos = a;
+    let mut neg = m;
+    let mut tpos: u128 = 1;
+    let mut tneg: u128 = 0;
+    while pos != 0 {
+        let q = neg / pos;
+        neg = neg % pos;
+        tneg += q * tpos;
+        if neg == 0 {
+            if pos == 1 {
+                return Some(tpos % m);
+            }
+            return None;
+        }
+        let q2 = pos / neg;
+        pos = pos % neg;
+        tpos += q2 * tneg;
+    }
+    if neg == 1 {
+        return Some((m - tneg % m) % m);
+    }
+    None
 }
 
 /// `x` as exactly `n` limbs, zeros above its own.

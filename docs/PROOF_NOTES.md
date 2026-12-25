@@ -1146,6 +1146,25 @@ the Toom-3 notes:
   requires `m` odd but dispatches on the stored `odd` flag, so the `false` case returns 0, and
   a new invariant `even_is : odd ≡ false → m % 2 ≡ 0` let the default tactic close it.
 
+## The modular inverse
+
+- **A contract without gcd.** `Some x → x < m × a x ≡ 1` and `None → ∀ x, a x ≢ 1` need no gcd
+  theory: the invariant keeps only that common divisors of the two remainders divide `a` and
+  `m`, and a last remainder `g ≥ 2` gives `g ∣ 1` (`no-inverse`).
+- **Natural cofactors make Euclid subtraction-free.** With `tpos a ≡ pos` and
+  `tneg a + neg ≡ 0`, a half-step adds `q` times the other cofactor; the step lemmas
+  (`step-neg`, `step-pos`) are chains of `add-mod-mod` and `mul-mod-mod`, plus one additive
+  cancellation (`add-cancel-mod`, by adding `m c − c`).
+- **The continuant identity bounds fixed-width cofactors.** `tpos neg + tneg pos = m` holds
+  exactly through every half-step (`cont-neg`, `cont-pos`), so a cofactor whose partner
+  remainder is positive is at most `m` (`cont-bound`): no overflow argument beyond that.
+- **The measure is just `neg`.** A full turn makes the new `neg` smaller than the old `pos`,
+  which is below the old `neg` (`pos < neg` is in the invariant); the tactic closed the measure
+  goals.
+- **`Natural` equality is an `abbrev` chain** (`is_eq (nat_cmp x y)`, `by_tests` on `ltb`), so
+  `grind_qf (known.eq.ensures.value, known.if-eq.is)` turns a `==` test into `x ≡ 1` or `x ≢ 0`.
+- **`Some y ≡ Some x` gives `y ≡ x` by `cc`.**
+
 ## Integer
 
 - **Sign and magnitude, with zero never negative, needs almost no proof.** With the invariant as
