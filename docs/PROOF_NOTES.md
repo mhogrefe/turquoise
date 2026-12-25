@@ -1200,6 +1200,23 @@ the Toom-3 notes:
 - **Planting a bug can rename a fact.** Changing `v[k - 1] == 0` to `== 1` renamed
   `if-deref-eq0`, so the refusal said nothing about the bug; `truncate(k / 2)` kept the names
   and was refused at the contract.
+- **A helper whose contract is all the proof needs lets the strategy change freely.**
+  `step_matrix` promises only `AD − BC = 1`; which simulation it runs, and from which limb
+  count, changed a dozen times during tuning with no proof edits beyond its own.
+- **Adding a branch renumbers the `deref` steps after it.** Each slice read is `deref-K` in
+  order; a branch that reads slices shifts every later `K`, so an answer that names them needs
+  the same shift (a regular-expression rename did it).
+- **Inlined code that never runs can still slow a loop.** With the two-word matrix inlined into
+  `lehmer_limbs`, the one-word loop at 16 and 32 limbs was 8% slower even when the two-word
+  branch was never taken; `#[inline(never)]` on the rarely used path restored it. Compare against
+  the previous commit with the same benchmark before trusting a tuning run.
+- **Time what you change, not its setup.** Timing 16 inverses in a batch with a `reduce` before
+  each call read 25–50% high; the per-base best time (each call timed alone, the clock's own
+  cost subtracted, the setup outside) matched the single-base figures. And a single operand can
+  mislead by 10%: average several.
+- **`Natural` comparisons through references lose their contract.** In the bench, `x < &mm` and
+  `x.cmp(&mm)` on an iterator's `&Natural` gave results without `ensures`; restructuring so that
+  the precondition came from `reduce` itself was simpler than proving the guard.
 - **A `continue` renames the loop step that follows it.** The plain turn's
   `loop-pos-preserved` became `loop-pos-preserved-2`, its `mul` steps `mul-2` and `mul-3`; the
   answer moved over by renaming.

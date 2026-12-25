@@ -358,11 +358,11 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
     None
 }
 
-/// Lehmer's steps of `inverse_euclid` on limb vectors, while `neg` has more than two limbs: each
-/// step writes the new remainders and cofactors into spare vectors (`mul_sub_mul_signed_into`,
-/// `mul_add_mul_into`), trims them and swaps them in, so after the first step nothing is
-/// allocated. It stops at the first matrix that does not apply, and returns a state of
-/// `inverse_euclid`'s loop.
+/// Lehmer's steps of `inverse_euclid` on limb vectors, with matrices from `step_matrix`, until
+/// `pos` is 0: each step writes the new remainders and cofactors into spare vectors
+/// (`mul_sub_mul_signed_into`, `mul_add_mul_into`), trims them and swaps them in, so after the
+/// first step nothing is allocated. It stops at the first matrix that does not apply, and returns
+/// a state of `inverse_euclid`'s loop.
 #[total]
 fn lehmer_limbs(a: &Natural, m: &Natural) -> (Natural, Natural, Natural, Natural)
     requires positive { 0 < m.now }
@@ -383,9 +383,8 @@ fn lehmer_limbs(a: &Natural, m: &Natural) -> (Natural, Natural, Natural, Natural
     let mut n2: Vec<u64> = Vec::with_capacity(cap);
     let mut tp2: Vec<u64> = Vec::with_capacity(cap);
     let mut tn2: Vec<u64> = Vec::with_capacity(cap);
-    while n.len() > 2 {
-        let (x, y) = top_pair(&p, &n);
-        let (ma, mb, mc, md) = lehmer_matrix(x, y, false);
+    while p.len() > 0 {
+        let (ma, mb, mc, md) = step_matrix(&p, &n);
         if mb == 0 && mc == 0 {
             break;
         }
@@ -463,6 +462,110 @@ fn top_pair(p: &[u64], n: &[u64]) -> (u64, u64) {
         return (0, 0);
     }
     ((phi << s) | (plo >> (64 - s)), (hi << s) | (lo >> (64 - s)))
+}
+
+/// From this many limbs of `neg` up, `lehmer_limbs` simulates on 128-bit words: half the passes
+/// over the limbs, but each quotient costs more in `u128`s, so it pays only for long numbers
+/// (tuned on the average inverse of 16 bases in `benches/mod_pow`).
+const LEHMER_TWO_THRESHOLD: usize = 16;
+
+/// The matrix of one step of `lehmer_limbs`: from the top 128 bits of long numbers, the top 64
+/// bits of shorter ones, and the exact numbers once `n` has one limb.
+#[total]
+fn step_matrix(p: &[u64], n: &[u64]) -> (u64, u64, u64, u64)
+    ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
+{
+    let k = n.len();
+    if k >= LEHMER_TWO_THRESHOLD {
+        let (x, y) = top_pair_two(p, n);
+        return lehmer_matrix_two(x, y);
+    }
+    if k >= 2 {
+        let (x, y) = top_pair(p, n);
+        return lehmer_matrix(x, y, false);
+    }
+    if k == 0 {
+        return (1, 0, 0, 1);
+    }
+    let x = if p.len() > 0 { p[0] } else { 0 };
+    lehmer_matrix(x, n[0], true)
+}
+
+/// `top_pair` with 128 bits: the top 128 bits of `n` (trimmed, at least three limbs) and the bits
+/// of `p` at the same places.
+#[total]
+fn top_pair_two(p: &[u64], n: &[u64]) -> (u128, u128) {
+    let k = n.len();
+    if k < 3 {
+        return (0, 0);
+    }
+    let y = word_pair_at(n, k - 2);
+    let x = if p.len() >= k { word_pair_at(p, k - 2) } else if p.len() == k - 1 { p[k - 2] as u128 } else { 0 };
+    let below = n[k - 3];
+    let pbelow = if p.len() >= k - 2 { p[k - 3] } else { 0 };
+    let s = n[k - 1].leading_zeros();
+    if s == 0 {
+        return (x, y);
+    }
+    if s >= 64 {
+        return (0, 0);
+    }
+    ((x << s) | (pbelow >> (64 - s)) as u128, (y << s) | (below >> (64 - s)) as u128)
+}
+
+/// Limbs `i` and `i + 1` of `xs` as one `u128`.
+#[total]
+fn word_pair_at(xs: &[u64], i: usize) -> u128 {
+    if i >= xs.len() || xs.len() - i < 2 {
+        return 0;
+    }
+    xs[i] as u128 | (xs[i + 1] as u128) << 64
+}
+
+/// `lehmer_matrix` on 128-bit words, entries still below `2^64`: about twice the turns of one
+/// word, so half the passes over the limbs. A quotient of `2^64` or more ends it, since the entry
+/// it multiplies would pass a word.
+#[inline(never)]
+#[total]
+fn lehmer_matrix_two(x: u128, y: u128) -> (u64, u64, u64, u64)
+    ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
+{
+    let mut a: u64 = 1;
+    let mut b: u64 = 0;
+    let mut c: u64 = 0;
+    let mut d: u64 = 1;
+    let mut p = x;
+    let mut n = y;
+    while p != 0 {
+        let (q, r) = div_small_two(n, p);
+        if q >> 64 != 0 || r == 0 {
+            break;
+        }
+        let (c2, c_hi) = (q as u64).carrying_mul(a, c);
+        let (d2, d_hi) = (q as u64).carrying_mul(b, d);
+        if c_hi != 0 || d_hi != 0 {
+            break;
+        }
+        let (q2, r2) = div_small_two(p, r);
+        if q2 >> 64 != 0 {
+            break;
+        }
+        let (a2, a_hi) = (q2 as u64).carrying_mul(c2, a);
+        let (b2, b_hi) = (q2 as u64).carrying_mul(d2, b);
+        if a_hi != 0 || b_hi != 0 {
+            break;
+        }
+        if r2 < b2 as u128 || r - r2 < a2 as u128 + c2 as u128 {
+            break;
+        }
+        p = r2;
+        n = r;
+        a = a2;
+        b = b2;
+        c = c2;
+        d = d2;
+    }
+    (a, b, c, d)
 }
 
 /// `x · u − y · v` if `y · v ≤ x · u`, else `None` (or `None` when they are equal and `y` is the
@@ -607,6 +710,34 @@ fn div_small_two(n: u128, p: u128) -> (u128, u128)
     if n >> 64 == 0 {
         let (q, rem) = div_small(n as u64, p as u64);
         return (q as u128, rem as u128);
+    }
+    // An estimate from the top 64 bits, `⌊nₜ / (pₜ + 1)⌋`, never above the quotient, checked and
+    // then corrected by up to three subtractions.
+    let s = ((n >> 64) as u64).leading_zeros();
+    let nt = ((n << s) >> 64) as u64;
+    let pt = ((p << s) >> 64) as u64;
+    if pt != 0 && pt != u64::MAX {
+        let q0 = nt / (pt + 1);
+        let (lo, hi) = p.carrying_mul(q0 as u128, 0);
+        if hi == 0 && lo <= n {
+            let mut q = q0 as u128;
+            let mut rem = n - lo;
+            if rem >= p {
+                rem -= p;
+                q += 1;
+                if rem >= p {
+                    rem -= p;
+                    q += 1;
+                    if rem >= p {
+                        rem -= p;
+                        q += 1;
+                    }
+                }
+            }
+            if rem < p {
+                return (q, rem);
+            }
+        }
     }
     (n / p, n % p)
 }

@@ -1,7 +1,7 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Times `Modulus::pow`, `Modulus::mul`, `Modulus::square` (each checked against the product reduced) and `Modulus::inverse` (checked by a product) with an odd modulus of `n` limbs, and base, factors and
+//! Times `Modulus::pow`, `Modulus::mul`, `Modulus::square` (each checked against the product reduced) and `Modulus::inverse` (checked by a product; once on the base and averaged over 16 bases) with an odd modulus of `n` limbs, and base, factors and
 //! exponent of `n` limbs below it (a second argument `pow` skips `mul`, for profiling): best of three, in nanoseconds per call, with a checksum that
 //! keeps the work from being optimized away; then even moduli of the same lengths, even moduli whose low half is zero, and a one-word modulus with exponents of 16 and 256
 //! limbs. Proved, so that the machine-code kernels run: the base
@@ -38,7 +38,10 @@ fn main() {
     };
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut checksum: u64 = 0;
-    println!("{:>6} {:>14} {:>14} {:>14} {:>14}", "limbs", "ns/pow", "ns/mul", "ns/square", "ns/inverse");
+    println!("{:>6} {:>14} {:>14} {:>14} {:>14} {:>14}", "limbs", "ns/pow", "ns/mul", "ns/square", "ns/inverse", "ns/inverse16");
+    // Bases for the average over 16 inverses, from their own generator so that the other operands
+    // stay as they were.
+    let mut state16: u64 = 0x2545_f491_4f6c_dd1d;
     for &n in lengths.iter() {
         let mut ms = limbs(&mut state, n);
         ms[0] |= 1;
@@ -115,10 +118,49 @@ fn main() {
                 println!("INVERSE WRONG at {} limbs", n);
             }
         }
+        // The average over 16 bases of each one's best time: each base reduced outside the timed
+        // region, for `inverse`'s precondition, and each call timed alone, less the cost of
+        // reading the clock.
+        let mut raw: Vec<Natural> = Vec::new();
+        for _ in 0..16 {
+            let mut t = limbs(&mut state16, n);
+            t[n - 1] >>= 1;
+            raw.push(Natural::from_owned_limbs_asc(t));
+        }
+        let one = modulus.reduce(&Natural::from(1u64));
+        let mut clock = f64::MAX;
+        for _ in 0..1000 {
+            let start = Instant::now();
+            let ns = start.elapsed().as_nanos() as f64;
+            if ns < clock {
+                clock = ns;
+            }
+        }
+        let calls = core::cmp::max(8usize, inv_rounds / 16);
+        let mut sum16 = 0f64;
+        for r in raw.iter() {
+            let x = modulus.reduce(r);
+            let mut best_x = f64::MAX;
+            for _ in 0..calls {
+                let start = Instant::now();
+                let y = modulus.inverse(&x);
+                let ns = start.elapsed().as_nanos() as f64 - clock;
+                if ns < best_x {
+                    best_x = ns;
+                }
+                if let Some(y) = y {
+                    if modulus.mul(&x, &y) != one {
+                        println!("INVERSE WRONG at {} limbs", n);
+                    }
+                }
+            }
+            sum16 += best_x;
+        }
+        let best_inv16 = sum16 / 16.0;
         if modulus.mul(&a, &b) != modulus.reduce(&(&a * &b)) || modulus.square(&a) != modulus.reduce(&(&a * &a)) {
             println!("MISMATCH at {} limbs", n);
         }
-        println!("{:>6} {:>14.0} {:>14.0} {:>14.0} {:>14.0}", n, best, best_mul, best_square, best_inv);
+        println!("{:>6} {:>14.0} {:>14.0} {:>14.0} {:>14.0} {:>14.0}", n, best, best_mul, best_square, best_inv, best_inv16);
     }
     if std::env::args().nth(1).is_none() {
         // Even moduli of `n` limbs.
