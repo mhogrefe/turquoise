@@ -12,9 +12,9 @@ use std::marker::Model;
 use base::arithmetic::{DivRem, Square};
 use base::bits::BitAccess;
 use limbs_div::{div_2_by_1, div_3_by_2, limb_inverse, reciprocal, reciprocal_3_by_2};
-use limbs_asm::sub_n;
+use limbs_asm::{mul2_add, mul2_sub, sub_n};
+use limbs_mul::matrix_sub_into;
 use limbs_product::{copy_into, less_than, less_than_any, product, product_low};
-use limbs_mul::{matrix_add_into, matrix_sub_into};
 use limbs_redc::redc_into;
 use natural::Natural;
 
@@ -359,11 +359,13 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
 }
 
 /// Lehmer's steps of `inverse_euclid` on limb vectors, with matrices from `step_matrix`, until
-/// `pos` is 0: each step sizes spare vectors (by a limb or two, as lengths change slowly), writes
-/// the new remainders and then the new cofactors into them, both rows of the matrix in one pass
-/// (`matrix_sub_into`, `matrix_add_into`), trims them and swaps them in, so after the first step
-/// almost nothing is allocated. It stops at the first matrix that does not apply, and returns
-/// a state of `inverse_euclid`'s loop.
+/// `pos` is 0. The remainders are kept at one length, and so are the cofactors (`even_up`), so
+/// each row of a matrix is one call of a one-row kernel on two slices of one length: `mul2_sub`
+/// for the remainders, which also says whether the difference went negative, and `mul2_add` for
+/// the cofactors, each with the top limb pushed after. Those kernels need each row's entries to
+/// sum to below `2 ^ 64`, which is checked. The new numbers go into spare vectors, which are
+/// evened up and swapped in, so after the first step almost nothing is allocated. It stops at
+/// the first matrix that does not apply, and returns a state of `inverse_euclid`'s loop.
 #[total]
 fn lehmer_limbs(a: &Natural, m: &Natural) -> (Natural, Natural, Natural, Natural)
     requires positive { 0 < m.now }
@@ -376,10 +378,12 @@ fn lehmer_limbs(a: &Natural, m: &Natural) -> (Natural, Natural, Natural, Natural
 {
     let mut p = a.to_limbs_asc();
     let mut n = m.to_limbs_asc();
+    even_up(&mut p, &mut n);
     let cap = n.len() + 2;
     let mut tp: Vec<u64> = Vec::with_capacity(cap);
     tp.push(1);
     let mut tn: Vec<u64> = Vec::with_capacity(cap);
+    tn.push(0);
     let mut p2: Vec<u64> = Vec::with_capacity(cap);
     let mut n2: Vec<u64> = Vec::with_capacity(cap);
     let mut tp2: Vec<u64> = Vec::with_capacity(cap);
@@ -389,33 +393,42 @@ fn lehmer_limbs(a: &Natural, m: &Natural) -> (Natural, Natural, Natural, Natural
         if mb == 0 && mc == 0 {
             break;
         }
-        if p.len() > n.len() {
+        let (_, wide1) = ma.overflowing_add(mb);
+        if wide1 {
             break;
         }
-        p2.resize_with_copies(n.len() + 1, 0);
-        n2.resize_with_copies(n.len() + 1, 0);
-        if !matrix_sub_into(&mut p2, &mut n2, &p, &n, ma, mb, mc, md) {
+        let (_, wide2) = md.overflowing_add(mc);
+        if wide2 {
             break;
         }
-        trim(&mut p2);
-        trim(&mut n2);
+        let k = n.len();
+        p2.resize_with_copies(k, 0);
+        let r1 = mul2_sub(&mut p2, &p, &n, ma, mb);
+        if r1 < mb {
+            break;
+        }
+        p2.push(r1 - mb);
+        n2.resize_with_copies(k, 0);
+        let r2 = mul2_sub(&mut n2, &n, &p, md, mc);
+        if r2 < mc {
+            break;
+        }
+        n2.push(r2 - mc);
+        even_up(&mut p2, &mut n2);
         if !less_than_any(&p2, &n2) {
             break;
         }
         if !less_than_any(&n2, &n) {
             break;
         }
-        if tp.len() <= tn.len() {
-            tp2.resize_with_copies(tn.len() + 2, 0);
-            tn2.resize_with_copies(tn.len() + 2, 0);
-            matrix_add_into(&mut tp2, &mut tn2, &tp, &tn, ma, mb, mc, md);
-        } else {
-            tp2.resize_with_copies(tp.len() + 2, 0);
-            tn2.resize_with_copies(tp.len() + 2, 0);
-            matrix_add_into(&mut tp2, &mut tn2, &tn, &tp, mb, ma, md, mc);
-        }
-        trim(&mut tp2);
-        trim(&mut tn2);
+        let l = tp.len();
+        tp2.resize_with_copies(l, 0);
+        let r3 = mul2_add(&mut tp2, &tp, &tn, ma, mb);
+        tp2.push(r3);
+        tn2.resize_with_copies(l, 0);
+        let r4 = mul2_add(&mut tn2, &tn, &tp, md, mc);
+        tn2.push(r4);
+        even_up(&mut tp2, &mut tn2);
         std::mem::swap(&mut p, &mut p2);
         std::mem::swap(&mut n, &mut n2);
         std::mem::swap(&mut tp, &mut tp2);
@@ -427,6 +440,21 @@ fn lehmer_limbs(a: &Natural, m: &Natural) -> (Natural, Natural, Natural, Natural
         Natural::from_owned_limbs_asc(tp),
         Natural::from_owned_limbs_asc(tn),
     )
+}
+
+/// Trims `x` and `y` and pads the shorter with zero limbs to the length of the other, so the
+/// matrix kernels can take them as a pair.
+#[total]
+fn even_up(x: &mut Vec<u64>, y: &mut Vec<u64>)
+    ensures { value x.new ≡ value x.old }
+    ensures { value y.new ≡ value y.old }
+    ensures { length x.new ≡ length y.new }
+{
+    trim(x);
+    trim(y);
+    let k = if x.len() < y.len() { y.len() } else { x.len() };
+    x.resize_with_copies(k, 0);
+    y.resize_with_copies(k, 0);
 }
 
 /// Drops `v`'s zero limbs from the top.
@@ -468,8 +496,9 @@ fn top_pair(p: &[u64], n: &[u64]) -> (u64, u64) {
 /// `n` (far more precise than the top word needs) and a second matrix from the top words of the
 /// result, then their product. This gives about the progress of a two-word step, so half the
 /// passes over the limbs, at the price of one-word quotients. Where the second step cannot be
-/// taken, or the product would not fit in words, it gives the first matrix alone; either way the
-/// caller's checks decide whether the matrix applies.
+/// taken, or the product would not fit in words, or a row's entries would not sum to below
+/// `2 ^ 64` as `mul2_sub` needs, it gives the first matrix alone; either way the caller's checks
+/// decide whether the matrix applies.
 #[total]
 fn step_matrix_composed(p: &[u64], n: &[u64]) -> (u64, u64, u64, u64)
     ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
@@ -513,6 +542,11 @@ fn step_matrix_composed(p: &[u64], n: &[u64]) -> (u64, u64, u64, u64)
     let (c, e3) = ca.carrying_add(cb, false);
     let (d, e4) = da.carrying_add(db, false);
     if e1 || e2 || e3 || e4 {
+        return (a1, b1, c1, d1);
+    }
+    let (_, e5) = a.carrying_add(b, false);
+    let (_, e6) = d.carrying_add(c, false);
+    if e5 || e6 {
         return (a1, b1, c1, d1);
     }
     (a, b, c, d)

@@ -20,7 +20,8 @@ from Rattle.limbs_asm.crate.needs use
     add_into-loop-i-preserved-goal, add_into-returns-goal, sub_from-loop-i-preserved-goal, sub_from-returns-goal,
     sub_n-loop-i-preserved-goal, sub_n-returns-goal, rsub_n-loop-i-preserved-goal, rsub_n-returns-goal, mul_1-loop-i-preserved-goal, mul_1-returns-goal,
     add_mul_1-loop-i-preserved-goal, add_mul_1-returns-goal, double_add_diagonal-loop-k-preserved-goal,
-    double_add_diagonal-returns-goal
+    double_add_diagonal-returns-goal, mul2_add-loop-i-preserved-goal, mul2_sub-loop-i-preserved-goal,
+    mul2_add-returns-goal, mul2_sub-returns-goal
 from Rattle.limbs_value.specs.Lemmas.Value use value-set, value-take-suc, weight-suc
 from Rattle.limbs_value.specs.Value use value
 from Rattle.limbs_asm.specs.Diagonal use diagonal, diagonal-take-suc
@@ -566,3 +567,177 @@ pub double_add_diagonal-asm-by_hand {𝓁} : assembly.double_add_diagonal {𝓁}
 double_add_diagonal-asm-by_hand _ out xs valid same =
     DoubleDiagonal.implements out.old xs.now _ (λ r left it. it) (λ r left it. it) same
       (Machine.fit-of out.old valid.0.1) (Machine.fit-of xs.now valid.1.0.1)
+
+-- One limb of a row: `lo` and `h` halve `x a + z b + C`, so the limb at weight `W` is `lo` and
+-- `h` goes on.
+mul2-core : (C x a z b lo h W : ℕ)
+    → lo + h * 2 ^ 64 ≡ x * a + z * b + C
+    → W * lo + 2 ^ 64 * W * h ≡ W * C + W * (x * a) + W * (z * b)
+mul2-core C x a z b lo h W e =
+    let g1 : W * (lo + h * 2 ^ 64) ≡ W * (x * a + z * b + C) = ap (λ t. W * t) e in
+    let g2 : W * (lo + h * 2 ^ 64) ≡ W * lo + W * (h * 2 ^ 64) = mul-add W lo (h * 2 ^ 64) in
+    let g3 : W * (x * a + z * b + C) ≡ W * (x * a) + W * (z * b) + W * C =
+        mul-add W (x * a + z * b) C ∙ ap (λ t. t + W * C) (mul-add W (x * a) (z * b)) in
+    let sw : 2 ^ 64 * W * h ≡ W * (h * 2 ^ 64) =
+        ap (λ t. t * h) (mul_comm (2 ^ 64) W) ∙ mul_assoc W (2 ^ 64) h ∙ ap (λ t. W * t) (mul_comm (2 ^ 64) h) in
+    omega (g1, g2, g3, sw)
+
+-- The complement of a word and the word itself make `2 ^ 64 - 1`.
+complement-mul : (y b : ℕ) → y < 2 ^ 64 → (2 ^ 64 - 1 - y) * b + y * b + b ≡ 2 ^ 64 * b
+complement-mul y b small =
+    let e : (2 ^ 64 - 1 - y) + y + 1 ≡ 2 ^ 64 = omega in
+    let f1 = add-mul ((2 ^ 64 - 1 - y) + y) 1 b in
+    let f2 = add-mul (2 ^ 64 - 1 - y) y b in
+    let f3 : ((2 ^ 64 - 1 - y) + y + 1) * b ≡ 2 ^ 64 * b = ap (λ t. t * b) e in
+    omega (f1, f2, f3)
+
+pub mul2_add-loop-i-preserved {𝓁} : mul2_add-loop-i-preserved-goal {𝓁}
+mul2_add-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let a = known.args.a in
+    let b = known.args.b in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let x = known.element-xs.value in
+    let y = known.element-ys.value in
+    let l1 = known.carrying_mul-l1.result.0 in
+    let h1 = known.carrying_mul-l1.result.1 in
+    let l2 = known.carrying_mul_add-l2.result.0 in
+    let h2 = known.carrying_mul_add-l2.result.1 in
+    let lo = known.overflowing_add-lo.result.0 in
+    let cv = known.if-c.value in
+    let W = 2 ^ (64 * i) in
+    let x-at : get_or xs i 0 ≡ x =
+        cc (get_elem?-eq-get_or xs 0 {n = i} (omega (known.loop-i-test.is, inv.1)), known.element-xs.is) in
+    let y-at : get_or ys i 0 ≡ y =
+        cc (get_elem?-eq-get_or ys 0 {n = i} (omega (known.loop-i-test.is, inv.2)), known.element-ys.is) in
+    let e1 : l1 + h1 * 2 ^ 64 ≡ x * a = grind known.carrying_mul-l1.ensures.value in
+    let e2 : l2 + h2 * 2 ^ 64 ≡ y * b + l1 = grind known.carrying_mul_add-l2.ensures.value in
+    let ov : lo + cv * 2 ^ 64 ≡ l2 + known.loop-i.carry =
+        elim known.if-c.branch [
+          inl way ↦ grind (known.overflowing_add-lo.ensures.value, known.overflowing_add-lo.ensures.overflow, way.if-c.is, way.value-is,
+            known.carrying_mul_add-l2.range-field-0, known.ranges-loop-i.carry)
+        | inr way ↦ grind (known.overflowing_add-lo.ensures.value, known.overflowing_add-lo.ensures.overflow, way.if-c.is, way.value-is,
+            known.carrying_mul_add-l2.range-field-0, known.ranges-loop-i.carry)
+        ] in
+    let inside : i < length out = omega (known.loop-i-test.is, inv.3) in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let out-next : value (take known.i.result (set out i lo)) ≡ value (take i out) + W * lo =
+        ap (λ k. value (take k (set out i lo))) next ∙ value-take-suc i (set out i lo)
+        ∙ ap (λ l. value l + W * get_or (set out i lo) i 0) (take-set_of_le i out i lo omega)
+        ∙ ap (λ v. value (take i out) + W * v) (get_or-set_same out i lo 0 inside) in
+    let above : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * W = ap (λ k. 2 ^ (64 * k)) next ∙ weight-suc i in
+    let xs-next : value (take known.i.result xs) * a ≡ value (take i xs) * a + W * (x * a) =
+        ap (λ k. value (take k xs) * a) next ∙ ap (λ v. v * a) (value-take-suc i xs)
+        ∙ add-mul (value (take i xs)) (W * get_or xs i 0) a
+        ∙ ap (λ v. value (take i xs) * a + W * v * a) x-at ∙ ap (λ t. value (take i xs) * a + t) (mul_assoc W x a) in
+    let ys-next : value (take known.i.result ys) * b ≡ value (take i ys) * b + W * (y * b) =
+        ap (λ k. value (take k ys) * b) next ∙ ap (λ v. v * b) (value-take-suc i ys)
+        ∙ add-mul (value (take i ys)) (W * get_or ys i 0) b
+        ∙ ap (λ v. value (take i ys) * b + W * v * b) y-at ∙ ap (λ t. value (take i ys) * b + t) (mul_assoc W y b) in
+    let top : 2 ^ (64 * known.i.result) * known.carry.result ≡ 2 ^ 64 * W * (h1 + h2 + cv) =
+        ap (λ V. V * known.carry.result) above ∙ ap (λ t. 2 ^ 64 * W * t) known.carry.is in
+    let limb : lo + (h1 + h2 + cv) * 2 ^ 64 ≡ x * a + y * b + known.loop-i.carry = omega (e1, e2, ov) in
+    let core = mul2-core known.loop-i.carry x a y b lo (h1 + h2 + cv) W limb in
+    ( omega (next, known.loop-i-test.is)
+    , inv.1
+    , inv.2
+    , length-set out i lo ∙ inv.3
+    , omega (out-next, top, xs-next, ys-next, core, inv.4)
+    )
+
+pub mul2_sub-loop-i-preserved {𝓁} : mul2_sub-loop-i-preserved-goal {𝓁}
+mul2_sub-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let a = known.args.a in
+    let b = known.args.b in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let x = known.element-xs.value in
+    let y = known.element-ys.value in
+    let z = 2 ^ 64 - 1 - y in
+    let l1 = known.carrying_mul-l1.result.0 in
+    let h1 = known.carrying_mul-l1.result.1 in
+    let l2 = known.carrying_mul_add-l2.result.0 in
+    let h2 = known.carrying_mul_add-l2.result.1 in
+    let lo = known.overflowing_add-lo.result.0 in
+    let cv = known.if-c.value in
+    let W = 2 ^ (64 * i) in
+    let x-at : get_or xs i 0 ≡ x =
+        cc (get_elem?-eq-get_or xs 0 {n = i} (omega (known.loop-i-test.is, inv.1)), known.element-xs.is) in
+    let y-at : get_or ys i 0 ≡ y =
+        cc (get_elem?-eq-get_or ys 0 {n = i} (omega (known.loop-i-test.is, inv.2)), known.element-ys.is) in
+    let e1 : l1 + h1 * 2 ^ 64 ≡ x * a = grind known.carrying_mul-l1.ensures.value in
+    let e2 : l2 + h2 * 2 ^ 64 ≡ z * b + l1 = grind known.carrying_mul_add-l2.ensures.value in
+    let ov : lo + cv * 2 ^ 64 ≡ l2 + known.loop-i.carry =
+        elim known.if-c.branch [
+          inl way ↦ grind (known.overflowing_add-lo.ensures.value, known.overflowing_add-lo.ensures.overflow, way.if-c.is, way.value-is,
+            known.carrying_mul_add-l2.range-field-0, known.ranges-loop-i.carry)
+        | inr way ↦ grind (known.overflowing_add-lo.ensures.value, known.overflowing_add-lo.ensures.overflow, way.if-c.is, way.value-is,
+            known.carrying_mul_add-l2.range-field-0, known.ranges-loop-i.carry)
+        ] in
+    let inside : i < length out = omega (known.loop-i-test.is, inv.3) in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let out-next : value (take known.i.result (set out i lo)) ≡ value (take i out) + W * lo =
+        ap (λ k. value (take k (set out i lo))) next ∙ value-take-suc i (set out i lo)
+        ∙ ap (λ l. value l + W * get_or (set out i lo) i 0) (take-set_of_le i out i lo omega)
+        ∙ ap (λ v. value (take i out) + W * v) (get_or-set_same out i lo 0 inside) in
+    let above : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * W = ap (λ k. 2 ^ (64 * k)) next ∙ weight-suc i in
+    let xs-next : value (take known.i.result xs) * a ≡ value (take i xs) * a + W * (x * a) =
+        ap (λ k. value (take k xs) * a) next ∙ ap (λ v. v * a) (value-take-suc i xs)
+        ∙ add-mul (value (take i xs)) (W * get_or xs i 0) a
+        ∙ ap (λ v. value (take i xs) * a + W * v * a) x-at ∙ ap (λ t. value (take i xs) * a + t) (mul_assoc W x a) in
+    let ys-next : value (take known.i.result ys) * b ≡ value (take i ys) * b + W * (y * b) =
+        ap (λ k. value (take k ys) * b) next ∙ ap (λ v. v * b) (value-take-suc i ys)
+        ∙ add-mul (value (take i ys)) (W * get_or ys i 0) b
+        ∙ ap (λ v. value (take i ys) * b + W * v * b) y-at ∙ ap (λ t. value (take i ys) * b + t) (mul_assoc W y b) in
+    let top : 2 ^ (64 * known.i.result) * known.carry.result ≡ 2 ^ 64 * W * (h1 + h2 + cv) =
+        ap (λ V. V * known.carry.result) above ∙ ap (λ t. 2 ^ 64 * W * t) known.carry.is in
+    let weight-b : 2 ^ (64 * known.i.result) * b ≡ W * (2 ^ 64 * b) =
+        ap (λ V. V * b) above ∙ ap (λ t. t * b) (mul_comm (2 ^ 64) W) ∙ mul_assoc W (2 ^ 64) b in
+    let whole : W * (z * b) + W * (y * b) + W * b ≡ W * (2 ^ 64 * b) =
+        sym (mul-add W (z * b + y * b) b ∙ ap (λ t. t + W * b) (mul-add W (z * b) (y * b)))
+        ∙ ap (λ t. W * t) (complement-mul y b known.ranges-ys.value) in
+    let limb : lo + (h1 + h2 + cv) * 2 ^ 64 ≡ x * a + z * b + known.loop-i.carry = omega (e1, e2, ov) in
+    let core = mul2-core known.loop-i.carry x a z b lo (h1 + h2 + cv) W limb in
+    ( omega (next, known.loop-i-test.is)
+    , inv.1
+    , inv.2
+    , length-set out i lo ∙ inv.3
+    , omega (out-next, top, xs-next, ys-next, core, weight-b, whole, inv.4)
+    )
+
+pub mul2_add-returns {𝓁} : mul2_add-returns-goal {𝓁}
+mul2_add-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let ended : i ≡ length xs = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let whole-out : take i out ≡ out = take_of_length-le out (omega (inv.3, ended, inv.1)) in
+    let whole-xs : take i xs ≡ xs = take_of_length-le xs (omega ended) in
+    let whole-ys : take i ys ≡ ys = take_of_length-le ys (omega (ended, inv.1, inv.2)) in
+    let done = rw (whole-out, whole-xs, whole-ys) at inv.4 in
+    ap (λ l. value l + 2 ^ (64 * length xs) * known.loop-i.carry) known.end-out
+    ∙ ap (λ j. value out + 2 ^ (64 * j) * known.loop-i.carry) (sym ended) ∙ done
+
+pub mul2_sub-returns {𝓁} : mul2_sub-returns-goal {𝓁}
+mul2_sub-returns known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let b = known.args.b in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let ended : i ≡ length xs = omega (inv.0, inv.1, known.loop-i-test.is) in
+    let whole-out : take i out ≡ out = take_of_length-le out (omega (inv.3, ended, inv.1)) in
+    let whole-xs : take i xs ≡ xs = take_of_length-le xs (omega ended) in
+    let whole-ys : take i ys ≡ ys = take_of_length-le ys (omega (ended, inv.1, inv.2)) in
+    let done = rw (whole-out, whole-xs, whole-ys) at inv.4 in
+    let W : 2 ^ (64 * i) ≡ 2 ^ (64 * length xs) = ap (λ j. 2 ^ (64 * j)) ended in
+    rw (known.end-out, ← W) done

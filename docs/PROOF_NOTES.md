@@ -1238,7 +1238,7 @@ the Toom-3 notes:
   and the best chain went to quotient 6, not 2. The contract `q p + r ≡ n`, `r < p` covers
   every variant, so each experiment cost one build.
 - **Two loops fused prove as two invariants side by side.** `matrix_sub_into` and
-  `matrix_add_into` run two rows of `mul_sub_mul` or `mul_add_mul` in one loop; the invariant is
+  `matrix_add_into` (removed 2026-12-26) ran two rows of `mul_sub_mul` or `mul_add_mul` in one loop; the invariant is
   the two rows' invariants as a product, and the step's answer is the single-row answer written
   twice with renamed facts (a short script generated it). Pass `omega only (…)` each row's facts,
   so that it does not search the other row's. Two `ensures` clauses are two goals, answered by
@@ -1261,6 +1261,23 @@ the Toom-3 notes:
 - **A `<` between `Natural`s arrives as a match on `partial_cmp`.** Its `inl` arm has
   `in-Some-…` and `in-Less-…`; `grind_qf` with those and the `partial_cmp` ensures gives the
   inequality, and the other arm contradicts the `if`.
+- **Change only spare vectors before the last `break`.** Padding `p` to `n`'s length just before
+  the kernel call, with `break`s after it, left the tactic unable to prove `returns`: at those
+  exits the loop's `p` was the padded one, and nothing said its value was unchanged. Keeping each
+  pair at one length as part of the invariant, evened up (`even_up`) only on the new vectors
+  before they are swapped in, moved the work to the one place where no `break` follows, and
+  `init` and `returns` went back to the tactic.
+- **A bound in a `requires` can make a carry one word.** With `a + b < 2 ^ 64`, a limb's
+  `x a + y b` plus the carry stays below `2 ^ 128`; the tactic proved the overflow goal of
+  `h1 + h2 + c` from that `requires` alone, nonlinear as it is. Dropping the `requires` reopens
+  it, so the bound is really used. A complemented word enters as `(2 ^ 64 - 1) - y`;
+  `complement-mul` (`(2 ^ 64 - 1 - y) b + y b + b = 2 ^ 64 b`) is the one fact the subtracting
+  row adds to the adding one.
+- **Answer by the four value equations, not by the code's shape.** When the kernels changed,
+  the step answer of `lehmer_limbs` changed only where it derives `P′ + B N = A P` and the three
+  others from the calls' facts; `mat-pos`, `mat-neg` and `mat-back` took them unchanged. A
+  `rw … at` on an `ensures` needs a typed `let` first, since the fact as given is a shut
+  `…-ensures-as-written` term.
 
 ## Integer
 
