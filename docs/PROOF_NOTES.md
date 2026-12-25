@@ -1217,6 +1217,10 @@ the Toom-3 notes:
 - **`Natural` comparisons through references lose their contract.** In the bench, `x < &mm` and
   `x.cmp(&mm)` on an iterator's `&Natural` gave results without `ensures`; restructuring so that
   the precondition came from `reduce` itself was simpler than proving the guard.
+- **Measure the cost model before choosing it.** A division seemed cheaper than the branches
+  of a subtraction chain on this CPU; measured, plain division was twice as slow at one limb,
+  and the best chain went to quotient 6, not 2. The contract `q p + r ≡ n`, `r < p` covers
+  every variant, so each experiment cost one build.
 - **A `continue` renames the loop step that follows it.** The plain turn's
   `loop-pos-preserved` became `loop-pos-preserved-2`, its `mul` steps `mul-2` and `mul-3`; the
   answer moved over by renaming.
