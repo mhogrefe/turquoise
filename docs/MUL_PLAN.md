@@ -1,6 +1,9 @@
 # Plan: subquadratic multiplication
 
-Status: plan written 2026-12-21. Milestone 5 of [PLAN.md](PLAN.md).
+Status: plan written 2026-12-21; Karatsuba, Toom-3, Toom-4 and the small-prime transform are done
+and proved (see [ALGORITHMS.md](ALGORITHMS.md) for where each stands). The unproved prototype
+`benches/mul_proto` that the measurements below come from was removed on 2026-12-26; its last
+version is in commit `943be32`.
 
 ## Goal
 
@@ -13,8 +16,8 @@ black boxes. The ladder follows Brent–Zimmermann, *Modern Computer Arithmetic*
 - squaring versions of each.
 
 Azurite has verified Karatsuba, Toom-3, Toom-4, Toom-(3,2), Toom-(4,2), a chunk loop and
-Schönhage–Strassen (`~/azurite/Azurite/AzNat/Mul/`, `~/azurite/docs/toom_cook_plan.md`,
-`docs/fft_plan.md`); those are the references for structure and proofs. Azurite found little
+Schönhage–Strassen ([`Azurite/AzNat/Mul/`](https://github.com/mhogrefe/azurite/tree/main/Azurite/AzNat/Mul),
+and Azurite's `docs/toom_cook_plan.md` and `docs/fft_plan.md`); those are the references for structure and proofs. Azurite found little
 gain above Toom-4 because its boxed arrays make every linear pass expensive. Turquoise's limbs
 are unboxed `u64`s in a `Vec`, so a linear pass costs about a nanosecond a limb and higher Toom
 variants should pay off, as they do in C libraries. Whether they do is measured here, not

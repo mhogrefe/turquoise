@@ -10,15 +10,16 @@ found here.
 
 ## Building
 
-- **The Bazel module is `~/rattle/rattle`,** not `~/rattle`. `MODULE.bazel` overrides to
-  `../rattle/rattle`. Paths in the skills that begin `rattle/…` or `antt/…` start at `~/rattle`.
+- **The Bazel module is the `rattle/` folder of a Rattle checkout,** not the checkout itself.
+  `MODULE.bazel` overrides to `../rattle/rattle`, for a checkout beside this one. Paths in the
+  skills that begin `rattle/…` or `antt/…` start at the checkout.
 - **An outside module needs no extra flags.** Rattle's own `.bazelrc` sets
-  `--@rules_rust//rust/toolchain/channel=nightly`; Turquoise's does not, and `bazel build //hello`
-  passes without it (2026-12-20).
+  `--@rules_rust//rust/toolchain/channel=nightly`; Turquoise's does not, and its first crate
+  (`hello`, one function, removed 2026-12-26) built without it (2026-12-20).
 - **A crate with no `deps` builds against `core` only.** `hello` names no dependency and the
   build proved `@rattle//library/core` and nothing else. Add `@rattle//library/std` for `Vec`.
 - **Timings on the 8-vCPU VM with `--jobs=4`:** the first build, which checks Rattle's logic and
-  proves `core`, took 3.5 minutes (the `core` theorem alone about 2). Rebuilding `hello` after an
+  proves `core`, took 3.5 minutes (the `core` theorem alone about 2). Rebuilding that crate after an
   edit took 2 seconds. Expect a similar one-time cost for `std` the first time a crate uses it.
 - **Name a crate's target in full.** `limbs/value` holds the crate `limbs_value`, so build it as
   `//limbs/value:limbs_value`; `//limbs/value` looks for a target called `value`.
@@ -29,7 +30,7 @@ found here.
 
 ## Tactics
 
-- **The default tactic `auto` splits on an `if` by itself.** `hello::larger`
+- **The default tactic `auto` splits on an `if` by itself.** `hello::larger`, the first crate's
   (`if x < y { y } else { x }` against `cond (ltb x y) y x`) needed no answer in `proofs/`,
   although Rattle's example `tests/programs/separate/a` splits on `known.if-x-y.branch` by hand.
 - **A false goal comes with a counterexample.** With the branches of `larger` swapped, the build
@@ -452,7 +453,7 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   runs its Rattle reference, and the numbers mislead. A proved build has the code whether or not it
   names `processor = "x86-64-v3"` (checked 2026-12-25 with `nm`, which lists `…::asm-code`).
   `benches/mod_pow` was unproved until 2026-12-25 (16 limbs 0.91 ms, against 0.69 ms with the
-  code); the other benchmarks, except the prototype `mul_proto`, were proved all along. To prove a
+  code); the other benchmarks, except the prototype `mul_proto` (since removed), were proved all along. To prove a
   harness, give its calls their preconditions through contracts: `Modulus::reduce` for "below
   `m`", and a test on a word (`m.limb_count() == 0`, whose `needed` clause gives `0 < m`). `==` on
   `Natural` gave no fact in an unconfined `main`.

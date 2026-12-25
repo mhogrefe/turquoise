@@ -7,11 +7,11 @@ entitled to release under it. These rules are binding on every contributor, huma
 
 | Source | License | Status |
 |---|---|---|
-| Published papers and textbooks (Knuth, Brent–Zimmermann, Karatsuba, Toom, Burnikel–Ziegler, Möller–Granlund, …) | n/a | **Allowed.** Implement from the published description and cite it in `docs/bibliography.md`. |
-| Azurite (`~/azurite`) | Apache-2.0, by the Turquoise author | **Allowed** as a reference for designs, algorithms, specifications, lemma structure and test vectors, and as the preferred test oracle. |
-| Malachite (`~/rust/malachite`) | LGPL-3.0 | **Forbidden by default.** See below. |
+| Published papers and textbooks (Knuth, Brent–Zimmermann, Karatsuba, Toom, Burnikel–Ziegler, Möller–Granlund, …) | n/a | **Allowed.** Implement from the published description and cite it in [ALGORITHMS.md](ALGORITHMS.md). |
+| [Azurite](https://github.com/mhogrefe/azurite) | Apache-2.0, by the Turquoise author | **Allowed** as a reference for designs, algorithms, specifications, lemma structure and test vectors, and as the preferred test oracle. |
+| [Malachite](https://github.com/mhogrefe/malachite) | LGPL-3.0 | **Forbidden by default.** See below. |
 | GMP, MPFR, FLINT, and anything else copyleft | LGPL/GPL | **Forbidden.** Do not read their source while working on Turquoise, and do not reproduce it from memory. |
-| Rattle and AnTT (`anthropics/rattle`) | Apache-2.0 | Depend on it freely. Text copied out of it keeps its Anthropic copyright notice; the two skills under `.claude/skills/` are verbatim copies. |
+| Rattle and AnTT (`anthropics/rattle`) | Apache-2.0 | Depend on it freely. Text copied out of it keeps its Anthropic copyright notice; the two skills under `.claude/skills/` are verbatim copies, with Rattle's notice in `.claude/skills/NOTICE`. |
 
 ## Malachite
 
@@ -45,7 +45,7 @@ What is always fine:
 
 ## Working practice
 
-- Every algorithm names its published source in a doc comment and in `docs/bibliography.md`.
+- Every algorithm names its published source in a doc comment and in [ALGORITHMS.md](ALGORITHMS.md).
 - Constants, thresholds and dispatch bands are measured on Turquoise, never copied.
 - Interpolation sequences, evaluation points and similar details come from the cited paper or
   are derived here, with the derivation kept in the repository.
