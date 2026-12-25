@@ -1221,6 +1221,16 @@ the Toom-3 notes:
   of a subtraction chain on this CPU; measured, plain division was twice as slow at one limb,
   and the best chain went to quotient 6, not 2. The contract `q p + r ≡ n`, `r < p` covers
   every variant, so each experiment cost one build.
+- **Two loops fused prove as two invariants side by side.** `matrix_sub_into` and
+  `matrix_add_into` run two rows of `mul_sub_mul` or `mul_add_mul` in one loop; the invariant is
+  the two rows' invariants as a product, and the step's answer is the single-row answer written
+  twice with renamed facts (a short script generated it). Pass `omega only (…)` each row's facts,
+  so that it does not search the other row's. Two `ensures` clauses are two goals, answered by
+  `f-returns` and `f-returns-clause-unnamed-2`.
+- **A caller can guess its callee's fact names.** A `&mut` argument's new value is
+  `borrow-CALL.new`, then `borrow-CALL-2.new` for the second; a guarded result is
+  `known.CALL.ensures.value (known.if-not-CALL.is)`. Writing them before the field list was
+  readable (it was cut off at 40 names) worked on the first try.
 - **A `continue` renames the loop step that follows it.** The plain turn's
   `loop-pos-preserved` became `loop-pos-preserved-2`, its `mul` steps `mul-2` and `mul-3`; the
   answer moved over by renaming.
