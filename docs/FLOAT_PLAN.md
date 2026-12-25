@@ -7,7 +7,8 @@ Status: milestone 2 under way, 2026-12-25. Crates `big_exponent_float` and `floa
 - exact conversion from `Natural` and `Integer`, at the least precision that holds the number, as
   Malachite documents (Azurite's `ofAzNat` used the bit length; its author is changing it to match);
 - the rounding target `float_set p`, and the binade lemmas: rounding in every mode, for either sign;
-- the specification helpers `RoundsVal` and `LiftsVal`, and the uniqueness of their answers.
+- the specification helpers `RoundsVal` and `LiftsVal`, and the uniqueness of their answers;
+- the bridge from a rounded natural number to a float that satisfies `RoundsVal`.
 
 ## Goal
 
@@ -99,13 +100,18 @@ Done (2026-12-25):
   floats, and a contract stated with it is as strong as an equality. It rests on `to_val-unique`
   (a valid float of precision `p` is determined by its value) and `finite-inj` (a finite value
   determines sign, exponent and significand).
+- `lemmas/Bridge.antt`, **the bridge from a rounded natural to a float**: `of_rounded s k p r` is
+  the float of value `±r · 2^k` at precision `p` (for `r = 2^p`, the carry, `2^(p−1) · 2^(k+1)`).
+  `rounds_num-of_rounded` shows that, for `x = y · 2^k` in the binade and `r` the naturals'
+  rounding of `y` with comparison `o`, it satisfies `RoundsNum p mode x … o` and is valid;
+  `rounds_num-of_rounded-neg` gives `−x` by `negate mode`, with `reversed o`.
 
 Next, in order:
 
 1. **Code: from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`): one rounded division
    of the scaled numerator by the denominator, a carry to `2^p` halved; contract `RoundsVal`, by the
-   binade lemmas. First a bridge lemma: the float built from the rounded natural `r` and the scale
-   `k` (with the carry case `r = 2^p` moved to the next exponent) satisfies `RoundsNum`.
+   bridge (`rounds_num-of_rounded`): the code builds `of_rounded`, and its proof gives the bridge
+   the binade facts of `y = |q| / 2^k` and the rounding of `y` from base's `rounds-natural`.
 2. **`set_prec_round`**, by `shr_round` of the significand (the binade lemmas again, with `y` an integer).
 3. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
 

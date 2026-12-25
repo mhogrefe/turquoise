@@ -1431,6 +1431,15 @@ the Toom-3 notes:
   `m · 2^y` and `n · 2^z` become `m · 2^A = n · 2^B` in ℕ (`A`, `B` sums of the exponents' parts).
   With `m, n ∈ [2^(w−1), 2^w)`, `A < B` would make the right side at least `2^w · 2^A`
   (`scaled-unique`), and `eq_of_parts` turns `A = B` back into equal exponents.
+- **A bound in ℕ can come out of a double negation.** Base gives only
+  `¬¬ (IsFloor … ⊎ IsCeiling …)` for a rounding, but `2^(p−1) ≤ r ≤ 2^p` is decidable, so
+  `le-stable` (split by `omega`, refute the wrong side) takes the bound out (`rounded-bounds`).
+- **Integer identities by parts.** `shift-exp` (`(w − p) + ((k + p) − w) = k`) and `carry-exp`
+  are `eq_of_parts` of `omega` over `positive_part-add`, `negative_part-add` and `…-neg` of each
+  sum: eight facts, one call.
+- **A computed float's shape, once.** `of_rounded-value` returns the exponent, significand, the
+  equation to `finite …`, validity and value together, so each caller rewrites once
+  (`ap to_val v.2`, `subst … (sym v.2)`) instead of splitting on `eqb` again.
 - **Check that `bazel build` checks the new file.** A build that ends in seconds after `.dev` runs
   may be all cache hits. Planting a bug and building again showed the check covers the new lemmas.
 - **A backup must be taken before the first edit.** A planted-bug script that ran `sed` on the

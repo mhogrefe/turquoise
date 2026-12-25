@@ -1,0 +1,173 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- From a rounded natural number to a float: the float built from the rounding `r` of `y` in the
+-- naturals and the scale `2^k` satisfies `RoundsNum` for `x = y · 2^k`, and its negation for
+-- `-x`. This is the step that conversion code takes after its one rounded division.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌
+from native.Bool use eqb
+from Rattle.big_exponent_float.specs.Value use Aligned, BigFloat, Valid, finite, finite_value, pow2, to_val, width
+from Rattle.big_exponent_float.specs.Lift use AtPrec, Compares, RoundsNum
+from Rattle.big_exponent_float.specs.Target use scaled
+from Rattle.big_exponent_float.specs.Lemmas.Binade use mul-le-pos, rat-negQ, rounds-binade, rounds-binade-neg, scaled-is
+from Rattle.base.specs.RoundingTarget use Ext, Rounds, fin, naturals-or-bot, negate
+from Rattle.base.specs.Lemmas.RoundingTarget use rounds-floor-or-ceiling
+from Rattle.base.specs.Lemmas.RoundingNat use is-whole-self, whole-reflect-le, whole-reflect-lt
+from Rattle.base.specs.Lemmas.RoundingSymmetric use neg-le, neg-lt
+from Rattle.base.types use rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, reversed
+from reals.Field.CompleteField use OrderedField, neg, rat, whole, ◌*◌ as ◌*ᵣ◌, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Field.FieldLaws use mul-lt-mul, rat-pos, ≤_of_<, ≤_trans, <_of_≤_of_<
+from std.Option use some
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use pow2-add, pow2-pos, top-scaled
+from Rattle.big_exponent_float.specs.Lemmas.Significand use aligned-shift, pad-width
+from std.Bool use Bool, cond, false, true
+from native.Bits use two-pow-lt-two-pow
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The padding that fills a significand of precision `p` to whole limbs.
+abbrev pub pad : ℕ → ℕ
+pad p = (64 - p % 64) % 64
+
+-- The float of sign `s` with value `±r · 2^k`, for `2^(p-1) ≤ r ≤ 2^p`: `r = 2^p`, the carry of a
+-- rounding up, is `2^(p-1) · 2^(k+1)`.
+abbrev pub of_rounded : Bool → ℤ → ℕ → ℕ → BigFloat
+of_rounded s k p r =
+    cond (eqb r (2 ^ p)) (finite s (k +ℤ pos (suc p)) p (2 ^ (p - 1) * 2 ^ pad p)) (finite s (k +ℤ pos p) p (r * 2 ^ pad p))
+
+-- `(w - p) + ((k + p) - w) = k`.
+shift-exp : (k : ℤ) (p w : ℕ) → p ≤ w → pos (w - p) +ℤ ((k +ℤ pos p) -ℤ pos w) ≡ k
+shift-exp k p w h =
+    let t = k +ℤ pos p in
+    let u = t -ℤ pos w in
+    let a1 = positive_part-add k (pos p) in
+    let b1 = negative_part-add k (pos p) in
+    let a2 = positive_part-add t (neg_ℤ (pos w)) in
+    let b2 = negative_part-add t (neg_ℤ (pos w)) in
+    let c = positive_part-neg (pos w) in
+    let d = negative_part-neg (pos w) in
+    let a3 = positive_part-add (pos (w - p)) u in
+    let b3 = negative_part-add (pos (w - p)) u in
+    eq_of_parts _ _ (omega (a1, b1, a2, b2, c, d, a3, b3))
+
+-- `(k + 1) + p = k + (p + 1)`.
+carry-exp : (k : ℤ) (p : ℕ) → (k +ℤ pos 1) +ℤ pos p ≡ k +ℤ pos (suc p)
+carry-exp k p =
+    let a1 = positive_part-add k (pos 1) in
+    let b1 = negative_part-add k (pos 1) in
+    let a2 = positive_part-add (k +ℤ pos 1) (pos p) in
+    let b2 = negative_part-add (k +ℤ pos 1) (pos p) in
+    let a3 = positive_part-add k (pos (suc p)) in
+    let b3 = negative_part-add k (pos (suc p)) in
+    eq_of_parts _ _ (omega (a1, b1, a2, b2, a3, b3))
+
+-- The value of the float with significand `r · 2^pad` and exponent `k + p` is `r · 2^k`.
+pub value-of : (k : ℤ) (p r : ℕ) → nat (r * 2 ^ pad p) *ℚ pow2 ((k +ℤ pos p) -ℤ pos (width p)) ≡ nat r *ℚ pow2 k
+value-of k p r =
+    let W = width p in
+    let z = (k +ℤ pos p) -ℤ pos W in
+    let pw : pad p ≡ W - p = pad-width p in
+    let h : p ≤ W = omega in
+    ap (λ t. nat (r * 2 ^ t) *ℚ pow2 z) pw
+      ∙ ap (λ t. t *ℚ pow2 z) (Q.nat-mul r (2 ^ (W - p)))
+      ∙ Q.mul_assoc (nat r) (nat (2 ^ (W - p))) (pow2 z)
+      ∙ ap (λ t. nat r *ℚ t) (sym (pow2-add (pos (W - p)) z) ∙ ap pow2 (shift-exp k p W h))
+
+-- The two shapes of `of_rounded`, with their values and validity.
+pub of_rounded-value : (s : Bool) (k : ℤ) (p r : ℕ) → 1 ≤ p → 2 ^ (p - 1) ≤ r → r ≤ 2 ^ p
+    → (e : ℤ) × (m : ℕ) × (of_rounded s k p r ≡ finite s e p m) × Aligned p m
+      × (nat m *ℚ pow2 (e -ℤ pos (width p)) ≡ nat r *ℚ pow2 k)
+of_rounded-value s k p r one lo hi =
+    let cases : (r < 2 ^ p) ⊎ (r ≡ 2 ^ p) = omega in
+    elim cases [
+      inl lt ↦
+        let ne : eqb r (2 ^ p) ≡ false = grind in
+        ( k +ℤ pos p, r * 2 ^ pad p, rw ne refl, aligned-shift r p one lt lo, value-of k p r )
+    | inr eq ↦
+        let ee : eqb r (2 ^ p) ≡ true = grind in
+        let a = 2 ^ (p - 1) in
+        let av : nat (a * 2 ^ pad p) *ℚ pow2 ((k +ℤ pos (suc p)) -ℤ pos (width p)) ≡ nat r *ℚ pow2 k =
+            ap (λ t. nat (a * 2 ^ pad p) *ℚ pow2 (t -ℤ pos (width p))) (sym (carry-exp k p))
+              ∙ value-of (k +ℤ pos 1) p a ∙ sym (top-scaled p k one) ∙ ap (λ v. nat v *ℚ pow2 k) (sym eq) in
+        ( k +ℤ pos (suc p), a * 2 ^ pad p, rw ee refl
+        , aligned-shift a p one (two-pow-lt-two-pow _ _ omega) omega, av )
+    ]
+
+-- A bound between natural numbers holds if it can't fail.
+le-stable : (a b : ℕ) → ((a ≤ b → ⊥) → ⊥) → a ≤ b
+le-stable a b nn =
+    let d : (a ≤ b) ⊎ (b < a) = omega in
+    elim d [ inl h ↦ h | inr g ↦ absurd (nn (λ h. omega (g, h))) ]
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  -- The rounding of `y ∈ [2^(p-1), 2^p)` in the naturals is in `[2^(p-1), 2^p]`.
+  rounded-bounds : (mode : rounding-RoundingMode) (p : ℕ) (y : R) (r : ℕ)
+      → whole (2 ^ (p - 1)) ≤ᵣ y → y <ᵣ whole (2 ^ p)
+      → Rounds naturals-or-bot mode y (fin (whole r)) → (2 ^ (p - 1) ≤ r) × (r ≤ 2 ^ p)
+  rounded-bounds mode p y r lo hi h =
+      let a = 2 ^ (p - 1) in
+      let b = 2 ^ p in
+      ( le-stable a r (λ n. rounds-floor-or-ceiling naturals-or-bot mode y _ h (λ fc. elim fc [
+            inl f ↦ n (whole-reflect-le _ _ (f.2 (fin (whole a)) (a, is-whole-self a) lo))
+          | inr c ↦ n (whole-reflect-le _ _ (≤_trans _ _ _ lo c.1))
+          ]))
+      , le-stable r b (λ n. rounds-floor-or-ceiling naturals-or-bot mode y _ h (λ fc. elim fc [
+            inl f ↦ n (omega (whole-reflect-lt _ _ (<_of_≤_of_< _ _ _ f.1 hi)))
+          | inr c ↦ n (whole-reflect-le _ _ (c.2 (fin (whole b)) (b, is-whole-self b) (≤_of_< _ _ hi)))
+          ])) )
+
+  -- The comparison carries over to the scaled values.
+  compares-scale : (o : Ordering) (k : ℤ) (x y : R) (r : ℕ) → x ≡ y *ᵣ rat (pow2 k)
+      → Compares o (fin (whole r)) y → Compares o (fin (scaled r k)) x
+  compares-scale Less k x y r xe h =
+      let up = rat-pos R (pow2 k) (pow2-pos k) in
+      subst (λ w. scaled r k <ᵣ w) (sym xe) (rw (scaled-is r k) (mul-lt-mul _ _ _ up h))
+  compares-scale Equal k x y r xe h =
+      let up = rat-pos R (pow2 k) (pow2-pos k) in
+      ( subst (λ w. scaled r k ≤ᵣ w) (sym xe) (rw (scaled-is r k) (mul-le-pos _ _ _ up h.0))
+      , subst (λ w. w ≤ᵣ scaled r k) (sym xe) (rw (scaled-is r k) (mul-le-pos _ _ _ up h.1)) )
+  compares-scale Greater k x y r xe h =
+      let up = rat-pos R (pow2 k) (pow2-pos k) in
+      subst (λ w. w <ᵣ scaled r k) (sym xe) (rw (scaled-is r k) (mul-lt-mul _ _ _ up h))
+
+  -- And reverses under negation.
+  compares-neg : (o : Ordering) (a x : R) → Compares o (fin a) x → Compares (reversed o) (fin (neg a)) (neg x)
+  compares-neg Less a x h = neg-lt a x h
+  compares-neg Equal a x h = (neg-le x a h.1, neg-le a x h.0)
+  compares-neg Greater a x h = neg-lt x a h
+
+  -- **The bridge, for `x > 0`**: the float of `r` and `k` is the rounding of `x`, and valid.
+  pub rounds_num-of_rounded : (mode : rounding-RoundingMode) (p : ℕ) (k : ℤ) (x y : R) (r : ℕ) (o : Ordering)
+      → 1 ≤ p → x ≡ y *ᵣ rat (pow2 k) → whole (2 ^ (p - 1)) ≤ᵣ y → y <ᵣ whole (2 ^ p)
+      → Rounds naturals-or-bot mode y (fin (whole r)) → Compares o (fin (whole r)) y
+      → RoundsNum p mode x (of_rounded true k p r) o × Valid (of_rounded true k p r)
+  rounds_num-of_rounded mode p k x y r o one xe lo hi h c =
+      let b = rounded-bounds mode p y r lo hi h in
+      let v = of_rounded-value true k p r one b.0 b.1 in
+      let tv : to_val {R = R} (of_rounded true k p r) ≡ some (fin (scaled r k)) =
+          ap to_val v.2 ∙ ap (λ q. some (fin (rat q))) v.4 in
+      ( ( fin (scaled r k), rounds-binade mode p k x y r one xe lo hi h, tv
+        , subst (λ z. AtPrec p z) (sym v.2) refl, compares-scale o k x y r xe c )
+      , subst (λ z. Valid z) (sym v.2) v.3 )
+
+  -- **The bridge, for `-x`**: the float of sign `-` is the rounding of `-x` by the mirrored mode,
+  -- with the reversed comparison.
+  pub rounds_num-of_rounded-neg : (mode : rounding-RoundingMode) (p : ℕ) (k : ℤ) (x y : R) (r : ℕ) (o : Ordering)
+      → 1 ≤ p → x ≡ y *ᵣ rat (pow2 k) → whole (2 ^ (p - 1)) ≤ᵣ y → y <ᵣ whole (2 ^ p)
+      → Rounds naturals-or-bot mode y (fin (whole r)) → Compares o (fin (whole r)) y
+      → RoundsNum p (negate mode) (neg x) (of_rounded false k p r) (reversed o) × Valid (of_rounded false k p r)
+  rounds_num-of_rounded-neg mode p k x y r o one xe lo hi h c =
+      let b = rounded-bounds mode p y r lo hi h in
+      let v = of_rounded-value false k p r one b.0 b.1 in
+      let tv : to_val {R = R} (of_rounded false k p r) ≡ some (fin (neg (scaled r k))) =
+          ap to_val v.2 ∙ ap (λ q. some (fin (rat (Q.neg q)))) v.4 ∙ ap (λ t. some (fin t)) (rat-negQ _) in
+      ( ( fin (neg (scaled r k)), rounds-binade-neg mode p k x y r one xe lo hi h, tv
+        , subst (λ z. AtPrec p z) (sym v.2) refl, compares-neg o (scaled r k) x (compares-scale o k x y r xe c) )
+      , subst (λ z. Valid z) (sym v.2) v.3 )
