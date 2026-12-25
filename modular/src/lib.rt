@@ -13,7 +13,8 @@ use base::arithmetic::{DivRem, Square};
 use base::bits::BitAccess;
 use limbs_div::{div_2_by_1, div_3_by_2, limb_inverse, reciprocal, reciprocal_3_by_2};
 use limbs_asm::sub_n;
-use limbs_product::{copy_into, less_than, product, product_low};
+use limbs_product::{copy_into, less_than, less_than_any, product, product_low};
+use limbs_mul::{mul_add_mul_into, mul_sub_mul_signed_into};
 use limbs_redc::redc_into;
 use natural::Natural;
 
@@ -311,10 +312,7 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
     ensures some { (x : ℕ) → result ≡ Some x → (x < m.now) × (a.now * x % m.now ≡ 1 % m.now) }
     ensures none { result ≡ None → (x : ℕ) → a.now * x % m.now ≢ 1 % m.now }
 {
-    let mut pos = a.clone();
-    let mut neg = m.clone();
-    let mut tpos = Natural::Small(1);
-    let mut tneg = Natural::Small(0);
+    let (mut pos, mut neg, mut tpos, mut tneg) = lehmer_limbs(a, m);
     while pos != Natural::Small(0) {
         // Lehmer's step: a matrix from the top words, applied to the remainders and the
         // cofactors at once, if the results are a valid smaller pair; else one turn of Euclid.
@@ -358,6 +356,113 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
         return Some(&(m - &(&tneg % m)) % m);
     }
     None
+}
+
+/// Lehmer's steps of `inverse_euclid` on limb vectors, while `neg` has more than two limbs: each
+/// step writes the new remainders and cofactors into spare vectors (`mul_sub_mul_signed_into`,
+/// `mul_add_mul_into`), trims them and swaps them in, so after the first step nothing is
+/// allocated. It stops at the first matrix that does not apply, and returns a state of
+/// `inverse_euclid`'s loop.
+#[total]
+fn lehmer_limbs(a: &Natural, m: &Natural) -> (Natural, Natural, Natural, Natural)
+    requires positive { 0 < m.now }
+    requires { a.now < m.now }
+    ensures {
+        (result.0 < result.1) × (result.2 * a.now % m.now ≡ result.0 % m.now)
+        × ((result.3 * a.now + result.1) % m.now ≡ 0)
+        × ((d : ℕ) → specs.divides d result.0 → specs.divides d result.1 → specs.divides d a.now × specs.divides d m.now)
+    }
+{
+    let mut p = a.to_limbs_asc();
+    let mut n = m.to_limbs_asc();
+    let cap = n.len() + 2;
+    let mut tp: Vec<u64> = Vec::with_capacity(cap);
+    tp.push(1);
+    let mut tn: Vec<u64> = Vec::with_capacity(cap);
+    let mut p2: Vec<u64> = Vec::with_capacity(cap);
+    let mut n2: Vec<u64> = Vec::with_capacity(cap);
+    let mut tp2: Vec<u64> = Vec::with_capacity(cap);
+    let mut tn2: Vec<u64> = Vec::with_capacity(cap);
+    while n.len() > 2 {
+        let (x, y) = top_pair(&p, &n);
+        let (ma, mb, mc, md) = lehmer_matrix(x, y, false);
+        if mb == 0 && mc == 0 {
+            break;
+        }
+        if p.len() > n.len() {
+            break;
+        }
+        if !mul_sub_mul_signed_into(&mut p2, &n, mb, &p, ma) {
+            break;
+        }
+        if mul_sub_mul_signed_into(&mut n2, &n, md, &p, mc) {
+            break;
+        }
+        trim(&mut p2);
+        trim(&mut n2);
+        if !less_than_any(&p2, &n2) {
+            break;
+        }
+        if !less_than_any(&n2, &n) {
+            break;
+        }
+        if tn.len() <= tp.len() {
+            mul_add_mul_into(&mut tp2, &tp, ma, &tn, mb);
+        } else {
+            mul_add_mul_into(&mut tp2, &tn, mb, &tp, ma);
+        }
+        if tp.len() <= tn.len() {
+            mul_add_mul_into(&mut tn2, &tn, md, &tp, mc);
+        } else {
+            mul_add_mul_into(&mut tn2, &tp, mc, &tn, md);
+        }
+        trim(&mut tp2);
+        trim(&mut tn2);
+        std::mem::swap(&mut p, &mut p2);
+        std::mem::swap(&mut n, &mut n2);
+        std::mem::swap(&mut tp, &mut tp2);
+        std::mem::swap(&mut tn, &mut tn2);
+    }
+    (
+        Natural::from_owned_limbs_asc(p),
+        Natural::from_owned_limbs_asc(n),
+        Natural::from_owned_limbs_asc(tp),
+        Natural::from_owned_limbs_asc(tn),
+    )
+}
+
+/// Drops `v`'s zero limbs from the top.
+#[total]
+fn trim(v: &mut Vec<u64>)
+    ensures { value v.new ≡ value v.old }
+{
+    let mut k = v.len();
+    while k > 0 && v[k - 1] == 0 {
+        k -= 1;
+    }
+    v.truncate(k);
+}
+
+/// The top 64 bits of `n` (trimmed, at least two limbs) and the bits of `p` at the same places,
+/// for `lehmer_matrix`; anything else gives words that the caller's checks refuse.
+#[total]
+fn top_pair(p: &[u64], n: &[u64]) -> (u64, u64) {
+    let k = n.len();
+    if k < 2 {
+        return (0, 0);
+    }
+    let hi = n[k - 1];
+    let lo = n[k - 2];
+    let phi = if p.len() >= k { p[k - 1] } else { 0 };
+    let plo = if p.len() >= k - 1 { p[k - 2] } else { 0 };
+    let s = hi.leading_zeros();
+    if s == 0 {
+        return (phi, hi);
+    }
+    if s >= 64 {
+        return (0, 0);
+    }
+    ((phi << s) | (plo >> (64 - s)), (hi << s) | (lo >> (64 - s)))
 }
 
 /// `x · u − y · v` if `y · v ≤ x · u`, else `None` (or `None` when they are equal and `y` is the
@@ -517,28 +622,27 @@ fn div_small_two(n: u128, p: u128) -> (u128, u128)
 fn lehmer_matrix(x: u64, y: u64, exact: bool) -> (u64, u64, u64, u64)
     ensures { result.0 * result.3 ≡ result.1 * result.2 + 1 }
 {
-    let w: u128 = 1u128 << 64;
-    let mut a: u128 = 1;
-    let mut b: u128 = 0;
-    let mut c: u128 = 0;
-    let mut d: u128 = 1;
+    let mut a: u64 = 1;
+    let mut b: u64 = 0;
+    let mut c: u64 = 0;
+    let mut d: u64 = 1;
     let mut p = x;
     let mut n = y;
     while p != 0 {
         let (q, r) = div_small(n, p);
-        let c2 = c + q as u128 * a;
-        let d2 = d + q as u128 * b;
-        if c2 >= w || d2 >= w || r == 0 {
+        let (c2, c_hi) = q.carrying_mul(a, c);
+        let (d2, d_hi) = q.carrying_mul(b, d);
+        if c_hi != 0 || d_hi != 0 || r == 0 {
             break;
         }
         let (q2, r2) = div_small(p, r);
-        let a2 = a + q2 as u128 * c2;
-        let b2 = b + q2 as u128 * d2;
-        if a2 >= w || b2 >= w {
+        let (a2, a_hi) = q2.carrying_mul(c2, a);
+        let (b2, b_hi) = q2.carrying_mul(d2, b);
+        if a_hi != 0 || b_hi != 0 {
             break;
         }
         if !exact {
-            if (r2 as u128) < b2 || ((r - r2) as u128) < a2 + c2 {
+            if r2 < b2 || ((r - r2) as u128) < a2 as u128 + c2 as u128 {
                 break;
             }
         }
@@ -549,7 +653,7 @@ fn lehmer_matrix(x: u64, y: u64, exact: bool) -> (u64, u64, u64, u64)
         c = c2;
         d = d2;
     }
-    (a as u64, b as u64, c as u64, d as u64)
+    (a, b, c, d)
 }
 
 /// `inverse_euclid` in a word: the same loop on `u64`s. The cofactors fit, since

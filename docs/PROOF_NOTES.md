@@ -1184,6 +1184,22 @@ the Toom-3 notes:
   `mul_sub_mul` return its sign as well needed only, in each branch, a transport along
   `way.out-is` and `sym way.value-is` into `cond result.1 … …`; the old wrapper, `.0` of it,
   proved by the tactic.
+- **A phase with the loop invariant as its `ensures` hands over cleanly.** `lehmer_limbs`
+  ends with the state of `inverse_euclid`'s loop as its contract, and the loop then starts from
+  its result: the tactic proved the hand-over, and the limb loop's invariant is the same one on
+  `value`s, so its step answer is the `Natural` one plus a `deref` equation per slice
+  (`grind_qf (known.deref-K.ensures.value)`) and one per `swap`.
+- **`∣` can't appear in a clause in `src`.** It reads as the start of `∣ … ∣₁`, and importing
+  it clashes with that; `specs.divides`, an `abbrev` for `d ∣ x`, stands in.
+- **An `_into` kernel is its allocating twin with `out.truncate(0)` first.** The loop answers
+  carried over unchanged (`now.out` became `now.out.old` in the invariant); the return answers
+  needed the parameter's final value, `known.args.out.new`, where the last `push` lands.
+- **`carrying_mul` makes an overflow test and a product one step.** `lehmer_matrix` with `u64`
+  entries proves from `lo + hi · 2^64 ≡ q a + c` and `hi ≡ 0`; the determinant needed one ring
+  lemma for a whole turn (`det-turn`).
+- **Planting a bug can rename a fact.** Changing `v[k - 1] == 0` to `== 1` renamed
+  `if-deref-eq0`, so the refusal said nothing about the bug; `truncate(k / 2)` kept the names
+  and was refused at the contract.
 - **A `continue` renames the loop step that follows it.** The plain turn's
   `loop-pos-preserved` became `loop-pos-preserved-2`, its `mul` steps `mul-2` and `mul-3`; the
   answer moved over by renaming.
