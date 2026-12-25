@@ -115,10 +115,15 @@ Done (2026-12-25):
   `lemmas/Convert.antt`'s `rounds-div` (base's `rounds-natural`, then the bridge) and
   `member-divides` (a float in the binade has `D | N`: it is its own floor, `⌊N/D⌋ · 2^k`).
 
+- `src/precision.rt`, **`from_float_prec_round` and `set_prec_round`** (Azurite's `setPrecRound`),
+  with contract `LiftsE (λ v. v) x p rm`; they panic only on Exact for a value that is no float of
+  precision `p` (`set_prec_panics`). To fewer bits, the significand `m` of width `w` gives
+  `N = m`, `D = 2^(w − p)` to `rounds-div` (`lemmas/Precision.antt`'s `value-shr`,
+  `aligned-binade`), so a rounded shift replaces the division; to more, `rounds_num-widen`.
+
 Next, in order:
 
-1. **`set_prec_round`**, by `shr_round` of the significand (the binade lemmas again, with `y` an integer).
-2. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
+1. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
 
 ## Special functions
 

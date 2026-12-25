@@ -1463,6 +1463,15 @@ the Toom-3 notes:
   `mirror` changed which facts exist (no `if-sign-2`), so the refusal said nothing of the proof.
   Plant bugs that keep the code's shape: reverse on the wrong side, mirror on the wrong side.
 
+- **Shape a new step to fit an old lemma.** `set_prec_round`'s rounded shift has `shr_round`'s
+  contract `round_div rm m (2^b)`, the same shape as `div_round`'s, so `rounds-div`, the
+  `code-carry` and `code-plain` equalities and the alignment lemmas served unchanged; only the
+  value identity (`value-shr`) and the binade of a significand (`aligned-binade`) were new, and all
+  six answers were accepted at the first run.
+- **A method on `&mut self` by `mem::replace`.** `core::mem::replace` has `result ≡ place.old` and
+  `place.new ≡ value`, so `set_prec_round` moves the float out, calls the owned function and
+  stores the result back, and its tactic proved it with no answer by hand.
+
 
 ## Practice
 

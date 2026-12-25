@@ -1,0 +1,169 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rounding a float to another precision (`src/precision.rt`). A significand `m` of precision `q`
+-- has `w = width q` bits, so `m / 2^(w - p)` lies in `[2^(p-1), 2^p)` for `p ≤ w`, and the float's
+-- value is that quotient times `2^(e - p)`: `lemmas/Convert.antt`'s `rounds-div` applies with
+-- `N = m` and `D = 2^(w - p)`. To at least `q` bits, `m` shifted to the new width keeps the value.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌ as ◌<ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod', mul-le-mul_right, mul-lt-mul_of_pos_right, mul-mod_left, mul_assoc, pow-add
+from Rattle.big_exponent_float.specs.Value use Aligned, BigFloat, finite, finite_value, infinity, nan, pow2, signed, width, zero
+from Rattle.big_exponent_float.specs.Lift use LiftsE, RoundsNum
+from Rattle.big_exponent_float.specs.Convert use scaled_value
+from Rattle.big_exponent_float.specs.Target use IsFloatValue, float_set, is-float
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-mul, pow2-add
+from Rattle.big_exponent_float.specs.Lemmas.Convert use lt-cancel, rounds_num-zero
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.base.specs.Lemmas.RoundingTarget use rounds-of-mem
+from Rattle.base.types use rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Equal
+from reals.Field.CompleteField use OrderedField, rat
+from reals.Field.FieldLaws use ≤_refl
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- `(e - w) + (w - p) = e - p` for `p ≤ w`.
+pub sub-add-sub : (e : ℤ) (w p : ℕ) → p ≤ℕ w → (e -ℤ pos w) +ℤ pos (w - p) ≡ e -ℤ pos p
+sub-add-sub e w p h =
+    let t = e -ℤ pos w in
+    let a1 = positive_part-add e (neg_ℤ (pos w)) in
+    let b1 = negative_part-add e (neg_ℤ (pos w)) in
+    let a2 = positive_part-add t (pos (w - p)) in
+    let b2 = negative_part-add t (pos (w - p)) in
+    let a3 = positive_part-add e (neg_ℤ (pos p)) in
+    let b3 = negative_part-add e (neg_ℤ (pos p)) in
+    let c1 = positive_part-neg (pos w) in
+    let d1 = negative_part-neg (pos w) in
+    let c2 = positive_part-neg (pos p) in
+    let d2 = negative_part-neg (pos p) in
+    eq_of_parts _ _ (omega (a1, b1, a2, b2, a3, b3, c1, d1, c2, d2))
+
+-- `e = (e - p) + p`.
+pub exp-back : (e : ℤ) (p : ℕ) → e ≡ (e -ℤ pos p) +ℤ pos p
+exp-back e p =
+    let t = e -ℤ pos p in
+    let a1 = positive_part-add e (neg_ℤ (pos p)) in
+    let b1 = negative_part-add e (neg_ℤ (pos p)) in
+    let a2 = positive_part-add t (pos p) in
+    let b2 = negative_part-add t (pos p) in
+    let c1 = positive_part-neg (pos p) in
+    let d1 = negative_part-neg (pos p) in
+    eq_of_parts _ _ (omega (a1, b1, a2, b2, c1, d1))
+
+pub exp-back-carry : (e : ℤ) (p : ℕ) → e +ℤ pos 1 ≡ ((e -ℤ pos p) +ℤ pos p) +ℤ pos 1
+exp-back-carry e p = ap (λ t. t +ℤ pos 1) (exp-back e p)
+
+-- **A significand's binade**: `m / 2^(w - p)` is in `[2^(p-1), 2^p)`.
+pub aligned-binade : (q p m : ℕ) → Aligned q m → 1 ≤ℕ p → p ≤ℕ width q
+    → (2 ^ (p - 1) * 2 ^ (width q - p) ≤ℕ m) × (m <ℕ 2 ^ p * 2 ^ (width q - p))
+aligned-binade q p m a one pw =
+    let w = width q in
+    let o1 : (p - 1) + (w - p) ≡ w - 1 = omega in
+    let o2 : p + (w - p) ≡ w = omega in
+    let e1 : 2 ^ (p - 1) * 2 ^ (w - p) ≡ 2 ^ (w - 1) = sym (pow-add 2 (p - 1) (w - p)) ∙ ap (λ x. 2 ^ x) o1 in
+    let e2 : 2 ^ p * 2 ^ (w - p) ≡ 2 ^ w = sym (pow-add 2 p (w - p)) ∙ ap (λ x. 2 ^ x) o2 in
+    (omega (e1, a.1), omega (e2, a.2))
+
+-- **The float's value is the quotient's, scaled**: `±(m / 2^(w - p)) · 2^(e - p)`.
+pub value-shr : (s : Bool) (e : ℤ) (q p m : ℕ) → p ≤ℕ width q
+    → scaled_value s m (2 ^ (width q - p)) (e -ℤ pos p) ≡ finite_value s e q m
+value-shr s e q p m pw =
+    let w = width q in
+    let d = w - p in
+    let D = 2 ^ d in
+    let P = pow2 (e -ℤ pos w) in
+    let dp : 0 <ℕ D = two-pow-pos d in
+    let pe : pow2 (e -ℤ pos p) ≡ P *ℚ nat D = ap pow2 (sym (sub-add-sub e w p pw)) ∙ pow2-add (e -ℤ pos w) (pos d) in
+    let md : m // D *ℚ nat D ≡ nat m = frac-mul m D D 1 ∙ frac-eq (m * D) (D * 1) m 1 (omega dp) omega omega in
+    let re : m // D *ℚ (P *ℚ nat D) ≡ nat m *ℚ P =
+        ap (λ t. m // D *ℚ t) (Q.mul_comm P (nat D)) ∙ sym (Q.mul_assoc (m // D) (nat D) P) ∙ ap (λ t. t *ℚ P) md in
+    ap (signed s) (ap (λ t. m // D *ℚ t) pe ∙ re)
+
+-- **Widening a significand** to a precision `p ≥ q` keeps it aligned and keeps the value.
+pub aligned-widen : (q p m : ℕ) → Aligned q m → q ≤ℕ p → Aligned p (m * 2 ^ (width p - width q))
+aligned-widen q p m a qp =
+    let wq = width q in
+    let wp = width p in
+    let d = wp - wq in
+    let one : 1 ≤ℕ p = omega (a.0, qp) in
+    let o1 : (wq - 1) + d ≡ wp - 1 = omega (a.0, qp) in
+    let o2 : wq + d ≡ wp = omega qp in
+    let e1 : 2 ^ (wq - 1) * 2 ^ d ≡ 2 ^ (wp - 1) = sym (pow-add 2 (wq - 1) d) ∙ ap (λ x. 2 ^ x) o1 in
+    let e2 : 2 ^ wq * 2 ^ d ≡ 2 ^ wp = sym (pow-add 2 wq d) ∙ ap (λ x. 2 ^ x) o2 in
+    let lo : 2 ^ (wq - 1) * 2 ^ d ≤ℕ m * 2 ^ d = mul-le-mul_right (2 ^ d) a.1 in
+    let hi : m * 2 ^ d <ℕ 2 ^ wq * 2 ^ d = mul-lt-mul_of_pos_right a.2 (two-pow-pos d) in
+    let c = m / 2 ^ (wq - q) in
+    let mc : m ≡ c * 2 ^ (wq - q) = omega (div-add-mod' m (2 ^ (wq - q)), a.3) in
+    let o3 : (wq - q) + d ≡ (p - q) + (wp - p) = omega qp in
+    let e3 : 2 ^ (wq - q) * 2 ^ d ≡ 2 ^ (p - q) * 2 ^ (wp - p) =
+        sym (pow-add 2 (wq - q) d) ∙ ap (λ x. 2 ^ x) o3 ∙ pow-add 2 (p - q) (wp - p) in
+    let me : m * 2 ^ d ≡ c * 2 ^ (p - q) * 2 ^ (wp - p) =
+        ap (λ t. t * 2 ^ d) mc ∙ mul_assoc c (2 ^ (wq - q)) (2 ^ d) ∙ ap (λ t. c * t) e3
+          ∙ sym (mul_assoc c (2 ^ (p - q)) (2 ^ (wp - p))) in
+    let low : m * 2 ^ d % 2 ^ (wp - p) ≡ 0 = ap (λ t. t % 2 ^ (wp - p)) me ∙ mul-mod_left (c * 2 ^ (p - q)) (2 ^ (wp - p)) in
+    (one, omega (e1, lo), omega (e2, hi), low)
+
+pub widen-value : (s : Bool) (e : ℤ) (q p m : ℕ) → q ≤ℕ p
+    → finite_value s e p (m * 2 ^ (width p - width q)) ≡ finite_value s e q m
+widen-value s e q p m qp =
+    let wq = width q in
+    let wp = width p in
+    let d = wp - wq in
+    let D = 2 ^ d in
+    let P = pow2 (e -ℤ pos wp) in
+    let le : wq ≤ℕ wp = omega qp in
+    let pe : pow2 (e -ℤ pos wq) ≡ P *ℚ nat D = ap pow2 (sym (sub-add-sub e wp wq le)) ∙ pow2-add (e -ℤ pos wp) (pos d) in
+    let nm : nat (m * D) ≡ nat m *ℚ nat D = sym (frac-mul m 1 D 1) in
+    let re : nat (m * D) *ℚ P ≡ nat m *ℚ pow2 (e -ℤ pos wq) =
+        ap (λ t. t *ℚ P) nm ∙ Q.mul_assoc (nat m) (nat D) P ∙ ap (λ t. nat m *ℚ t) (Q.mul_comm (nat D) P)
+          ∙ ap (λ t. nat m *ℚ t) (sym pe) in
+    ap (signed s) re
+
+-- **A float of precision `q ≤ p` is a float of precision `p`.**
+pub core-member : (s : Bool) (e : ℤ) (q p m : ℕ) → Aligned q m → q ≤ℕ p → IsFloatValue p (finite_value s e q m)
+core-member s e q p m a qp =
+    let w = width q in
+    let D = 2 ^ (w - q) in
+    let dp : 0 <ℕ D = two-pow-pos (w - q) in
+    let c = m / D in
+    let mc : m ≡ c * D = omega (div-add-mod' m D, a.3) in
+    let qw : q ≤ℕ w = omega in
+    let ab = aligned-binade q q m a a.0 qw in
+    let cp : 0 <ℕ c = lt-cancel 0 c D (omega (mc, ab.0, two-pow-pos (q - 1), dp)) in
+    let cl : c <ℕ 2 ^ q = lt-cancel c (2 ^ q) D (omega (mc, ab.1)) in
+    let cl' : c <ℕ 2 ^ p = omega (cl, two-pow-le-two-pow q p qp) in
+    let fr : m // D ≡ nat c = frac-eq m D c 1 dp omega (omega mc) in
+    let ve : finite_value s e q m ≡ signed s (nat c *ℚ pow2 (e -ℤ pos q)) =
+        sym (value-shr s e q q m qw) ∙ ap (λ t. signed s (t *ℚ pow2 (e -ℤ pos q))) fr in
+    inr (s, c, e -ℤ pos q, cp, cl', ve)
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- **To at least as many bits, the value is kept**, exactly.
+  pub rounds_num-widen : (s : Bool) (e : ℤ) (q p m : ℕ) (rm : rounding-RoundingMode) → Aligned q m → q ≤ℕ p
+      → RoundsNum {R = R} p rm (rat (finite_value s e q m)) (finite s e p (m * 2 ^ (width p - width q))) Equal
+  rounds_num-widen s e q p m rm a qp =
+      let v = finite_value s e q m in
+      let x = rat {R = R} v in
+      let mem : is-float {R = R} p (fin x) = (v, core-member s e q p m a qp, (≤_refl x, ≤_refl x)) in
+      ( fin x, rounds-of-mem (float_set p) rm x mem, ap (λ t. some (fin (rat t))) (widen-value s e q p m qp), refl
+      , (≤_refl x, ≤_refl x) )
+
+  -- NaN, the infinities and zero are kept.
+  pub lifts-nan : (p : ℕ) (rm : rounding-RoundingMode) → LiftsE {R = R} (λ v. v) nan p rm (nan, Equal)
+  lifts-nan p rm = (refl, refl, tt)
+
+  pub lifts-infinity : (b : Bool) (p : ℕ) (rm : rounding-RoundingMode)
+      → LiftsE {R = R} (λ v. v) (infinity b) p rm (infinity b, Equal)
+  lifts-infinity true p rm = (refl, refl, tt)
+  lifts-infinity false p rm = (refl, refl, tt)
+
+  pub lifts-zero : (p : ℕ) (rm : rounding-RoundingMode) → LiftsE {R = R} (λ v. v) zero p rm (zero, Equal)
+  lifts-zero p rm = rounds_num-zero p rm Q.𝟘 refl
