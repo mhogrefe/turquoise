@@ -1,0 +1,261 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Arbitrary-precision binary floats with Malachite `Float`'s exponent range and a signed zero,
+//! after Azurite's `AzFloat`. A finite nonzero value has an exponent `e` (`2^(e - 1) ≤ |x| < 2^e`)
+//! in `[-(2^30 - 1), 2^30 - 1]`, kept in an `i64` so that no operation needs a big integer for it.
+//! Contracts see a `specs.Value.FloatModel`, and its value through `specs.Value.to_val`.
+
+#![targets("x86_64-linux")]
+
+use core::ops::Neg;
+use std::marker::Model;
+
+use big_exponent_float::BigExponentFloat;
+use integer::Integer;
+use natural::Natural;
+
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+
+/// A binary float: `NaN`, an infinity, a zero with a sign, or a finite nonzero value
+/// `±m · 2^(e - w)` laid out as in a `BigExponentFloat`, with `e` in range.
+#[derive(Drop)]
+pub enum Float {
+    NaN,
+    /// `true` for positive infinity.
+    Infinity(bool),
+    /// `true` for `+0`.
+    Zero(bool),
+    Finite {
+        /// `true` for positive.
+        sign: bool,
+        exponent: i64,
+        precision: u64,
+        significand: Natural,
+        ghost in_range: { specs.Value.InRange exponent },
+        ghost aligned: { Big.Aligned precision significand },
+    },
+}
+
+impl Model for Float {
+    ghost Value = { specs.Value.FloatModel };
+    ghost NaN = { specs.Value.nan };
+    ghost Infinity = { λ s. specs.Value.infinity s };
+    ghost Zero = { λ s. specs.Value.zero s };
+    ghost Finite = { λ sign exponent precision significand. specs.Value.finite sign exponent precision significand };
+}
+
+/// The largest exponent, `2^30 - 1`.
+const MAX_EXPONENT: u64 = 1073741823;
+
+impl Float {
+    /// Not a number.
+    #[total]
+    pub fn nan() -> Float
+        ensures { result ≡ specs.Value.nan }
+    {
+        Float::NaN
+    }
+
+    /// Positive infinity.
+    #[total]
+    pub fn infinity() -> Float
+        ensures { result ≡ specs.Value.infinity true }
+    {
+        Float::Infinity(true)
+    }
+
+    /// Negative infinity.
+    #[total]
+    pub fn negative_infinity() -> Float
+        ensures { result ≡ specs.Value.infinity false }
+    {
+        Float::Infinity(false)
+    }
+
+    /// `+0`.
+    #[total]
+    pub fn zero() -> Float
+        ensures { result ≡ specs.Value.zero true }
+    {
+        Float::Zero(true)
+    }
+
+    /// `-0`.
+    #[total]
+    pub fn negative_zero() -> Float
+        ensures { result ≡ specs.Value.zero false }
+    {
+        Float::Zero(false)
+    }
+
+    /// One, at precision 1.
+    #[total]
+    pub fn one() -> Float
+        ensures { result ≡ specs.Value.finite true (pos 1) 1 (2 ^ 63) }
+    {
+        Float::Finite { sign: true, exponent: 1, precision: 1, significand: Natural::Small(1 << 63) }
+    }
+}
+
+impl Float {
+    /// Whether this is `NaN`.
+    #[total]
+    pub fn is_nan(&self) -> bool
+        ensures { (result ≡ true) ↔ (self.now ≡ specs.Value.nan) }
+    {
+        match self {
+            Float::NaN => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this is an infinity.
+    #[total]
+    pub fn is_infinite(&self) -> bool
+        ensures { (result ≡ true) ↔ ((s : Bool) × (self.now ≡ specs.Value.infinity s)) }
+    {
+        match self {
+            Float::Infinity(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this is `+0` or `-0`.
+    #[total]
+    pub fn is_zero(&self) -> bool
+        ensures { (result ≡ true) ↔ ((s : Bool) × (self.now ≡ specs.Value.zero s)) }
+    {
+        match self {
+            Float::Zero(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this is neither `NaN` nor an infinity.
+    #[total]
+    pub fn is_finite(&self) -> bool
+        ensures { (result ≡ true) ↔ (Big.IsFinite (specs.Value.to_big self.now)) }
+    {
+        match self {
+            Float::Zero(_) => true,
+            Float::Finite { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether the sign bit is set: `-0`, `-∞` and negative values, not `NaN`.
+    #[total]
+    pub fn is_sign_negative(&self) -> bool
+        ensures { result ≡ specs.Value.sign_negative self.now }
+    {
+        match self {
+            Float::NaN => false,
+            Float::Infinity(s) => !*s,
+            Float::Zero(s) => !*s,
+            Float::Finite { sign, .. } => !*sign,
+        }
+    }
+
+    /// The precision of a finite nonzero float; `None` for the others.
+    #[total]
+    pub fn get_prec(&self) -> Option<u64>
+        ensures { result ≡ specs.Value.precision self.now }
+    {
+        match self {
+            Float::Finite { precision, .. } => Some(*precision),
+            _ => None,
+        }
+    }
+
+    /// The exponent of a finite nonzero float; `None` for the others.
+    #[total]
+    pub fn get_exponent(&self) -> Option<i64>
+        ensures { result ≡ specs.Value.exponent self.now }
+    {
+        match self {
+            Float::Finite { exponent, .. } => Some(*exponent),
+            _ => None,
+        }
+    }
+}
+
+impl Float {
+    /// The absolute value.
+    #[total]
+    pub fn abs(self) -> Float
+        ensures { result ≡ specs.Value.absolute self }
+    {
+        match self {
+            Float::Infinity(_) => Float::Infinity(true),
+            Float::Zero(_) => Float::Zero(true),
+            Float::Finite { exponent, precision, significand, .. } => {
+                Float::Finite { sign: true, exponent, precision, significand }
+            }
+            x => x,
+        }
+    }
+
+    /// The same value as a `BigExponentFloat`, `-0` becoming 0.
+    #[total]
+    pub fn into_big_exponent_float(self) -> BigExponentFloat
+        ensures { result ≡ specs.Value.to_big self }
+    {
+        match self {
+            Float::NaN => BigExponentFloat::NaN,
+            Float::Infinity(s) => BigExponentFloat::Infinity(s),
+            Float::Zero(_) => BigExponentFloat::Zero,
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                BigExponentFloat::Finite { sign, exponent: Integer::from(exponent), precision, significand }
+            }
+        }
+    }
+
+    /// A natural number, exactly, at the precision of its bit length, or `+∞` if that is above
+    /// `2^30 - 1` (Azurite's `AzFloat.ofAzNat`).
+    #[total]
+    pub fn from_natural(n: Natural) -> Float
+        ensures { result ≡ specs.Value.of_nat n }
+    {
+        let bits = n.significant_bits();
+        if bits == 0 {
+            return Float::Zero(true);
+        }
+        if bits > MAX_EXPONENT as u128 {
+            return Float::Infinity(true);
+        }
+        let precision = bits as u64;
+        let pad = (64 - precision % 64) % 64;
+        let significand = n << pad;
+        Float::Finite { sign: true, exponent: precision as i64, precision, significand }
+    }
+
+    /// An integer, exactly, at the precision of its magnitude's bit length, or `±∞` if that is
+    /// above `2^30 - 1` (Azurite's `AzFloat.ofAzInt`).
+    #[total]
+    pub fn from_integer(z: Integer) -> Float
+        ensures { result ≡ specs.Value.of_int z }
+    {
+        let sign = z.sign();
+        let x = Float::from_natural(z.into_unsigned_abs());
+        if sign { x } else { -x }
+    }
+}
+
+impl Neg for Float {
+    type Output = Float;
+
+    ghost gives = { λ a result. result ≡ specs.Value.negate a };
+
+    #[total]
+    fn neg(self) -> Float {
+        match self {
+            Float::Infinity(s) => Float::Infinity(!s),
+            Float::Zero(s) => Float::Zero(!s),
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                Float::Finite { sign: !sign, exponent, precision, significand }
+            }
+            x => x,
+        }
+    }
+}

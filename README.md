@@ -20,8 +20,9 @@ sums, differences, negation, products, squares, powers and inverses modulo a fix
 reduced arguments, with Montgomery's form and a sliding window for powers modulo an odd number, and
 for powers modulo an even one the Chinese remainder theorem over its odd part and its power of 2
 (short products for the power of 2; at one word, a division by a reciprocal), and inverses by
-Euclid's algorithm with Lehmer's steps. Floats are next, following Azurite's `AzFloat` and
-`AzBigExpFloat`.
+Euclid's algorithm with Lehmer's steps. Binary floats, after Azurite's `AzFloat` and
+`AzBigExpFloat`, have begun: `Float` and `BigExponentFloat` have their representation, special
+values, negation and exact conversion from integers ([plan](docs/FLOAT_PLAN.md)).
 
 "Proved" means that `bazel build` checks, for every function, a proof that its code meets its
 contract: no overflow, no out-of-bounds access, termination, and a result equal to its
@@ -37,6 +38,8 @@ and machine model (see Rattle's threat model).
   `div`, `quotient`, `redc`, `shift`, `logic`, `cmp`), with the machine-code kernels in
   `limbs/asm` and the value of a limb list in `limbs/value`.
 - `natural`, `integer`, `rational`, `modular`: the number types, on top of the limb crates.
+- `big_exponent_float`, `float`: binary floats with an unbounded exponent and with Malachite
+  `Float`'s range.
 - `base`: traits and conversions shared by the number types (arithmetic, bits, conversions,
   digits, rounding, strings).
 - `benches`: timing harnesses, each a proved Rattle binary; `tests`: comparison and differential

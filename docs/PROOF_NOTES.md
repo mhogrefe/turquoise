@@ -1364,6 +1364,29 @@ the Toom-3 notes:
 - **`omega` takes a list.** `omega linear (k)` is refused; write `omega (linear, k)` under a typed
   `let`.
 
+## Binary floats
+
+- **A model can be a data type of the crate's specs.** `BigExponentFloat`'s model is
+  `specs.Value.BigFloat`, a `pub data` with one constructor per variant, and `impl Model` maps each
+  variant to one (`ghost Finite = { λ sign exponent precision significand. … }`). Contracts are then
+  equalities of models (`result ≡ specs.Value.of_nat n`), and the invariants (`Aligned`) stay ghost
+  fields of the variant, out of the model.
+- **Rattle's reals use `native.Rat`'s ℚ.** `reals.Rational.Rat` passes `native.Rat` on, and
+  `ℚ_field` makes it an `OrderedField`, so a float's value, a rational computed in `native.Rat`,
+  goes into any ordered field by `rat`, and into base's rounding targets (`Ext`, `Rounds`) with no
+  bridge between two ℚs.
+- **`coe` is a reserved word** in AnTT; a constructor can't take the name.
+- **`eqb n 0` in a spec shows as `is_eq (compare n 0)`.** To take the branch, state
+  `let ez : eqb n 0 ≡ false = grind` and `rw (ez, …) refl`: the rewrite finds the computed form.
+- **`≤ℤ` is a record**, `by_parts` on the positive and negative parts: an `i64` range fact is
+  `record { by_parts = omega }`, given the bound on the natural number.
+- **A `u128` to `u64` conversion is simplest as a test and a cast.** `try_into().unwrap()` brings
+  `TryFrom`'s spec (a width function and an overflow record); `if bits >= 1u128 << 64 { panic!(..) }`
+  followed by `bits as u64` leaves only `panic!abort-allowed`, by `omega`.
+- **Lemmas that another crate needs go in `lemmas/`.** `bits-log2`, `aligned-shift` and
+  `nonzero-facts` (`big_exponent_float/lemmas/Significand.antt`) take only numbers, no `known`
+  record, so `float` answers its `from_natural` with the same three lemmas.
+
 ## Practice
 
 - After a crate proves, plant a bug in each function and check that the build refuses it. A
