@@ -1480,6 +1480,16 @@ the Toom-3 notes:
   arms of `match x` lost the `-x` suffix (`in_default-x` became `in_default`). After changing
   control flow, read the facts again before reusing an answer.
 
+- **Code that mirrors a `cond` spec proves itself.** `fit_range`'s spec is a chain of `cond`s on
+  `ltb_ℤ` and mode tests, and the code tests the same things in the same order (the exponent as
+  sign and magnitude); the default tactic proved it, and the callers' existential contracts
+  (`FitsVal`, `ExactOutOfRange`, witnessed by the big result), with no answer by hand. Planted
+  bugs in each branch were refused, which is the check that matters when nothing was written.
+- **A callee with no `panics_only_if` may panic, as far as callers know.** `fit_range` first had
+  none, and every caller had a `fit_range-allowed` goal it could not meet.
+- **`Natural`'s `-` has a precondition**, so its `ensures` comes as a pair, `(1 ≤ a) × (r ≡ a - b)`:
+  use `.1`.
+
 
 ## Practice
 

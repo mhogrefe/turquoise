@@ -1,0 +1,148 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Fitting a correctly rounded `BigExponentFloat` into `Float`'s exponent range: Azurite's
+//! `fitRange`, Malachite's overflow and underflow rules (`specs/Range.antt`).
+
+use core::cmp::Ordering;
+
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::{Float, MAX_EXPONENT};
+
+ghost { from Rattle.base.types use Exact };
+
+impl Float {
+    /// Whether an overflow of sign `s` goes to infinity in `rm`.
+    #[total]
+    fn overflows_to_infinity(s: bool, rm: RoundingMode) -> bool
+        ensures { result ≡ specs.Range.overflows_to_infinity s rm }
+    {
+        match rm {
+            RoundingMode::Up => true,
+            RoundingMode::Nearest => true,
+            RoundingMode::Down => false,
+            RoundingMode::Exact => false,
+            RoundingMode::Ceiling => s,
+            RoundingMode::Floor => !s,
+        }
+    }
+
+    /// Whether an underflow of sign `s` goes to the smallest positive value in a directed `rm`.
+    #[total]
+    fn underflows_away(s: bool, rm: RoundingMode) -> bool
+        ensures { result ≡ specs.Range.underflows_away s rm }
+    {
+        match rm {
+            RoundingMode::Up => true,
+            RoundingMode::Down => false,
+            RoundingMode::Nearest => false,
+            RoundingMode::Exact => false,
+            RoundingMode::Ceiling => s,
+            RoundingMode::Floor => !s,
+        }
+    }
+
+    /// The ordering of a result of sign `s` above (`up`) or below the exact magnitude.
+    #[total]
+    fn tag_away(s: bool, up: bool) -> Ordering
+        ensures { result ≡ specs.Range.tag_away s up }
+    {
+        if s == up { Ordering::Greater } else { Ordering::Less }
+    }
+
+    /// Whether a result of sign `s` with ordering `o` is below the exact magnitude.
+    #[total]
+    fn below_exact(s: bool, o: Ordering) -> bool
+        ensures { result ≡ specs.Range.below_exact s o }
+    {
+        match o {
+            Ordering::Less => s,
+            Ordering::Equal => false,
+            Ordering::Greater => !s,
+        }
+    }
+
+    /// The largest finite value of precision `prec` and sign `s`.
+    #[total]
+    fn max_finite(s: bool, prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Range.max_finite s prec }
+    {
+        let pad = (64 - prec % 64) % 64;
+        let ones = (Natural::Small(1) << prec) - Natural::Small(1);
+        Float::Finite { sign: s, exponent: MAX_EXPONENT as i64, precision: prec, significand: ones << pad }
+    }
+
+    /// The smallest positive value at precision `prec`, with sign `s`.
+    #[total]
+    fn min_positive(s: bool, prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Range.min_positive s prec }
+    {
+        let width = prec as u128 + ((64 - prec % 64) % 64) as u128;
+        Float::Finite {
+            sign: s,
+            exponent: -(MAX_EXPONENT as i64),
+            precision: prec,
+            significand: Natural::Small(1) << (width - 1),
+        }
+    }
+
+    /// A correctly rounded big float and its ordering, fitted into the range at precision `prec`
+    /// by `rm`; an exact zero takes the sign `zero_sign` (`true` for `+0`). Azurite's `fitRange`;
+    /// in `Exact`, a result out of range panics, as in Malachite.
+    pub fn fit_range(r: (BigExponentFloat, Ordering), prec: u64, rm: RoundingMode, zero_sign: bool) -> (Float, Ordering)
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Range.fit_range r prec rm zero_sign }
+        panics_only_if { (rm ≡ Exact) × (specs.Range.out_of_range r.0 ≡ true) }
+        total_if { ⊤ }
+    {
+        let (x, o) = r;
+        match x {
+            BigExponentFloat::NaN => (Float::NaN, o),
+            BigExponentFloat::Infinity(s) => (Float::Infinity(s), o),
+            BigExponentFloat::Zero => (Float::Zero(zero_sign), o),
+            BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => {
+                let positive = exponent.sign();
+                let magnitude = exponent.into_unsigned_abs();
+                let k = match u64::checked_from(&magnitude) {
+                    Some(k) => k,
+                    None => u64::MAX,
+                };
+                if k > MAX_EXPONENT {
+                    if let RoundingMode::Exact = rm {
+                        panic!("an Exact result out of range");
+                    }
+                }
+                if positive && k > MAX_EXPONENT {
+                    if Float::overflows_to_infinity(sign, rm) {
+                        (Float::Infinity(sign), Float::tag_away(sign, true))
+                    } else {
+                        (Float::max_finite(sign, prec), Float::tag_away(sign, false))
+                    }
+                } else if !positive && k > MAX_EXPONENT {
+                    let away = match rm {
+                        RoundingMode::Nearest => {
+                            let width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+                            k == MAX_EXPONENT + 1
+                                && (!significand.divisible_by_power_of_two(width - 1) || Float::below_exact(sign, o))
+                        }
+                        _ => Float::underflows_away(sign, rm),
+                    };
+                    if away {
+                        (Float::min_positive(sign, prec), Float::tag_away(sign, true))
+                    } else {
+                        (Float::Zero(sign), Float::tag_away(sign, false))
+                    }
+                } else {
+                    let e = if positive { k as i64 } else { -(k as i64) };
+                    (Float::Finite { sign, exponent: e, precision, significand }, o)
+                }
+            }
+        }
+    }
+}

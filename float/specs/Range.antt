@@ -1,0 +1,131 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Fitting a correctly rounded big float into `Float`'s exponent range: Azurite's `fitRange`
+-- (`Azurite/AzFloat/Basic.lean`), Malachite's documented overflow and underflow rules.
+--
+-- * An exponent above `2^30 - 1`: `±∞` if the mode rounds away from zero or is Nearest, else the
+--   largest finite value of the precision.
+-- * An exponent below `-(2^30 - 1)`: in a directed mode, the smallest positive value (away from
+--   zero) or `±0` (toward it); in Nearest, the smallest positive value if the exponent is `-2^30`
+--   and the value is above `2^(-2^30 - 1)`, or equal to it and below the exact magnitude, else `±0`.
+-- * Anything else is kept, with its ordering. An exact zero takes the sign `zs`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌-◌, ◌^◌
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, ℤ
+from Rattle.big_exponent_float.specs.Value use BigFloat, width
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.big_exponent_float.specs.Lift use LiftsE, RoundsVal
+from Rattle.base.specs.RoundingTarget use Ext
+from reals.Field.CompleteField use OrderedField
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from std.Option use Option
+from std.Path use ◌≡◌
+from Rattle.float.specs.Value use to_big, FloatModel, finite, infinity, max_exponent, nan, zero
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+
+-- The largest finite value of precision `p`, `±(1 - 2^(-p)) · 2^(2^30 - 1)`.
+abbrev pub max_finite : Bool → ℕ → FloatModel
+max_finite s p = finite s (pos max_exponent) p ((2 ^ p - 1) * 2 ^ (width p - p))
+
+-- The smallest positive value, `±2^(-2^30)`, at precision `p`.
+abbrev pub min_positive : Bool → ℕ → FloatModel
+min_positive s p = finite s (negsuc (max_exponent - 1)) p (2 ^ (width p - 1))
+
+-- Whether an overflow of sign `s` goes to infinity in `mode`: away from zero, or Nearest.
+abbrev pub overflows_to_infinity : Bool → rounding-RoundingMode → Bool
+overflows_to_infinity s Up = true
+overflows_to_infinity s Nearest = true
+overflows_to_infinity s Down = false
+overflows_to_infinity s Exact = false
+overflows_to_infinity s Ceiling = s
+overflows_to_infinity s Floor = not s
+
+-- Whether an underflow of sign `s` goes to the smallest positive value in a directed `mode`.
+abbrev pub underflows_away : Bool → rounding-RoundingMode → Bool
+underflows_away s Up = true
+underflows_away s Down = false
+underflows_away s Nearest = false
+underflows_away s Exact = false
+underflows_away s Ceiling = s
+underflows_away s Floor = not s
+
+-- The ordering of a result of sign `s` above (`up`) or below the exact magnitude.
+abbrev pub same_bool : Bool → Bool → Bool
+same_bool true b = b
+same_bool false b = not b
+
+abbrev pub tag_away : Bool → Bool → Ordering
+tag_away s up = cond (same_bool s up) Greater Less
+
+-- Whether a result of sign `s` with ordering `o` is below the exact magnitude.
+abbrev pub below_exact : Bool → Ordering → Bool
+below_exact true Less = true
+below_exact true Equal = false
+below_exact true Greater = false
+below_exact false Less = false
+below_exact false Equal = false
+below_exact false Greater = true
+
+-- Where Nearest sends an underflow of sign `s`, exponent `e`, precision `q`, significand `m` and
+-- ordering `o`: away from zero if `e = -2^30` and `|r| > 2^(-2^30 - 1)` (`m` is not the power
+-- `2^(w-1)`), or `|r| = 2^(-2^30 - 1)` below the exact magnitude.
+abbrev pub nearest_away : Bool → ℤ → ℕ → ℕ → Ordering → Bool
+nearest_away s (negsuc k) q m o =
+    eqb k max_exponent && (not (eqb (m % 2 ^ (width q - 1)) 0) || below_exact s o)
+nearest_away s (pos _) q m o = false
+
+abbrev pub underflow_away : Bool → rounding-RoundingMode → ℤ → ℕ → ℕ → Ordering → Bool
+underflow_away s Nearest e q m o = nearest_away s e q m o
+underflow_away s Up e q m o = underflows_away s Up
+underflow_away s Down e q m o = underflows_away s Down
+underflow_away s Exact e q m o = underflows_away s Exact
+underflow_away s Ceiling e q m o = underflows_away s Ceiling
+underflow_away s Floor e q m o = underflows_away s Floor
+
+-- **Azurite's `fitRange`.**
+abbrev pub fit : BigFloat → Ordering → ℕ → rounding-RoundingMode → Bool → FloatModel × Ordering
+fit Big.nan o p mode zs = (nan, o)
+fit (Big.infinity s) o p mode zs = (infinity s, o)
+fit Big.zero o p mode zs = (zero zs, o)
+fit (Big.finite s e q m) o p mode zs =
+    cond (ltb_ℤ (pos max_exponent) e)
+      (cond (overflows_to_infinity s mode) (infinity s, tag_away s true) (max_finite s p, tag_away s false))
+      (cond (ltb_ℤ e (negsuc (max_exponent - 1)))
+        (cond (underflow_away s mode e q m o) (min_positive s p, tag_away s true) (zero s, tag_away s false))
+        (finite s e q m, o))
+
+-- Whether a big float is finite and nonzero with its exponent out of range.
+abbrev pub out_of_range : BigFloat → Bool
+out_of_range (Big.finite s e q m) = ltb_ℤ (pos max_exponent) e || ltb_ℤ e (negsuc (max_exponent - 1))
+out_of_range Big.nan = false
+out_of_range (Big.infinity _) = false
+out_of_range Big.zero = false
+
+abbrev pub fit_range : BigFloat × Ordering → ℕ → rounding-RoundingMode → Bool → FloatModel × Ordering
+fit_range r p mode zs = fit r.0 r.1 p mode zs
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- **A `Float` result**: the big float's correct rounding `r` of `v`, fitted into the range
+  -- (Azurite's `AzFloat` contracts, such as `addPrecRound_eq`).
+  abbrev pub FitsVal : ℕ → rounding-RoundingMode → Bool → Option (Ext R) → FloatModel × Ordering → Type ℓ
+  FitsVal p mode zs v res = (r : BigFloat × Ordering) × RoundsVal {R = R} p mode v r × (res ≡ fit_range r p mode zs)
+
+  -- The same for a function of a `Float`'s value (`liftE` through `fitRange`).
+  abbrev pub LiftsEF : (Ext R → Ext R) → FloatModel → ℕ → rounding-RoundingMode → Bool → FloatModel × Ordering → Type ℓ
+  LiftsEF f a p mode zs res =
+      (r : BigFloat × Ordering) × LiftsE {R = R} f (to_big a) p mode r × (res ≡ fit_range r p mode zs)
+
+-- **When a conversion may panic for the range**: `Exact`, with the correct rounding out of range
+-- (Malachite panics on an `Exact` result that it cannot represent).
+abbrev pub ExactOutOfRange : ℕ → rounding-RoundingMode → Option (Ext ℝ) → Type 1
+ExactOutOfRange p mode v =
+    (mode ≡ Exact) × (r : BigFloat × Ordering) × RoundsVal {R = ℝ} p mode v r × (out_of_range r.0 ≡ true)
+
+abbrev pub ExactOutOfRangeE : FloatModel → ℕ → rounding-RoundingMode → Type 1
+ExactOutOfRangeE a p mode =
+    (mode ≡ Exact) × (r : BigFloat × Ordering) × LiftsE {R = ℝ} (λ v. v) (to_big a) p mode r × (out_of_range r.0 ≡ true)

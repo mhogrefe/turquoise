@@ -128,9 +128,19 @@ Done (2026-12-25):
 - `x << k` and `x >> k` for every primitive integer `k` (`src/shift.rt`): `shift_by`, exact, with
   `to_val-shift_by` for the value, `x · 2^k`.
 
+- `float/src/range.rt`, **`fit_range`** (Azurite's `fitRange`, `specs/Range.antt`), proved equal to
+  its spec by the tactic. One change from Azurite, which has no Exact mode: Exact out of range
+  panics, as Malachite documents, and its callers state that as `ExactOutOfRange` (Exact, and the
+  correct rounding out of range).
+- `float/src/conversion.rt`: `Float`'s `from_rational_prec_round`, `from_natural_prec_round`,
+  `from_integer_prec_round`, `from_float_prec_round` and `set_prec_round`, with contracts
+  `FitsVal` and `LiftsEF`: the big float's correct rounding `r`, and `result ≡ fit_range r p mode zs`
+  (an exact zero is `+0`; rounding a float keeps a zero's sign).
+
 Next, in order:
 
-1. **`fit_range`** for `Float` and its conversions from `BigExponentFloat` and `Rational`.
+1. **Shifts for `Float`**, through `fit_range`, and Azurite's `clampReal` as a lemma (the range
+   rules stated on the real value).
 
 ## Special functions
 
