@@ -1170,6 +1170,20 @@ the Toom-3 notes:
   (`mat-pos`, `mat-neg`, and `mat-back`: `D pos′ + B neg′ = pos`, `C pos′ + A neg′ = neg`), and
   the stopping rule matters only for speed. The default tactic proved `lehmer_matrix` itself,
   determinant included, and the panic-freedom of `top_words`, which has no contract.
+- **Correct and slow look alike when the result is checked.** Lehmer's first stopping rule
+  could stop after half a turn, which leaves `pos′ > neg′`; the check refused those matrices
+  and the code fell back to a full `Natural` division, so the proof was fine and half the steps
+  were wasted. A Python model of the loop that counted refusals found it in minutes: count how
+  often a checked fallback runs.
+- **A helper with a contract changes the facts, not just the speed.** Moving the word loops
+  from `/` and `%` to `div_small` turned `known.q.is` and `known.neg.is` into one
+  `q P + r ≡ N` fact, which the step lemmas wanted anyway; divisibility then goes by
+  `dvd-add` and `dvd-mul_left_of_dvd` instead of `dvd-mod_iff`. A new goal appeared,
+  `q tpos < 2^64`, answered like the sum's.
+- **A function that now returns a tuple from an `if` keeps its branch facts.** Making
+  `mul_sub_mul` return its sign as well needed only, in each branch, a transport along
+  `way.out-is` and `sym way.value-is` into `cond result.1 … …`; the old wrapper, `.0` of it,
+  proved by the tactic.
 - **A `continue` renames the loop step that follows it.** The plain turn's
   `loop-pos-preserved` became `loop-pos-preserved-2`, its `mul` steps `mul-2` and `mul-3`; the
   answer moved over by renaming.

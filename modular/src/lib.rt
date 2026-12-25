@@ -321,26 +321,24 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
         let (x, y, exact) = top_words(&pos, &neg);
         let (ma, mb, mc, md) = lehmer_matrix(x, y, exact);
         if mb != 0 || mc != 0 {
-            let ap = &pos * &Natural::Small(ma);
-            let bn = &neg * &Natural::Small(mb);
-            let dn = &neg * &Natural::Small(md);
-            let cp = &pos * &Natural::Small(mc);
-            if ap >= bn {
-                if dn >= cp {
-                    let p2 = &ap - &bn;
-                    let n2 = &dn - &cp;
-                    if p2 < n2 {
-                        if n2 < neg {
-                            let tp2 = &(&tpos * &Natural::Small(ma)) + &(&tneg * &Natural::Small(mb));
-                            let tn2 = &(&tneg * &Natural::Small(md)) + &(&tpos * &Natural::Small(mc));
-                            pos = p2;
-                            neg = n2;
-                            tpos = tp2;
-                            tneg = tn2;
-                            continue;
+            match sub_products(&pos, ma, &neg, mb) {
+                Some(p2) => match sub_products(&neg, md, &pos, mc) {
+                    Some(n2) => {
+                        if p2 < n2 {
+                            if n2 < neg {
+                                let tp2 = add_products(&tpos, ma, &tneg, mb);
+                                let tn2 = add_products(&tneg, md, &tpos, mc);
+                                pos = p2;
+                                neg = n2;
+                                tpos = tp2;
+                                tneg = tn2;
+                                continue;
+                            }
                         }
                     }
-                }
+                    None => {}
+                },
+                None => {}
             }
         }
         let (q, r) = (&neg).div_rem(&pos);
@@ -360,6 +358,66 @@ fn inverse_euclid(a: &Natural, m: &Natural) -> Option<Natural>
         return Some(&(m - &(&tneg % m)) % m);
     }
     None
+}
+
+/// `x · u − y · v` if `y · v ≤ x · u`, else `None` (or `None` when they are equal and `y` is the
+/// longer). When both are large, one pass over the limbs (`limbs_mul::mul_sub_mul_signed`), the
+/// longer first, with neither product in memory.
+#[total]
+fn sub_products(x: &Natural, u: u64, y: &Natural, v: u64) -> Option<Natural>
+    ensures { (r : ℕ) → result ≡ Some r → r + y.now * v ≡ x.now * u }
+{
+    match x {
+        Natural::Large { limbs: xs, .. } => match y {
+            Natural::Large { limbs: ys, .. } => {
+                if ys.len() <= xs.len() {
+                    let (r, less) = limbs_mul::mul_sub_mul_signed(xs, u, ys, v);
+                    if less {
+                        return None;
+                    }
+                    return Some(Natural::from_owned_limbs_asc(r));
+                }
+                let (r, less) = limbs_mul::mul_sub_mul_signed(ys, v, xs, u);
+                if less {
+                    return Some(Natural::from_owned_limbs_asc(r));
+                }
+                None
+            }
+            Natural::Small(_) => sub_products_plain(x, u, y, v),
+        },
+        Natural::Small(_) => sub_products_plain(x, u, y, v),
+    }
+}
+
+#[total]
+fn sub_products_plain(x: &Natural, u: u64, y: &Natural, v: u64) -> Option<Natural>
+    ensures { (r : ℕ) → result ≡ Some r → r + y.now * v ≡ x.now * u }
+{
+    let a = x * &Natural::Small(u);
+    let b = y * &Natural::Small(v);
+    if a >= b {
+        return Some(&a - &b);
+    }
+    None
+}
+
+/// `x · u + y · v`: one pass over the limbs (`limbs_mul::mul_add_mul`) when both are large.
+#[total]
+fn add_products(x: &Natural, u: u64, y: &Natural, v: u64) -> Natural
+    ensures { result ≡ x.now * u + y.now * v }
+{
+    match x {
+        Natural::Large { limbs: xs, .. } => match y {
+            Natural::Large { limbs: ys, .. } => {
+                if ys.len() <= xs.len() {
+                    return Natural::from_owned_limbs_asc(limbs_mul::mul_add_mul(xs, u, ys, v));
+                }
+                Natural::from_owned_limbs_asc(limbs_mul::mul_add_mul(ys, v, xs, u))
+            }
+            Natural::Small(_) => &(x * &Natural::Small(u)) + &(y * &Natural::Small(v)),
+        },
+        Natural::Small(_) => &(x * &Natural::Small(u)) + &(y * &Natural::Small(v)),
+    }
 }
 
 /// The top 64 bits of `neg` and the bits of `pos` at the same places, and whether they are the
@@ -401,11 +459,59 @@ fn top_words(pos: &Natural, neg: &Natural) -> (u64, u64, bool) {
     }
 }
 
+/// `n / p` and `n % p`, by subtraction when the quotient is 1 or 2, as most of Euclid's are
+/// (Knuth, TAOCP 4.5.3: a quotient is 1 with probability about 41%, 2 with about 17%), since a
+/// hardware division costs tens of cycles.
+#[total]
+fn div_small(n: u64, p: u64) -> (u64, u64)
+    requires { 0 < p }
+    ensures { (result.0 * p + result.1 ≡ n) × (result.1 < p) }
+{
+    if n < p {
+        return (0, n);
+    }
+    let r = n - p;
+    if r < p {
+        return (1, r);
+    }
+    let r2 = r - p;
+    if r2 < p {
+        return (2, r2);
+    }
+    (n / p, n % p)
+}
+
+/// `div_small` on `u128`s, dividing as `u64`s when `n` fits one, since a `u128` division is a
+/// library call.
+#[total]
+fn div_small_two(n: u128, p: u128) -> (u128, u128)
+    requires { 0 < p }
+    ensures { (result.0 * p + result.1 ≡ n) × (result.1 < p) }
+{
+    if n < p {
+        return (0, n);
+    }
+    let r = n - p;
+    if r < p {
+        return (1, r);
+    }
+    let r2 = r - p;
+    if r2 < p {
+        return (2, r2);
+    }
+    if n >> 64 == 0 {
+        let (q, rem) = div_small(n as u64, p as u64);
+        return (q as u128, rem as u128);
+    }
+    (n / p, n % p)
+}
+
 /// A matrix `[A, B; C, D]` of Lehmer's method for words `x ≤ y` standing for `pos` and `neg`:
-/// Euclid's half-steps on `x` and `y`, the simulated `pos = A x − B y` and `neg = D y − C x`,
-/// stopped before a quotient may differ from the full numbers' (Jebelean's condition, made
-/// stricter: a new remainder at least the sum of its row, and its drop at least both rows'
-/// sums), before an entry passes a word, and, for exact words, before a remainder reaches 0.
+/// whole turns of Euclid on `x` and `y` (each dividing `n` by `p`, then `p` by the remainder),
+/// with the simulated `p = A x − B y` and `n = D y − C x`. A turn is kept only if its entries
+/// fit a word and, unless the words are exact, `p ≥ B` and `n − p ≥ A + C`: since each word is
+/// below its number's top bits by less than one unit, the full results `A pos − B neg` and
+/// `D neg − C pos` are then `0 ≤ pos′ < neg′`. A half turn would leave `pos′ > neg′`.
 /// `AD − BC = 1` throughout.
 #[total]
 fn lehmer_matrix(x: u64, y: u64, exact: bool) -> (u64, u64, u64, u64)
@@ -416,39 +522,32 @@ fn lehmer_matrix(x: u64, y: u64, exact: bool) -> (u64, u64, u64, u64)
     let mut b: u128 = 0;
     let mut c: u128 = 0;
     let mut d: u128 = 1;
-    let mut p = x as u128;
-    let mut n = y as u128;
+    let mut p = x;
+    let mut n = y;
     while p != 0 {
-        let q = n / p;
-        let r = n % p;
-        let c2 = c + q * a;
-        let d2 = d + q * b;
+        let (q, r) = div_small(n, p);
+        let c2 = c + q as u128 * a;
+        let d2 = d + q as u128 * b;
         if c2 >= w || d2 >= w || r == 0 {
             break;
         }
-        if !exact {
-            if r < c2 + d2 || n - r < c2 + d2 + a + b {
-                break;
-            }
-        }
-        n = r;
-        c = c2;
-        d = d2;
-        let q2 = p / n;
-        let r2 = p % n;
-        let a2 = a + q2 * c;
-        let b2 = b + q2 * d;
-        if a2 >= w || b2 >= w || r2 == 0 {
+        let (q2, r2) = div_small(p, r);
+        let a2 = a + q2 as u128 * c2;
+        let b2 = b + q2 as u128 * d2;
+        if a2 >= w || b2 >= w {
             break;
         }
         if !exact {
-            if r2 < a2 + b2 || p - r2 < a2 + b2 + c + d {
+            if (r2 as u128) < b2 || ((r - r2) as u128) < a2 + c2 {
                 break;
             }
         }
         p = r2;
+        n = r;
         a = a2;
         b = b2;
+        c = c2;
+        d = d2;
     }
     (a as u64, b as u64, c as u64, d as u64)
 }
@@ -467,8 +566,8 @@ fn inverse_word(a: u64, m: u64) -> Option<u64>
     let mut tpos: u64 = 1;
     let mut tneg: u64 = 0;
     while pos != 0 {
-        let q = neg / pos;
-        neg = neg % pos;
+        let (q, r) = div_small(neg, pos);
+        neg = r;
         tneg += q * tpos;
         if neg == 0 {
             if pos == 1 {
@@ -476,8 +575,8 @@ fn inverse_word(a: u64, m: u64) -> Option<u64>
             }
             return None;
         }
-        let q2 = pos / neg;
-        pos = pos % neg;
+        let (q2, r2) = div_small(pos, neg);
+        pos = r2;
         tpos += q2 * tneg;
     }
     if neg == 1 {
@@ -499,8 +598,8 @@ fn inverse_two_words(a: u128, m: u128) -> Option<u128>
     let mut tpos: u128 = 1;
     let mut tneg: u128 = 0;
     while pos != 0 {
-        let q = neg / pos;
-        neg = neg % pos;
+        let (q, r) = div_small_two(neg, pos);
+        neg = r;
         tneg += q * tpos;
         if neg == 0 {
             if pos == 1 {
@@ -508,8 +607,8 @@ fn inverse_two_words(a: u128, m: u128) -> Option<u128>
             }
             return None;
         }
-        let q2 = pos / neg;
-        pos = pos % neg;
+        let (q2, r2) = div_small_two(pos, neg);
+        pos = r2;
         tpos += q2 * tneg;
     }
     if neg == 1 {
