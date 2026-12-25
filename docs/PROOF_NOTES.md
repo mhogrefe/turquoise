@@ -1388,6 +1388,12 @@ the Toom-3 notes:
   fuel. `tz-odd` (`tz_fuel f (2^t · o) ≡ t` for odd `o`, by induction on `t`) turns
   `Natural::trailing_zeros`'s two facts into the count, and `tz-split` (the count splits any nonzero
   `n ≤ f`) serves the value lemma, where no code gives the count.
+- **Integer powers of 2 through the parts of the exponent.** `pow2 z` is
+  `2^(positive_part z) // 2^(negative_part z)` by `refl` on each constructor, so `pow2-add` and
+  `pow2-le` reduce to cross-multiplied identities of natural powers (`frac-eq`, `frac-le`, from
+  `native.Rat`'s `fraction-eq_iff` and `fraction-≤_iff` with `of_nat-mul`). The one fact about
+  integers, that the parts of `a + b` balance, is `grind` on each pair of constructors; `≤ℤ` is
+  already stated by parts (`by_parts`), so `pow2-le` needs no case split.
 - **Lemmas that another crate needs go in `lemmas/`.** `bits-log2`, `aligned-shift` and
   `nonzero-facts` (`big_exponent_float/lemmas/Significand.antt`) take only numbers, no `known`
   record, so `float` answers its `from_natural` with the same three lemmas.
