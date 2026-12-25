@@ -2,7 +2,8 @@
 
 Status: milestone 1 under way, 2026-12-26: crates `big_exponent_float` and `float` have the
 representation, the model and value, the special values, classification, negation, absolute value,
-and exact conversion from `Natural` and `Integer`.
+and exact conversion from `Natural` and `Integer`, at the least precision that holds the number,
+as Malachite documents (Azurite's `ofAzNat` used the bit length; its author is changing it to match).
 
 ## Goal
 

@@ -293,7 +293,7 @@ any ordered field (`to_val`).
 | `is_nan`, `is_infinite`, `is_zero`, `is_finite`, `get_prec` | Match on the variant | O(1) | 0 | — |
 | `get_exponent` | Clone the exponent | O(1) for an exponent below `2^64` | 0 | — |
 | `-x`, `abs` | Flip or set the sign, moving the rest | O(1) | 0 | — |
-| `from_natural`, `from_integer` | Precision = bit length (Azurite's `ofAzNat`, `ofAzInt`): shift left by `(64 − p mod 64) mod 64` bits to fill the top limb; exponent = bit length | O(n) | 1 | Malachite's `Float::from(Natural)` may choose a smaller precision (bit length less trailing zeros), which a power of 2 such as `2^1000` would make one limb instead of sixteen: to be checked against its documentation before conversions are final. |
+| `from_natural`, `from_integer` | Precision = bit length less trailing zeros, the least that holds the number (Malachite's `Float::from(Natural)`); exponent = bit length. Shift right by the trailing zeros, then left by `(64 − p mod 64) mod 64` bits to fill the top limb | O(n) | 2 | Two shifts and two allocations where one shift, left or right by the difference of the two amounts, would do; and `significant_bits` and `trailing_zeros` each read the limbs. |
 
 ## `float`
 
@@ -307,4 +307,4 @@ A `Float` is laid out as a `BigExponentFloat`, but its exponent is an `i64` held
 | `is_nan`, `is_infinite`, `is_zero`, `is_finite`, `is_sign_negative`, `get_prec`, `get_exponent` | Match on the variant | O(1) | 0 | — |
 | `-x`, `abs` | Flip or set the sign (also of a zero), moving the rest | O(1) | 0 | — |
 | `into_big_exponent_float` | Move the parts; the exponent becomes an `Integer` | O(1) | 0 | — |
-| `from_natural`, `from_integer` | As `BigExponentFloat`'s; a bit length above `2^30 − 1` gives `±∞` (Azurite's `AzFloat.ofAzNat`) | O(n) | 1 | As `BigExponentFloat`'s. |
+| `from_natural`, `from_integer` | As `BigExponentFloat`'s; a bit length above `2^30 − 1` gives `±∞` | O(n) | 2 | As `BigExponentFloat`'s. |

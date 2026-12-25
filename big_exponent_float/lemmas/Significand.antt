@@ -5,9 +5,12 @@
 -- limbs is a significand of precision `p`.
 
 from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.big_exponent_float.specs.Value use Aligned, width, limbs_of
-from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
-from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add
+from Rattle.big_exponent_float.specs.Value use Aligned, tz_fuel, trailing_zeros, width, limbs_of
+from native.Bool use eqb
+from std.Bool use false, true
+from native.Nat use div-add-mod, pow-suc, mul-le-mul_left
+from native.Bits use log2_self-le, lt-log2_self, lt-two-pow_self, two-pow-le-two-pow, two-pow-pos
+from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_left, mul-lt-mul_of_pos_right, pow-add
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -62,3 +65,69 @@ nonzero-facts n b p d m below needed nz pb de me =
     let al = aligned-shift n p (omega bpos) (rw pb below) (rw pb (needed bpos)) in
     let me2 : m ≡ n * 2 ^ ((64 - p % 64) % 64) = rw (← de) me in
     (omega (eb, pb), me ∙ ap (λ x. n * 2 ^ x) wd, subst (λ x. Aligned p x) (sym me2) al)
+
+-- `tz_fuel` counts the trailing zeros of `2^t · o` for an odd `o`, given enough fuel.
+pub tz-odd : (f t o : ℕ) → t ≤ f → o % 2 ≡ 1 → tz_fuel f (2 ^ t * o) ≡ t
+tz-odd zero zero o _ odd = refl
+tz-odd (suc f) zero o _ odd =
+    let e : 2 ^ 0 * o ≡ o = omega in
+    let z : eqb (o % 2) 0 ≡ false = grind in
+    rw (e, z) refl
+tz-odd zero (suc t) o le _ = absurd omega
+tz-odd (suc f) (suc t) o le odd =
+    let x = 2 ^ t * o in
+    let e : 2 ^ suc t * o ≡ 2 * x = ap (λ y. y * o) (pow-suc 2 t) ∙ omega in
+    let z : eqb (2 * x % 2) 0 ≡ true = grind in
+    let h : 2 * x / 2 ≡ x = omega in
+    rw (e, z, h) (ap suc (tz-odd f t o omega odd))
+
+-- What `Natural::trailing_zeros` gives, for a nonzero `n` of `b` bits: `n = 2^t · o` with `o` odd, so
+-- `t` is the trailing-zero count, `t < b`, and `o` has `b - t` bits.
+pub odd-facts : (n b t : ℕ) → n < 2 ^ b → 2 ^ (b - 1) ≤ n → n % 2 ^ t ≡ 0 → n / 2 ^ t % 2 ≡ 1
+    → (t < b) × (n / 2 ^ t < 2 ^ (b - t)) × (2 ^ (b - t - 1) ≤ n / 2 ^ t) × (trailing_zeros n ≡ t)
+odd-facts n b t below needed low odd =
+    let o = n / 2 ^ t in
+    let k = 2 ^ t in
+    let kpos : 0 < k = two-pow-pos t in
+    let split : k * o ≡ n = omega (div-add-mod n k) in
+    let opos : 1 ≤ o = omega in
+    let kn : k ≤ n = omega (mul-le-mul_left k opos) in
+    let c1 : (t < b) ⊎ (b ≤ t) = omega in
+    let tb : t < b = elim c1 [
+        inl h ↦ h
+      | inr h ↦ absurd (omega (two-pow-le-two-pow b t h))
+      ] in
+    let s1 : b ≡ t + (b - t) = omega in
+    let s2 : b - 1 ≡ t + (b - t - 1) = omega in
+    let hi : 2 ^ b ≡ k * 2 ^ (b - t) = ap (λ x. 2 ^ x) s1 ∙ pow-add 2 t (b - t) in
+    let lo : 2 ^ (b - 1) ≡ k * 2 ^ (b - t - 1) = ap (λ x. 2 ^ x) s2 ∙ pow-add 2 t (b - t - 1) in
+    let c2 : (o < 2 ^ (b - t)) ⊎ (2 ^ (b - t) ≤ o) = omega in
+    let ohi : o < 2 ^ (b - t) = elim c2 [
+        inl h ↦ h
+      | inr h ↦ absurd (omega (mul-le-mul_left k h))
+      ] in
+    let c3 : (2 ^ (b - t - 1) ≤ o) ⊎ (o < 2 ^ (b - t - 1)) = omega in
+    let olo : 2 ^ (b - t - 1) ≤ o = elim c3 [
+        inl h ↦ h
+      | inr h ↦ absurd (omega (mul-lt-mul_of_pos_left h kpos))
+      ] in
+    let tn : t ≤ n = omega (lt-two-pow_self t) in
+    let tz : tz_fuel n (k * o) ≡ t = tz-odd n t o tn odd in
+    (tb, ohi, olo, rw split at tz)
+
+-- A nonzero number of `b` bits with `t` trailing zeros, at precision `p = b - t`, its odd part
+-- shifted up by `d` bits to whole limbs: what `from_natural` needs.
+pub min-facts : (n b t p d m : ℕ) → n < 2 ^ b → (0 < b → 2 ^ (b - 1) ≤ n) → ¬ (b ≡ 0)
+    → n % 2 ^ t ≡ 0 → n / 2 ^ t % 2 ≡ 1 → p ≡ b - t
+    → d ≡ (64 - p % 64) % 64 → m ≡ n / 2 ^ t * 2 ^ d
+    → (b ≡ log2 n + 1) × (t ≡ trailing_zeros n) × (m ≡ n / 2 ^ t * 2 ^ (width p - p)) × Aligned p m × (t < b)
+min-facts n b t p d m below needed nz low odd pe de me =
+    let bpos : 0 < b = omega in
+    let eb = bits-log2 n b below bpos (needed bpos) in
+    let f = odd-facts n b t below (needed bpos) low odd in
+    let o = n / 2 ^ t in
+    let wd : d ≡ width p - p = de ∙ pad-width p in
+    let pm : p - 1 ≡ b - t - 1 = omega in
+    let al = aligned-shift o p (omega f.0) (rw pe f.1) (rw pm f.2) in
+    let me2 : m ≡ o * 2 ^ ((64 - p % 64) % 64) = rw (← de) me in
+    (eb, sym f.3, me ∙ ap (λ x. o * 2 ^ x) wd, subst (λ x. Aligned p x) (sym me2) al, f.0)

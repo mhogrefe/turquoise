@@ -1383,6 +1383,11 @@ the Toom-3 notes:
 - **A `u128` to `u64` conversion is simplest as a test and a cast.** `try_into().unwrap()` brings
   `TryFrom`'s spec (a width function and an overflow record); `if bits >= 1u128 << 64 { panic!(..) }`
   followed by `bits as u64` leaves only `panic!abort-allowed`, by `omega`.
+- **A count by fuel, and one lemma tying it to the code.** The least precision of a natural number
+  needs its trailing zeros in the spec; `tz_fuel n n` counts them by structural recursion on the
+  fuel. `tz-odd` (`tz_fuel f (2^t · o) ≡ t` for odd `o`, by induction on `t`) turns
+  `Natural::trailing_zeros`'s two facts into the count, and `tz-split` (the count splits any nonzero
+  `n ≤ f`) serves the value lemma, where no code gives the count.
 - **Lemmas that another crate needs go in `lemmas/`.** `bits-log2`, `aligned-shift` and
   `nonzero-facts` (`big_exponent_float/lemmas/Significand.antt`) take only numbers, no `known`
   record, so `float` answers its `from_natural` with the same three lemmas.
