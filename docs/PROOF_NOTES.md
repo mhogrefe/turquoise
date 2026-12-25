@@ -1093,6 +1093,27 @@ the Toom-3 notes:
   make it a function of its own with the special value as a `requires` (`back32`, `k ≡ 5`),
   whose answers are the old ones with the names shifted by a script.
 
+## Short products
+
+- **A low half is proved modulo `β^n` from the start.** `mul_low`'s invariant is `value out ≡
+  value xs · value (take j ys) mod β^n`; each row's dropped carry is absorbed by one lemma
+  (`low-row`: `o' + W c ≡ o + β^j (xs[..n−j] y)` and `o' < W` give the new residue), with
+  `xs = xs[..n−j] + β^(n−j) R` so the dropped part times `β^j` is a multiple of `W`.
+- **A big arithmetic join as one lemma of plain numbers.** `square_low`'s answer is a chain of
+  `let`s that name each value (`x₀`, `x₀a`, the copy, the two sums) with one equation each, then
+  `square-low-join` (twenty numbers, twelve equations) closes it. The lemma is `grind` over the
+  ring laws after the right substitutions; the answer then only reads facts.
+- **`take m (take h xs)`** is `take-take` (`take (min m h) xs`), then `ap (λ k. take k xs)` with
+  `omega` for `min m h ≡ m`.
+- **A `split_at_mut` after a copy writes back through `end-value-field-0`.** In `square_low`,
+  `out` was copied into, split at `h`, and only the top half changed: `out-is`, `writes_back`,
+  `end-value-field-0 ∙ front` and `end-top` give `out ≡ take h copy ++ top₂`.
+- **A bench with guards needs `proofs/Lib.antt` too.** Without it, no tactic runs, and every
+  precondition is reported as unanswered, even those the length checks give.
+- **A flag that picks the operand is no square.** `product_low(.., square)` squares `xs` whatever
+  `ys` is; its small-square branch must call `mul_low(out, xs, xs)`, and the planted
+  `mul_low(out, xs, ys)` was refused.
+
 ## Integer
 
 - **Sign and magnitude, with zero never negative, needs almost no proof.** With the invariant as

@@ -22,6 +22,12 @@ pub const TOOM3_THRESHOLD: usize = 300;
 
 /// Squares of fewer limbs than this are schoolbook (`limbs_mul::square`).
 pub const SQUARE_KARATSUBA_THRESHOLD: usize = 64;
+/// From this many limbs `product_low` cuts the full product instead of `mul_low`.
+pub const MUL_LOW_FULL_THRESHOLD: usize = 64;
+/// From this many limbs `product_low` squares by `square_low` instead of `mul_low`.
+pub const SQUARE_LOW_THRESHOLD: usize = 12;
+/// From this many limbs `product_low` cuts the full square instead of `square_low`.
+pub const SQUARE_LOW_FULL_THRESHOLD: usize = 512;
 
 /// From this many limbs, squaring uses Toom-3 (`toom3_step` with `square`). It must be at least 30,
 /// which `toom3_step` requires.
@@ -950,6 +956,78 @@ fn values3_minus(v: &mut [u64], w: &mut [u64], a0: &[u64], a1: &[u64], a2: &[u64
     };
     product(v, ea, eb, scratch, false);
     (a_neg, b_neg)
+}
+
+/// The low `n` limbs of `xs * ys`, all three `n` limbs long: schoolbook, row `j` cut to the
+/// `n − j` limbs that fall below limb `n` and its carry out dropped, about half the work of the
+/// full product.
+#[total]
+pub fn mul_low(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires { length xs.now ≡ length out.old }
+    requires { length ys.now ≡ length out.old }
+    ensures { value out.new ≡ value xs.now * value ys.now % 2 ^ (64 * length out.old) }
+{
+    let n = out.len();
+    zero_fill(out);
+    let mut j = 0;
+    while j < n {
+        let _carry = limbs_mul::add_mul_row(out, j, &xs[..n - j], ys[j]);
+        j += 1;
+    }
+}
+
+/// The low `n` limbs of `xs²`, both `n` limbs long: with `h = ⌈n/2⌉` and `xs = x₀ + β^h x₁`,
+/// `x₀²` (`square_into`) and, at limb `h`, twice `x₀ x₁ mod β^(n−h)` (`mul_low`); `β^(2h) x₁²`
+/// is above limb `n`. About a quarter of the work of the full product. `scratch` takes `2n`
+/// limbs.
+#[total]
+pub fn square_low(out: &mut [u64], xs: &[u64], scratch: &mut [u64])
+    requires { length xs.now ≡ length out.old }
+    requires { 2 * length out.old ≤ length scratch.old }
+    ensures { value out.new ≡ value xs.now * value xs.now % 2 ^ (64 * length out.old) }
+{
+    let n = out.len();
+    let h = n - n / 2;
+    let (sq, rest) = scratch.split_at_mut(2 * h);
+    limbs_mul::square_into(sq, &xs[..h]);
+    copy_into(out, &sq[..n]);
+    if h < n {
+        let (t, _) = rest.split_at_mut(n - h);
+        mul_low(t, &xs[..n - h], &xs[h..]);
+        let (_, top) = out.split_at_mut(h);
+        let _c1 = add_to(top, t);
+        let _c2 = add_to(top, t);
+    }
+}
+
+/// The low `n` limbs of `xs * ys`, or of `xs²` with `square`, all `n` limbs long. A product is
+/// `mul_low` below `MUL_LOW_FULL_THRESHOLD` limbs; a square is `mul_low` of `xs` by itself below
+/// `SQUARE_LOW_THRESHOLD` and `square_low` below `SQUARE_LOW_FULL_THRESHOLD`; past those the full
+/// `product` into `full`, cut. `full` takes `2n` limbs and `scratch` `4n`.
+#[total]
+pub fn product_low(out: &mut [u64], xs: &[u64], ys: &[u64], full: &mut [u64], scratch: &mut [u64], square: bool)
+    requires { length xs.now ≡ length out.old }
+    requires { length ys.now ≡ length out.old }
+    requires { length full.old ≡ 2 * length out.old }
+    requires { 4 * length out.old ≤ length scratch.old }
+    ensures { value out.new ≡ value xs.now * cond square (value xs.now) (value ys.now) % 2 ^ (64 * length out.old) }
+{
+    let n = out.len();
+    if square {
+        if n < SQUARE_LOW_THRESHOLD {
+            mul_low(out, xs, xs);
+            return;
+        }
+        if n < SQUARE_LOW_FULL_THRESHOLD {
+            square_low(out, xs, full);
+            return;
+        }
+    } else if n < MUL_LOW_FULL_THRESHOLD {
+        mul_low(out, xs, ys);
+        return;
+    }
+    product(full, xs, ys, scratch, square);
+    copy_into(out, &full[..n]);
 }
 
 /// `xs = 0`.
