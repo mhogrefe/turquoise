@@ -124,6 +124,27 @@ pub fn floor_shifted(xs: &[u64], t: u128, pad: u64, l: usize) -> Vec<u64>
     ys
 }
 
+/// `floor_shifted`, in the number's own buffer: the shift is done in place, then the vector is cut
+/// to `l` limbs.
+#[total]
+pub fn floor_shifted_owned(mut xs: Vec<u64>, t: u128, pad: u64, l: usize) -> Vec<u64>
+    requires short { pad < 64 }
+    requires low { 2 ^ (64 * l - 1) ≤ value xs / 2 ^ t * 2 ^ pad }
+    requires high { value xs / 2 ^ t * 2 ^ pad < 2 ^ (64 * l) }
+    requires nonempty { 1 ≤ l }
+    ensures value { value result ≡ value xs / 2 ^ t * 2 ^ pad }
+    ensures length { length result ≡ l }
+{
+    if t >= pad as u128 {
+        limbs_shift::shr_in_place(&mut xs, t - pad as u128);
+    } else {
+        limbs_shift::shl_in_place(&mut xs, (pad as u128 - t) as u64);
+    }
+    clear_low_bits(&mut xs, pad);
+    xs.truncate(l);
+    xs
+}
+
 /// A number of `b ≥ p` bits rounded to `p` bits by `rm`, as a significand: `⌈p/64⌉` limbs, the low
 /// `64⌈p/64⌉ - p` bits zero. Also whether the rounding carried to `2^p`, in which case the
 /// significand is `2^(p-1)` and the exponent must rise by one, and how the rounded number compares
@@ -150,6 +171,47 @@ pub fn round(xs: &[u64], b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, 
     let t = b - p as u128;
     let (exact, up) = round_up(xs, t, rm);
     let mut ys = floor_shifted(xs, t, pad, l);
+    let mut carry = false;
+    if up {
+        carry = limbs_add::add_limb_in_place(&mut ys, 1u64 << pad);
+        if carry {
+            set_top(&mut ys);
+        }
+    }
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (ys, carry, o)
+}
+
+/// `round`, in the number's own buffer: one shift in place puts the kept bits at the bottom, and
+/// the vector is cut to the significand's length, so nothing is allocated unless a left shift
+/// outgrows the buffer.
+#[total]
+pub fn round_owned(xs: Vec<u64>, b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, Ordering)
+    requires prec_pos { 1 ≤ p }
+    requires at_least { p ≤ b }
+    requires below { value xs < 2 ^ b }
+    requires needed { 2 ^ (b - 1) ≤ value xs }
+    ensures length { length result.0 ≡ (p + 63) / 64 }
+    ensures carry { result.1 ≡ eqb (round_div rm (value xs) (2 ^ (b - p))) (2 ^ p) }
+    ensures value {
+        value result.0 ≡ cond result.1 (2 ^ (64 * ((p + 63) / 64) - 1))
+            (round_div rm (value xs) (2 ^ (b - p)) * 2 ^ (64 * ((p + 63) / 64) - p))
+    }
+    ensures order {
+        result.2 ≡ nat_cmp (round_div rm (value xs) (2 ^ (b - p)) * 2 ^ (b - p)) (value xs)
+    }
+{
+    let l = ((p as u128 + 63) / 64) as usize;
+    let pad = (64 - p % 64) % 64;
+    let t = b - p as u128;
+    let (exact, up) = round_up(&xs, t, rm);
+    let mut ys = floor_shifted_owned(xs, t, pad, l);
     let mut carry = false;
     if up {
         carry = limbs_add::add_limb_in_place(&mut ys, 1u64 << pad);

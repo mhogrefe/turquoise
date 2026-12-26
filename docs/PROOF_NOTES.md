@@ -1854,3 +1854,18 @@ the Toom-3 notes:
   `round`'s body without `round_up`, so its answers are `round`'s with `round_div rm N 2^t`
   replaced by `N / 2^t + cond up 1 0`, copied by a script; the caller proves that its increment
   is the rounding's (`above-round`, one clause per mode, by `omega` and `grind`).
+- **An owned twin of a function can borrow its proofs wholesale.** `round_owned`,
+  `floor_shifted_owned`, `round_significand_owned` and `round_parts_owned` have the contracts of
+  the borrowing versions with `xs.now` read as `xs`; a script copied the answers, renaming the
+  goals and steps and dropping `.now`. What differed: a `&xs` passed on goes through `deref`, so its
+  facts name `deref.result.now` and need `grind_qf (known.deref.ensures.value)` to reach `xs`;
+  `match &m` keeps the old step names, `match m` loses the `deref`; and non-`pub` helpers between
+  copied answers must not be copied twice.
+- **Taking the last step out of a loop keeps the invariant.** `shr_bits_in_place_from` now runs to
+  `m − 1` without a branch and writes the top limb after it; the invariant changed only from
+  `i ≤ m` to `i < m`, the preserved answer lost its branch on the high limb, and the returns
+  answer does the last step by hand (`P' = P + W·⌊x/B⌋`, so `B·P' + r₀ = value D` by
+  `div-add-mod'`).
+- **An `else if` is a nested join.** `if a {..} else if b {..} else {..}` gives the outer `if` a
+  branch whose record holds the inner `if`'s own `value-field-*` and `branch`; reach the arms as
+  `v2.if-…-else-….branch` and compose the outer and inner `value-field-*-is`.

@@ -65,6 +65,42 @@ fn round_significand(m: &Natural, b: u128, prec: u64, rm: RoundingMode) -> (Natu
     (Natural::from_owned_limbs_asc(limbs), carry, o)
 }
 
+/// `round_significand` for an `m` it may consume: past one word, a `Large` one is rounded in its
+/// own buffer (`limbs_float::round_owned`), with no allocation.
+#[total]
+fn round_significand_owned(m: Natural, b: u128, prec: u64, rm: RoundingMode) -> (Natural, bool, Ordering)
+    requires prec_pos { 1 ≤ prec }
+    requires at_least { prec ≤ b }
+    requires low { 2 ^ (b - 1) ≤ m }
+    requires high { m < 2 ^ b }
+    ensures carry { result.1 ≡ eqb (round_div rm m (2 ^ (b - prec))) (2 ^ prec) }
+    ensures significand {
+        result.0 ≡ cond result.1 (round_div rm m (2 ^ (b - prec)) / 2 ^ 1 * 2 ^ ((64 - prec % 64) % 64))
+            (round_div rm m (2 ^ (b - prec)) * 2 ^ ((64 - prec % 64) % 64))
+    }
+    ensures order { result.2 ≡ nat_cmp (round_div rm m (2 ^ (b - prec)) * 2 ^ (b - prec)) m }
+{
+    if prec <= 64 {
+        // One word: no `Vec` for the rounded limbs.
+        let (w, carry, o) = match &m {
+            Natural::Small(x) => {
+                let xs = [*x];
+                limbs_float::round_word(&xs, b, prec, rm)
+            }
+            Natural::Large { limbs, .. } => limbs_float::round_word(limbs, b, prec, rm),
+        };
+        return (Natural::Small(w), carry, o);
+    }
+    let (limbs, carry, o) = match m {
+        Natural::Small(x) => {
+            let xs = [x];
+            limbs_float::round(&xs, b, prec, rm)
+        }
+        Natural::Large { limbs, .. } => limbs_float::round_owned(limbs, b, prec, rm),
+    };
+    (Natural::from_owned_limbs_asc(limbs), carry, o)
+}
+
 impl BigExponentFloat {
     /// `±(m / 2^shift) · 2^(e - prec)` rounded to `prec` bits by `rm`, for
     /// `m / 2^shift ∈ [2^(prec-1), 2^prec)`, as parts: the significand, whether the rounding
@@ -90,6 +126,38 @@ impl BigExponentFloat {
         let b = m.significant_bits();
         prove! { b ≡ prec + shift };
         let (significand, carry, o) = round_significand(m, b, prec, y_rm);
+        // The rounding was exact exactly when the core says `Equal`: Exact needs no test of its own.
+        if let RoundingMode::Exact = rm {
+            match o {
+                Ordering::Equal => {}
+                _ => panic!("inexact"),
+            }
+        }
+        let o = if sign { o } else { o.reverse() };
+        (significand, carry, o)
+    }
+
+    /// `round_parts` for an `m` it may consume, rounded in its own buffer
+    /// (`round_significand_owned`).
+    pub fn round_parts_owned<level l>(sign: bool, m: Natural, shift: u128, prec: u64, rm: RoundingMode) -> (Natural, bool, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires low { 2 ^ (prec - 1) * 2 ^ shift ≤ m }
+        requires high { m < 2 ^ prec * 2 ^ shift }
+        ensures rounds {
+            (e : ℤ) → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign m (2 ^ shift) (e -ℤ pos prec)))
+                (specs.Value.finite sign (cond result.1 (e +ℤ pos 1) e) prec result.0) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.0 }
+        panics_only_if {
+            (rm ≡ Exact) × ((e : ℤ) → is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign m (2 ^ shift) (e -ℤ pos prec)))) → ⊥)
+        }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        let b = m.significant_bits();
+        prove! { b ≡ prec + shift };
+        let (significand, carry, o) = round_significand_owned(m, b, prec, y_rm);
         // The rounding was exact exactly when the core says `Equal`: Exact needs no test of its own.
         if let RoundingMode::Exact = rm {
             match o {
@@ -127,7 +195,7 @@ impl BigExponentFloat {
             let width = p + ((64 - prec % 64) % 64) as u128;
             return (b, s << (width - b), false, Ordering::Equal);
         }
-        let (significand, carry, o) = BigExponentFloat::round_parts(sign, &s, b - p, prec, rm);
+        let (significand, carry, o) = BigExponentFloat::round_parts_owned(sign, s, b - p, prec, rm);
         (b, significand, carry, o)
     }
 

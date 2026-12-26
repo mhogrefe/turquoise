@@ -199,7 +199,10 @@ Next, in order:
    that rounds from `b`'s significand itself (`round_above`, through `limbs_float::round_fixed`),
    and `limbs_shift::shl` allocating once. One limb: 118 ns to 35 (Malachite 30); 256 limbs far:
    1102 to 404 (Malachite 472); a near addition at 2 to 256 limbs is still 1.4–1.7× Malachite's
-   (ALGORITHMS).
+   (ALGORITHMS). Then (2026-12-26) the near sum is rounded in its own buffer
+   (`limbs_float::round_owned`), two operands on one scale are added by reference with no shift,
+   and the in-place right shift lost a branch per limb: a near addition is now 1.05–1.23×
+   Malachite's from 2 limbs (714 ns to its 653 at 256), a near gap 1.2–1.5×.
 4. **Next**: `Add` and `Sub` for `Float`, whose `gives` must be in `Type 0` (the rounding relation
    over ℝ is in `Type 1`, so the traits want it over ℚ, with a lemma carrying a rounding from ℝ to
    ℚ); the by-value forms; then multiplication (step 5).
