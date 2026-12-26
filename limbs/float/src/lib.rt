@@ -229,6 +229,50 @@ pub fn round_owned(xs: Vec<u64>, b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>
     (ys, carry, o)
 }
 
+/// The sum or difference `x·2^g ± ⌊y / 2^(64q)⌋` of the top limbs of a sum `x·2^(g + 64q) ± y`,
+/// less one for a difference whose dropped limbs of `y` are not all zero, and with its lowest bit
+/// set if those limbs are not all zero: the dropped part of the exact sum then shows only as a
+/// sticky bit below the rounding bit. The top limbs of `y` are added in place, unshifted.
+#[total]
+pub fn gap_sum(add: bool, xs: &[u64], g: u64, ys: &[u64], q: usize) -> Vec<u64>
+    requires fits { add ≡ false → value ys.now / 2 ^ (64 * q) + 1 ≤ value xs.now * 2 ^ g }
+    ensures {
+        value result ≡ cond add (value xs.now * 2 ^ g + value ys.now / 2 ^ (64 * q))
+            (value xs.now * 2 ^ g - value ys.now / 2 ^ (64 * q) - cond (not (eqb (value ys.now % 2 ^ (64 * q)) 0)) 1 0)
+          + cond (not (eqb (value ys.now % 2 ^ (64 * q)) 0)
+              && eqb (cond add (value xs.now * 2 ^ g + value ys.now / 2 ^ (64 * q))
+                  (value xs.now * 2 ^ g - value ys.now / 2 ^ (64 * q) - 1) % 2) 0) 1 0
+    }
+{
+    let mut zs = limbs_shift::shl(xs, g);
+    let n = ys.len();
+    let k = if q < n { q } else { n };
+    let hi = &ys[k..];
+    prove! { value hi.now ≡ value ys.now / 2 ^ (64 * q) };
+    if zs.len() < hi.len() {
+        zs.resize_with_copies(hi.len(), 0);
+    }
+    prove! { (value zs ≡ value xs.now * 2 ^ g) × (length hi.now ≤ length zs) × (1 ≤ length zs) };
+    let sticky = !limbs_cmp::all_zero(&ys[..k]);
+    prove! { sticky ≡ not (eqb (value ys.now % 2 ^ (64 * q)) 0) };
+    if add {
+        limbs_add::add_in_place(&mut zs, hi);
+    } else {
+        limbs_sub::sub_in_place(&mut zs, hi);
+        if sticky {
+            limbs_sub::sub_in_place(&mut zs, &[1]);
+        }
+    }
+    prove! {
+        (value zs ≡ cond add (value xs.now * 2 ^ g + value ys.now / 2 ^ (64 * q))
+            (value xs.now * 2 ^ g - value ys.now / 2 ^ (64 * q) - cond sticky 1 0)) × (1 ≤ length zs)
+    };
+    if sticky && zs[0] & 1 == 0 {
+        zs[0] += 1;
+    }
+    zs
+}
+
 /// `⌊N / 2^(b-p)⌋ + up` for a number `N` of `b ≥ p` bits and an increment the caller has decided,
 /// as a significand of precision `p`, as in `round`: also whether it carried to `2^p`. For a
 /// rounding whose deciding bits are not all in `xs`, such as a sum with an operand far below.

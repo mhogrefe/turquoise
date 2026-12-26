@@ -1869,3 +1869,23 @@ the Toom-3 notes:
 - **An `else if` is a nested join.** `if a {..} else if b {..} else {..}` gives the outer `if` a
   branch whose record holds the inner `if`'s own `value-field-*` and `branch`; reach the arms as
   `v2.if-…-else-….branch` and compose the outer and inner `value-field-*-is`.
+- **A sticky bit is easiest to prove as its own lowest bit.** Rather than a rounding core that
+  takes a separate flag, `gap_sum` sets bit 0 of the top part when the dropped limbs are nonzero,
+  and `integer_parts_sticky` rounds that number with the existing `round_significand_owned`. The
+  one new fact is that `n·2^j + lo` over `2^(j+t)` and `n` with bit 0 set over `2^t` read alike
+  when `t ≥ 2`; both bracket the same `2c + i` over 4, so `Guard.antt`'s `guard-reads` and
+  `guard-cmp` give the rounding and the comparison with no case on the mode (`sticky-brackets`:
+  one helper `brackets-of` from `a = c·b + R`, `R < b`, and `R`'s products written out for `omega`).
+- **`prove!` checkpoints shrink the answers.** In `gap_sum` and in `add_magnitudes`'s gap branch, a
+  `prove!` after each phase (`value hi = value ys / 2^(64q)`; the buffer's value and length; the
+  sticky flag; the sum after adding; the `Natural` made from it) let the tactic prove the
+  preconditions on its own and left each answer one small step. A clause states the result in
+  terms of the arguments (`mb.now`, `mc.now`), so the four arms of a `match` on two `Natural`s are
+  answered once.
+- **A loop split in two needs the second loop's entry answered.** `while i < m {..} while carry
+  && i < n {..}` gives `loop-carry-init` (or `loop-borrow-init`), which the default tactic may
+  leave: from the first loop's exit (`m ≤ i`) and invariant (`i ≤ m`), `take i ys = ys`.
+- **A callee that only promises a value can stop a later index.** `zs[0]` after
+  `add_in_place(&mut zs, ..)` needs `0 < length zs`, which `add_in_place`'s contract did not say;
+  an `ensures length { length xs.old ≤ length xs.new }`, carried as `length args.xs.old ≤ n` in
+  both invariants, fixed it.

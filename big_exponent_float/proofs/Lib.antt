@@ -59,7 +59,7 @@ from Rattle.core.specs.Derive.Paths use nat-less, nat-greater
 from native.Nat use mul-mod_left
 from native.Nat use div-add-mod', mod-lt
 from Rattle.big_exponent_float.specs.Convert use brackets
-from Rattle.big_exponent_float.specs.Lemmas.Guard use top-exact, top-truncated, brackets-transfer, brackets-range, brackets-halve, guard-reads, reads-round, guard-cmp, allows-inexact, guard_bits, cross, brackets-le, guard-binade, guard_bits-binade
+from Rattle.big_exponent_float.specs.Lemmas.Guard use Reads, sticky-reads, sticky-cmp, top-exact, top-truncated, brackets-transfer, brackets-range, brackets-halve, guard-reads, reads-round, guard-cmp, allows-inexact, guard_bits, cross, brackets-le, guard-binade, guard_bits-binade
 from native.Bits use two-pow-pos
 from std.Bool use not, ◌&&◌, ◌||◌
 from Rattle.base.specs.Lemmas.Rounding use round-exact, exact-order
@@ -92,6 +92,11 @@ from Rattle.big_exponent_float.specs.Value use of_parts, of_word_parts, zero as 
 from Rattle.big_exponent_float.specs.Convert use set_prec_panics
 from std.Logic use ◌≢◌
 from std.Bool use Bool
+from Rattle.big_exponent_float.crate.needs use precision-impl-BigExponentFloat-integer_parts_sticky-round_significand_owned-significand-requires-clause-at_least-goal, precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-bits-goal, precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-aligned-goal, precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-rounds-goal, precision-impl-BigExponentFloat-integer_parts_sticky-panic!abort-allowed-goal
+from std.Bool use not, ◌&&◌
+from native.Nat use le-div_iff_mul-le, div-lt_iff_lt-mul
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.big_exponent_float.specs.Lemmas.Add use add-sub-cancel, shifted-scale
 from Rattle.big_exponent_float.crate.needs use precision-round_significand-returns-then-prec-le64-clause-significand-goal,
     precision-round_significand-returns-clause-significand-goal
 from Rattle.limbs_value.specs.Value use value
@@ -1575,6 +1580,195 @@ precision-impl-BigExponentFloat-round_parts_owned-panic!abort-allowed known _ =
         ] in
     (known.in-Exact.is, λ e f. nd (member-divides {R = ℝ} s m D p (e -ℤ pos p) one dp known.requires.low known.requires.high f))
 
+
+
+-- ---- `integer_parts_sticky`: `n · 2^j + lo` rounded from `s`, which is `n` with a sticky bit
+
+-- `s` of `b` bits and at least `2^(p+1)`: `b ≥ p + 2`, and `s / 2^(b-p)` is in the binade.
+sticky-binade : (m b p : ℕ) → 1 ≤ p → 2 ^ (p + 1) ≤ m → m < 2 ^ b → (0 < b → 2 ^ (b - 1) ≤ m)
+    → (p + 2 ≤ b) × (2 ^ (p - 1) * 2 ^ (b - p) ≤ m) × (m < 2 ^ p * 2 ^ (b - p))
+sticky-binade m b p one lo hi nd =
+    let c : (b ≤ p + 1) ⊎ (p + 2 ≤ b) = omega in
+    let pb : p + 2 ≤ b = elim c [
+        inl le ↦ absurd (omega (lo, hi, two-pow-le-two-pow b (p + 1) le))
+      | inr ok ↦ ok
+      ] in
+    let e1 : (p - 1) + (b - p) ≡ b - 1 = omega pb in
+    let e2 : p + (b - p) ≡ b = omega pb in
+    let l : 2 ^ (p - 1) * 2 ^ (b - p) ≡ 2 ^ (b - 1) = sym (pow-add 2 (p - 1) (b - p)) ∙ ap (λ x. 2 ^ x) e1 in
+    let h : 2 ^ p * 2 ^ (b - p) ≡ 2 ^ b = sym (pow-add 2 p (b - p)) ∙ ap (λ x. 2 ^ x) e2 in
+    (pb, omega (l, nd (omega pb)), omega (h, hi))
+
+-- What rounding reads of `N = n 2^j + lo` over `E = 2^(j + t)` and of `m` over `2^t`, the same.
+sticky-facts : (ym : rounding-RoundingMode) (m t p n j lo : ℕ) → 2 ≤ t → 2 ^ (p - 1) * 2 ^ t ≤ m → m < 2 ^ p * 2 ^ t
+    → lo < 2 ^ j → m ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0
+    → (round_div ym (n * 2 ^ j + lo) (2 ^ (j + t)) ≡ round_div ym m (2 ^ t))
+      × ((r : ℕ) → nat_cmp (r * 2 ^ (j + t)) (n * 2 ^ j + lo) ≡ nat_cmp (r * 2 ^ t) m)
+      × (eqb ((n * 2 ^ j + lo) % 2 ^ (j + t)) 0 ≡ eqb (m % 2 ^ t) 0)
+      × (2 ^ (p - 1) * 2 ^ (j + t) ≤ n * 2 ^ j + lo) × (n * 2 ^ j + lo < 2 ^ p * 2 ^ (j + t))
+sticky-facts ym m t p n j lo two lo-m hi-m lj se =
+    let N = n * 2 ^ j + lo in
+    let E = 2 ^ (j + t) in
+    let D = 2 ^ t in
+    let ep : 0 < E = two-pow-pos (j + t) in
+    let dp : 0 < D = two-pow-pos t in
+    let rd : Reads N E m D = subst (λ x. Reads N E x D) (sym se) (sticky-reads n j lo t two lj) in
+    let fl : N / E ≡ m / D = rd.floor in
+    let a : 2 ^ (p - 1) ≤ m / D = (le-div_iff_mul-le {k = D} {x = 2 ^ (p - 1)} {y = m} dp).1 lo-m in
+    let b : m / D < 2 ^ p = (div-lt_iff_lt-mul {k = D} {x = m} {y = 2 ^ p} dp).1 hi-m in
+    let lo-n : 2 ^ (p - 1) * E ≤ N = (le-div_iff_mul-le {k = E} {x = 2 ^ (p - 1)} {y = N} ep).0 (omega (a, fl)) in
+    let hi-n : N < 2 ^ p * E = (div-lt_iff_lt-mul {k = E} {x = N} {y = 2 ^ p} ep).0 (omega (b, fl)) in
+    ( reads-round ym N E m D rd
+    , λ r. subst (λ x. nat_cmp (r * E) N ≡ nat_cmp (r * D) x) (sym se) (sticky-cmp r n j lo t two lj)
+    , rd.zero, lo-n, hi-n )
+
+pub precision-impl-BigExponentFloat-integer_parts_sticky-round_significand_owned-significand-requires-clause-at_least {𝓁} : precision-impl-BigExponentFloat-integer_parts_sticky-round_significand_owned-significand-requires-clause-at_least-goal {𝓁}
+precision-impl-BigExponentFloat-integer_parts_sticky-round_significand_owned-significand-requires-clause-at_least known =
+    let sb = sticky-binade known.args.s known.significant_bits-b.result known.args.prec known.requires.prec_pos known.requires.above
+        known.significant_bits-b.ensures.below known.significant_bits-b.ensures.needed in
+    omega sb.0
+
+pub precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-bits {𝓁} : precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-bits-goal {𝓁}
+precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-bits known =
+    let b = known.significant_bits-b.result in
+    let sb = sticky-binade known.args.s b known.args.prec known.requires.prec_pos known.requires.above
+        known.significant_bits-b.ensures.below known.significant_bits-b.ensures.needed in
+    (known.significant_bits-b.ensures.below, known.significant_bits-b.ensures.needed (omega sb.0), sb.0, known.significant_bits-b.ensures.bounded)
+
+pub precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-aligned {𝓁} : precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-aligned-goal {𝓁}
+precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-aligned known =
+    let m = known.args.s in
+    let p = known.args.prec in
+    let one : 1 ≤ p = known.requires.prec_pos in
+    let b = known.significant_bits-b.result in
+    let sb = sticky-binade m b p one known.requires.above known.significant_bits-b.ensures.below known.significant_bits-b.ensures.needed in
+    let D = 2 ^ (b - p) in
+    let dp : 0 < D = two-pow-pos (b - p) in
+    let ym = known.if-sign.y_rm in
+    let R = known.round_significand_owned-significand in
+    let rs = R.result in
+    let r = round_div ym m D in
+    let carry-e : rs.1 ≡ eqb r (2 ^ p) = R.ensures.carry in
+    let sig-e : rs.0 ≡ cond rs.1 (r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (r * 2 ^ ((64 - p % 64) % 64)) = R.ensures.significand in
+    let bd = round_div-binade ym m D p dp sb.1 sb.2 in
+    elim (bool-cases rs.1) [
+      inl ct ↦
+        let rp : r ≡ 2 ^ p = (eqb-eq-true_iff r (2 ^ p)).0 (sym carry-e ∙ ct) in
+        let pb : p < suc p = omega in
+        let lo : 2 ^ (suc p - 1) ≤ r = let sp : suc p - 1 ≡ p = omega in omega (rp, ap (λ x. 2 ^ x) sp) in
+        let me : rs.0 ≡ r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64) =
+            sig-e ∙ ap (λ c. cond c (r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (r * 2 ^ ((64 - p % 64) % 64))) ct in
+        code-aligned-carry p r (suc p) rs.0 one bd.1 pb lo me
+    | inr cf ↦
+        let ne : r ≢ 2 ^ p = (eqb-eq-false_iff r (2 ^ p)).0 (sym carry-e ∙ cf) in
+        let hi : r < 2 ^ p = omega (bd.1, ne) in
+        let bp : p ≤ p = omega in
+        let me : rs.0 ≡ r * 2 ^ ((64 - p % 64) % 64) =
+            sig-e ∙ ap (λ c. cond c (r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (r * 2 ^ ((64 - p % 64) % 64))) cf in
+        code-aligned-plain p r p rs.0 one bd.0 hi bp me
+    ]
+
+pub precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-rounds {𝓁} : precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-rounds-goal {𝓁}
+precision-impl-BigExponentFloat-integer_parts_sticky-returns-clause-rounds known n j lo w lj se =
+    let s = known.args.sign in
+    let m = known.args.s in
+    let p = known.args.prec in
+    let rm = known.args.rm in
+    let one : 1 ≤ p = known.requires.prec_pos in
+    let b = known.significant_bits-b.result in
+    let sb = sticky-binade m b p one known.requires.above known.significant_bits-b.ensures.below known.significant_bits-b.ensures.needed in
+    let t = b - p in
+    let D = 2 ^ t in
+    let dp : 0 < D = two-pow-pos t in
+    let ym = known.if-sign.y_rm in
+    let R = known.round_significand_owned-significand in
+    let rs = R.result in
+    let r = round_div ym m D in
+    let carry-e : rs.1 ≡ eqb r (2 ^ p) = R.ensures.carry in
+    let sig-e : rs.0 ≡ cond rs.1 (r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (r * 2 ^ ((64 - p % 64) % 64)) = R.ensures.significand in
+    let ord-e : rs.2 ≡ nat_cmp (r * D) m = R.ensures.order in
+    let bd = round_div-binade ym m D p dp sb.1 sb.2 in
+    let N = n * 2 ^ j + lo in
+    let E = 2 ^ (j + t) in
+    let ep : 0 < E = two-pow-pos (j + t) in
+    let F = sticky-facts ym m t p n j lo (omega sb.0) sb.1 sb.2 lj se in
+    let e = w +ℤ pos (j + b) in
+    let k = e -ℤ pos p in
+    let ye : ym ≡ cond s rm (negate rm) = elim known.if-sign.branch [
+        inl v ↦ rw v.if-sign.is v.y_rm-is
+      | inr v ↦ rw v.if-sign.is (v.y_rm-is ∙ v.mirror-y_rm.ensures.value)
+      ] in
+    let ex : rm ≡ Exact → N % E ≡ 0 = elim known.after-match-rm.branch [
+        inl v ↦ λ _. cmp-equal-mod r E N (F.1 r ∙ sym ord-e ∙ v.in-Equal.is)
+      | inr v ↦ λ c. absurd (grind_qf (c, v.in_default.is))
+      ] in
+    let al2 = allows-mirror s rm ym N E ye ex in
+    let o = rs.2 in
+    let rd = rounds-div {R = ℝ} s N E p k rm ym r o one ep F.3 F.4 ye al2 (sym F.0) (ord-e ∙ sym (F.1 r)) in
+    let oe : known.if-sign-2.o ≡ cond s o (reversed o) = elim known.if-sign-2.branch [
+        inl v ↦ rw v.if-sign-2.is v.o-is
+      | inr v ↦ rw v.if-sign-2.is (v.o-is ∙ v.reverse-o.ensures.value)
+      ] in
+    let fe : finite s (cond rs.1 (e +ℤ pos 1) e) p rs.0 ≡ of_rounded s k p r = elim (bool-cases rs.1) [
+        inl ct ↦
+          let rp : r ≡ 2 ^ p = (eqb-eq-true_iff r (2 ^ p)).0 (sym carry-e ∙ ct) in
+          let pb : p < suc p = omega in
+          let lo' : 2 ^ (suc p - 1) ≤ r = let sp : suc p - 1 ≡ p = omega in omega (rp, ap (λ x. 2 ^ x) sp) in
+          let me : rs.0 ≡ r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64) =
+              sig-e ∙ ap (λ c. cond c (r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (r * 2 ^ ((64 - p % 64) % 64))) ct in
+          ap (λ c. finite s (cond c (e +ℤ pos 1) e) p rs.0) ct
+            ∙ code-carry s k (e +ℤ pos 1) p r (suc p) rs.0 one rd.3 pb lo' me (exp-back-carry e p)
+      | inr cf ↦
+          let ne : r ≢ 2 ^ p = (eqb-eq-false_iff r (2 ^ p)).0 (sym carry-e ∙ cf) in
+          let hi : r < 2 ^ p = omega (bd.1, ne) in
+          let bp : p ≤ p = omega in
+          let me : rs.0 ≡ r * 2 ^ ((64 - p % 64) % 64) =
+              sig-e ∙ ap (λ c. cond c (r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64)) (r * 2 ^ ((64 - p % 64) % 64))) cf in
+          ap (λ c. finite s (cond c (e +ℤ pos 1) e) p rs.0) cf ∙ code-plain s k e p r p rs.0 hi bp me (exp-back e p)
+      ] in
+    let te : j + b - p ≡ j + t = omega sb.0 in
+    let v : scaled_value s N E k ≡ signed s (nat N Q.* pow2 w) =
+        ap (λ x. scaled_value s N (2 ^ x) k) (sym te) ∙ shifted-scale s N (j + b) p e (omega sb.0)
+          ∙ ap (λ z. signed s (nat N Q.* pow2 z)) (add-sub-cancel w (j + b)) in
+    let X = rat {R = ℝ} (scaled_value s N E k) in
+    let base = subst (λ a. RoundsNum {R = ℝ} p rm X a known.if-sign-2.o) (sym fe)
+      (subst (λ c. RoundsNum {R = ℝ} p rm X (of_rounded s k p r) c) (sym oe) rd.0) in
+    subst (λ x. RoundsNum {R = ℝ} p rm (rat x) (finite s (cond rs.1 (e +ℤ pos 1) e) p rs.0) known.if-sign-2.o) v base
+
+pub precision-impl-BigExponentFloat-integer_parts_sticky-panic!abort-allowed {𝓁} : precision-impl-BigExponentFloat-integer_parts_sticky-panic!abort-allowed-goal {𝓁}
+precision-impl-BigExponentFloat-integer_parts_sticky-panic!abort-allowed known _ =
+    let s = known.args.sign in
+    let m = known.args.s in
+    let p = known.args.prec in
+    let one : 1 ≤ p = known.requires.prec_pos in
+    let b = known.significant_bits-b.result in
+    let sb = sticky-binade m b p one known.requires.above known.significant_bits-b.ensures.below known.significant_bits-b.ensures.needed in
+    let t = b - p in
+    let D = 2 ^ t in
+    let ym = known.if-sign.y_rm in
+    let R = known.round_significand_owned-significand in
+    let r = round_div ym m D in
+    let ord-e : R.result.2 ≡ nat_cmp (r * D) m = R.ensures.order in
+    let nd : m % D ≡ 0 → ⊥ = λ z.
+        let eq : R.result.2 ≡ Equal = ord-e ∙ exact-cmp ym m D z in
+        elim known.in_default-o.is [
+          inl l ↦ grind_qf (l.is, eq)
+        | inr g ↦ grind_qf (g.is, eq)
+        ] in
+    ( known.in-Exact.is
+    , λ n j lo w lj se f.
+        let N = n * 2 ^ j + lo in
+        let E = 2 ^ (j + t) in
+        let F = sticky-facts ym m t p n j lo (omega sb.0) sb.1 sb.2 lj se in
+        let e = w +ℤ pos (j + b) in
+        let k = e -ℤ pos p in
+        let te : j + b - p ≡ j + t = omega sb.0 in
+        let v : scaled_value s N E k ≡ signed s (nat N Q.* pow2 w) =
+            ap (λ x. scaled_value s N (2 ^ x) k) (sym te) ∙ shifted-scale s N (j + b) p e (omega sb.0)
+              ∙ ap (λ z. signed s (nat N Q.* pow2 z)) (add-sub-cancel w (j + b)) in
+        let f' = subst (λ x. is_float {R = ℝ} p (fin (rat x))) (sym v) f in
+        let nz : N % E ≡ 0 = member-divides {R = ℝ} s N E p k one (two-pow-pos (j + t)) F.3 F.4 f' in
+        nd (grind (F.2, nz)) )
 
 
 pub precision-round_significand_owned-returns-then-prec-le64-clause-significand {𝓁} : precision-round_significand_owned-returns-then-prec-le64-clause-significand-goal {𝓁}
