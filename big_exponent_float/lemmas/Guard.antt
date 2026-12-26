@@ -1,0 +1,406 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rounding a quotient from its top bits (`guarded_quotient` and `round_guarded` in
+-- `src/conversion.rt`). `brackets c i a b` says that `c = ⌊a / b⌋` and whether `a / b` is inexact.
+-- The quotient of the top bits of `a` by those of `b` brackets `a / b` when `b`'s dropped bits
+-- are zero, or when the remainder is at least the quotient; brackets carry over to any pair in
+-- the same ratio; and for `a = 2N`, `2c + inexact` over 4 rounds as `N / E` does, in every mode.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.Bits use two-pow-pos
+from native.Nat use add-mul, div-add-mod', div-eq_of_lt-le, mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_left,
+    mul-lt-mul_of_pos_right, mul_assoc, mul_comm, mul_right_comm, pow-add, pow-suc
+from Rattle.big_exponent_float.specs.Convert use brackets
+from Rattle.big_exponent_float.specs.Lemmas.Convert use lt-cancel
+from Rattle.base.specs.Rounding use allows_round, ceiling_div, nearest_div, round_div
+from Rattle.base.specs.RoundingTarget use negate
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use by_tests, nat_cmp
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `a · D = b · D` gives `a = b`.
+pub eq-cancel-nat : (a b D : ℕ) → 0 < D → a * D ≡ b * D → a ≡ b
+eq-cancel-nat a b D dp e =
+    let c : (a < b) ⊎ (b ≤ a) = omega in
+    elim c [
+      inl lt ↦ absurd (omega (e, mul-lt-mul_of_pos_right {m = a} {n = b} {k = D} lt dp))
+    | inr ge ↦
+        let c2 : (b < a) ⊎ (a ≤ b) = omega in
+        elim c2 [
+          inl lt ↦ absurd (omega (e, mul-lt-mul_of_pos_right {m = b} {n = a} {k = D} lt dp))
+        | inr le ↦ omega
+        ]
+    ]
+
+-- The lower bound, whether or not the quotient is exact.
+pub brackets-le : (c : ℕ) (i : Bool) (a b : ℕ) → brackets c i a b → c * b ≤ a
+brackets-le c true a b h = omega h.1
+brackets-le c false a b h = omega h.1
+
+transfer-hi : (c A B A' B' : ℕ) → 0 < B' → A * B' ≡ A' * B → A < (c + 1) * B → A' < (c + 1) * B'
+transfer-hi c A B A' B' bp' x h =
+    let m : A * B' < (c + 1) * B * B' = mul-lt-mul_of_pos_right h bp' in
+    let r : (c + 1) * B * B' ≡ (c + 1) * B' * B = mul_right_comm (c + 1) B B' in
+    lt-cancel A' ((c + 1) * B') B (omega (m, r, x))
+
+-- **Brackets carry over** between pairs in the same ratio.
+pub brackets-transfer : (c : ℕ) (i : Bool) (A B A' B' : ℕ) → 0 < B → 0 < B' → A * B' ≡ A' * B
+    → brackets c i A B → brackets c i A' B'
+brackets-transfer c true A B A' B' bp bp' x h =
+    let m : c * B * B' < A * B' = mul-lt-mul_of_pos_right h.1 bp' in
+    let r : c * B * B' ≡ c * B' * B = mul_right_comm c B B' in
+    (transfer-hi c A B A' B' bp' x h.0, lt-cancel (c * B') A' B (omega (m, r, x)))
+brackets-transfer c false A B A' B' bp bp' x h =
+    (transfer-hi c A B A' B' bp' x h.0,
+      eq-cancel-nat (c * B') A' B bp (sym (mul_right_comm c B B') ∙ ap (λ t. t * B') h.1 ∙ x))
+
+-- `2^(j + 1) = 2 · 2^j`, as a product with `D` on the right.
+pow-double : (j D : ℕ) → 2 ^ (j + 1) * D ≡ 2 * (2 ^ j * D)
+pow-double j D =
+    let o : j + 1 ≡ suc j = omega in
+    let e : 2 ^ (j + 1) ≡ 2 ^ j * 2 = ap (λ x. 2 ^ x) o ∙ pow-suc 2 j in
+    let f : 2 ^ j * 2 * D ≡ 2 ^ j * D * 2 = mul_right_comm (2 ^ j) 2 D in
+    omega (ap (λ t. t * D) e, f)
+
+-- **The bracketed quotient's range**, from the binade `2^(p-1) ≤ N / D < 2^(p+1)`.
+pub brackets-range : (c : ℕ) (i : Bool) (N D p : ℕ) → 0 < D → 1 ≤ p → brackets c i (2 * N) D
+    → 2 ^ (p - 1) * D ≤ N → N < 2 ^ (p + 1) * D → (2 ^ p ≤ c) × (c < 2 ^ (p + 2))
+brackets-range c i N D p dp one h lo hi =
+    let le = brackets-le c i (2 * N) D h in
+    let up : 2 ^ (p + 2) * D ≡ 2 * (2 ^ (p + 1) * D) = ap (λ x. 2 ^ x * D) (omega) ∙ pow-double (p + 1) D in
+    let lw : 2 ^ p * D ≡ 2 * (2 ^ (p - 1) * D) = ap (λ x. 2 ^ x * D) (omega) ∙ pow-double (p - 1) D in
+    let a : c < 2 ^ (p + 2) = lt-cancel c (2 ^ (p + 2)) D (omega (le, hi, up)) in
+    let b : 2 ^ p < c + 1 = lt-cancel (2 ^ p) (c + 1) D (omega (h.0, lo, lw)) in
+    (omega b, a)
+
+-- The products in `c · B` for `c = 2j` or `c = 2j + 1`.
+even-mul : (c j B : ℕ) → c ≡ 2 * j → c * B ≡ 2 * (j * B)
+even-mul c j B e = ap (λ t. t * B) e ∙ mul_assoc 2 j B
+
+odd-mul : (c j B : ℕ) → c ≡ 2 * j + 1 → c * B ≡ 2 * (j * B) + B
+odd-mul c j B e = ap (λ t. t * B) e ∙ add-mul (2 * j) 1 B ∙ omega (mul_assoc 2 j B)
+
+-- `j · 2B = 2 (j B)` and `(j + 1) · 2B = 2 (j B) + 2B`.
+twice-mul : (j B : ℕ) → (j * (B * 2) ≡ 2 * (j * B)) × ((j + 1) * (B * 2) ≡ 2 * (j * B) + 2 * B)
+twice-mul j B =
+    let f : j * (B * 2) ≡ j * B * 2 = sym (mul_assoc j B 2) in
+    let e : (j + 1) * (B * 2) ≡ j * (B * 2) + 1 * (B * 2) = add-mul j 1 (B * 2) in
+    (omega f, omega (e, f))
+
+-- `c` is `2 ⌊c / 2⌋` or one more.
+parity : (c : ℕ) → ((c ≡ 2 * (c / 2)) × (eqb (c % 2) 0 ≡ true)) ⊎ ((c ≡ 2 * (c / 2) + 1) × (eqb (c % 2) 0 ≡ false))
+parity c =
+    let d = div-add-mod' c 2 in
+    let m : c % 2 < 2 = mod-lt c {m = 2} omega in
+    let cs : (c % 2 ≡ 0) ⊎ (c % 2 ≡ 1) = omega in
+    elim cs [ inl z ↦ inl (omega (d, z), rw z refl) | inr o ↦ inr (omega (d, o), rw o refl) ]
+
+-- **Halving**: brackets of `a / b` give those of `a / 2b`, inexact if `c` was odd.
+pub brackets-halve : (c : ℕ) (i : Bool) (a b : ℕ) → 0 < b → brackets c i a b
+    → brackets (c / 2) (i || not (eqb (c % 2) 0)) a (b * 2)
+brackets-halve c i a b bp h =
+    let j = c / 2 in
+    let tw = twice-mul j b in
+    let le = brackets-le c i a b h in
+    elim (parity c) [
+      inl ev ↦
+        let cb = even-mul c j b ev.0 in
+        let c1 = odd-mul (c + 1) j b (omega ev.0) in
+        let hi : a < (j + 1) * (b * 2) = omega (h.0, c1, tw.1) in
+        subst (λ x. brackets j (i || not x) a (b * 2)) (sym ev.1) (even-case i hi (h.1) cb tw.0)
+    | inr od ↦
+        let cb = odd-mul c j b od.0 in
+        let c1 = even-mul (c + 1) (j + 1) b (omega od.0) in
+        let m : (j + 1) * b ≡ j * b + 1 * b = add-mul j 1 b in
+        let hi : a < (j + 1) * (b * 2) = omega (h.0, c1, tw.1, m) in
+        let lo : j * (b * 2) < a = omega (le, cb, tw.0, bp) in
+        subst (λ x. brackets j (i || not x) a (b * 2)) (sym od.1) (odd-case i hi lo)
+    ]
+  where
+    even-case : (i : Bool) → a < (c / 2 + 1) * (b * 2) → cond i (c * b < a) (c * b ≡ a) → c * b ≡ 2 * (c / 2 * b)
+        → c / 2 * (b * 2) ≡ 2 * (c / 2 * b) → brackets (c / 2) (i || not true) a (b * 2)
+    even-case true hi l cb t = (hi, omega (l, cb, t))
+    even-case false hi l cb t = (hi, omega (l, cb, t))
+    odd-case : (i : Bool) → a < (c / 2 + 1) * (b * 2) → c / 2 * (b * 2) < a → brackets (c / 2) (i || not false) a (b * 2)
+    odd-case true hi lo = (hi, lo)
+    odd-case false hi lo = (hi, lo)
+
+-- `2c + inexact`, the four cases of its last two bits.
+abbrev pub guard_bits : ℕ → Bool → ℕ
+guard_bits c i = 2 * c + cond i 1 0
+
+-- What rounding reads of a quotient: the floor, the remainder's comparisons with half the
+-- divisor, and whether it is zero.
+pub record Reads (N E M F : ℕ) : Type 0 where
+  pub floor : N / E ≡ M / F
+  pub zero : eqb (N % E) 0 ≡ eqb (M % F) 0
+  pub below : ltb (2 * (N % E)) E ≡ ltb (2 * (M % F)) F
+  pub above : ltb E (2 * (N % E)) ≡ ltb F (2 * (M % F))
+
+-- `N / E` from `j E ≤ N < (j + 1) E`, and its remainder.
+quot-rem : (N E j : ℕ) → 0 < E → j * E ≤ N → N < j * E + E → (N / E ≡ j) × (N % E ≡ N - j * E)
+quot-rem N E j ep lo hi =
+    let m : (j + 1) * E ≡ j * E + 1 * E = add-mul j 1 E in
+    let q : N / E ≡ j = div-eq_of_lt-le E lo (omega (hi, m)) in
+    let d = div-add-mod' N E in
+    (q, omega (d, ap (λ t. t * E) q))
+
+-- **The guard reads as the quotient**: for `brackets c i (2N) E`, `N / E` and `(2c + i) / 4` agree
+-- on everything that rounding reads.
+pub guard-reads : (c : ℕ) (i : Bool) (N E : ℕ) → 0 < E → brackets c i (2 * N) E → Reads N E (guard_bits c i) 4
+guard-reads c i N E ep h =
+    let j = c / 2 in
+    let le = brackets-le c i (2 * N) E h in
+    elim (parity c) [
+      inl ev ↦
+        let cb = even-mul c j E ev.0 in
+        let c1 = odd-mul (c + 1) j E (omega ev.0) in
+        let qr = quot-rem N E j ep (omega (le, cb)) (omega (h.0, c1)) in
+        even-reads i ev.0 qr.0 qr.1 (h.1) cb
+    | inr od ↦
+        let cb = odd-mul c j E od.0 in
+        let c1 = even-mul (c + 1) (j + 1) E (omega od.0) in
+        let m : (j + 1) * E ≡ j * E + 1 * E = add-mul j 1 E in
+        let qr = quot-rem N E j ep (omega (le, cb)) (omega (h.0, c1, m)) in
+        odd-reads i od.0 qr.0 qr.1 (h.1) cb
+    ]
+  where
+    even-reads : (i : Bool) → c ≡ 2 * (c / 2) → N / E ≡ c / 2 → N % E ≡ N - c / 2 * E
+        → cond i (c * E < 2 * N) (c * E ≡ 2 * N) → c * E ≡ 2 * (c / 2 * E) → Reads N E (guard_bits c i) 4
+    even-reads true ce q r l cb =
+        let g : guard_bits c true / 4 ≡ c / 2 = omega ce in
+        let gm : guard_bits c true % 4 ≡ 1 = omega ce in
+        let rp : 0 < N % E = omega (r, l, cb) in
+        let rh : 2 * (N % E) < E = omega (r, cb, h.0, odd-mul (c + 1) (c / 2) E (omega ce)) in
+        record { floor = q ∙ sym g; zero = rw gm (grind rp); below = rw gm (grind rh); above = rw gm (grind rh) }
+    even-reads false ce q r l cb =
+        let g : guard_bits c false / 4 ≡ c / 2 = omega ce in
+        let gm : guard_bits c false % 4 ≡ 0 = omega ce in
+        let rz : N % E ≡ 0 = omega (r, l, cb) in
+        record { floor = q ∙ sym g; zero = rw (gm, rz) refl; below = rw (gm, rz) (grind ep); above = rw (gm, rz) (grind ep) }
+    odd-reads : (i : Bool) → c ≡ 2 * (c / 2) + 1 → N / E ≡ c / 2 → N % E ≡ N - c / 2 * E
+        → cond i (c * E < 2 * N) (c * E ≡ 2 * N) → c * E ≡ 2 * (c / 2 * E) + E → Reads N E (guard_bits c i) 4
+    odd-reads true ce q r l cb =
+        let g : guard_bits c true / 4 ≡ c / 2 = omega ce in
+        let gm : guard_bits c true % 4 ≡ 3 = omega ce in
+        let ra : E < 2 * (N % E) = omega (r, l, cb) in
+        record { floor = q ∙ sym g; zero = rw gm (grind ra); below = rw gm (grind ra); above = rw gm (grind ra) }
+    odd-reads false ce q r l cb =
+        let g : guard_bits c false / 4 ≡ c / 2 = omega ce in
+        let gm : guard_bits c false % 4 ≡ 2 = omega ce in
+        let re : 2 * (N % E) ≡ E = omega (r, l, cb) in
+        record { floor = q ∙ sym g; zero = rw gm (grind (re, ep)); below = rw (gm, re) (grind ep); above = rw (gm, re) (grind ep) }
+
+-- **The same rounding**, in every mode, of two quotients that read alike.
+pub reads-round : (m : rounding-RoundingMode) (N E M F : ℕ) → Reads N E M F → round_div m N E ≡ round_div m M F
+reads-round Down N E M F r = r.floor
+reads-round Floor N E M F r = r.floor
+reads-round Exact N E M F r = r.floor
+reads-round Up N E M F r = rw (r.floor, r.zero) refl
+reads-round Ceiling N E M F r = rw (r.floor, r.zero) refl
+reads-round Nearest N E M F r = rw (r.below, r.above, r.floor) refl
+
+-- **The same comparison** of any `r` with `N / E` and with `(2c + i) / 4`.
+pub guard-cmp : (r c : ℕ) (i : Bool) (N E : ℕ) → 0 < E → brackets c i (2 * N) E
+    → nat_cmp (r * E) N ≡ nat_cmp (r * 4) (guard_bits c i)
+guard-cmp r c i N E ep h =
+    let le = brackets-le c i (2 * N) E h in
+    let cs : (2 * r + 1 ≤ c) ⊎ (2 * r ≡ c) ⊎ (c + 1 ≤ 2 * r) = omega in
+    let tr : 2 * r * E ≡ 2 * (r * E) = mul_assoc 2 r E in
+    elim cs [
+      inl lt ↦
+        let a : (2 * r + 1) * E ≤ c * E = mul-le-mul_right E lt in
+        let b : (2 * r + 1) * E ≡ 2 * r * E + 1 * E = add-mul (2 * r) 1 E in
+        let x : r * E < N = omega (a, b, tr, le, ep) in
+        let y : r * 4 < guard_bits c i = gb-lo c i r lt in
+        cmp-same (r * E) N (r * 4) (guard_bits c i) (lt-true (r * E) N x ∙ sym (lt-true (r * 4) (guard_bits c i) y))
+          (lt-false N (r * E) (omega x) ∙ sym (lt-false (guard_bits c i) (r * 4) (omega y)))
+    | inr rest ↦ elim rest [
+        inl eq ↦ middle i eq (h.1)
+      | inr gt ↦
+          let a : (c + 1) * E ≤ 2 * r * E = mul-le-mul_right E gt in
+          let x : N < r * E = omega (a, tr, h.0) in
+          let y : guard_bits c i < r * 4 = gb-hi c i r gt in
+          cmp-same (r * E) N (r * 4) (guard_bits c i) (lt-false (r * E) N (omega x) ∙ sym (lt-false (r * 4) (guard_bits c i) (omega y)))
+          (lt-true N (r * E) x ∙ sym (lt-true (guard_bits c i) (r * 4) y))
+      ]
+    ]
+  where
+    cmp-same : (a b x y : ℕ) → ltb a b ≡ ltb x y → ltb b a ≡ ltb y x → nat_cmp a b ≡ nat_cmp x y
+    cmp-same a b x y e f = ap (λ t. by_tests t (ltb b a)) e ∙ ap (λ t. by_tests (ltb x y) t) f
+    lt-true : (a b : ℕ) → a < b → ltb a b ≡ true
+    lt-true a b h = grind h
+    lt-false : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+    lt-false a b h = grind h
+    gb-lo : (c : ℕ) (i : Bool) (r : ℕ) → 2 * r + 1 ≤ c → r * 4 < guard_bits c i
+    gb-lo c true r h = omega h
+    gb-lo c false r h = omega h
+    gb-hi : (c : ℕ) (i : Bool) (r : ℕ) → c + 1 ≤ 2 * r → guard_bits c i < r * 4
+    gb-hi c true r h = omega h
+    gb-hi c false r h = omega h
+    middle : (i : Bool) → 2 * r ≡ c → cond i (c * E < 2 * N) (c * E ≡ 2 * N) → nat_cmp (r * E) N ≡ nat_cmp (r * 4) (guard_bits c i)
+    middle true e l =
+        let ce : c * E ≡ 2 * (r * E) = ap (λ t. t * E) (sym e) ∙ mul_assoc 2 r E in
+        let x : r * E < N = omega (l, ce) in
+        let y : r * 4 < guard_bits c true = omega e in
+        cmp-same (r * E) N (r * 4) (guard_bits c true) (lt-true (r * E) N x ∙ sym (lt-true (r * 4) (guard_bits c true) y))
+          (lt-false N (r * E) (omega x) ∙ sym (lt-false (guard_bits c true) (r * 4) (omega y)))
+    middle false e l =
+        let ce : c * E ≡ 2 * (r * E) = ap (λ t. t * E) (sym e) ∙ mul_assoc 2 r E in
+        let x : r * E ≡ N = omega (l, ce) in
+        let y : r * 4 ≡ guard_bits c false = omega e in
+        rw (x, y) (cmp-same N N (guard_bits c false) (guard_bits c false) (lt-false N N omega ∙ sym (lt-false (guard_bits c false) (guard_bits c false) omega))
+          (lt-false N N omega ∙ sym (lt-false (guard_bits c false) (guard_bits c false) omega)))
+
+-- Every mode but Exact allows any division.
+pub allows-inexact : (s : Bool) (rm ym : rounding-RoundingMode) (N D : ℕ) → (rm ≡ Exact → ⊥) → ym ≡ cond s rm (negate rm)
+    → allows_round ym N D
+allows-inexact true Floor ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact true Ceiling ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact true Down ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact true Up ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact true Nearest ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact true Exact ym N D h ye = absurd (h refl)
+allows-inexact false Floor ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact false Ceiling ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact false Down ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact false Up ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact false Nearest ym N D h ye = subst (λ m. allows_round m N D) (sym ye) tt
+allows-inexact false Exact ym N D h ye = absurd (h refl)
+
+-- ---- The top bits
+
+-- `a · (b · e · c) = a · b · c · e`.
+rearrange : (a b e c : ℕ) → a * (b * e * c) ≡ a * b * c * e
+rearrange a b e c =
+    ap (λ t. a * t) (mul_right_comm b e c) ∙ sym (mul_assoc a (b * c) e) ∙ ap (λ t. t * e) (sym (mul_assoc a b c))
+
+-- `A < (q + 1) · D₁ · Q` from `A = N₁ Q + a₀` with `a₀ < Q`, `N₁ = q D₁ + R` and `R < D₁`.
+top-below : (A Q N1 a0 D1 q R : ℕ) → A ≡ N1 * Q + a0 → a0 < Q → N1 ≡ q * D1 + R → R < D1 → A < (q + 1) * D1 * Q
+top-below A Q N1 a0 D1 q R ha a0q hn rd =
+    let e1 : (N1 + 1) * Q ≡ N1 * Q + 1 * Q = add-mul N1 1 Q in
+    let e2 : (q + 1) * D1 ≡ q * D1 + 1 * D1 = add-mul q 1 D1 in
+    let b : (N1 + 1) * Q ≤ (q + 1) * D1 * Q = mul-le-mul_right Q (omega (e2, hn, rd)) in
+    omega (ha, a0q, e1, b)
+
+-- **When `d`'s dropped bits are zero**, the quotient of the top bits brackets `A 2^v / (d 2^S)`:
+-- exact unless the remainder or `A`'s dropped bits are nonzero.
+pub top-exact : (A S N1 a0 d v D1 q R : ℕ) → A ≡ N1 * 2 ^ S + a0 → a0 < 2 ^ S → d ≡ D1 * 2 ^ v
+    → N1 ≡ q * D1 + R → R < D1 → brackets q (not (eqb a0 0 && eqb R 0)) (A * 2 ^ v) (d * 2 ^ S)
+top-exact A S N1 a0 d v D1 q R ha a0q hd hn rd =
+    let P = 2 ^ v in
+    let Q = 2 ^ S in
+    let pp : 0 < P = two-pow-pos v in
+    let qp : 0 < Q = two-pow-pos S in
+    let dq : (q + 1) * (d * Q) ≡ (q + 1) * D1 * Q * P = ap (λ t. (q + 1) * (t * Q)) hd ∙ rearrange (q + 1) D1 P Q in
+    let hi : A * P < (q + 1) * (d * Q) =
+        omega (mul-lt-mul_of_pos_right (top-below A Q N1 a0 D1 q R ha a0q hn rd) pp, dq) in
+    let lq : q * (d * Q) ≡ q * D1 * Q * P = ap (λ t. q * (t * Q)) hd ∙ rearrange q D1 P Q in
+    let W = R * Q + a0 in
+    let aw : A ≡ q * D1 * Q + W = omega (ha, ap (λ t. t * Q) hn, add-mul (q * D1) R Q) in
+    let apw : A * P ≡ q * D1 * Q * P + W * P = ap (λ t. t * P) aw ∙ add-mul (q * D1 * Q) W P in
+    (hi, lower (eqb a0 0) (eqb R 0) refl refl W refl pp qp lq apw)
+  where
+    lower : (x y : Bool) → eqb a0 0 ≡ x → eqb R 0 ≡ y → (W : ℕ) → W ≡ R * 2 ^ S + a0 → 0 < 2 ^ v → 0 < 2 ^ S
+        → q * (d * 2 ^ S) ≡ q * D1 * 2 ^ S * 2 ^ v → A * 2 ^ v ≡ q * D1 * 2 ^ S * 2 ^ v + W * 2 ^ v
+        → cond (not (x && y)) (q * (d * 2 ^ S) < A * 2 ^ v) (q * (d * 2 ^ S) ≡ A * 2 ^ v)
+    lower true true ex ey W we pp qp lq apw =
+        let rz : R ≡ 0 = grind ey in
+        let az : a0 ≡ 0 = grind ex in
+        let wz : W ≡ 0 = omega (we, az, ap (λ r. r * 2 ^ S) rz) in
+        omega (lq, apw, ap (λ t. t * 2 ^ v) wz)
+    lower false y ex ey W we pp qp lq apw =
+        let an : 0 < a0 = grind ex in
+        let wp : 0 < W = omega (we, an) in
+        omega (lq, apw, mul-lt-mul_of_pos_right {m = 0} {n = W} {k = 2 ^ v} wp pp)
+    lower true false ex ey W we pp qp lq apw =
+        let rp : 1 ≤ R = grind ey in
+        let rq : 1 * 2 ^ S ≤ R * 2 ^ S = mul-le-mul_right (2 ^ S) rp in
+        let wp : 0 < W = omega (we, rq, qp) in
+        omega (lq, apw, mul-lt-mul_of_pos_right {m = 0} {n = W} {k = 2 ^ v} wp pp)
+
+-- **When the remainder is at least the quotient**, `A 2^v / (d 2^S)` lies strictly between
+-- `q` and `q + 1`, for `d` with any dropped bits.
+pub top-truncated : (A S N1 a0 d v D1 d0 q R : ℕ) → A ≡ N1 * 2 ^ S + a0 → a0 < 2 ^ S → d ≡ D1 * 2 ^ v + d0 → d0 < 2 ^ v
+    → N1 ≡ q * D1 + R → R < D1 → q ≤ R → 0 < A → brackets q true (A * 2 ^ v) (d * 2 ^ S)
+top-truncated A S N1 a0 d v D1 d0 q R ha a0q hd d0v hn rd qr apos =
+    let P = 2 ^ v in
+    let Q = 2 ^ S in
+    let pp : 0 < P = two-pow-pos v in
+    let qp : 0 < Q = two-pow-pos S in
+    let dl : D1 * P ≤ d = omega hd in
+    let ub : (q + 1) * D1 * Q * P ≤ (q + 1) * (d * Q) =
+        let m : (q + 1) * (D1 * P * Q) ≤ (q + 1) * (d * Q) =
+            mul-le-mul-left (q + 1) (mul-le-mul_right Q dl) in
+        omega (m, rearrange (q + 1) D1 P Q) in
+    let hi : A * P < (q + 1) * (d * Q) =
+        omega (mul-lt-mul_of_pos_right (top-below A Q N1 a0 D1 q R ha a0q hn rd) pp, ub) in
+    let lo : q * (d * Q) < A * P = elim (zero-or-pos q) [
+        inl qz ↦
+          let z : q * (d * Q) ≡ 0 = ap (λ t. t * (d * Q)) qz ∙ omega in
+          omega (z, mul-lt-mul_of_pos_right {m = 0} {n = A} {k = P} apos pp)
+      | inr qpos ↦
+          let du : d < (D1 + 1) * P = omega (hd, d0v, add-mul D1 1 P) in
+          let a : q * d < q * ((D1 + 1) * P) = mul-lt-mul_of_pos_left du qpos in
+          let b : q * ((D1 + 1) * P) ≡ (q * D1 + q) * P =
+              sym (mul_assoc q (D1 + 1) P) ∙ ap (λ t. t * P) (mul-add-one q D1) in
+          let c : (q * D1 + q) * P ≤ N1 * P = mul-le-mul_right P (omega (hn, qr)) in
+          let e : q * d * Q < N1 * P * Q = mul-lt-mul_of_pos_right (omega (a, b, c)) qp in
+          let f : N1 * Q * P ≤ A * P = mul-le-mul_right P (omega ha) in
+          omega (e, f, mul_assoc q d Q, mul_right_comm N1 P Q)
+      ] in
+    (hi, lo)
+  where
+    zero-or-pos : (q : ℕ) → (q ≡ 0) ⊎ (0 < q)
+    zero-or-pos q = omega
+    mul-le-mul-left : {m n : ℕ} (k : ℕ) → m ≤ n → k * m ≤ k * n
+    mul-le-mul-left {m} {n} k h = omega (mul-le-mul_right k h, mul_comm m k, mul_comm n k)
+    mul-add-one : (q D : ℕ) → q * (D + 1) ≡ q * D + q
+    mul-add-one q D = omega (mul_comm q (D + 1), add-mul D 1 q, mul_comm D q)
+
+-- **The cross product of the guard's pair and the binade's**: `n 2^a 2^v · d 2^b = 2 n 2^c · d 2^e`
+-- when `a + v + b = 1 + c + e`.
+pub cross : (n d a v b c e : ℕ) → a + v + b ≡ 1 + c + e → n * 2 ^ a * 2 ^ v * (d * 2 ^ b) ≡ 2 * (n * 2 ^ c) * (d * 2 ^ e)
+cross n d a v b c e x =
+    let l : n * 2 ^ a * 2 ^ v * (d * 2 ^ b) ≡ n * d * 2 ^ (a + v + b) =
+        ap (λ t. t * (d * 2 ^ b)) (mul_assoc n (2 ^ a) (2 ^ v) ∙ ap (λ t. n * t) (sym (pow-add 2 a v)))
+          ∙ swap4 n (2 ^ (a + v)) d (2 ^ b) ∙ ap (λ t. n * d * t) (sym (pow-add 2 (a + v) b)) in
+    let r : 2 * (n * 2 ^ c) * (d * 2 ^ e) ≡ n * d * 2 ^ (1 + c + e) =
+        ap (λ t. t * (d * 2 ^ e)) (sym (mul_assoc 2 n (2 ^ c)) ∙ ap (λ t. t * 2 ^ c) (mul_comm 2 n) ∙ mul_assoc n 2 (2 ^ c)
+            ∙ ap (λ t. n * t) (sym (pow-add 2 1 c)))
+          ∙ swap4 n (2 ^ (1 + c)) d (2 ^ e) ∙ ap (λ t. n * d * t) (sym (pow-add 2 (1 + c) e)) in
+    l ∙ ap (λ t. n * d * 2 ^ t) x ∙ sym r
+  where
+    -- `a x · (d y) = a d · (x y)`.
+    swap4 : (a x d y : ℕ) → a * x * (d * y) ≡ a * d * (x * y)
+    swap4 a x d y =
+        mul_assoc a x (d * y) ∙ ap (λ t. a * t) (sym (mul_assoc x d y) ∙ ap (λ t. t * y) (mul_comm x d) ∙ mul_assoc d x y)
+          ∙ sym (mul_assoc a d (x * y))
+
+-- **The guard's binade**: for `2^p ≤ c < 2^(p+1)`, `N / E` is in `[2^(p-1), 2^p)`.
+pub guard-binade : (c : ℕ) (i : Bool) (N E p : ℕ) → 1 ≤ p → brackets c i (2 * N) E → 2 ^ p ≤ c → c < 2 ^ (p + 1)
+    → (2 ^ (p - 1) * E ≤ N) × (N < 2 ^ p * E)
+guard-binade c i N E p one h lo hi =
+    let le = brackets-le c i (2 * N) E h in
+    let a : 2 ^ p * E ≤ c * E = mul-le-mul_right E lo in
+    let b : (c + 1) * E ≤ 2 ^ (p + 1) * E = mul-le-mul_right E (omega hi) in
+    let lw : 2 ^ p * E ≡ 2 * (2 ^ (p - 1) * E) = ap (λ x. 2 ^ x * E) (omega) ∙ pow-double (p - 1) E in
+    let up : 2 ^ (p + 1) * E ≡ 2 * (2 ^ p * E) = pow-double p E in
+    (omega (a, le, lw), omega (h.0, b, up))
+
+-- `2c + i` over 4 is in the binade too.
+pub guard_bits-binade : (c : ℕ) (i : Bool) (p : ℕ) → 1 ≤ p → 2 ^ p ≤ c → c < 2 ^ (p + 1)
+    → (2 ^ (p - 1) * 4 ≤ guard_bits c i) × (guard_bits c i < 2 ^ p * 4)
+guard_bits-binade c i p one lo hi =
+    let lw : 2 ^ p * 1 ≡ 2 * (2 ^ (p - 1) * 1) = ap (λ x. 2 ^ x * 1) (omega) ∙ pow-double (p - 1) 1 in
+    let up : 2 ^ (p + 1) * 1 ≡ 2 * (2 ^ p * 1) = pow-double p 1 in
+    bits-case i (omega (lo, lw)) (omega (hi, up))
+  where
+    bits-case : (i : Bool) → 2 * (2 ^ (p - 1)) ≤ c → c < 2 * 2 ^ p
+        → (2 ^ (p - 1) * 4 ≤ guard_bits c i) × (guard_bits c i < 2 ^ p * 4)
+    bits-case true a b = (omega a, omega b)
+    bits-case false a b = (omega a, omega b)

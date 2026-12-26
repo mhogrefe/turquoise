@@ -8,7 +8,8 @@
 
 use core::cmp::Ordering;
 
-use base::rounding::{DivRound, RoundingMode};
+use base::arithmetic::DivMod;
+use base::rounding::{DivRound, RoundingMode, ShrRound};
 use integer::Integer;
 use natural::Natural;
 use rational::Rational;
@@ -21,7 +22,7 @@ ghost { from Rattle.base.specs.RoundingTarget use fin, negate };
 ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
 ghost { from reals.Dedekind.RealField use ℝ_field };
 ghost { from std.Option use some };
-ghost { from RattleIntegers.Integer use negsuc };
+ghost { from RattleIntegers.Integer use negsuc, negative_part, positive_part };
 ghost { from Rattle.base.types use Exact };
 ghost { from native.Rat use nat };
 
@@ -109,11 +110,97 @@ impl BigExponentFloat {
         }
     }
 
+    /// `c = ⌊n' / d'⌋` for `n' = n·2^-s` and `d' = d·2^-v`, and whether `n' / d'` is inexact
+    /// (`brackets`), from the top bits `top = ⌊n'⌋` and `den = ⌊d'⌋` and the quotient `q` and
+    /// remainder `r` of `top` by `den`. If `d`'s low `v` bits are zero, `c = q`, inexact unless `r`
+    /// and `n`'s dropped bits are 0. Otherwise `n' / d'` lies strictly between `top / (den + 1)`
+    /// and `(top + 1) / den`, which puts it strictly between `q` and `q + 1` when `q ≤ r`; and
+    /// `None` when `r < q`, which needs `v > 0`.
+    #[total]
+    fn guarded_quotient(n: &Natural, d: &Natural, s: i128, v: u128) -> Option<(Natural, bool)>
+        requires num { 0 < n.now }
+        requires den { 2 ^ v ≤ d.now }
+        requires s_small { (negsuc (2 ^ 63) <ℤ s) × (s <ℤ pos (2 ^ 63)) }
+        ensures some {
+            (c : ℕ) (i : Bool) → result ≡ Some (c, i)
+                → specs.Convert.brackets c i (n.now * 2 ^ negative_part s * 2 ^ v) (d.now * 2 ^ positive_part s)
+        }
+        ensures none { result ≡ None → 0 < v }
+    {
+        let (top, exact_n) = if s >= 0 {
+            (n >> (s as u128), n.divisible_by_power_of_two(s as u128))
+        } else {
+            (n << ((-s) as u128), true)
+        };
+        if v == 0 {
+            let (q, r) = (&top).div_mod(d);
+            let inexact = !(exact_n && r == Natural::Small(0));
+            return Some((q, inexact));
+        }
+        let den = d >> v;
+        let exact_d = d.divisible_by_power_of_two(v);
+        let (q, r) = (&top).div_mod(&den);
+        if exact_d {
+            let inexact = !(exact_n && r == Natural::Small(0));
+            Some((q, inexact))
+        } else if r >= q {
+            Some((q, true))
+        } else {
+            None
+        }
+    }
+
+    /// `±x · 2^k` rounded to `prec` bits by `rm`, from `c = ⌊2x⌋ ∈ [2^prec, 2^(prec+2))` and whether
+    /// `2x` is inexact: `x/2` in place of `x` if `c ≥ 2^(prec+1)`, then `2c + inexact` shifted right
+    /// by 2 bits, rounded, which rounds as `x` does since no rounding boundary lies between them.
+    fn round_guarded<level l>(sign: bool, c: Natural, inexact: bool, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires prec_small { prec < 2 ^ 62 }
+        requires low { 2 ^ prec ≤ c }
+        requires high { c < 2 ^ (prec + 2) }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        requires inexact_mode { rm ≡ Exact → ⊥ }
+        ensures rounds {
+            (N D : ℕ) → 0 < D → specs.Convert.brackets c inexact (2 * N) D
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D k))
+                    (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        let (c, inexact, k) = if c.significant_bits() > prec as u128 + 1 {
+            let odd = !c.divisible_by_power_of_two(1);
+            (c >> 1u64, inexact || odd, k + 1)
+        } else {
+            (c, inexact, k)
+        };
+        let m = if inexact { (c << 1u64) + Natural::Small(1) } else { c << 1u64 };
+        let (r, o) = m.shr_round(2u64, y_rm);
+        let pad = (64 - prec % 64) % 64;
+        let carry = r.significant_bits() > prec as u128;
+        let o = if sign { o } else { o.reverse() };
+        if carry {
+            let significand = (r >> 1u64) << pad;
+            (k + prec as i128 + 1, significand, o)
+        } else {
+            let significand = r << pad;
+            (k + prec as i128, significand, o)
+        }
+    }
+
     /// `q` rounded to `prec` bits by `rm`, as parts: `q`'s sign, the exponent (in a word), the
-    /// significand (0 for zero) and how the result compares with `q`. One rounded division of the
-    /// numerator and denominator, scaled to give `prec` or `prec + 1` quotient bits. Panics if `rm` is
-    /// `Exact` and `q` is not a float of precision `prec`, or if `prec` or the bit length of `q`'s
-    /// numerator or denominator is `2^62` or more.
+    /// significand (0 for zero) and how the result compares with `q`. With `x = |q| / 2^k` in
+    /// `[2^(prec-1), 2^(prec+1))`, `guarded_quotient` finds `⌊2x⌋` and whether `2x` is exact from the
+    /// top `prec + 64` bits of the denominator and the matching bits of the numerator, so the cost
+    /// does not grow with longer operands; in the rare case that those bits leave `⌊2x⌋` open, it
+    /// divides by the whole denominator. `round_guarded` rounds from there. `Exact` divides the
+    /// scaled numerator by the scaled denominator, as it has to know that the remainder is zero.
+    /// Panics if `rm` is `Exact` and `q` is not a float of precision `prec`, or if `prec` or the bit
+    /// length of `q`'s numerator or denominator is `2^62` or more.
     pub fn rational_parts<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (bool, i128, Natural, Ordering)
         where l >= 1, logic l
         requires { 1 ≤ prec }
@@ -135,6 +222,20 @@ impl BigExponentFloat {
             panic!("a precision or a bit length of 2 ^ 62 or more");
         }
         let k = bn as i128 - bd as i128 - prec as i128;
+        if let RoundingMode::Exact = rm {
+        } else {
+            let l = prec as u128 + 64;
+            let v = if bd > l { bd - l } else { 0 };
+            let g = match BigExponentFloat::guarded_quotient(n, d, k - 1 + v as i128, v) {
+                Some(g) => g,
+                None => match BigExponentFloat::guarded_quotient(n, d, k - 1, 0) {
+                    Some(g) => g,
+                    None => panic!("unreachable"),
+                },
+            };
+            let (e, m, o) = BigExponentFloat::round_guarded(sign, g.0, g.1, k, prec, rm);
+            return (sign, e, m, o);
+        }
         if k >= 0 {
             let den = d << (k as u128);
             let (e, m, o) = BigExponentFloat::round_scaled(sign, n, &den, k, prec, rm);

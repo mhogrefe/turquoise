@@ -186,11 +186,10 @@ Next, in order:
    a `u128`), so `Float` keeps an `i64` and calls `fit_range` only out of range. One limb to 53
    bits: 26 ns to 15 from a natural, 42 to 13 from a float. `BigExponentFloat`'s own conversions
    are now thin wrappers over the same functions. Rationals followed (`rational_parts`), with an `i128` exponent.
-2. **Faster rational conversion**: `Float`'s `from_rational_prec_round` has its word-exponent
-   path (2026-12-26, `BigExponentFloat::rational_parts`), but the division dominates: 1.6× MPFR's
-   `mpfr_set_q` for one limb, 4× to 7× for a 53-bit result from 64 to 256 limbs, where MPFR
-   divides only the top of the operands, and 4× at 256 limbs to 8199 bits (ALGORITHMS). Dividing
-   truncated operands with a sticky bit, then comparison (step 3 above).
+2. **Comparison** (step 3 above). The rational conversion is done (2026-12-26): its top bits
+   decide the quotient, so a short result costs about 250 ns at any operand length (2.4× MPFR's
+   `mpfr_set_q`, faster than Malachite from 16 limbs on), and a long one is 0.75× Malachite's,
+   2× MPFR's (ALGORITHMS).
 
 ## Special functions
 

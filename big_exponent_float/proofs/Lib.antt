@@ -23,7 +23,7 @@ from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌, ◌<ℤ◌
-from RattleIntegers.Proofs.Integer use one_part_zero, positive_part-neg
+from RattleIntegers.Proofs.Integer use one_part_zero, positive_part-neg, positive_part-add, negative_part-add, negative_part-neg
 from Rattle.rational.specs.Value use signed_fraction
 from native.Rat use den, num
 from native.Int use nat_abs
@@ -55,9 +55,19 @@ from native.Bool use eqb-eq-true_iff, eqb-eq-false_iff
 from Rattle.core.specs.Traits.Cmp use nat_cmp, Less, Greater
 from Rattle.core.specs.Derive.Paths use nat-less, nat-greater
 from native.Nat use mul-mod_left
+from native.Nat use div-add-mod', mod-lt
+from Rattle.big_exponent_float.specs.Convert use brackets
+from Rattle.big_exponent_float.specs.Lemmas.Guard use top-exact, top-truncated, brackets-transfer, brackets-range, brackets-halve, guard-reads, reads-round, guard-cmp, allows-inexact, guard_bits, cross, brackets-le, guard-binade, guard_bits-binade
+from native.Bits use two-pow-pos
+from std.Bool use not, ◌&&◌, ◌||◌
 from Rattle.base.specs.Lemmas.Rounding use round-exact, exact-order
 from Rattle.base.types use rounding-RoundingMode
-from Rattle.big_exponent_float.crate.needs use precision-impl-BigExponentFloat-round_parts-prove-goal,
+from Rattle.big_exponent_float.crate.needs use conversion-impl-BigExponentFloat-guarded_quotient-returns-then-v-eq0-clause-some-goal,
+    conversion-impl-BigExponentFloat-guarded_quotient-returns-clause-some-goal,
+    conversion-impl-BigExponentFloat-round_guarded-returns-clause-rounds-goal, conversion-impl-BigExponentFloat-round_guarded-returns-clause-aligned-goal,
+    conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-low-goal, conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-high-goal,
+    conversion-impl-BigExponentFloat-rational_parts-returns-else-rm-clause-rounds-goal, conversion-impl-BigExponentFloat-rational_parts-guarded_quotient-requires-clause-den-goal,
+    precision-impl-BigExponentFloat-round_parts-prove-goal,
     precision-impl-BigExponentFloat-round_parts-panic!abort-allowed-goal, precision-impl-BigExponentFloat-round_parts-returns-clause-rounds-goal,
     precision-impl-BigExponentFloat-round_parts-returns-clause-aligned-goal,
     precision-impl-BigExponentFloat-prec_round_parts-returns-then-precision-prec-clause-rounds-goal,
@@ -292,6 +302,435 @@ nonneg-np k h = omega (h.by_parts, one_part_zero k)
 
 neg-pp : (k : ℤ) → k <ℤ pos 0 → positive_part k ≡ 0
 neg-pp k h = omega (h.by_parts, one_part_zero k)
+
+-- `guarded_quotient`: the top bits of `n · 2^-s` are `N₁`, with `n mod 2^s` dropped (none when
+-- `s < 0`), and whether that is zero.
+top-split : (n s : _) (N1 : ℕ) (exn : Bool)
+    → ((pos 0 ≤ℤ s) × (N1 ≡ n / 2 ^ positive_part s) × (exn ≡ eqb (n % 2 ^ positive_part s) 0))
+      ⊎ ((s <ℤ pos 0) × (N1 ≡ n * 2 ^ positive_part (neg_ℤ s)) × (exn ≡ true))
+    → (n * 2 ^ negative_part s ≡ N1 * 2 ^ positive_part s + n % 2 ^ positive_part s)
+      × (exn ≡ eqb (n % 2 ^ positive_part s) 0)
+top-split n s N1 exn (inl h) =
+    let z : negative_part s ≡ 0 = nonneg-np s h.0 in
+    let a : n * 2 ^ negative_part s ≡ n = ap (λ t. n * 2 ^ t) z ∙ omega in
+    (a ∙ sym (div-add-mod' n (2 ^ positive_part s)) ∙ ap (λ t. t * 2 ^ positive_part s + n % 2 ^ positive_part s) (sym h.1), h.2)
+top-split n s N1 exn (inr h) =
+    let z : positive_part s ≡ 0 = neg-pp s h.0 in
+    let m : n % 2 ^ positive_part s ≡ 0 = ap (λ t. n % 2 ^ t) z ∙ omega in
+    let e : N1 ≡ n * 2 ^ negative_part s = h.1 ∙ ap (λ t. n * 2 ^ t) (positive_part-neg s) in
+    let w : N1 * 2 ^ positive_part s ≡ N1 = ap (λ t. N1 * 2 ^ t) z ∙ omega in
+    (omega (e, w, m), h.2 ∙ sym (ap (λ t. eqb t 0) m))
+
+-- The flag of `top`'s exactness and the remainder's.
+flag : (exn eq after inexact : Bool) (a0 R : ℕ) → exn ≡ eqb a0 0 → eq ≡ eqb R 0
+    → (after ≡ (exn && eq)) → inexact ≡ not after → inexact ≡ not (eqb a0 0 && eqb R 0)
+flag exn eq after inexact a0 R e1 e2 e3 e4 = e4 ∙ ap not (e3 ∙ rw (e1, e2) refl)
+
+pub conversion-impl-BigExponentFloat-guarded_quotient-returns-then-v-eq0-clause-some {𝓁} : conversion-impl-BigExponentFloat-guarded_quotient-returns-then-v-eq0-clause-some-goal {𝓁}
+conversion-impl-BigExponentFloat-guarded_quotient-returns-then-v-eq0-clause-some known c i e =
+    let n = known.args.n.now in
+    let d = known.args.d.now in
+    let s = known.args.s in
+    let v = known.args.v in
+    let S = positive_part s in
+    let T = known.if-s-ge0 in
+    let N1 = T.value-field-0 in
+    let sp = top-split n s N1 T.value-field-1 (elim T.branch [
+        inl w ↦ inl (w.if-s-ge0.is, w.value-field-0-is ∙ w.shr.ensures.value, w.value-field-1-is ∙ w.divisible_by_power_of_two.ensures.value)
+      | inr w ↦ inr (w.if-s-ge0.is, w.value-field-0-is ∙ w.shl.ensures.value, w.value-field-1-is)
+      ]) in
+    let D = known.div_mod-q.ensures.value in
+    let q = known.div_mod-q.result.0 in
+    let R = known.div_mod-q.result.1 in
+    let hn : N1 ≡ q * d + R = omega (div-add-mod' N1 d, D.1, D.2, ap (λ t. t * d) D.1) in
+    let rd : R < d = rw D.2 (mod-lt N1 D.0) in
+    let hd : d ≡ d * 2 ^ v = omega (ap (λ t. d * 2 ^ t) known.if-v-eq0.is) in
+    let br = top-exact (n * 2 ^ negative_part s) S N1 (n % 2 ^ S) d v d q R sp.0 (mod-lt n (two-pow-pos S)) hd hn rd in
+    let after = known.after-if-exact_n in
+    let fl : known.inexact.result ≡ not (eqb (n % 2 ^ S) 0 && eqb R 0) =
+        flag T.value-field-1 (eqb R 0) after.value known.inexact.result (n % 2 ^ S) R sp.1 refl
+          (elim after.branch [
+            inl w ↦ grind_qf (w.value-is, w.if-exact_n.is, w.eq.ensures.value, w.if-eq.is)
+          | inr w ↦ elim w.not-then-exact_n.branch [
+              inl x ↦ grind_qf (w.value-is, x.if-exact_n.is)
+            | inr x ↦ grind_qf (w.value-is, x.if-exact_n.is, x.eq.ensures.value, x.if-eq.is)
+            ]
+          ]) known.inexact.is in
+    let cq : q ≡ c = cc e in
+    let ii : known.inexact.result ≡ i = cc e in
+    subst (λ x. brackets x i (n * 2 ^ negative_part s * 2 ^ v) (d * 2 ^ S)) cq
+      (subst (λ b. brackets q b (n * 2 ^ negative_part s * 2 ^ v) (d * 2 ^ S)) (sym fl ∙ ii) br)
+
+pub conversion-impl-BigExponentFloat-guarded_quotient-returns-clause-some {𝓁} : conversion-impl-BigExponentFloat-guarded_quotient-returns-clause-some-goal {𝓁}
+conversion-impl-BigExponentFloat-guarded_quotient-returns-clause-some known c i e =
+    let n = known.args.n.now in
+    let d = known.args.d.now in
+    let s = known.args.s in
+    let v = known.args.v in
+    let S = positive_part s in
+    let A = n * 2 ^ negative_part s in
+    let T = known.if-s-ge0 in
+    let N1 = T.value-field-0 in
+    let sp = top-split n s N1 T.value-field-1 (elim T.branch [
+        inl w ↦ inl (w.if-s-ge0.is, w.value-field-0-is ∙ w.shr.ensures.value, w.value-field-1-is ∙ w.divisible_by_power_of_two.ensures.value)
+      | inr w ↦ inr (w.if-s-ge0.is, w.value-field-0-is ∙ w.shl.ensures.value, w.value-field-1-is)
+      ]) in
+    let D1 = known.shr-den.result in
+    let d1 : D1 ≡ d / 2 ^ v = known.shr-den.ensures.value in
+    let D = known.div_mod-q-2.ensures.value in
+    let q = known.div_mod-q-2.result.0 in
+    let R = known.div_mod-q-2.result.1 in
+    let hn : N1 ≡ q * D1 + R = omega (div-add-mod' N1 D1, D.1, D.2, ap (λ t. t * D1) D.1) in
+    let rd : R < D1 = rw D.2 (mod-lt N1 D.0) in
+    let hd : d ≡ D1 * 2 ^ v + d % 2 ^ v = sym (div-add-mod' d (2 ^ v)) ∙ ap (λ t. t * 2 ^ v + d % 2 ^ v) (sym d1) in
+    let a0q : n % 2 ^ S < 2 ^ S = mod-lt n (two-pow-pos S) in
+    let G = n * 2 ^ negative_part s * 2 ^ v in
+    let H = d * 2 ^ S in
+    elim known.if-exact_d.branch [
+      inl w ↦
+        let dz : d % 2 ^ v ≡ 0 = grind (w.if-exact_d.is, known.divisible_by_power_of_two-exact_d.ensures.value) in
+        let br = top-exact A S N1 (n % 2 ^ S) d v D1 q R sp.0 a0q (omega (hd, dz)) hn rd in
+        let after = w.after-if-exact_n-then-exact_d in
+        let fl : w.inexact.result ≡ not (eqb (n % 2 ^ S) 0 && eqb R 0) =
+            flag T.value-field-1 (eqb R 0) after.value w.inexact.result (n % 2 ^ S) R sp.1 refl
+              (elim after.branch [
+                inl x ↦ grind_qf (x.value-is, x.if-exact_n-then-exact_d.is, x.eq-then-exact_n.ensures.value, x.if-eq-then-exact_n.is)
+              | inr x ↦ elim x.not-then-exact_n-then-exact_d.branch [
+                  inl y ↦ grind_qf (x.value-is, y.if-exact_n-then-exact_d.is)
+                | inr y ↦ grind_qf (x.value-is, y.if-exact_n-then-exact_d.is, y.eq-then-exact_n.ensures.value, y.if-eq-then-exact_n.is)
+                ]
+              ]) w.inexact.is in
+        let e2 = sym w.value-is ∙ e in
+        let cq : q ≡ c = cc e2 in
+        let ii : w.inexact.result ≡ i = cc e2 in
+        subst (λ x. brackets x i G H) cq (subst (λ b. brackets q b G H) (sym fl ∙ ii) br)
+    | inr w ↦ elim w.if.branch [
+        inl x ↦
+          let qr : q ≤ R = elim w.after-match-partial_cmp.branch [
+              inl y ↦ grind (w.partial_cmp.ensures.value, y.in-Some.is, y.in-Greater.is)
+            | inr rest ↦ elim rest [
+                inl y ↦ grind (w.partial_cmp.ensures.value, y.in-Some.is, y.in-Equal.is)
+              | inr y ↦ absurd (grind_qf (x.if.is, y.value-is))
+              ]
+            ] in
+          let ap0 : 0 < A = omega (mul-le-mul_right (2 ^ negative_part s) known.requires.num, two-pow-pos (negative_part s)) in
+          let br = top-truncated A S N1 (n % 2 ^ S) d v D1 (d % 2 ^ v) q R sp.0 a0q hd (mod-lt d (two-pow-pos v)) hn rd qr ap0 in
+          let e2 = sym (w.value-is ∙ x.value-is) ∙ e in
+          let cq : q ≡ c = cc e2 in
+          let ii : true ≡ i = cc e2 in
+          subst (λ x. brackets x i G H) cq (subst (λ b. brackets q b G H) ii br)
+      | inr x ↦ absurd (cc (sym (w.value-is ∙ x.value-is) ∙ e))
+      ]
+    ]
+
+-- `round_guarded`: after the halving, `c₁ ∈ [2^p, 2^(p+1))`; the significand is `2c₁ + i₁` rounded
+-- over 4, which rounds as `N / E` does.
+pub conversion-impl-BigExponentFloat-round_guarded-returns-clause-rounds {𝓁} : conversion-impl-BigExponentFloat-round_guarded-returns-clause-rounds-goal {𝓁}
+conversion-impl-BigExponentFloat-round_guarded-returns-clause-rounds known N D dp br =
+    let s = known.args.sign in
+    let c = known.args.c in
+    let i = known.args.inexact in
+    let k = known.args.k in
+    let p = known.args.prec in
+    let rm = known.args.rm in
+    let one : 1 ≤ p = known.requires.prec_pos in
+    let J = known.if-significant_bits-prec in
+    let c1 = J.value-field-0 in
+    let i1 = J.value-field-1 in
+    let k1 = J.value-field-2 in
+    let sb = known.significant_bits.ensures in
+    let bits = known.significant_bits.result in
+    let t1 : 2 ^ (p + 1) ≡ 2 ^ p * 2 = ap (λ x. 2 ^ x) (omega) ∙ pow-suc 2 p in
+    let t2 : 2 ^ (p + 2) ≡ 2 ^ (p + 1) * 2 = ap (λ x. 2 ^ x) (omega) ∙ pow-suc 2 (p + 1) in
+    let range : (2 ^ p ≤ c1) × (c1 < 2 ^ (p + 1)) = elim J.branch [
+        inl w ↦
+          let big : 2 ^ (p + 1) ≤ c = omega (sb.needed (omega w.if-significant_bits-prec.is),
+              two-pow-le-two-pow (p + 1) (bits - 1) (omega w.if-significant_bits-prec.is)) in
+          let ce : c1 ≡ c / 2 = w.value-field-0-is ∙ w.shr.ensures.value in
+          omega (ce, big, known.requires.high, t1, t2)
+      | inr w ↦
+          let ce : c1 ≡ c = w.value-field-0-is in
+          omega (ce, known.requires.low, sb.below, two-pow-le-two-pow bits (p + 1) w.if-significant_bits-prec.is)
+      ] in
+    let I = known.if-inexact-2 in
+    let me : I.m ≡ guard_bits c1 i1 = elim I.branch [
+        inl w ↦ subst (λ b. I.m ≡ guard_bits c1 b) (sym w.if-inexact-2.is)
+            (grind (w.m-is, w.add-m.ensures.value, w.shl.ensures.value))
+      | inr w ↦ subst (λ b. I.m ≡ guard_bits c1 b) (sym w.if-inexact-2.is)
+            (grind (w.m-is, w.shl-m.ensures.value))
+      ] in
+    let g = known.shr_round-r.ensures.value in
+    let r = known.shr_round-r.result.0 in
+    let o = known.shr_round-r.result.1 in
+    let ym = known.if-sign.y_rm in
+    let ye : ym ≡ cond s rm (negate rm) = elim known.if-sign.branch [
+        inl w ↦ rw w.if-sign.is w.y_rm-is
+      | inr w ↦ rw w.if-sign.is (w.y_rm-is ∙ w.mirror-y_rm.ensures.value)
+      ] in
+    let b = known.significant_bits-2.result in
+    let bf = known.significant_bits-2.ensures in
+    let pd : known.pad.result ≡ (64 - p % 64) % 64 = known.pad.is in
+    let hv : (E : ℕ) × (0 < E) × brackets c1 i1 (2 * N) E × (scaled_value s N E k1 ≡ scaled_value s N D k) = elim J.branch [
+        inl w ↦
+          let ce : c1 ≡ c / 2 = w.value-field-0-is ∙ w.shr.ensures.value in
+          let od : w.odd.result ≡ not (eqb (c % 2) 0) = w.odd.is ∙ ap not w.divisible_by_power_of_two.ensures.value in
+          let X = not (eqb (c % 2) 0) in
+          let ie : i1 ≡ (i || X) = w.value-field-1-is ∙ elim w.after-if-inexact.branch [
+              inl x ↦ x.value-is ∙ elim x.after-if-inexact-then-significant_bits-prec.branch [
+                  inl y ↦ sym (ap (λ t. t || X) y.if-inexact.is)
+                | inr y ↦ sym y.if-odd.is ∙ od ∙ sym (ap (λ t. t || X) y.if-inexact.is)
+                ]
+            | inr x ↦ x.value-is ∙ sym x.if-odd.is ∙ od ∙ sym (ap (λ t. t || X) x.if-inexact.is)
+            ] in
+          let bh = brackets-halve c i (2 * N) D dp br in
+          ( D * 2 ^ 1, omega dp,
+            subst (λ t. brackets t i1 (2 * N) (D * 2 ^ 1)) (sym ce) (subst (λ t. brackets (c / 2) t (2 * N) (D * 2 ^ 1)) (sym ie) bh),
+            ap (λ t. scaled_value s N (D * 2 ^ 1) t) w.value-field-2-is ∙ scaled_value-double s N D k dp )
+      | inr w ↦
+          ( D, dp,
+            subst (λ t. brackets t i1 (2 * N) D) (sym w.value-field-0-is) (subst (λ t. brackets c t (2 * N) D) (sym w.value-field-1-is) br),
+            ap (λ t. scaled_value s N D t) w.value-field-2-is )
+      ] in
+    let E = hv.0 in
+    let br1 = hv.2 in
+    let re : r ≡ round_div ym N E =
+        g.0 ∙ ap (λ t. round_div ym t 4) me ∙ sym (reads-round ym N E (guard_bits c1 i1) 4 (guard-reads c1 i1 N E hv.1 br1)) in
+    let oe0 : o ≡ nat_cmp (r * E) N = g.1 ∙ ap (λ t. nat_cmp (r * 4) t) me ∙ sym (guard-cmp r c1 i1 N E hv.1 br1) in
+    let bn = guard-binade c1 i1 N E p one br1 range.0 range.1 in
+    let al = allows-inexact s rm ym N E known.requires.inexact_mode ye in
+    let rd = rounds-div {R = ℝ} s N E p k1 rm ym r o one hv.1 bn.0 bn.1 ye al re oe0 in
+    let oe : known.if-sign-2.o ≡ cond s o (reversed o) = elim known.if-sign-2.branch [
+        inl w ↦ rw w.if-sign-2.is w.o-is
+      | inr w ↦ rw w.if-sign-2.is (w.o-is ∙ w.reverse-o.ensures.value)
+      ] in
+    let fe : finite s known.if-carry.value.0 p known.if-carry.value.1 ≡ of_rounded s k1 p r = elim known.if-carry.branch [
+        inl w ↦
+          let pb : p < b = grind (w.if-carry.is, known.carry.is) in
+          let lo : 2 ^ (b - 1) ≤ r = bf.needed (omega pb) in
+          let me2 : w.shl-significand.result ≡ r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64) =
+              w.shl-significand.ensures.value ∙ rw (w.shr-then-carry.ensures.value, pd) refl in
+          ap (λ t. finite s t.0 p t.1) w.value-is
+            ∙ code-carry s k1 ((k1 +ℤ pos p) +ℤ pos 1) p r b w.shl-significand.result one rd.3 pb lo me2 refl
+      | inr w ↦
+          let bp : b ≤ p = grind (w.if-carry.is, known.carry.is) in
+          let me2 : w.shl-significand-else-carry.result ≡ r * 2 ^ ((64 - p % 64) % 64) =
+              w.shl-significand-else-carry.ensures.value ∙ rw pd refl in
+          ap (λ t. finite s t.0 p t.1) w.value-is
+            ∙ code-plain s k1 (k1 +ℤ pos p) p r b w.shl-significand-else-carry.result bf.below bp me2 refl
+      ] in
+    let fo : known.if-carry.value.2 ≡ cond s o (reversed o) = elim known.if-carry.branch [
+        inl w ↦ ap (λ t. t.2) w.value-is ∙ oe
+      | inr w ↦ ap (λ t. t.2) w.value-is ∙ oe
+      ] in
+    let X = rat {R = ℝ} (scaled_value s N E k1) in
+    subst (λ x. RoundsNum {R = ℝ} p rm (rat x) (finite s known.if-carry.value.0 p known.if-carry.value.1) known.if-carry.value.2) hv.3
+      (subst (λ a. RoundsNum {R = ℝ} p rm X a known.if-carry.value.2) (sym fe)
+        (subst (λ x. RoundsNum {R = ℝ} p rm X (of_rounded s k1 p r) x) (sym fo) rd.0))
+
+pub conversion-impl-BigExponentFloat-round_guarded-returns-clause-aligned {𝓁} : conversion-impl-BigExponentFloat-round_guarded-returns-clause-aligned-goal {𝓁}
+conversion-impl-BigExponentFloat-round_guarded-returns-clause-aligned known =
+    let s = known.args.sign in
+    let c = known.args.c in
+    let i = known.args.inexact in
+    let k = known.args.k in
+    let p = known.args.prec in
+    let rm = known.args.rm in
+    let one : 1 ≤ p = known.requires.prec_pos in
+    let J = known.if-significant_bits-prec in
+    let c1 = J.value-field-0 in
+    let i1 = J.value-field-1 in
+    let k1 = J.value-field-2 in
+    let sb = known.significant_bits.ensures in
+    let bits = known.significant_bits.result in
+    let t1 : 2 ^ (p + 1) ≡ 2 ^ p * 2 = ap (λ x. 2 ^ x) (omega) ∙ pow-suc 2 p in
+    let t2 : 2 ^ (p + 2) ≡ 2 ^ (p + 1) * 2 = ap (λ x. 2 ^ x) (omega) ∙ pow-suc 2 (p + 1) in
+    let range : (2 ^ p ≤ c1) × (c1 < 2 ^ (p + 1)) = elim J.branch [
+        inl w ↦
+          let big : 2 ^ (p + 1) ≤ c = omega (sb.needed (omega w.if-significant_bits-prec.is),
+              two-pow-le-two-pow (p + 1) (bits - 1) (omega w.if-significant_bits-prec.is)) in
+          let ce : c1 ≡ c / 2 = w.value-field-0-is ∙ w.shr.ensures.value in
+          omega (ce, big, known.requires.high, t1, t2)
+      | inr w ↦
+          let ce : c1 ≡ c = w.value-field-0-is in
+          omega (ce, known.requires.low, sb.below, two-pow-le-two-pow bits (p + 1) w.if-significant_bits-prec.is)
+      ] in
+    let I = known.if-inexact-2 in
+    let me : I.m ≡ guard_bits c1 i1 = elim I.branch [
+        inl w ↦ subst (λ b. I.m ≡ guard_bits c1 b) (sym w.if-inexact-2.is)
+            (grind (w.m-is, w.add-m.ensures.value, w.shl.ensures.value))
+      | inr w ↦ subst (λ b. I.m ≡ guard_bits c1 b) (sym w.if-inexact-2.is)
+            (grind (w.m-is, w.shl-m.ensures.value))
+      ] in
+    let g = known.shr_round-r.ensures.value in
+    let r = known.shr_round-r.result.0 in
+    let o = known.shr_round-r.result.1 in
+    let ym = known.if-sign.y_rm in
+    let ye : ym ≡ cond s rm (negate rm) = elim known.if-sign.branch [
+        inl w ↦ rw w.if-sign.is w.y_rm-is
+      | inr w ↦ rw w.if-sign.is (w.y_rm-is ∙ w.mirror-y_rm.ensures.value)
+      ] in
+    let b = known.significant_bits-2.result in
+    let bf = known.significant_bits-2.ensures in
+    let pd : known.pad.result ≡ (64 - p % 64) % 64 = known.pad.is in
+    let gb = guard_bits-binade c1 i1 p one range.0 range.1 in
+    let rb = round_div-binade ym (guard_bits c1 i1) 4 p omega gb.0 gb.1 in
+    let rr : r ≡ round_div ym (guard_bits c1 i1) 4 = g.0 ∙ ap (λ t. round_div ym t 4) me in
+    let hi : r ≤ 2 ^ p = subst (λ v. v ≤ 2 ^ p) (sym rr) rb.1 in
+    let lo0 : 2 ^ (p - 1) ≤ r = subst (λ v. 2 ^ (p - 1) ≤ v) (sym rr) rb.0 in
+    elim known.if-carry.branch [
+      inl w ↦
+        let pb : p < b = grind (w.if-carry.is, known.carry.is) in
+        let lo : 2 ^ (b - 1) ≤ r = bf.needed (omega pb) in
+        let me2 : w.shl-significand.result ≡ r / 2 ^ 1 * 2 ^ ((64 - p % 64) % 64) =
+            w.shl-significand.ensures.value ∙ rw (w.shr-then-carry.ensures.value, pd) refl in
+        subst (λ t. Aligned p t.1) (sym w.value-is) (code-aligned-carry p r b w.shl-significand.result one hi pb lo me2)
+    | inr w ↦
+        let bp : b ≤ p = grind (w.if-carry.is, known.carry.is) in
+        let me2 : w.shl-significand-else-carry.result ≡ r * 2 ^ ((64 - p % 64) % 64) =
+            w.shl-significand-else-carry.ensures.value ∙ rw pd refl in
+        subst (λ t. Aligned p t.1) (sym w.value-is) (code-aligned-plain p r b w.shl-significand-else-carry.result one lo0 bf.below bp me2)
+    ]
+
+-- `rational_parts`: the guard's pair `(n 2^(-s) 2^v, d 2^s)` for `s = k - 1 + v` is in the ratio of
+-- `(2 n 2^(-k), d 2^k)`.
+parts-shift : (k : ℤ) (v : ℕ) (s : ℤ) → s ≡ (k -ℤ pos 1) +ℤ pos v
+    → negative_part s + v + positive_part k ≡ 1 + negative_part k + positive_part s
+parts-shift k v s e =
+    let a1 = positive_part-add k (neg_ℤ (pos 1)) in
+    let b1 = negative_part-add k (neg_ℤ (pos 1)) in
+    let a2 = positive_part-add (k -ℤ pos 1) (pos v) in
+    let b2 = negative_part-add (k -ℤ pos 1) (pos v) in
+    let c1 = positive_part-neg (pos 1) in
+    let d1 = negative_part-neg (pos 1) in
+    rw e (omega (a1, b1, a2, b2, c1, d1, one_part_zero k, one_part_zero (k -ℤ pos 1)))
+
+parts-shift0 : (k s : ℤ) → s ≡ k -ℤ pos 1 → negative_part s + 0 + positive_part k ≡ 1 + negative_part k + positive_part s
+parts-shift0 k s e =
+    let a1 = positive_part-add k (neg_ℤ (pos 1)) in
+    let b1 = negative_part-add k (neg_ℤ (pos 1)) in
+    let c1 = positive_part-neg (pos 1) in
+    let d1 = negative_part-neg (pos 1) in
+    rw e (omega (a1, b1, c1, d1, one_part_zero k))
+
+guard-pair : (n d : ℕ) (k s : ℤ) (v c : ℕ) (i : Bool) → 0 < d
+    → negative_part s + v + positive_part k ≡ 1 + negative_part k + positive_part s
+    → brackets c i (n * 2 ^ negative_part s * 2 ^ v) (d * 2 ^ positive_part s)
+    → brackets c i (2 * (n * 2 ^ negative_part k)) (d * 2 ^ positive_part k)
+guard-pair n d k s v c i dp e b =
+    let p1 : 0 < d * 2 ^ positive_part s = omega (mul-lt-mul_of_pos_right {m = 0} {n = d} {k = 2 ^ positive_part s} dp (two-pow-pos (positive_part s))) in
+    let p2 : 0 < d * 2 ^ positive_part k = omega (mul-lt-mul_of_pos_right {m = 0} {n = d} {k = 2 ^ positive_part k} dp (two-pow-pos (positive_part k))) in
+    brackets-transfer c i (n * 2 ^ negative_part s * 2 ^ v) (d * 2 ^ positive_part s) (2 * (n * 2 ^ negative_part k)) (d * 2 ^ positive_part k) p1 p2
+      (cross n d (negative_part s) v (positive_part k) (negative_part k) (positive_part s) e) b
+
+pub conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-low {𝓁} : conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-low-goal {𝓁}
+conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-low known =
+    let sp = known.sign_and_parts_ref-sign in
+    let n = sp.result.1.now in
+    let d = sp.result.2.now in
+    let k = known.k.result in
+    let M = known.match-guarded_quotient in
+    let br : brackets M.g-field-0 M.g-field-1 (2 * (n * 2 ^ negative_part k)) (d * 2 ^ positive_part k) = elim M.branch [
+        inl w ↦
+          let b0 = known.guarded_quotient.ensures.some w.in-Some.field-0.0 w.in-Some.field-0.1 w.in-Some.is in
+          let b1 = subst (λ t. brackets t M.g-field-1 _ _) (sym w.g-field-0-is) (subst (λ t. brackets w.in-Some.field-0.0 t _ _) (sym w.g-field-1-is) b0) in
+          guard-pair n d k _ _ M.g-field-0 M.g-field-1 sp.ensures.den_pos (parts-shift k _ _ refl) b1
+      | inr w ↦
+          let b0 = w.guarded_quotient-in-None.ensures.some w.in-Some-guarded_quotient.field-0.0 w.in-Some-guarded_quotient.field-0.1 w.in-Some-guarded_quotient.is in
+          let b1 = subst (λ t. brackets t M.g-field-1 _ _) (sym w.g-field-0-is) (subst (λ t. brackets w.in-Some-guarded_quotient.field-0.0 t _ _) (sym w.g-field-1-is) b0) in
+          guard-pair n d k _ 0 M.g-field-0 M.g-field-1 sp.ensures.den_pos (parts-shift0 k _ refl) b1
+      ] in
+    let p = known.args.prec in
+    let bn = known.significant_bits-bn in
+    let bd = known.significant_bits-bd in
+    let bb = bits-binade n d bn.result bd.result p (negative_part k) (positive_part k) known.requires
+        (omega known.if-bn-eq0.is) (bits-pos d bd.result sp.ensures.den_pos bd.ensures.below) bn.ensures.below
+        (bn.ensures.needed (omega known.if-bn-eq0.is)) bd.ensures.below
+        (bd.ensures.needed (bits-pos d bd.result sp.ensures.den_pos bd.ensures.below))
+        (k-parts bn.result bd.result p k known.k.is) in
+    let dp : 0 < d * 2 ^ positive_part k = omega (mul-lt-mul_of_pos_right {m = 0} {n = d} {k = 2 ^ positive_part k} sp.ensures.den_pos (two-pow-pos (positive_part k))) in
+    let rg = brackets-range M.g-field-0 M.g-field-1 (n * 2 ^ negative_part k) (d * 2 ^ positive_part k) p dp known.requires br bb.0 bb.1 in
+    rg.0
+
+pub conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-high {𝓁} : conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-high-goal {𝓁}
+conversion-impl-BigExponentFloat-rational_parts-round_guarded-e-requires-clause-high known =
+    let sp = known.sign_and_parts_ref-sign in
+    let n = sp.result.1.now in
+    let d = sp.result.2.now in
+    let k = known.k.result in
+    let M = known.match-guarded_quotient in
+    let br : brackets M.g-field-0 M.g-field-1 (2 * (n * 2 ^ negative_part k)) (d * 2 ^ positive_part k) = elim M.branch [
+        inl w ↦
+          let b0 = known.guarded_quotient.ensures.some w.in-Some.field-0.0 w.in-Some.field-0.1 w.in-Some.is in
+          let b1 = subst (λ t. brackets t M.g-field-1 _ _) (sym w.g-field-0-is) (subst (λ t. brackets w.in-Some.field-0.0 t _ _) (sym w.g-field-1-is) b0) in
+          guard-pair n d k _ _ M.g-field-0 M.g-field-1 sp.ensures.den_pos (parts-shift k _ _ refl) b1
+      | inr w ↦
+          let b0 = w.guarded_quotient-in-None.ensures.some w.in-Some-guarded_quotient.field-0.0 w.in-Some-guarded_quotient.field-0.1 w.in-Some-guarded_quotient.is in
+          let b1 = subst (λ t. brackets t M.g-field-1 _ _) (sym w.g-field-0-is) (subst (λ t. brackets w.in-Some-guarded_quotient.field-0.0 t _ _) (sym w.g-field-1-is) b0) in
+          guard-pair n d k _ 0 M.g-field-0 M.g-field-1 sp.ensures.den_pos (parts-shift0 k _ refl) b1
+      ] in
+    let p = known.args.prec in
+    let bn = known.significant_bits-bn in
+    let bd = known.significant_bits-bd in
+    let bb = bits-binade n d bn.result bd.result p (negative_part k) (positive_part k) known.requires
+        (omega known.if-bn-eq0.is) (bits-pos d bd.result sp.ensures.den_pos bd.ensures.below) bn.ensures.below
+        (bn.ensures.needed (omega known.if-bn-eq0.is)) bd.ensures.below
+        (bd.ensures.needed (bits-pos d bd.result sp.ensures.den_pos bd.ensures.below))
+        (k-parts bn.result bd.result p k known.k.is) in
+    let dp : 0 < d * 2 ^ positive_part k = omega (mul-lt-mul_of_pos_right {m = 0} {n = d} {k = 2 ^ positive_part k} sp.ensures.den_pos (two-pow-pos (positive_part k))) in
+    let rg = brackets-range M.g-field-0 M.g-field-1 (n * 2 ^ negative_part k) (d * 2 ^ positive_part k) p dp known.requires br bb.0 bb.1 in
+    rg.1
+
+pub conversion-impl-BigExponentFloat-rational_parts-returns-else-rm-clause-rounds {𝓁} : conversion-impl-BigExponentFloat-rational_parts-returns-else-rm-clause-rounds-goal {𝓁}
+conversion-impl-BigExponentFloat-rational_parts-returns-else-rm-clause-rounds known =
+    let sp = known.sign_and_parts_ref-sign in
+    let n = sp.result.1.now in
+    let d = sp.result.2.now in
+    let k = known.k.result in
+    let M = known.match-guarded_quotient in
+    let br : brackets M.g-field-0 M.g-field-1 (2 * (n * 2 ^ negative_part k)) (d * 2 ^ positive_part k) = elim M.branch [
+        inl w ↦
+          let b0 = known.guarded_quotient.ensures.some w.in-Some.field-0.0 w.in-Some.field-0.1 w.in-Some.is in
+          let b1 = subst (λ t. brackets t M.g-field-1 _ _) (sym w.g-field-0-is) (subst (λ t. brackets w.in-Some.field-0.0 t _ _) (sym w.g-field-1-is) b0) in
+          guard-pair n d k _ _ M.g-field-0 M.g-field-1 sp.ensures.den_pos (parts-shift k _ _ refl) b1
+      | inr w ↦
+          let b0 = w.guarded_quotient-in-None.ensures.some w.in-Some-guarded_quotient.field-0.0 w.in-Some-guarded_quotient.field-0.1 w.in-Some-guarded_quotient.is in
+          let b1 = subst (λ t. brackets t M.g-field-1 _ _) (sym w.g-field-0-is) (subst (λ t. brackets w.in-Some-guarded_quotient.field-0.0 t _ _) (sym w.g-field-1-is) b0) in
+          guard-pair n d k _ 0 M.g-field-0 M.g-field-1 sp.ensures.den_pos (parts-shift0 k _ refl) b1
+      ] in
+    let p = known.args.prec in
+    let bn = known.significant_bits-bn in
+    let bd = known.significant_bits-bd in
+    let bb = bits-binade n d bn.result bd.result p (negative_part k) (positive_part k) known.requires
+        (omega known.if-bn-eq0.is) (bits-pos d bd.result sp.ensures.den_pos bd.ensures.below) bn.ensures.below
+        (bn.ensures.needed (omega known.if-bn-eq0.is)) bd.ensures.below
+        (bd.ensures.needed (bits-pos d bd.result sp.ensures.den_pos bd.ensures.below))
+        (k-parts bn.result bd.result p k known.k.is) in
+    let dp : 0 < d * 2 ^ positive_part k = omega (mul-lt-mul_of_pos_right {m = 0} {n = d} {k = 2 ^ positive_part k} sp.ensures.den_pos (two-pow-pos (positive_part k))) in
+    let rg = brackets-range M.g-field-0 M.g-field-1 (n * 2 ^ negative_part k) (d * 2 ^ positive_part k) p dp known.requires br bb.0 bb.1 in
+    let s = sp.result.0 in
+    let q = known.args.q.now in
+    let rm = known.args.rm in
+    let veq : scaled_value s (n * 2 ^ negative_part k) (d * 2 ^ positive_part k) k ≡ q =
+        value-shift s n d k sp.ensures.den_pos ∙ sym sp.ensures.value in
+    let r = known.round_guarded-e.result in
+    let al : Aligned p r.1 = known.round_guarded-e.ensures.aligned in
+    let ez : eqb r.1 0 ≡ false = grind (two-pow-pos (width p - 1), al.1) in
+    let rn : RoundsNum {R = ℝ} p rm (rat q) (finite s r.0 p r.1) r.2 =
+        subst (λ v. RoundsNum {R = ℝ} p rm (rat v) (finite s r.0 p r.1) r.2) veq
+          (known.round_guarded-e.ensures.rounds (n * 2 ^ negative_part k) (d * 2 ^ positive_part k) dp br) in
+    subst (λ c. RoundsNum {R = ℝ} p rm (rat q) (cond c bzero (finite s r.0 p r.1)) r.2) (sym ez) rn
+
+pub conversion-impl-BigExponentFloat-rational_parts-guarded_quotient-requires-clause-den {𝓁} : conversion-impl-BigExponentFloat-rational_parts-guarded_quotient-requires-clause-den-goal {𝓁}
+conversion-impl-BigExponentFloat-rational_parts-guarded_quotient-requires-clause-den known =
+    let sp = known.sign_and_parts_ref-sign in
+    let bd = known.significant_bits-bd in
+    let dp = sp.ensures.den_pos in
+    elim known.if-bd-l.branch [
+      inl w ↦
+        let nd = bd.ensures.needed (bits-pos (sp.result.2.now) bd.result dp bd.ensures.below) in
+        rw (w.v-is, w.v.is) (omega (nd, two-pow-le-two-pow (bd.result - known.l.result) (bd.result - 1) (omega w.if-bd-l.is)))
+    | inr w ↦ rw w.v-is (omega dp)
+    ]
 
 pub conversion-impl-BigExponentFloat-rational_parts-returns-then-bn-eq0-clause-rounds {𝓁} : conversion-impl-BigExponentFloat-rational_parts-returns-then-bn-eq0-clause-rounds-goal {𝓁}
 conversion-impl-BigExponentFloat-rational_parts-returns-then-bn-eq0-clause-rounds known =

@@ -1784,3 +1784,22 @@ the Toom-3 notes:
   with an extra call renamed the step that the answers cite (`from-exponent`), so the build
   refused it for a missing field, not for the bug. Plant changes that keep the steps' shape
   (`Integer::from(e - 1)`), and read the refusal.
+- **Measure before proving.** A new algorithm can be timed, and compared case by case with the
+  old one, before any proof: put `proved = False` on a throwaway benchmark binary outside the
+  repository's targets (it skips the proofs of everything below it), with a temporary `pub` copy of
+  the old function to compare against. The rational conversion's truncated division was checked
+  on 400,000 random cases this way, then proved without changing the code.
+- **Rare paths need forced tests.** The rational conversion falls back to a full division about
+  once in `2^62` random inputs, so random tests never reach it. Shrinking the guard to 2 bits in
+  a throwaway build made it run on 30% of the cases. The proof covers it either way; the test
+  checks the code against the old one there too.
+- **Rounding equalities through what rounding reads.** To show that two quotients round alike
+  in every mode, prove a record of the four things `round_div` reads (the floor, whether the
+  remainder is zero, and its two comparisons with half the divisor) and rewrite by them in one
+  clause per mode (`Reads` and `reads-round` in `lemmas/Guard.antt`). A comparison `nat_cmp` is
+  `by_tests` of two `ltb`s, so two of them are equal by `ap` on those; `rw` cannot reach them
+  when one side is an `abbrev` that computes, such as `guard_bits c true`.
+- **A quantified `ensures` carries a ghost argument.** `round_guarded` rounds from `⌊2x⌋` without
+  knowing `x`'s numerator and denominator, which are never computed; its clause says "for every
+  `N` and `D` that `c` brackets, the result rounds `N / D`", and the caller instantiates it with
+  the spec values `n·2^(-k)` and `d·2^k`.
