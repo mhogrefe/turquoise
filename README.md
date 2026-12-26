@@ -21,8 +21,9 @@ reduced arguments, with Montgomery's form and a sliding window for powers modulo
 for powers modulo an even one the Chinese remainder theorem over its odd part and its power of 2
 (short products for the power of 2; at one word, a division by a reciprocal), and inverses by
 Euclid's algorithm with Lehmer's steps. Binary floats, after Azurite's `AzFloat` and
-`AzBigExpFloat`, have begun: `Float` and `BigExponentFloat` have their representation, special
-values, negation and exact conversion from integers ([plan](docs/FLOAT_PLAN.md)).
+`AzBigExpFloat`, have begun: `Float` has its representation, special values, negation,
+comparison, shifts, and correctly rounded conversion from integers and rationals, addition,
+subtraction and multiplication ([plan](docs/FLOAT_PLAN.md)).
 
 "Proved" means that `bazel build` checks, for every function, a proof that its code meets its
 contract: no overflow, no out-of-bounds access, termination, and a result equal to its

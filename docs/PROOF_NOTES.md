@@ -1912,6 +1912,24 @@ the Toom-3 notes:
 - **Check that a lemma file is checked.** `.dev -- --only f` still checks `lemmas/`: a line
   `pub bogus : ⊥` at the end of the new file was refused. Worth the minute when a long file passes
   at the first run.
+- **A product of floats needed three small lemmas.** With the significands as naturals on a
+  scale, `±m_x·2^a · ±m_y·2^b = ±(m_x·m_y)·2^(a+b)` is `signed-mul` (four cases, `mul-neg` by
+  `neg-unique`), `scale-mul` (associativity and commutativity by hand, `Q.nat-mul`, `pow2-add`)
+  and one integer identity for the scale (`exp-sum`, by `eq_of_parts` and `omega` over the parts
+  of each sum: list `positive_part-add` and `negative_part-add` for every `+ℤ` on both sides, with
+  `neg_ℤ (pos w)` left as an atom). `integer_parts` then does all the rounding, and the tactic
+  proved every overflow goal, the `u128` product's and the `i128` exponents' included. Writing the
+  code's exponent as the lemma has it (`ex + ey - 64 - 64`, not `- 128`) saved a second identity.
+- **A spec by cases on the model, where a value can't decide.** `∞ · x` has the sign of `x`, and
+  `x < 0` is not decidable in an ordered field (ℝ), so `spec_mul` on `Ext R` can't be written as
+  `spec_add` is. `product` is by cases on the two `FloatModel`s instead, which also makes the
+  special cases of the proof `refl` after `rw` by the arm's `is`.
+- **Read generated names from a wrong field.** The arms of nested `match`es are named by rules
+  that are hard to guess (`in-Zero-self`, then `in-Zero` for a `Zero(_)` arm of the inner match,
+  `in-Zero-other`, `in-Zero-other-2`). `known.match-self.zzz` prints the record; "did you mean"
+  gives most of the rest.
+- **A harness is checked too.** `prec / 2` as a precision left `1 ≤ prec` open in the bench's
+  `main`; a helper that panics on 0 before the call closes it, as `from_natural_round` does.
 - **How a word is built decides whether the carry stays in the flag.** With one limb a step, the
   `or` that joins `y_i >> s` and `y_{i+1} << (64 − s)` sits between two `adc`s and clobbers the
   flag, so the carry went through a register every limb. Building two words first and then doing

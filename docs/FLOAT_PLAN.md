@@ -222,7 +222,14 @@ Next, in order:
    then `big_exponent_float`'s and `float`'s). The lemma is generic, so multiplication, division
    and the square root can state their traits the same way. The by-value forms reuse no buffer yet
    (ALGORITHMS).
-5. **Next**: multiplication (step 5 above).
+5. **Multiplication** (step 5 above), done (2026-12-26): `mul_prec_round`, `mul_prec`,
+   `mul_round` in all the forms of addition, and `Mul` and `MulAssign`, as the full product of the
+   significands rounded once by `integer_parts`, with a `u128` path for one-word significands.
+   The same results as Malachite on 558,150 products of mixed floats (`benches/float_mul`), and
+   faster than it at the operands' precision at every size timed; slower from 32 limbs when the
+   result has half the operands' precision, where Malachite multiplies less (ALGORITHMS).
+6. **Next**: the short product for a precision below the operands' (Azurite's
+   `docs/float_mul_short_product_plan.md`), then squaring (`square_prec_round` and its forms).
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
