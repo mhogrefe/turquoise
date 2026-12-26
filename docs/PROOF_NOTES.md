@@ -1695,3 +1695,18 @@ the Toom-3 notes:
   `x_{i+1}`, and the rest `R` must be 0, since `2^(128 − s) R ≥ 2^65 R` would put the quotient
   past `2^64`.
 
+- **Profile per size before blaming the algorithm.** The right shift's new formula ran slower
+  than the old loop below 64 limbs. A profile over all sizes showed only the large sizes' zero
+  fill. A profile at 16 limbs alone showed the cause: the allocator's zeroing, inlined into
+  `allocate_zeroed` in this binary, cleared blocks under 128 bytes one byte at a time. Pushing
+  onto `Vec::with_capacity` skips the zeroing and beat the zeroed version at every size, even
+  though the zeroed version's loop was vectorized and the pushing one is not.
+- **A pushing loop's invariant states the low part exactly.** For a right shift by `0 < b < 64`
+  that pushes limbs upward, the invariant keeps the result's value exact rather than as a
+  quotient: `2^b · out + (y_0 % 2^b) ≡ value (take i ys) + 2^(64i) · (y_i % 2^b)`. Each step adds
+  `2^(64i) · o` with `2^b · o + y_i % 2^b ≡ y_i + 2^64 · (y_(i+1) % 2^b)` (`shr-limb`, which also
+  shows that `o` fits in a word). The last push of `y_top >> b` completes `value ys`, and the
+  division comes once, at the end. The loop's initial case needed no answer.
+- **`to_vec` of a sub-slice.** `xs[s..]` gives `index.ensures.value : index.result.now ≡ drop s xs`,
+  and `to_vec` gives `AreClones` over the clone relation, which for `u64` is equality:
+  `equal_clones` (`Rattle.core.specs.Lemmas.Traits.Clone`) turns it into `result ≡ index.result.now`.

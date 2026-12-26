@@ -6,7 +6,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use with_elements
-from Rattle.limbs_value.specs.Value use value
+from Rattle.limbs_value.specs.Value use value, AreLimbs
 from Rattle.limbs_value.specs.Lemmas.Value use
     limbs-of-items, limbs-take, value-take-lt, value-append, value-drop-set, value-drop-suc, value-lt, value-replicate-zero, value-take-drop,
     value-take-suc, weight-suc
@@ -20,16 +20,19 @@ from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-from Rattle.limbs_shift.crate.needs use shl-overflow_add-w-goal, shl-loop-i-preserved-goal, shl-returns-goal,
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.limbs_shift.crate.needs use shr-returns-goal, shr_bits-overflow_add-xs-goal, shr_bits-loop-i-preserved-goal, shr_bits-returns-goal,
+    shl-overflow_add-w-goal, shl-loop-i-preserved-goal, shl-returns-goal,
     divisible_by_power_of_two-returns-then-xs-ne0-goal, divisible_by_power_of_two-returns-then-n-len-goal,
-    divisible_by_power_of_two-overflow_sub-result-goal, divisible_by_power_of_two-returns-goal, shr-returns-then-limbs-len-goal, shr-overflow_sub-rest-goal, shr-cast-rest-goal, shr-loop-i-preserved-goal, shr-returns-goal,
+    divisible_by_power_of_two-overflow_sub-result-goal, divisible_by_power_of_two-returns-goal, shr-returns-then-limbs-len-goal, shr-returns-goal,
     shl_bits_in_place-overflow_add-w-goal, shl_bits_in_place-loop-i-preserved-goal, shl_bits_in_place-returns-goal,
     shr_bits_in_place-loop-i-preserved-goal, shr_bits_in_place-returns-goal, shl_in_place-returns-goal,
     shr_in_place-returns-then-limbs-n-goal, shr_in_place-returns-goal,
     shr_bits_in_place_from-loop-i-preserved-goal, shr_bits_in_place_from-returns-goal, trailing_zeros-returns-clause-zeros-goal,
     trailing_zeros-returns-clause-odd-goal
 from Rattle.core.specs.Numbers.Bits use TrailingZeros
-from native.Nat use mod-eq-zero_of_dvd, dvd-mul_right, mul-div_right, pow-succ'
+from native.Nat use div-one
+from native.Nat use mod-eq-zero_of_dvd, dvd-mul_right, mul-div_right, pow-succ', add-mul-mod_self_right
 
 pub ruleset default_tactic = (with_elements, lengths, elements, take-length, value-append, value-take-suc, weight-suc,
     value-replicate-zero, bit_laws, digit_laws, bit_and-two-pow-sub-one)
@@ -122,14 +125,6 @@ shl-returns known =
 
 -- ---- Right shift
 
--- The mask's modulus: `2 ^ b` with `b < 64` is a 128-bit number as written.
-mask-pow : (b : ℕ) → b < 64 → 1 * 2 ^ b % 2 ^ 128 ≡ 2 ^ b
-mask-pow b short = mod-eq_of_lt {n = 1 * 2 ^ b} {m = 2 ^ 128} (omega (two-pow-le-two-pow b 63 omega)) ∙ omega
-
--- The remainder after the mask.
-masked : (w b : ℕ) → b < 64 → bit_and w (1 * 2 ^ b % 2 ^ 128 - 1) ≡ w % 2 ^ b
-masked w b short = ap (λ m. bit_and w (m - 1)) (mask-pow b short) ∙ bit_and-two-pow-sub-one b w
-
 pub shr-returns-then-limbs-len {𝓁} : shr-returns-then-limbs-len-goal {𝓁}
 shr-returns-then-limbs-len known =
     let xs = known.args.xs.now in
@@ -139,95 +134,6 @@ shr-returns-then-limbs-len known =
         omega (known.if-limbs-len.is, known.limbs.is, known.len.ensures.value, div-add-mod bits 64) in
     let small : value xs < 2 ^ bits = omega (below, two-pow-le-two-pow (64 * length xs) bits reach) in
     rw (known.new.ensures.value) (sym (div-eq_of_lt small))
-
-pub shr-overflow_sub-rest {𝓁} : shr-overflow_sub-rest-goal {𝓁}
-shr-overflow_sub-rest known =
-    let short : known.b.result < 64 = omega (known.b.is, mod-lt known.args.bits {m = 64} omega) in
-    omega (mask-pow known.b.result short, two-pow-pos known.b.result)
-
-pub shr-cast-rest {𝓁} : shr-cast-rest-goal {𝓁}
-shr-cast-rest known =
-    let b = known.b.result in
-    let short : b < 64 = known.loop-i.invariant.3 in
-    omega (masked known.w.result b short, mod-lt known.w.result {m = 2 ^ b} (two-pow-pos b),
-        two-pow-le-two-pow b 63 omega)
-
-pub shr-loop-i-preserved {𝓁} : shr-loop-i-preserved-goal {𝓁}
-shr-loop-i-preserved known =
-    let xs = known.args.xs.now in
-    let b = known.b.result in
-    let S = known.s.result in
-    let i = known.loop-i.i in
-    let j = known.i.result in
-    let inv = known.loop-i.invariant in
-    let out = known.loop-i.out in
-    let rest = known.loop-i.rest in
-    let x = known.element-xs.value in
-    let w = known.w.result in
-    let q = w / 2 ^ b in
-    let short : b < 64 = inv.3 in
-    let B = 2 ^ b in
-    let B-small : B ≤ 2 ^ 63 = two-pow-le-two-pow b 63 omega in
-    let up : i ≡ suc j = omega (known.i.is, known.loop-i-test.is) in
-    let inside : j < length out = omega (up, inv.0, inv.1) in
-    let word : w ≡ rest * 2 ^ 64 + x =
-        known.w.is ∙ ap (λ t. t + x) (mod-eq_of_lt {n = rest * 2 ^ 64} {m = 2 ^ 128} (omega (inv.4, B-small))) in
-    let x-at : get_or xs (S + j) 0 ≡ x =
-        cc (get_elem?-eq-get_or xs 0 {n = S + j} (omega (up, inv.0, inv.2)), known.element-xs.is) in
-    let new-out : known.borrow-deref_mut.new ≡ set out j q =
-        grind_qf (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value) in
-    let new-rest : bit_and w (1 * 2 ^ b % 2 ^ 128 - 1) ≡ w % B = masked w b short in
-    let next-index : suc (S + j) ≡ S + i = omega up in
-    let xs-suffix : value (drop (S + j) xs) ≡ x + 2 ^ 64 * value (drop (S + i) xs) =
-        value-drop-suc (S + j) xs ∙ ap (λ y. y + 2 ^ 64 * value (drop (suc (S + j)) xs)) x-at
-        ∙ ap (λ k. x + 2 ^ 64 * value (drop k xs)) next-index in
-    let out-suffix : value (drop j known.borrow-deref_mut.new) ≡ q + 2 ^ 64 * value (drop i out) =
-        ap (λ l. value (drop j l)) new-out ∙ value-drop-set j out q inside
-        ∙ ap (λ k. q + 2 ^ 64 * value (drop k out)) (sym up) in
-    let divided : B * q + w % B ≡ w = div-add-mod w B in
-    let V = value (drop i out) in
-    let scaled : B * (q + 2 ^ 64 * V) ≡ B * q + 2 ^ 64 * (B * V) = omega in
-    ( omega (up, inv.0)
-    , ap length new-out ∙ length-set out j q ∙ inv.1
-    , inv.2
-    , short
-    , rw new-rest (mod-lt w {m = B} (two-pow-pos b))
-    , let out-scaled : B * value (drop j known.borrow-deref_mut.new) ≡ B * (q + 2 ^ 64 * V) =
-          ap (λ t. B * t) out-suffix in
-      omega (xs-suffix, inv.5, out-scaled, scaled, word, divided, new-rest)
-    )
-
-pub shr-returns {𝓁} : shr-returns-goal {𝓁}
-shr-returns known =
-    let xs = known.args.xs.now in
-    let bits = known.args.bits in
-    let b = known.b.result in
-    let S = known.s.result in
-    let inv = known.loop-i.invariant in
-    let out = known.loop-i.out in
-    let rest = known.loop-i.rest in
-    let done : known.loop-i.i ≡ 0 = omega known.loop-i-test.is in
-    let A = 2 ^ (64 * S) in
-    let B = 2 ^ b in
-    let V = value out in
-    let T = value (take S xs) in
-    let D = value (drop S xs) in
-    let from-top : D ≡ B * V + rest =
-        let at : S ≡ S + known.loop-i.i = omega done in
-        ap (λ k. value (drop k xs)) at ∙ inv.5 ∙ ap (λ k. B * value (drop k out) + rest) done in
-    let whole : value xs ≡ T + A * D = value-take-drop S xs in
-    let low : T < A =
-        let fits = limbs-of-items xs known.ranges.xs-items in
-        let short : length (take S xs) ≡ S = length-take S xs ∙ omega inv.2 in
-        subst (λ k. T < 2 ^ (64 * k)) short (value-lt (take S xs) (limbs-take S xs fits)) in
-    let weight : A * B ≡ 2 ^ bits =
-        ap (λ l. 2 ^ (64 * l) * B) (known.s.is ∙ known.limbs.is) ∙ ap (λ c. 2 ^ (64 * (bits / 64)) * 2 ^ c) known.b.is
-        ∙ split-pow bits in
-    let expand : A * D ≡ A * B * V + A * rest = ap (λ t. A * t) from-top ∙ omega in
-    let rest-room : A * suc rest ≤ A * B = mul-le-mul_left A (inv.4) in
-    let at-least : V * (A * B) ≤ value xs = omega (whole, expand) in
-    let below : value xs < (V + 1) * (A * B) = omega (whole, expand, low, rest-room) in
-    sym (ap (λ W. value xs / W) (sym weight) ∙ div-eq_of_lt-le (A * B) at-least below)
 
 -- ---- Divisibility by a power of two
 
@@ -382,6 +288,42 @@ shr-word x h b small short =
     let BT : B * T ≡ 2 ^ 64 * (h % B) + B * (x / B) =
         mul-add B (C * (h % B)) (x / B) ∙ ap (λ t. t + B * (x / B)) (sym (mul_assoc B C (h % B)) ∙ ap (λ m. m * (h % B)) BC) in
     ap (λ t. B * (t % 2 ^ 64) + x % B) quotient ∙ ap (λ t. B * t + x % B) reduced ∙ omega (BT, xB)
+
+-- The limb of the two-limb right shift as the code writes it, `(x >> b) + (h << (64 - b))`: it
+-- fits in a word, and it holds `x` but its low bits, with the low bits of `h` at the top.
+shr-limb : (x h b : ℕ) → x < 2 ^ 64 → b < 64
+    → (x / 2 ^ b + h * 2 ^ (64 - b) % 2 ^ 64 < 2 ^ 64)
+      × (2 ^ b * (x / 2 ^ b + h * 2 ^ (64 - b) % 2 ^ 64) + x % 2 ^ b ≡ x + 2 ^ 64 * (h % 2 ^ b))
+shr-limb x h b small short =
+    let B = 2 ^ b in
+    let C = 2 ^ (64 - b) in
+    let pos : 0 < B = two-pow-pos b in
+    let BC : B * C ≡ 2 ^ 64 = split-64 b short in
+    let hB : B * (h / B) + h % B ≡ h = div-add-mod h B in
+    let xB : B * (x / B) + x % B ≡ x = div-add-mod x B in
+    let h-room : suc (h % B) ≤ B = mod-lt h {m = B} pos in
+    let low-room : C * (h % B) < 2 ^ 64 =
+        let one-more : suc (h % B) ≡ h % B + 1 = omega in
+        let spread : C * suc (h % B) ≡ C * (h % B) + C = ap (λ t. C * t) one-more ∙ mul-add C (h % B) 1 ∙ omega in
+        omega (mul-le-mul_left C h-room, spread, mul_comm C B, BC, two-pow-pos (64 - b)) in
+    let hC : h * C ≡ C * (h % B) + h / B * 2 ^ 64 =
+        let split : h * C ≡ (B * (h / B) + h % B) * C = ap (λ t. t * C) (sym hB) in
+        split ∙ add-mul (B * (h / B)) (h % B) C ∙ ap (λ t. t + h % B * C) (mul_comm (B * (h / B)) C
+          ∙ sym (mul_assoc C B (h / B)) ∙ ap (λ m. m * (h / B)) (mul_comm C B ∙ BC) ∙ mul_comm (2 ^ 64) (h / B))
+        ∙ omega (mul_comm (h % B) C) in
+    let top : h * C % 2 ^ 64 ≡ C * (h % B) =
+        ap (λ t. t % 2 ^ 64) hC ∙ add-mul-mod_self_right (C * (h % B)) (h / B) (2 ^ 64) ∙ mod-eq_of_lt low-room in
+    let x-room : x / B < C =
+        let cases : (x / B < C) ⊎ (C ≤ x / B) = omega in
+        elim cases [ inl ok ↦ ok | inr big ↦ absurd (omega (mul-le-mul_left B big, BC, xB, small)) ] in
+    let T-room : x / B + C * (h % B) < 2 ^ 64 =
+        let one-more : suc (h % B) ≡ h % B + 1 = omega in
+        let spread : C * suc (h % B) ≡ C * (h % B) + C = ap (λ t. C * t) one-more ∙ mul-add C (h % B) 1 ∙ omega in
+        omega (mul-le-mul_left C h-room, spread, mul_comm C B, BC, x-room) in
+    let BT : B * (x / B + C * (h % B)) ≡ B * (x / B) + 2 ^ 64 * (h % B) =
+        mul-add B (x / B) (C * (h % B)) ∙ ap (λ t. B * (x / B) + t) (sym (mul_assoc B C (h % B)) ∙ ap (λ m. m * (h % B)) BC) in
+    ( omega (top, T-room)
+    , ap (λ t. B * (x / B + t) + x % B) top ∙ omega (BT, xB) )
 
 -- A step of the right shift, in the loop's terms.
 shr-step : (B v a x c low r0 V W D1 : ℕ) → B * v + a ≡ x + 2 ^ 64 * c → B * low + r0 + W * (x + 2 ^ 64 * D1) ≡ V + W * a
@@ -769,3 +711,128 @@ trailing_zeros-returns-clause-odd known =
     let ei : i * 64 + t ≡ 64 * i + t = omega in
     let ex : 2 ^ (i * 64 + t) ≡ P * 2 ^ t = ap (λ k. 2 ^ k) ei ∙ pow-add 2 (64 * i) t in
     ap (λ m. value xs / m % 2) ex ∙ S.1
+
+-- Dropping `s` limbs divides by `2^(64 s)`; then a shift by `b` bits.
+drop-div : (xs : List ℕ) (s b : ℕ) → AreLimbs xs → value xs / 2 ^ (64 * s + b) ≡ value (drop s xs) / 2 ^ b
+drop-div xs s b fits =
+    let A = 2 ^ (64 * s) in
+    let T = value (take s xs) in
+    let D = value (drop s xs) in
+    let apos : 0 < A = two-pow-pos (64 * s) in
+    let split : value xs ≡ T + A * D = value-take-drop s xs in
+    let t0 : T / A ≡ 0 = div-eq_of_lt {n = T} {m = A} (value-take-lt s xs fits) in
+    let nv : value xs / A ≡ D = ap (λ n. n / A) split ∙ add-mul-div_left T D {y = A} apos ∙ ap (λ c. c + D) t0 ∙ omega in
+    ap (λ d. value xs / d) (pow-add 2 (64 * s) b) ∙ sym (div-div-eq-div-mul (value xs) A (2 ^ b)) ∙ ap (λ n. n / 2 ^ b) nv
+
+pub shr-returns {𝓁} : shr-returns-goal {𝓁}
+shr-returns known =
+    let xs = known.args.xs.now in
+    let bits = known.args.bits in
+    let S = known.s.result in
+    let b = known.b.result in
+    let fits = limbs-of-items xs known.ranges.xs-items in
+    let split : bits ≡ 64 * S + b = omega (div-add-mod bits 64, known.limbs.is, known.s.is, known.b.is) in
+    let whole : value xs / 2 ^ bits ≡ value (drop S xs) / 2 ^ b = ap (λ c. value xs / 2 ^ c) split ∙ drop-div xs S b fits in
+    elim known.if-b-eq0.branch [
+      inl w ↦
+        let one : value (drop S xs) / 2 ^ b ≡ value (drop S xs) =
+            ap (λ c. value (drop S xs) / 2 ^ c) w.if-b-eq0.is ∙ div-one (value (drop S xs)) in
+        let copy : w.to_vec.result ≡ drop S xs =
+            equal_clones w.index.result.now w.to_vec.result w.to_vec.ensures.value ∙ w.index.ensures.value in
+        ap value (w.value-is ∙ copy) ∙ sym one ∙ sym whole
+    | inr w ↦ ap value w.value-is ∙ w.shr_bits.ensures.value ∙ sym whole
+    ]
+
+pub shr_bits-overflow_add-xs {𝓁} : shr_bits-overflow_add-xs-goal {𝓁}
+shr_bits-overflow_add-xs known =
+    (shr-limb known.element-xs.value known.element-xs-2.value known.args.b known.ranges-xs.value known.requires.short).0
+
+-- A step of the pushing loop: limb `y` of the input with `h` above it, and `o` the limb pushed.
+shr-push-step : (B W V v r0 y h t lo : ℕ) → B * v + r0 ≡ V + W * (y % B) → B * t + y % B ≡ y + 2 ^ 64 * lo
+    → B * (v + W * t) + r0 ≡ V + W * y + W * 2 ^ 64 * lo
+shr-push-step B W V v r0 y h t lo inv limb =
+    let s1 : B * (v + W * t) ≡ B * v + W * (B * t) = mul-add B v (W * t) ∙ ap (λ m. B * v + m) (mul_left_comm B W t) in
+    let s2 : W * (B * t + y % B) ≡ W * (y + 2 ^ 64 * lo) = ap (λ m. W * m) limb in
+    let s3 : W * (B * t + y % B) ≡ W * (B * t) + W * (y % B) = mul-add W (B * t) (y % B) in
+    let s4 : W * (y + 2 ^ 64 * lo) ≡ W * y + W * 2 ^ 64 * lo = mul-add W y (2 ^ 64 * lo) ∙ ap (λ m. W * y + m) (sym (mul_assoc W (2 ^ 64) lo)) in
+    omega (s1, s2, s3, s4, inv)
+
+pub shr_bits-loop-i-preserved {𝓁} : shr_bits-loop-i-preserved-goal {𝓁}
+shr_bits-loop-i-preserved known =
+    let xs = known.args.xs.now in
+    let S = known.args.s in
+    let b = known.args.b in
+    let B = 2 ^ b in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let y = known.element-xs.value in
+    let h = known.element-xs-2.value in
+    let o = y / B + h * 2 ^ (64 - b) % 2 ^ 64 in
+    let Ys = drop S xs in
+    let W = 2 ^ (64 * i) in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let y-at : get_or xs (S + i) 0 ≡ y = cc (get_elem?-eq-get_or xs 0 {n = S + i} (omega (known.loop-i-test.is, inv.2)), known.element-xs.is) in
+    let h-at : get_or xs (S + suc i) 0 ≡ h =
+        let idx : S + suc i ≡ S + i + 1 = omega in
+        ap (λ k. get_or xs k 0) idx ∙ cc (get_elem?-eq-get_or xs 0 {n = S + i + 1} (omega (known.loop-i-test.is, inv.2)), known.element-xs-2.is) in
+    let new-out : known.borrow-push.new ≡ out ++ o ∷ [] = known.push.ensures.value in
+    let one-limb : value (o ∷ []) ≡ o = omega in
+    let out-value : value known.borrow-push.new ≡ value out + W * o =
+        ap value new-out ∙ value-append out (o ∷ []) ∙ ap (λ k. value out + 2 ^ (64 * k) * value (o ∷ [])) inv.1 ∙ ap (λ v. value out + W * v) one-limb in
+    let ys-take : value (take (suc i) Ys) ≡ value (take i Ys) + W * y =
+        value-take-suc i Ys ∙ ap (λ v. value (take i Ys) + W * v) (get_or-drop S xs i 0 ∙ y-at) in
+    let limb = (shr-limb y h b known.ranges-xs.value known.requires.short).1 in
+    let old : B * value out + get_or xs S 0 % B ≡ value (take i Ys) + W * (y % B) = inv.3 ∙ ap (λ v. value (take i Ys) + W * (v % B)) y-at in
+    let stepped = shr-push-step B W (value (take i Ys)) (value out) (get_or xs S 0 % B) y h o (h % B) old limb in
+    let W-next : 2 ^ (64 * suc i) ≡ W * 2 ^ 64 = weight-suc i ∙ mul_comm (2 ^ 64) W in
+    ( omega (next, known.loop-i-test.is)
+    , ap length new-out ∙ length-append out (o ∷ []) ∙ omega (inv.1, next)
+    , inv.2
+    , let target : value (take (suc i) Ys) + 2 ^ (64 * suc i) * (get_or xs (S + suc i) 0 % B)
+            ≡ value (take i Ys) + W * y + W * 2 ^ 64 * (h % B) =
+          ap (λ v. v + 2 ^ (64 * suc i) * (get_or xs (S + suc i) 0 % B)) ys-take
+          ∙ ap (λ m. value (take i Ys) + W * y + m * (get_or xs (S + suc i) 0 % B)) W-next
+          ∙ ap (λ v. value (take i Ys) + W * y + W * 2 ^ 64 * (v % B)) h-at in
+      ap (λ v. B * v + get_or xs S 0 % B) out-value ∙ stepped ∙ sym target
+        ∙ ap (λ k. value (take k Ys) + 2 ^ (64 * k) * (get_or xs (S + k) 0 % B)) (sym next) )
+
+pub shr_bits-returns {𝓁} : shr_bits-returns-goal {𝓁}
+shr_bits-returns known =
+    let xs = known.args.xs.now in
+    let S = known.args.s in
+    let b = known.args.b in
+    let B = 2 ^ b in
+    let inv = known.loop-i.invariant in
+    let out = known.loop-i.out in
+    let L = known.last.result in
+    let done : known.loop-i.i ≡ L = omega (inv.0, known.loop-i-test.is) in
+    let y = known.element-xs.value in
+    let Ys = drop S xs in
+    let W = 2 ^ (64 * L) in
+    let r0 = get_or xs S 0 % B in
+    let y-at : get_or xs (S + L) 0 ≡ y = cc (get_elem?-eq-get_or xs 0 {n = S + L} (omega inv.2), known.element-xs.is) in
+    let old : B * value out + r0 ≡ value (take L Ys) + W * (y % B) =
+        inv.3 ∙ ap (λ k. value (take k Ys) + 2 ^ (64 * k) * (get_or xs (S + k) 0 % B)) done
+        ∙ ap (λ v. value (take L Ys) + W * (v % B)) y-at in
+    let one-limb : value ((y / B) ∷ []) ≡ y / B = omega in
+    let out-value : value known.borrow-push-2.new ≡ value out + W * (y / B) =
+        ap value known.push-2.ensures.value ∙ value-append out ((y / B) ∷ [])
+        ∙ ap (λ k. value out + 2 ^ (64 * k) * value ((y / B) ∷ [])) (inv.1 ∙ done) ∙ ap (λ v. value out + W * v) one-limb in
+    let whole : value (take (suc L) Ys) ≡ value Ys =
+        ap value (take_of_length-le Ys {i = suc L} (omega (length-drop S xs, inv.2))) in
+    let ys-take : value (take (suc L) Ys) ≡ value (take L Ys) + W * y =
+        value-take-suc L Ys ∙ ap (λ v. value (take L Ys) + W * v) (get_or-drop S xs L 0 ∙ y-at) in
+    let split : B * (y / B) + y % B ≡ y = div-add-mod y B in
+    let s1 : B * (value out + W * (y / B)) ≡ B * value out + W * (B * (y / B)) =
+        mul-add B (value out) (W * (y / B)) ∙ ap (λ m. B * value out + m) (mul_left_comm B W (y / B)) in
+    let s2 : W * (B * (y / B) + y % B) ≡ W * (B * (y / B)) + W * (y % B) = mul-add W (B * (y / B)) (y % B) in
+    let s3 : W * (B * (y / B) + y % B) ≡ W * y = ap (λ m. W * m) split in
+    let total : B * value known.borrow-push-2.new + r0 ≡ value Ys =
+        ap (λ v. B * v + r0) out-value ∙ omega (s1, s2, s3, old, ys-take, whole) in
+    let pos : 0 < B = two-pow-pos b in
+    let r0-small : r0 < B = mod-lt (get_or xs S 0) {m = B} pos in
+    let quotient : (B * value known.borrow-push-2.new + r0) / B ≡ value known.borrow-push-2.new =
+        ap (λ t. t / B) (omega) ∙ add-mul-div_left r0 (value known.borrow-push-2.new) {y = B} pos
+        ∙ ap (λ c. c + value known.borrow-push-2.new) (div-eq_of_lt r0-small) ∙ omega in
+    sym quotient ∙ ap (λ t. t / B) total

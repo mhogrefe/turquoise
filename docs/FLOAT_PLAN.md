@@ -148,10 +148,12 @@ Next, in order:
 
 1. **Use the core further**: `BigExponentFloat`'s `round_shifted` calls `round`, or `round_word`
    for `p ≤ 64` (no allocation), through `round_significand`; Exact is decided from the core's
-   `Ordering`. Against MPFR (ALGORITHMS, `from_float_prec_round`): ahead for one-limb inputs to
-   one word, 5–8 ns behind for longer ones, 5× behind on long results. Next: a faster
-   `limbs_shift::shr` for long results, then `Float`'s paths with a word exponent instead of
-   going through `BigExponentFloat` and `fit_range`.
+   `Ordering`. `limbs_shift::shr` makes each limb independently and pushes instead of zeroing
+   (2026-12-26), which took 1024 limbs to 32775 bits from 343 ns to 84. Against MPFR
+   (ALGORITHMS, `from_float_prec_round`): ahead for one-limb inputs to one word, 5–8 ns behind
+   for longer ones, 2.3× behind at 256 limbs to 8199 bits and 15% behind at 1024. Next:
+   `Float`'s paths with a word exponent instead of going through `BigExponentFloat` and
+   `fit_range`.
 2. **Shifts for `Float`**, through `fit_range`, and Azurite's `clampReal` as a lemma (the range
    rules stated on the real value).
 
