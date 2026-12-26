@@ -39,18 +39,21 @@ impl BigExponentFloat {
     }
 
     /// `±(num / den) · 2^k` rounded to `prec` bits by `rm`, for `num / den ∈ [2^(prec-1), 2^prec)`:
-    /// one rounded division of the magnitude, in the mode mirrored for a negative sign.
+    /// one rounded division of the magnitude, in the mode mirrored for a negative sign. Returns
+    /// the exponent (in a word), the significand and the ordering.
     fn round_in_binade<level l>(sign: bool, num: &Natural, den: &Natural, k: i128, prec: u64, rm: RoundingMode)
-        -> (BigExponentFloat, Ordering)
+        -> (i128, Natural, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
         requires prec_small { prec < 2 ^ 62 }
         requires low { 2 ^ (prec - 1) * den.now ≤ num.now }
         requires high { num.now < 2 ^ prec * den.now }
         requires k_small { (negsuc (2 ^ 100) <ℤ k) × (k <ℤ pos (2 ^ 100)) }
-        ensures {
-            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k)) result.0 result.1
+        ensures rounds {
+            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k))
+                (specs.Value.finite sign result.0 prec result.1) result.2
         }
+        ensures aligned { specs.Value.Aligned prec result.1 }
         panics_only_if {
             (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign num.now den.now k))) → ⊥)
         }
@@ -68,28 +71,30 @@ impl BigExponentFloat {
         let o = if sign { o } else { o.reverse() };
         if carry {
             let significand = (r >> 1u64) << pad;
-            let exponent = Integer::from(k + prec as i128 + 1);
-            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+            let exponent = k + prec as i128 + 1;
+            (exponent, significand, o)
         } else {
             let significand = r << pad;
-            let exponent = Integer::from(k + prec as i128);
-            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+            let exponent = k + prec as i128;
+            (exponent, significand, o)
         }
     }
 
     /// As `round_in_binade`, for `num / den ∈ [2^(prec-1), 2^(prec+1))`: one comparison decides
     /// whether to halve the quotient.
     fn round_scaled<level l>(sign: bool, num: &Natural, den: &Natural, k: i128, prec: u64, rm: RoundingMode)
-        -> (BigExponentFloat, Ordering)
+        -> (i128, Natural, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
         requires prec_small { prec < 2 ^ 62 }
         requires low { 2 ^ (prec - 1) * den.now ≤ num.now }
         requires high { num.now < 2 ^ (prec + 1) * den.now }
         requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
-        ensures {
-            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k)) result.0 result.1
+        ensures rounds {
+            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k))
+                (specs.Value.finite sign result.0 prec result.1) result.2
         }
+        ensures aligned { specs.Value.Aligned prec result.1 }
         panics_only_if {
             (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign num.now den.now k))) → ⊥)
         }
@@ -104,20 +109,26 @@ impl BigExponentFloat {
         }
     }
 
-    /// `q` rounded to `prec` bits by `rm`, and how the result compares with `q`. Panics if `rm` is
+    /// `q` rounded to `prec` bits by `rm`, as parts: `q`'s sign, the exponent (in a word), the
+    /// significand (0 for zero) and how the result compares with `q`. One rounded division of the
+    /// numerator and denominator, scaled to give `prec` or `prec + 1` quotient bits. Panics if `rm` is
     /// `Exact` and `q` is not a float of precision `prec`, or if `prec` or the bit length of `q`'s
     /// numerator or denominator is `2^62` or more.
-    pub fn from_rational_prec_round<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    pub fn rational_parts<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (bool, i128, Natural, Ordering)
         where l >= 1, logic l
         requires { 1 ≤ prec }
-        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now))) result }
+        ensures rounds {
+            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now)))
+                (specs.Value.of_word_parts result.0 result.1 prec result.2, result.3)
+        }
+        ensures aligned { 0 < result.2 → specs.Value.Aligned prec result.2 }
         panics_only_if { specs.Convert.from_rational_panics prec rm q.now }
         total_if { ⊤ }
     {
         let (sign, n, d) = q.sign_and_parts_ref();
         let bn = n.significant_bits();
         if bn == 0 {
-            return (BigExponentFloat::Zero, Ordering::Equal);
+            return (true, 0, Natural::Small(0), Ordering::Equal);
         }
         let bd = d.significant_bits();
         if bn >= 1u128 << 62 || bd >= 1u128 << 62 || prec >= 1u64 << 62 {
@@ -126,11 +137,29 @@ impl BigExponentFloat {
         let k = bn as i128 - bd as i128 - prec as i128;
         if k >= 0 {
             let den = d << (k as u128);
-            BigExponentFloat::round_scaled(sign, n, &den, k, prec, rm)
+            let (e, m, o) = BigExponentFloat::round_scaled(sign, n, &den, k, prec, rm);
+            (sign, e, m, o)
         } else {
             let num = n << ((-k) as u128);
-            BigExponentFloat::round_scaled(sign, &num, d, k, prec, rm)
+            let (e, m, o) = BigExponentFloat::round_scaled(sign, &num, d, k, prec, rm);
+            (sign, e, m, o)
         }
+    }
+
+    /// `q` rounded to `prec` bits by `rm`, and how the result compares with `q`: `rational_parts`,
+    /// with the exponent as an `Integer`. Panics as `rational_parts` does.
+    pub fn from_rational_prec_round<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now))) result }
+        panics_only_if { specs.Convert.from_rational_panics prec rm q.now }
+        total_if { ⊤ }
+    {
+        let (sign, e, significand, o) = BigExponentFloat::rational_parts(q, prec, rm);
+        if significand == Natural::Small(0) {
+            return (BigExponentFloat::Zero, o);
+        }
+        (BigExponentFloat::Finite { sign, exponent: Integer::from(e), precision: prec, significand }, o)
     }
 
     /// `±n` rounded to `prec` bits by `rm`, as parts: `n`'s bit length `b` (0 for zero), whether

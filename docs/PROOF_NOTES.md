@@ -1772,3 +1772,15 @@ the Toom-3 notes:
   the mismatch with the lemma's type, not by the lemma's proof. To test the proof, plant the same
   change in both. Each was then refused inside the case, with the comparison pointing the wrong
   way.
+- **Parts with an `i128` exponent need no quantifier.** `round_in_binade`, `round_scaled` and
+  `rational_parts` compute the exponent in an `i128` (`k + p`, plus 1 on a carry), which a
+  clause sees as a `ℤ`, so their contracts name the float directly
+  (`finite sign result.0 prec result.1`, or `of_word_parts` with the significand 0 for zero);
+  `magnitude_parts` and `prec_round_parts` needed the "for every exponent" form only because
+  their callers' exponents differ. The old answers carried over with the projections moved
+  (`ap (λ t. finite s t.0 p t.1) w.value-is`), and the `Finite` invariant goals of
+  `round_in_binade` became its `ensures aligned`, one goal split on the carry.
+- **A planted bug can fail for the wrong reason.** Replacing `Integer::from(e)` by an expression
+  with an extra call renamed the step that the answers cite (`from-exponent`), so the build
+  refused it for a missing field, not for the bug. Plant changes that keep the steps' shape
+  (`Integer::from(e - 1)`), and read the refusal.
