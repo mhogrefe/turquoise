@@ -1736,3 +1736,23 @@ the Toom-3 notes:
   needed to believe it. Some plants are not bugs: the zero sign passed to `fit_range` on a finite
   input is never read, so flipping it was correctly accepted; a fast-path bound of `2^40` instead
   of `2^31` is still sound for `i64`, and was accepted too. `2^63` is refused (`cast-m`).
+- **Numbers of a billion bits in a spec.** `clamp` (`float/specs/Clamp.antt`) names `2^(2^30 - 1)`
+  and `2^(-2^30)`. They are `unfoldable pub` constants defined through `pow2`, opened only in the
+  one-line lemmas `ob-eq`, `mp-eq` and `half-eq`; every comparison goes through `pow2-le` on the
+  exponents, which are small integers that `omega` and `grind` handle. Nothing evaluated them while
+  the proof was right. With a planted bug (`min_positive_value` one binade off), the checker
+  compared the two sides by computing them and stopped at the step limit instead of reporting a
+  mismatch. So a step-limit refusal near such a constant may mean a false equation.
+- **Azurite's `clampReal` without classical tests.** Lean's `clampReal` branches on real
+  comparisons. Here the value of every finite result is a rational, so `clamp` branches on
+  `Q.leb` and `Q.ltb`, and each row's proof is `cond-t`/`cond-f` on a test whose value comes from
+  an order fact (`leb-true`, `leb-false`: `≤` on `ℚ` is `T (leb x y)`). `rw` can't see a
+  `Q.leb` under the `abbrev` `Q.ltb`, so a test such as `ltb 0 x ≡ true` is written
+  `ap not (leb-false x 0 h)`, whose type is that by computation. `Q.neg`'s order law (`neg-≤`)
+  isn't public in `native.Rat`, so `float/lemmas/Clamp.antt` proves it from `Frac`, as `Floor.antt`
+  does privately.
+- **Splitting on the exponent tests.** The three branches of `fit` came from one helper
+  `go (ltb_ℤ … e) refl (ltb_ℤ e …) refl` with clauses on the two Booleans, then `rw` of the
+  equation into the goal, which searches what the goal computes to and so finds the test inside
+  the `abbrev` `fit`. Facts like `pos max ≤ℤ e -ℤ pos 1` need clauses on `e` (`pos n`,
+  `negsuc n`), since `-ℤ` doesn't reduce on a variable; then `record { by_parts = grind (h) }`.

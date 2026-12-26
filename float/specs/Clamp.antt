@@ -1,0 +1,74 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Azurite's `clampReal` (`Azurite/AzFloat/Equiv/Basic.lean`): Malachite's documented overflow and
+-- underflow rules stated on the value `f` of a correctly rounded nonzero result at precision `p`,
+-- with ordering `o` against the exact value. `fit` computes it (`lemmas/Clamp.antt`, `to_val-fit`).
+--
+-- * `f ≥ 2^(2^30 - 1)`: `+∞` in Ceiling, Up and Nearest; the largest finite value otherwise.
+-- * `f ≤ -2^(2^30 - 1)`: `-∞` in Floor, Up and Nearest; minus the largest finite value otherwise.
+-- * `0 < |f| < 2^(-2^30)`: `±2^(-2^30)` (the sign of `f`) when rounding away from zero (Up, and
+--   Ceiling or Floor toward the sign), or in Nearest when `|f| > 2^(-2^30 - 1)`, or `|f|` equals it
+--   and lies below the exact magnitude; 0 otherwise.
+-- * `f` itself otherwise.
+--
+-- Every finite result is a rational, so `f` is one here (Azurite's is a real), and the table is a
+-- computation with the tests of `native.Rat`. The bounds are shut definitions: they name numbers
+-- of a billion bits, which nothing should evaluate.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌-ℤ◌
+use native.Rat as Q
+from native.Rat use nat, ℚ
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.float.specs.Value use max_exponent
+from Rattle.float.specs.Range use below_exact, overflows_to_infinity, underflows_away
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from reals.Field.CompleteField use OrderedField, rat
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Ordering
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+
+-- `2^(2^30 - 1)`: a result at least this large in magnitude overflows (Azurite's `overflowBound`).
+unfoldable pub overflow_bound : ℚ
+overflow_bound = pow2 (pos max_exponent)
+
+-- `2^(-2^30)`, the smallest positive value (Azurite's `minPositive`).
+unfoldable pub min_positive_value : ℚ
+min_positive_value = pow2 (negsuc max_exponent)
+
+-- Half of it, `2^(-2^30 - 1)`.
+unfoldable pub half_min_positive : ℚ
+half_min_positive = pow2 (negsuc (max_exponent + 1))
+
+-- The largest finite value of precision `p`, `(1 - 2^(-p)) · 2^(2^30 - 1)` (Azurite's
+-- `maxFinite`), written `(2^p - 1) · 2^(2^30 - 1 - p)`.
+unfoldable pub max_finite_value : ℕ → ℚ
+max_finite_value p = Q.◌*◌ (nat (2 ^ p - 1)) (pow2 (pos max_exponent -ℤ pos p))
+
+-- Whether an underflowing nonzero `f` of sign `s` goes to the smallest positive value in `mode`
+-- (Azurite's `underflowAwayReal`): away from zero in a directed mode; in Nearest, when `|f|` is
+-- above half the smallest positive value, or equal to it with `o` showing `|f|` below the exact
+-- magnitude (`below_exact s o`, Azurite's `o = tagAway s false`).
+abbrev pub underflow_away_value : Bool → rounding-RoundingMode → ℚ → Ordering → Bool
+underflow_away_value s Nearest f o =
+    Q.ltb half_min_positive (Q.abs f) || (Q.eqb (Q.abs f) half_min_positive && below_exact s o)
+underflow_away_value s Up f o = underflows_away s Up
+underflow_away_value s Down f o = underflows_away s Down
+underflow_away_value s Exact f o = underflows_away s Exact
+underflow_away_value s Ceiling f o = underflows_away s Ceiling
+underflow_away_value s Floor f o = underflows_away s Floor
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- **Azurite's `clampReal`.**
+  abbrev pub clamp : ℕ → rounding-RoundingMode → ℚ → Ordering → Ext R
+  clamp p mode f o =
+      cond (Q.leb overflow_bound f)
+        (cond (overflows_to_infinity true mode) top (fin (rat (max_finite_value p))))
+        (cond (Q.leb f (Q.neg overflow_bound))
+          (cond (overflows_to_infinity false mode) bot (fin (rat (Q.neg (max_finite_value p)))))
+          (cond (Q.ltb Q.𝟘 f && Q.ltb f min_positive_value)
+            (cond (underflow_away_value true mode f o) (fin (rat min_positive_value)) (fin (rat Q.𝟘)))
+            (cond (Q.ltb (Q.neg min_positive_value) f && Q.ltb f Q.𝟘)
+              (cond (underflow_away_value false mode f o) (fin (rat (Q.neg min_positive_value))) (fin (rat Q.𝟘)))
+              (fin (rat f)))))

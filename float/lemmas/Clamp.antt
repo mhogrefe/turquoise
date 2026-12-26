@@ -1,0 +1,473 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `fit` computes Azurite's `clampReal` (`specs/Clamp.antt`): `to_val-fit`, Azurite's
+-- `toVal_fitRange_finite`. A finite float `±m · 2^(e - w)` of an aligned significand lies in the
+-- binade `[2^(e-1), 2^e)` (`binade-low`, `binade-high`), so each exponent test of `fit` settles
+-- the comparisons of `clamp`; the boundary floats of `fit` have the values that `clamp` names
+-- (`max_finite-value`, `min_positive-value`), and Nearest's underflow test on the significand is
+-- `clamp`'s on the value (`away-eq`). The bounds are named only through `pow2`, never evaluated.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌, ◌<ℤ◌
+use native.Rat as Q
+use native.Rat.Frac as Frac
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌≤◌ as ◌≤ℚ◌, ◌<◌ as ◌<ℚ◌
+from native.Rat.Dec use T
+from native.Bits use two-pow-pos
+from native.Nat use mul-le-mul_right, mul-lt-mul_of_pos_right, pow-suc
+from native.Bool use eqb
+from Rattle.big_exponent_float.specs.Value use Aligned, finite_value, pow2, signed, width
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use
+    frac-le, frac-lt, nat-pow2, neg-nonpos, negQ-neg, negQ-zero, pow2-add, pow2-le, pow2-pos
+from Rattle.big_exponent_float.specs.Lemmas.Precision use exp-back, sub-add-sub
+from Rattle.big_exponent_float.specs.Lemmas.Bridge use value-of
+from Rattle.big_exponent_float.specs.Lemmas.Significand use pad-width
+from Rattle.float.specs.Value use FloatModel, finite, infinity, max_exponent, nan, to_val, zero
+from Rattle.float.specs.Range use
+    below_exact, fit, max_finite, min_positive, nearest_away, overflows_to_infinity, underflow_away,
+    underflows_away
+from Rattle.float.specs.Clamp use
+    clamp, half_min_positive, max_finite_value, min_positive_value, overflow_bound, underflow_away_value
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from reals.Field.CompleteField use OrderedField, rat
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Ordering
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ↔_prop, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Tests and their facts
+
+pub cond-t {ℓ} : {A : Type ℓ} (b : Bool) (x y : A) → b ≡ true → cond b x y ≡ x
+cond-t b x y h = ap (λ c. cond c x y) h
+
+pub cond-f {ℓ} : {A : Type ℓ} (b : Bool) (x y : A) → b ≡ false → cond b x y ≡ y
+cond-f b x y h = ap (λ c. cond c x y) h
+
+pub and-tt : (a b : Bool) → a ≡ true → b ≡ true → (a && b) ≡ true
+and-tt a b ha hb = ap₂ (λ x y. x && y) ha hb
+
+pub and-f1 : (a b : Bool) → a ≡ false → (a && b) ≡ false
+and-f1 a b ha = ap (λ x. x && b) ha
+
+pub and-f2 : (a b : Bool) → b ≡ false → (a && b) ≡ false
+and-f2 true b hb = hb
+and-f2 false b hb = refl
+
+pub T-true : (b : Bool) → T b → b ≡ true
+T-true true _ = refl
+T-true false h = absurd h
+
+pub T-false : (b : Bool) → (T b → ⊥) → b ≡ false
+T-false true h = absurd (h tt)
+T-false false _ = refl
+
+pub leb-true : (x y : ℚ) → x ≤ℚ y → Q.leb x y ≡ true
+unfolding Q.◌≤◌
+leb-true x y h = T-true (Q.leb x y) h
+
+pub leb-false : (x y : ℚ) → y <ℚ x → Q.leb x y ≡ false
+unfolding Q.◌≤◌
+leb-false x y h = T-false (Q.leb x y) h
+
+-- ---- Order on ℚ
+
+pub lt-le : (x y : ℚ) → x <ℚ y → x ≤ℚ y
+lt-le x y h = Q.total y x h
+
+pub neg-≤ : (x y : ℚ) → (Q.neg x ≤ℚ Q.neg y) ↔ (y ≤ℚ x)
+unfolding Q.neg
+neg-≤ =
+    Q.ind₂ (λ x y. ↔_prop (Q.≤_prop _ _) (Q.≤_prop y x))
+      λ a b. (λ h. Q.≤_of_Below b a (omega (Q.Below-of_≤ (Frac.neg a) (Frac.neg b) h)),
+        λ h. Q.≤_of_Below (Frac.neg a) (Frac.neg b) (omega (Q.Below-of_≤ b a h)))
+
+pub neg-le : (x y : ℚ) → x ≤ℚ y → Q.neg y ≤ℚ Q.neg x
+neg-le x y h = (neg-≤ y x).1 h
+
+pub neg-lt : (x y : ℚ) → x <ℚ y → Q.neg y <ℚ Q.neg x
+neg-lt x y h k = h ((neg-≤ x y).0 k)
+
+pub neg-neg-lt : (x : ℚ) → Q.𝟘 <ℚ x → Q.neg x <ℚ Q.𝟘
+neg-neg-lt x h = subst (λ t. Q.neg x <ℚ t) negQ-zero (neg-lt Q.𝟘 x h)
+
+pub neg-le-zero : (x : ℚ) → Q.𝟘 <ℚ x → Q.neg x ≤ℚ Q.𝟘
+neg-le-zero x h = neg-nonpos x (lt-le Q.𝟘 x h)
+
+-- ---- Binades
+
+pub scale-le : (a b : ℕ) (z : ℤ) → a ≤ b → nat a *ℚ pow2 z ≤ℚ nat b *ℚ pow2 z
+scale-le a b z h =
+    rw (nat-pow2 a z, nat-pow2 b z)
+      (frac-le _ _ _ _ (two-pow-pos _) (two-pow-pos _) (mul-le-mul_right _ (mul-le-mul_right _ h)))
+
+pub scale-lt : (a b : ℕ) (z : ℤ) → a < b → nat a *ℚ pow2 z <ℚ nat b *ℚ pow2 z
+scale-lt a b z h =
+    rw (nat-pow2 a z, nat-pow2 b z)
+      (frac-lt _ _ _ _ (two-pow-pos _) (two-pow-pos _)
+        (mul-lt-mul_of_pos_right (mul-lt-mul_of_pos_right h (two-pow-pos _)) (two-pow-pos _)))
+
+pub pow2-split : (z : ℤ) (n : ℕ) → pow2 (z +ℤ pos n) ≡ nat (2 ^ n) *ℚ pow2 z
+pow2-split z n = pow2-add z (pos n) ∙ Q.mul_comm (pow2 z) (nat (2 ^ n))
+
+pub nat-pos : (m : ℕ) → 1 ≤ m → Q.𝟘 <ℚ nat m
+nat-pos m h k = absurd (omega (Q.nat_reflects m 0 k, h))
+
+-- The magnitude of a finite float.
+pub mag-pos : (e : ℤ) (q m : ℕ) → Aligned q m → Q.𝟘 <ℚ nat m *ℚ pow2 (e -ℤ pos (width q))
+mag-pos e q m al =
+    let one : 1 ≤ 2 ^ (width q - 1) = two-pow-pos _ in
+    Q.mul-pos _ _ (nat-pos m (omega (one, al.1))) (pow2-pos _)
+
+pub low-eq : (e : ℤ) (q : ℕ) → 1 ≤ q → pow2 (e -ℤ pos 1) ≡ nat (2 ^ (width q - 1)) *ℚ pow2 (e -ℤ pos (width q))
+low-eq e q h =
+    let one : 1 ≤ width q = omega in
+    ap pow2 (sym (sub-add-sub e (width q) 1 one)) ∙ pow2-split (e -ℤ pos (width q)) (width q - 1)
+
+pub binade-low : (e : ℤ) (q m : ℕ) → Aligned q m → pow2 (e -ℤ pos 1) ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q))
+binade-low e q m al =
+    subst (λ t. t ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q))) (sym (low-eq e q al.0))
+      (scale-le _ m _ al.1)
+
+pub binade-above : (e : ℤ) (q m : ℕ) → Aligned q m → 2 ^ (width q - 1) < m
+    → pow2 (e -ℤ pos 1) <ℚ nat m *ℚ pow2 (e -ℤ pos (width q))
+binade-above e q m al h =
+    subst (λ t. t <ℚ nat m *ℚ pow2 (e -ℤ pos (width q))) (sym (low-eq e q al.0)) (scale-lt _ m _ h)
+
+pub binade-exact : (e : ℤ) (q m : ℕ) → Aligned q m → m ≡ 2 ^ (width q - 1)
+    → nat m *ℚ pow2 (e -ℤ pos (width q)) ≡ pow2 (e -ℤ pos 1)
+binade-exact e q m al h = ap (λ k. nat k *ℚ pow2 (e -ℤ pos (width q))) h ∙ sym (low-eq e q al.0)
+
+pub binade-high : (e : ℤ) (q m : ℕ) → Aligned q m → nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ pow2 e
+binade-high e q m al =
+    let eq : pow2 e ≡ nat (2 ^ width q) *ℚ pow2 (e -ℤ pos (width q)) =
+        ap pow2 (exp-back e (width q)) ∙ pow2-split (e -ℤ pos (width q)) (width q) in
+    subst (λ t. nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ t) (sym eq) (scale-lt m _ _ al.2)
+
+-- ---- The bounds
+
+pub ob-eq : overflow_bound ≡ pow2 (pos max_exponent)
+unfolding overflow_bound
+ob-eq = refl
+
+pub mp-eq : min_positive_value ≡ pow2 (negsuc max_exponent)
+unfolding min_positive_value
+mp-eq = refl
+
+pub half-eq : half_min_positive ≡ pow2 (negsuc (max_exponent + 1))
+unfolding half_min_positive
+half-eq = refl
+
+pub ob-pos : Q.𝟘 <ℚ overflow_bound
+ob-pos = subst (λ t. Q.𝟘 <ℚ t) (sym ob-eq) (pow2-pos (pos max_exponent))
+
+pub mp-pos : Q.𝟘 <ℚ min_positive_value
+mp-pos = subst (λ t. Q.𝟘 <ℚ t) (sym mp-eq) (pow2-pos (negsuc max_exponent))
+
+pub mp-le-ob : min_positive_value ≤ℚ overflow_bound
+mp-le-ob =
+    let h : negsuc max_exponent ≤ℤ pos max_exponent = record { by_parts = omega } in
+    let a : pow2 (negsuc max_exponent) ≤ℚ pow2 (pos max_exponent) = pow2-le _ _ h in
+    let b : min_positive_value ≤ℚ pow2 (pos max_exponent) = subst (λ t. t ≤ℚ pow2 (pos max_exponent)) (sym mp-eq) a in
+    subst (λ t. min_positive_value ≤ℚ t) (sym ob-eq) b
+
+-- The exponent tests of `fit`, as orders.
+pub over-exp : (e : ℤ) → ltb_ℤ (pos max_exponent) e ≡ true → pos max_exponent ≤ℤ e -ℤ pos 1
+over-exp (pos n) h = record { by_parts = grind (h) }
+over-exp (negsuc n) h = absurd (grind (h))
+
+pub under-exp : (e : ℤ) → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ true → e ≤ℤ negsuc max_exponent
+under-exp (pos n) h = absurd (grind (h))
+under-exp (negsuc n) h = record { by_parts = grind (h) }
+
+pub high-exp : (e : ℤ) → ltb_ℤ (pos max_exponent) e ≡ false → e ≤ℤ pos max_exponent
+high-exp (pos n) h = record { by_parts = grind (h) }
+high-exp (negsuc n) h = record { by_parts = grind (h) }
+
+pub low-exp : (e : ℤ) → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ false → negsuc max_exponent ≤ℤ e -ℤ pos 1
+low-exp (pos n) h = record { by_parts = grind (h) }
+low-exp (negsuc n) h = record { by_parts = grind (h) }
+
+-- ---- The rows of the table
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  pub clamp-over-pos : (p : ℕ) (mode : rounding-RoundingMode) (x : ℚ) (o : Ordering) → overflow_bound ≤ℚ x
+      → clamp {R = R} p mode x o ≡ cond (overflows_to_infinity true mode) top (fin (rat (max_finite_value p)))
+  clamp-over-pos p mode x o h = cond-t _ _ _ (leb-true overflow_bound x h)
+
+  pub clamp-over-neg : (p : ℕ) (mode : rounding-RoundingMode) (x : ℚ) (o : Ordering) → Q.𝟘 <ℚ x
+      → overflow_bound ≤ℚ x
+      → clamp {R = R} p mode (Q.neg x) o
+        ≡ cond (overflows_to_infinity false mode) bot (fin (rat (Q.neg (max_finite_value p))))
+  clamp-over-neg p mode x o hx h =
+      cond-f _ _ _ (leb-false overflow_bound (Q.neg x) (Q.<_of_≤_of_< _ _ _ (neg-le-zero x hx) ob-pos))
+        ∙ cond-t _ _ _ (leb-true (Q.neg x) (Q.neg overflow_bound) (neg-le overflow_bound x h))
+
+  pub clamp-under-pos : (p : ℕ) (mode : rounding-RoundingMode) (x : ℚ) (o : Ordering) → Q.𝟘 <ℚ x
+      → x <ℚ min_positive_value
+      → clamp {R = R} p mode x o
+        ≡ cond (underflow_away_value true mode x o) (fin (rat min_positive_value)) (fin (rat Q.𝟘))
+  clamp-under-pos p mode x o hx h =
+      let below : x <ℚ overflow_bound = Q.<_of_<_of_≤ _ _ _ h mp-le-ob in
+      let above : Q.neg overflow_bound <ℚ x = Q.<_of_≤_of_< _ _ _ (neg-le-zero _ ob-pos) hx in
+      cond-f _ _ _ (leb-false overflow_bound x below)
+        ∙ cond-f _ _ _ (leb-false x (Q.neg overflow_bound) above)
+        ∙ cond-t _ _ _
+            (and-tt _ _ (ap not (leb-false x Q.𝟘 hx)) (ap not (leb-false min_positive_value x h)))
+
+  pub clamp-under-neg : (p : ℕ) (mode : rounding-RoundingMode) (x : ℚ) (o : Ordering) → Q.𝟘 <ℚ x
+      → x <ℚ min_positive_value
+      → clamp {R = R} p mode (Q.neg x) o
+        ≡ cond (underflow_away_value false mode (Q.neg x) o) (fin (rat (Q.neg min_positive_value)))
+            (fin (rat Q.𝟘))
+  clamp-under-neg p mode x o hx h =
+      let below : x <ℚ overflow_bound = Q.<_of_<_of_≤ _ _ _ h mp-le-ob in
+      cond-f _ _ _ (leb-false overflow_bound (Q.neg x) (Q.<_of_≤_of_< _ _ _ (neg-le-zero x hx) ob-pos))
+        ∙ cond-f _ _ _ (leb-false (Q.neg x) (Q.neg overflow_bound) (neg-lt x overflow_bound below))
+        ∙ cond-f _ _ _ (and-f1 _ _ (ap not (leb-true (Q.neg x) Q.𝟘 (neg-le-zero x hx))))
+        ∙ cond-t _ _ _
+            (and-tt _ _ (ap not (leb-false (Q.neg x) (Q.neg min_positive_value) (neg-lt x min_positive_value h)))
+              (ap not (leb-false Q.𝟘 (Q.neg x) (neg-neg-lt x hx))))
+
+  pub clamp-in-pos : (p : ℕ) (mode : rounding-RoundingMode) (x : ℚ) (o : Ordering) → min_positive_value ≤ℚ x
+      → x <ℚ overflow_bound → clamp {R = R} p mode x o ≡ fin (rat x)
+  clamp-in-pos p mode x o h hx =
+      let pos_x : Q.𝟘 <ℚ x = Q.<_of_<_of_≤ _ _ _ mp-pos h in
+      let above : Q.neg overflow_bound <ℚ x = Q.<_of_≤_of_< _ _ _ (neg-le-zero _ ob-pos) pos_x in
+      cond-f _ _ _ (leb-false overflow_bound x hx)
+        ∙ cond-f _ _ _ (leb-false x (Q.neg overflow_bound) above)
+        ∙ cond-f _ _ _ (and-f2 _ _ (ap not (leb-true min_positive_value x h)))
+        ∙ cond-f _ _ _ (and-f2 _ _ (ap not (leb-true Q.𝟘 x (lt-le _ _ pos_x))))
+
+  pub clamp-in-neg : (p : ℕ) (mode : rounding-RoundingMode) (x : ℚ) (o : Ordering) → min_positive_value ≤ℚ x
+      → x <ℚ overflow_bound → clamp {R = R} p mode (Q.neg x) o ≡ fin (rat (Q.neg x))
+  clamp-in-neg p mode x o h hx =
+      let pos_x : Q.𝟘 <ℚ x = Q.<_of_<_of_≤ _ _ _ mp-pos h in
+      cond-f _ _ _ (leb-false overflow_bound (Q.neg x) (Q.<_of_≤_of_< _ _ _ (neg-le-zero x pos_x) ob-pos))
+        ∙ cond-f _ _ _ (leb-false (Q.neg x) (Q.neg overflow_bound) (neg-lt x overflow_bound hx))
+        ∙ cond-f _ _ _ (and-f1 _ _ (ap not (leb-true (Q.neg x) Q.𝟘 (neg-le-zero x pos_x))))
+        ∙ cond-f _ _ _
+            (and-f1 _ _ (ap not (leb-true (Q.neg x) (Q.neg min_positive_value) (neg-le min_positive_value x h))))
+
+-- ---- The values of `fit`'s boundary floats
+
+pub max_finite-core : (p : ℕ)
+    → nat ((2 ^ p - 1) * 2 ^ (width p - p)) *ℚ pow2 (pos max_exponent -ℤ pos (width p)) ≡ max_finite_value p
+unfolding max_finite_value
+max_finite-core p =
+    let a : (64 - p % 64) % 64 ≡ width p - p = pad-width p in
+    let b : (pos max_exponent -ℤ pos p) +ℤ pos p ≡ pos max_exponent = sym (exp-back (pos max_exponent) p) in
+    ap (λ k. nat ((2 ^ p - 1) * 2 ^ k) *ℚ pow2 (pos max_exponent -ℤ pos (width p))) (sym a)
+      ∙ ap (λ j. nat ((2 ^ p - 1) * 2 ^ ((64 - p % 64) % 64)) *ℚ pow2 (j -ℤ pos (width p))) (sym b)
+      ∙ value-of (pos max_exponent -ℤ pos p) p (2 ^ p - 1)
+
+pub min_positive-core : (p : ℕ) → 1 ≤ p
+    → nat (2 ^ (width p - 1)) *ℚ pow2 (negsuc (max_exponent - 1) -ℤ pos (width p)) ≡ min_positive_value
+min_positive-core p h =
+    let one : 1 ≤ width p = omega in
+    let z = negsuc (max_exponent - 1) -ℤ pos (width p) in
+    sym (pow2-split z (width p - 1))
+      ∙ ap pow2 (sub-add-sub (negsuc (max_exponent - 1)) (width p) 1 one)
+      ∙ sym mp-eq
+
+-- The magnitude of a finite float is `|signed s x|`.
+pub abs-signed : (s : Bool) (x : ℚ) → Q.𝟘 <ℚ x → Q.abs (signed s x) ≡ x
+unfolding Q.max
+abs-signed true x h =
+    ap (λ c. cond c (Q.neg x) x) (leb-false x (Q.neg x) (Q.<_of_≤_of_< _ _ _ (neg-le-zero x h) h))
+abs-signed false x h =
+    let le : Q.neg x ≤ℚ Q.neg (Q.neg x) =
+        subst (λ t. Q.neg x ≤ℚ t) (sym (negQ-neg x)) (Q.≤_trans _ _ _ (neg-le-zero x h) (lt-le _ _ h)) in
+    ap (λ c. cond c (Q.neg (Q.neg x)) (Q.neg x)) (leb-true _ _ le) ∙ negQ-neg x
+
+-- ---- Nearest's underflow test
+
+pub mod-top : (m X : ℕ) → 1 ≤ X → X ≤ m → m < 2 * X → eqb (m % X) 0 ≡ true → m ≡ X
+mod-top m X one lo hi h = grind
+
+pub mod-above : (m X : ℕ) → 1 ≤ X → X ≤ m → eqb (m % X) 0 ≡ false → X < m
+mod-above m X one lo h = grind
+
+pub width-double : (q : ℕ) → 1 ≤ q → 2 ^ width q ≡ 2 ^ (width q - 1) * 2
+width-double q h =
+    let e : suc (width q - 1) ≡ width q = omega in
+    ap (λ k. 2 ^ k) (sym e) ∙ pow-suc 2 (width q - 1)
+
+-- The magnitude at the exponent `-2^30`, against half the smallest positive value.
+pub near-top : (s : Bool) (k q m : ℕ) (o : Ordering) → Aligned q m → k ≡ max_exponent
+    → (not (eqb (m % 2 ^ (width q - 1)) 0) || below_exact s o)
+      ≡ Q.ltb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q)))
+        || (Q.eqb (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) half_min_positive && below_exact s o)
+near-top s k q m o al kk = go (eqb (m % 2 ^ (width q - 1)) 0) refl
+  where
+    go : (d : Bool) → eqb (m % 2 ^ (width q - 1)) 0 ≡ d
+        → (not (eqb (m % 2 ^ (width q - 1)) 0) || below_exact s o)
+          ≡ Q.ltb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q)))
+            || (Q.eqb (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) half_min_positive && below_exact s o)
+    go true ed =
+        let one : 1 ≤ 2 ^ (width q - 1) = two-pow-pos _ in
+        let hi : m < 2 ^ (width q - 1) * 2 = subst (λ t. m < t) (width-double q al.0) al.2 in
+        let mx : m ≡ 2 ^ (width q - 1) = mod-top m _ one al.1 (omega (hi)) ed in
+        let ph : pow2 (negsuc k -ℤ pos 1) ≡ half_min_positive =
+            ap (λ j. pow2 (negsuc j -ℤ pos 1)) kk ∙ sym half-eq in
+        let mh : nat m *ℚ pow2 (negsuc k -ℤ pos (width q)) ≡ half_min_positive =
+            binade-exact (negsuc k) q m al mx ∙ ph in
+        let l1 : Q.leb (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) half_min_positive ≡ true =
+            leb-true _ _ (subst (λ t. t ≤ℚ half_min_positive) (sym mh) (Q.≤_refl _)) in
+        let l2 : Q.leb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) ≡ true =
+            leb-true _ _ (subst (λ t. half_min_positive ≤ℚ t) (sym mh) (Q.≤_refl _)) in
+        let lt : Q.ltb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) ≡ false = ap not l1 in
+        let eq : Q.eqb (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) half_min_positive ≡ true =
+            and-tt _ _ l1 l2 in
+        rw (ed, lt, eq) refl
+    go false ed =
+        let one : 1 ≤ 2 ^ (width q - 1) = two-pow-pos _ in
+        let above : 2 ^ (width q - 1) < m = mod-above m _ one al.1 ed in
+        let ph : pow2 (negsuc k -ℤ pos 1) ≡ half_min_positive =
+            ap (λ j. pow2 (negsuc j -ℤ pos 1)) kk ∙ sym half-eq in
+        let ha : half_min_positive <ℚ nat m *ℚ pow2 (negsuc k -ℤ pos (width q)) =
+            subst (λ t. t <ℚ nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) ph (binade-above (negsuc k) q m al above) in
+        let lt : Q.ltb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) ≡ true =
+            ap not (leb-false _ _ ha) in
+        rw (ed, lt) refl
+
+-- Below the exponent `-2^30`, the magnitude is below half the smallest positive value.
+pub near-far : (k q m : ℕ) → Aligned q m → max_exponent + 1 ≤ k
+    → (Q.ltb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) ≡ false)
+      × (Q.eqb (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) half_min_positive ≡ false)
+near-far k q m al kge =
+    let le : negsuc k ≤ℤ negsuc (max_exponent + 1) = record { by_parts = omega (kge) } in
+    let top : pow2 (negsuc k) ≤ℚ half_min_positive =
+        subst (λ t. pow2 (negsuc k) ≤ℚ t) (sym half-eq) (pow2-le _ _ le) in
+    let mlt : nat m *ℚ pow2 (negsuc k -ℤ pos (width q)) <ℚ half_min_positive =
+        Q.<_of_<_of_≤ _ _ _ (binade-high (negsuc k) q m al) top in
+    (ap not (leb-true _ _ (lt-le _ _ mlt)), and-f2 _ _ (leb-false _ _ mlt))
+
+pub near-eq : (s : Bool) (k q m : ℕ) (o : Ordering) → Aligned q m
+    → ltb_ℤ (negsuc k) (negsuc (max_exponent - 1)) ≡ true
+    → nearest_away s (negsuc k) q m o
+      ≡ Q.ltb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q)))
+        || (Q.eqb (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) half_min_positive && below_exact s o)
+near-eq s k q m o al h = go (eqb k max_exponent) refl
+  where
+    go : (c : Bool) → eqb k max_exponent ≡ c
+        → nearest_away s (negsuc k) q m o
+          ≡ Q.ltb half_min_positive (nat m *ℚ pow2 (negsuc k -ℤ pos (width q)))
+            || (Q.eqb (nat m *ℚ pow2 (negsuc k -ℤ pos (width q))) half_min_positive && below_exact s o)
+    go true ek = rw ek (near-top s k q m o al (grind (ek)))
+    go false ek =
+        let far = near-far k q m al (grind (ek, h)) in
+        rw (ek, far.0, far.1) refl
+
+pub away-eq : (s : Bool) (mode : rounding-RoundingMode) (e : ℤ) (q m : ℕ) (o : Ordering) → Aligned q m
+    → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ true
+    → underflow_away s mode e q m o
+      ≡ underflow_away_value s mode (signed s (nat m *ℚ pow2 (e -ℤ pos (width q)))) o
+away-eq s Up e q m o al h = refl
+away-eq s Down e q m o al h = refl
+away-eq s Exact e q m o al h = refl
+away-eq s Ceiling e q m o al h = refl
+away-eq s Floor e q m o al h = refl
+away-eq s Nearest (pos n) q m o al h = absurd (grind (h))
+away-eq s Nearest (negsuc k) q m o al h =
+    near-eq s k q m o al h
+      ∙ ap (λ a. Q.ltb half_min_positive a || (Q.eqb a half_min_positive && below_exact s o))
+          (sym (abs-signed s _ (mag-pos (negsuc k) q m al)))
+
+-- ---- `fit` computes the table
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  pub max_finite-value : (s : Bool) (p : ℕ)
+      → to_val {R = R} (max_finite s p) ≡ some (fin (rat (signed s (max_finite_value p))))
+  max_finite-value s p = ap (λ x. some (fin (rat {R = R} (signed s x)))) (max_finite-core p)
+
+  pub min_positive-value : (s : Bool) (p : ℕ) → 1 ≤ p
+      → to_val {R = R} (min_positive s p) ≡ some (fin (rat (signed s min_positive_value)))
+  min_positive-value s p h = ap (λ x. some (fin (rat {R = R} (signed s x)))) (min_positive-core p h)
+
+  pub over-split : (s c : Bool) (t u : Ordering) (p : ℕ)
+      → to_val {R = R} (cond {A = FloatModel × Ordering} c (infinity s, t) (max_finite s p, u)).0
+        ≡ some (cond c (cond s top bot) (fin (rat (signed s (max_finite_value p)))))
+  over-split s true t u p = refl
+  over-split s false t u p = max_finite-value s p
+
+  pub under-split : (s c : Bool) (t u : Ordering) (p : ℕ) → 1 ≤ p
+      → to_val {R = R} (cond {A = FloatModel × Ordering} c (min_positive s p, t) (zero s, u)).0
+        ≡ some (cond c (fin (rat (signed s min_positive_value))) (fin (rat Q.𝟘)))
+  under-split s true t u p h = min_positive-value s p h
+  under-split s false t u p h = refl
+
+  pub fit-over : (s : Bool) (p : ℕ) (mode : rounding-RoundingMode) (zs : Bool) (e : ℤ) (q m : ℕ) (o : Ordering)
+      → Aligned q m → ltb_ℤ (pos max_exponent) e ≡ true
+      → to_val {R = R} (fit (Big.finite s e q m) o p mode zs).0 ≡ some (clamp {R = R} p mode (finite_value s e q m) o)
+  fit-over true p mode zs e q m o al ha =
+      let obm : overflow_bound ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q)) =
+          Q.≤_trans _ _ _ (subst (λ t. t ≤ℚ pow2 (e -ℤ pos 1)) (sym ob-eq) (pow2-le _ _ (over-exp e ha)))
+            (binade-low e q m al) in
+      rw ha (over-split true (overflows_to_infinity true mode) _ _ p ∙ ap some (sym (clamp-over-pos p mode _ o obm)))
+  fit-over false p mode zs e q m o al ha =
+      let obm : overflow_bound ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q)) =
+          Q.≤_trans _ _ _ (subst (λ t. t ≤ℚ pow2 (e -ℤ pos 1)) (sym ob-eq) (pow2-le _ _ (over-exp e ha)))
+            (binade-low e q m al) in
+      rw ha
+        (over-split false (overflows_to_infinity false mode) _ _ p
+          ∙ ap some (sym (clamp-over-neg p mode _ o (mag-pos e q m al) obm)))
+
+  pub fit-under : (s : Bool) (p : ℕ) (mode : rounding-RoundingMode) (zs : Bool) (e : ℤ) (q m : ℕ) (o : Ordering)
+      → 1 ≤ p → Aligned q m → ltb_ℤ (pos max_exponent) e ≡ false → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ true
+      → to_val {R = R} (fit (Big.finite s e q m) o p mode zs).0 ≡ some (clamp {R = R} p mode (finite_value s e q m) o)
+  fit-under true p mode zs e q m o hp al ha hb =
+      let mmp : nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ min_positive_value =
+          Q.<_of_<_of_≤ _ _ _ (binade-high e q m al)
+            (subst (λ t. pow2 e ≤ℚ t) (sym mp-eq) (pow2-le _ _ (under-exp e hb))) in
+      rw (ha, hb)
+        (under-split true (underflow_away true mode e q m o) _ _ p hp
+          ∙ ap (λ c. some (cond c (fin (rat {R = R} min_positive_value)) (fin (rat Q.𝟘)))) (away-eq true mode e q m o al hb)
+          ∙ ap some (sym (clamp-under-pos p mode _ o (mag-pos e q m al) mmp)))
+  fit-under false p mode zs e q m o hp al ha hb =
+      let mmp : nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ min_positive_value =
+          Q.<_of_<_of_≤ _ _ _ (binade-high e q m al)
+            (subst (λ t. pow2 e ≤ℚ t) (sym mp-eq) (pow2-le _ _ (under-exp e hb))) in
+      rw (ha, hb)
+        (under-split false (underflow_away false mode e q m o) _ _ p hp
+          ∙ ap (λ c. some (cond c (fin (rat {R = R} (Q.neg min_positive_value))) (fin (rat Q.𝟘))))
+              (away-eq false mode e q m o al hb)
+          ∙ ap some (sym (clamp-under-neg p mode _ o (mag-pos e q m al) mmp)))
+
+  pub fit-in : (s : Bool) (p : ℕ) (mode : rounding-RoundingMode) (zs : Bool) (e : ℤ) (q m : ℕ) (o : Ordering)
+      → Aligned q m → ltb_ℤ (pos max_exponent) e ≡ false → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ false
+      → to_val {R = R} (fit (Big.finite s e q m) o p mode zs).0 ≡ some (clamp {R = R} p mode (finite_value s e q m) o)
+  fit-in true p mode zs e q m o al ha hb =
+      let mpm : min_positive_value ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q)) =
+          Q.≤_trans _ _ _ (subst (λ t. t ≤ℚ pow2 (e -ℤ pos 1)) (sym mp-eq) (pow2-le _ _ (low-exp e hb)))
+            (binade-low e q m al) in
+      let mob : nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ overflow_bound =
+          Q.<_of_<_of_≤ _ _ _ (binade-high e q m al)
+            (subst (λ t. pow2 e ≤ℚ t) (sym ob-eq) (pow2-le _ _ (high-exp e ha))) in
+      rw (ha, hb) (ap some (sym (clamp-in-pos p mode _ o mpm mob)))
+  fit-in false p mode zs e q m o al ha hb =
+      let mpm : min_positive_value ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q)) =
+          Q.≤_trans _ _ _ (subst (λ t. t ≤ℚ pow2 (e -ℤ pos 1)) (sym mp-eq) (pow2-le _ _ (low-exp e hb)))
+            (binade-low e q m al) in
+      let mob : nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ overflow_bound =
+          Q.<_of_<_of_≤ _ _ _ (binade-high e q m al)
+            (subst (λ t. pow2 e ≤ℚ t) (sym ob-eq) (pow2-le _ _ (high-exp e ha))) in
+      rw (ha, hb) (ap some (sym (clamp-in-neg p mode _ o mpm mob)))
+
+  -- **`fit` computes Azurite's `clampReal`** (Azurite's `toVal_fitRange_finite`): the value of a
+  -- finite nonzero big float fitted into the range is `clamp` of its value.
+  pub to_val-fit : (p : ℕ) (mode : rounding-RoundingMode) (zs s : Bool) (e : ℤ) (q m : ℕ) (o : Ordering)
+      → 1 ≤ p → Aligned q m
+      → to_val {R = R} (fit (Big.finite s e q m) o p mode zs).0 ≡ some (clamp {R = R} p mode (finite_value s e q m) o)
+  to_val-fit p mode zs s e q m o hp al =
+      go (ltb_ℤ (pos max_exponent) e) refl (ltb_ℤ e (negsuc (max_exponent - 1))) refl
+    where
+      go : (a : Bool) → ltb_ℤ (pos max_exponent) e ≡ a → (b : Bool) → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ b
+          → to_val {R = R} (fit (Big.finite s e q m) o p mode zs).0
+            ≡ some (clamp {R = R} p mode (finite_value s e q m) o)
+      go true ha b hb = fit-over s p mode zs e q m o al ha
+      go false ha true hb = fit-under s p mode zs e q m o hp al ha hb
+      go false ha false hb = fit-in s p mode zs e q m o al ha hb
