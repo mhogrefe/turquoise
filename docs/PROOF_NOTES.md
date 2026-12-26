@@ -1889,6 +1889,29 @@ the Toom-3 notes:
   `word_i` read from limbs `i` and `i + 1` (`read-shifted`), from limb `i` alone at the top
   (`read-top`), or as the limb itself when `s = 0` (`read-aligned`): three lemmas in
   `limbs/float/proofs/Gap.antt`, and one step lemma for adding and one for subtracting.
+- **A trait's claim over ℝ goes down to ℚ by one generic lemma.** `Add::gives` must be in
+  `Type 0`; `FitsVal {R = ℝ}` is in `Type 1`, but `FitsVal {R = ℚ}` is in `Type 0`, since the
+  rounding relation is generic over the ordered field. `rat : ℚ → R` keeps `+`, `−`, `neg` and both
+  orders (`reals.Field.RatField`: `rat-le R p q`, `rat-lt`, `rat-sub`, `rat-neg`, `rat-rat`, with
+  `R` explicit), and `≤_antisymm` turns the targets' `Same` into `≡`, so a member of a target over
+  `R` is exactly `mapE s` for a member `s` over ℚ. With that as a record (`Corr`: members to, from
+  and onto, ties to and from), `Rounds TR mode (rat x) (mapE s) → Rounds TQ mode x s` is a few
+  lines per mode; only `Nearest` needs the floor and ceiling over `R` pulled back first
+  (`floor-onto`). All three files were accepted nearly as first written. What cost a run each:
+  `rat-le` takes `R` explicitly and `≤_of_≡` implicitly; `cc` proves constructors apart
+  (`absurd (cc e)` for `bot ≡ fin r`) and injective; a `where` helper with the equation
+  (`go (to_val X) refl …`) splits on a computed value.
+- **An impl that calls a method with a level binds the logic's level itself.** A trait's method
+  can't bind a level, so the impl does: `impl<level l> Add<Float> for Float where l >= 1, logic l`
+  (with lifetimes first: `impl<'a, level l> …`). The impl may add `panics_only_if` and `total_if`.
+- **Two specs that agree only by cases don't unify.** `sub_round`'s contract has
+  `max_prec x y` and `SubGives x y = AddGives x (negate y)` has `max_prec x (negate y)`; `negate`
+  is stuck on a variable, so the answer was refused until `sub-gives` took the contract's form and
+  rewrote by `max_prec-negate` (four `refl` clauses). The refusal first showed as `_` arguments
+  "given their values" wrongly: write the arguments out before reading such an error.
+- **Check that a lemma file is checked.** `.dev -- --only f` still checks `lemmas/`: a line
+  `pub bogus : ⊥` at the end of the new file was refused. Worth the minute when a long file passes
+  at the first run.
 - **How a word is built decides whether the carry stays in the flag.** With one limb a step, the
   `or` that joins `y_i >> s` and `y_{i+1} << (64 − s)` sits between two `adc`s and clobbers the
   flag, so the carry went through a register every limb. Building two words first and then doing

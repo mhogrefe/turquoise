@@ -213,9 +213,16 @@ Next, in order:
    now faster than Malachite's from 16 limbs (497 ns to its 540 at 256), level at 4, 1.3× at 2. Then
    (2026-12-26) the shifted loops take two limbs a step, keeping the carry in the flag: a gap
    that is not a multiple of 64 bits is 17% faster at 256 limbs, 8% at 64.
-4. **Next**: `Add` and `Sub` for `Float`, whose `gives` must be in `Type 0` (the rounding relation
-   over ℝ is in `Type 1`, so the traits want it over ℚ, with a lemma carrying a rounding from ℝ to
-   ℚ); the by-value forms; then multiplication (step 5).
+4. **The traits and the by-value forms**, done (2026-12-26): `Add`, `Sub`, `AddAssign` and
+   `SubAssign` for `Float` and `&Float`, and the `_val_val`, `_val_ref`, `_ref_val`, `_assign` and
+   `_assign_ref` forms of `add_prec_round`, `add_prec`, `add_round` and their `sub_` twins, all
+   through the `_ref_ref` forms. A trait's `gives` must be in `Type 0` and the rounding relation
+   over ℝ is in `Type 1`, so `gives` states the rounding over ℚ (`specs.Add.AddGives`), and a
+   transfer lemma carries a rounding over any ordered field down to ℚ (`base/lemmas/Transfer.antt`,
+   then `big_exponent_float`'s and `float`'s). The lemma is generic, so multiplication, division
+   and the square root can state their traits the same way. The by-value forms reuse no buffer yet
+   (ALGORITHMS).
+5. **Next**: multiplication (step 5 above).
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
