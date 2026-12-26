@@ -623,11 +623,79 @@ pub fn short_product_split(xs: &[u64], ys: &[u64], k: usize, square: bool) -> (b
     (true, top, guard)
 }
 
+/// The limbs of `x·2^(64z)`: `z` zero limbs, then `xs`.
+#[total]
+#[inline(always)]
+fn above_zeros(xs: &[u64], z: usize) -> Vec<u64>
+    requires z_small { z < 2 ^ 62 }
+    ensures { result ≡ replicate z 0 ++ xs.now }
+{
+    let mut num: Vec<u64> = Vec::with_capacity(z + xs.len());
+    num.resize_with_copies(z, 0);
+    for &x in xs {
+        num.push(x);
+    }
+    num
+}
+
+/// `⌊x·2^(64z) / y⌋`, and whether the division is exact, by dividing in full:
+/// `limbs_div::div_mod_limb` for a one-limb `y`, else `limbs_quotient::div_mod`.
+#[total]
+#[inline(always)]
+fn quotient_full(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, bool)
+    requires y_top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    requires long { length ys.now ≤ z + length xs.now }
+    requires z_small { z < 2 ^ 62 }
+    ensures quotient { value result.0 ≡ value xs.now * 2 ^ (64 * z) / value ys.now }
+    ensures exact { result.1 ≡ eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0 }
+{
+    let num = above_zeros(xs, z);
+    if ys.len() == 1 {
+        let (q, r) = limbs_div::div_mod_limb(&num, ys[0]);
+        (q, r == 0)
+    } else {
+        let (q, r) = limbs_quotient::div_mod(&num, ys);
+        (q, limbs_cmp::all_zero(&r))
+    }
+}
+
+/// **The truncated division** (after Brent and Zimmermann, *Modern Computer Arithmetic*, §3.4;
+/// the test is derived here): `⌊N / D⌋` for `N = x·2^(64z)` and `D = y` from the top `k` limbs of
+/// `y` and as many fewer of `N`. With `N = N_h·B + N_l` and `D = D_h·B + D_l`, let `q` and `r` be
+/// the quotient and remainder of `N_h` by `D_h`. Then `N − q·D = r·B + N_l − q·D_l`, which is below
+/// `D`, and positive if `q < r`. So if `q < r` the result is `true` and `q`, which is `⌊N / D⌋`, and
+/// the division is inexact. Otherwise nothing is decided, and the result is `false`.
+#[total]
+#[inline(never)]
+fn quotient_high(xs: &[u64], ys: &[u64], z: usize, k: usize) -> (bool, Vec<u64>)
+    requires y_top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    requires two { 2 ≤ k }
+    requires shorter { k ≤ length ys.now }
+    requires long { length ys.now ≤ z + length xs.now }
+    requires z_small { z < 2 ^ 62 }
+    ensures decided {
+        result.0 ≡ true → (value result.1 ≡ value xs.now * 2 ^ (64 * z) / value ys.now)
+            × (eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0 ≡ false)
+    }
+{
+    let b = ys.len() - k;
+    let (from, above) = if b <= z { (0, z - b) } else { (b - z, 0) };
+    let num = above_zeros(&xs[from..], above);
+    let (q, r) = limbs_quotient::div_mod(&num, &ys[b..]);
+    if q.len() == r.len() {
+        if let Ordering::Less = limbs_cmp::cmp_same_length(&q, &r) {
+            return (true, q);
+        }
+    }
+    (false, q)
+}
+
 /// **A quotient with a sticky bit**, for rounding `x·2^(64z) / y`: with `q = ⌊x·2^(64z) / y⌋`, the
 /// limbs of `q` above the lowest, and the lowest with its lowest bit set if the division left a
 /// remainder. That is `q` made odd when inexact, which rounds as the exact quotient does whenever
-/// at least two of its bits are dropped. `x` is written above `z` zero limbs and divided by
-/// `limbs_div::div_mod_limb` for a one-limb `y`, else by `limbs_quotient::div_mod`.
+/// at least two of its bits are dropped. When `q` has fewer limbs than `y`, as for a precision
+/// below the operands', `quotient_high` divides by as many top limbs of `y` as `q` has: the
+/// remainder is then nearly always above `q`, which decides. Otherwise `quotient_full`.
 /// The limbs above the lowest are the quotient's own buffer, its first limb removed.
 #[total]
 pub fn quotient_split(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, u64)
@@ -640,17 +708,12 @@ pub fn quotient_split(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, u64)
             + cond (not (eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0) && eqb (value xs.now * 2 ^ (64 * z) / value ys.now % 2) 0) 1 0
     }
 {
-    let mut num: Vec<u64> = Vec::with_capacity(z + xs.len());
-    num.resize_with_copies(z, 0);
-    for &x in xs {
-        num.push(x);
-    }
-    let (mut q, exact) = if ys.len() == 1 {
-        let (q, r) = limbs_div::div_mod_limb(&num, ys[0]);
-        (q, r == 0)
+    let k = z + xs.len() - ys.len() + 1;
+    let (mut q, exact) = if k >= 2 && k < ys.len() {
+        let (decided, q) = quotient_high(xs, ys, z, k);
+        if decided { (q, false) } else { quotient_full(xs, ys, z) }
     } else {
-        let (q, r) = limbs_quotient::div_mod(&num, ys);
-        (q, limbs_cmp::all_zero(&r))
+        quotient_full(xs, ys, z)
     };
     let low = if q.len() > 0 { q[0] } else { 0 };
     let bump = !exact && low & 1 == 0;

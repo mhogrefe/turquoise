@@ -2029,4 +2029,13 @@ the Toom-3 notes:
   missing fields rather than on a wrong goal.
 - **`Vec::remove(0)` splits off a first limb without a copy**: `rest` gives
   `take 0 q ++ drop (0 + 1) q`, and `take 0 q ≡ []` is `refl`.
-
+- **A fast path that returns the slow path's exact value costs its callers no proof.**
+  `quotient_split` got a truncated division with its contract unchanged, because the test
+  (`q < r`) decides the exact quotient and not only a bracket: nothing in `float` changed.
+- **A second call site can stop the inlining of the first.** Splitting `quotient_split` into
+  helpers, with `limbs_quotient::div_mod` called from two of them, cost 10 ns at 2 to 8 limbs.
+  `#[inline]` did nothing; `#[inline(always)]` on the common helpers and `#[inline(never)]` on
+  the rare one recovered it.
+- **`requires` clauses without names are a record with `unnamed-1`, `unnamed-2`..**, and
+  `known.at-STEP-requires` is the state before the step, not the fact: a requirement proved for a
+  call has to be proved again for a later goal, so state it as a lemma.

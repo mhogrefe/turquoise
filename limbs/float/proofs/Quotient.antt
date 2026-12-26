@@ -3,17 +3,26 @@
 
 -- The quotient with a sticky bit (`quotient_split`): the numerator is `x` above `z` zero limbs,
 -- its quotient by `y` splits into the lowest limb and the rest, and the lowest limb is made odd
--- when the remainder is not 0.
+-- when the remainder is not 0. `quotient_high` finds the same quotient from the top limbs, when
+-- the remainder there is above the quotient (`top-quotient`).
 
 from RattleGenerated.Prelude use ThisTarget
 mod Quotient ⦃this_target : ThisTarget⦄ where
 
-from Rattle.limbs_float.crate.needs use quotient_split-loop-x-preserved-goal, quotient_split-returns-clause-split-goal
+from Rattle.limbs_float.crate.needs use
+    above_zeros-loop-x-preserved-goal, above_zeros-returns-goal,
+    quotient_high-div_mod-q-requires-goal, quotient_high-returns-in-Less-clause-decided-goal,
+    quotient_full-returns-clause-quotient-goal, quotient_full-returns-clause-exact-goal,
+    quotient_split-returns-clause-split-goal
 from Rattle.limbs_value.specs.Value use value, AreLimbs
-from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-append, value-drop-suc, value-lt, value-replicate-zero
-from native.Bits use bit_and-two-pow-sub-one
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-append, value-drop-suc, value-ge-top, value-replicate-zero, value-take-drop, value-take-lt
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Nat use add-mul, div-add-mod', div-lt_iff_lt-mul, le-div_iff_mul-le, mod-lt, mul-le-mul_left, mul-lt-mul_of_pos_right, pow-add
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, nat_cmp
+from Rattle.core.specs.Derive.Paths use nat-equal, nat-greater
+from std.Option use some
 from native.Bool use eqb
-from native.List use take, get_elem?-eq-get_or, get_or, get_or-eq_default, length, drop, drop_of_length-le, replicate, length-replicate
+from native.List use take, get_elem?, get_elem?-eq-get_or, get_or, get_or-drop, length-append, length-drop, get_or-eq_default, length, drop, drop_of_length-le, replicate, length-replicate
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌, append-nil, append_assoc
@@ -21,8 +30,8 @@ from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌, subst
 from Rattle.core.specs.Traits.Iterator use YieldsFirstRef
 
-pub quotient_split-loop-x-preserved {𝓁} : quotient_split-loop-x-preserved-goal {𝓁}
-quotient_split-loop-x-preserved known =
+pub above_zeros-loop-x-preserved {𝓁} : above_zeros-loop-x-preserved-goal {𝓁}
+above_zeros-loop-x-preserved known =
     grind_qf (known.loop-x.invariant, known.push.ensures.value, known.next.ensures.value, known.in-Some.is, append_assoc known.loop-x.num (known.in-Some.field-0.now ∷ []) known.borrow-next.new)
 
 -- A number is its lowest limb and the rest.
@@ -48,42 +57,211 @@ empty-rest q h =
     let z : value (drop 1 q) ≡ 0 = ap value (drop_of_length-le q {i = 1} (omega h)) in
     omega (uncons q, get_or-eq_default q 0 {n = 0} (omega h), z)
 
+pub above_zeros-returns {𝓁} : above_zeros-returns-goal {𝓁}
+above_zeros-returns known =
+    let xs = known.args.xs.now in
+    let z = known.args.z in
+    let num = known.loop-x.num in
+    let it = known.loop-x.x-iterator in
+    let done = subst (λ r. YieldsFirstRef it r known.borrow-next.new) known.in-None.is known.next.ensures.value.lower in
+    let e1 : num ++ [] ≡ replicate z 0 ++ xs = subst (λ t. num ++ t ≡ replicate z 0 ++ xs) done.0 known.loop-x.invariant in
+    sym (append-nil num) ∙ e1
+
+-- `xs` above `z` zero limbs is `x·2^(64z)`.
+zeros-value : (xs num : List ℕ) (z : ℕ) → num ≡ replicate z 0 ++ xs → value num ≡ value xs * 2 ^ (64 * z)
+zeros-value xs num z e =
+    let va = subst (λ t. value (replicate z 0 ++ xs) ≡ value (replicate z 0) + 2 ^ (64 * t) * value xs) (length-replicate z 0)
+        (value-append (replicate z 0) xs) in
+    ap value e ∙ omega (va, value-replicate-zero z)
+
+-- A one-limb number is its limb.
+one-limb : (ys : List ℕ) (d : ℕ) → length ys ≡ 1 → get_elem? ys 0 ≡ some d → value ys ≡ d
+one-limb ys d l1 e =
+    let d-is : get_or ys 0 0 ≡ d = cc (get_elem?-eq-get_or ys 0 {n = 0} (omega l1), e) in
+    uncons ys ∙ omega (d-is, ap value (drop_of_length-le ys {i = 1} (omega l1)))
+
+-- ---- `quotient_full`
+
+pub quotient_full-returns-clause-quotient {𝓁} : quotient_full-returns-clause-quotient-goal {𝓁}
+quotient_full-returns-clause-quotient known =
+    let ys = known.args.ys.now in
+    let vnum = zeros-value known.args.xs.now known.above_zeros-num.result known.args.z known.above_zeros-num.ensures.value in
+    elim known.if-len-eq1.branch [
+      inl w ↦
+        let vy = one-limb ys w.element-ys.value (sym known.len.ensures.value ∙ w.if-len-eq1.is) w.element-ys.is in
+        let dn = ap value w.deref.ensures.value ∙ vnum in
+        ap (λ t. value t.0) w.value-is ∙ w.div_mod_limb-q.ensures.quotient ∙ rw (dn, vy) refl
+    | inr w ↦
+        let dn = ap value w.deref-else-len-eq1.ensures.value ∙ vnum in
+        ap (λ t. value t.0) w.value-is ∙ w.div_mod-q.ensures.quotient ∙ rw dn refl
+    ]
+
+pub quotient_full-returns-clause-exact {𝓁} : quotient_full-returns-clause-exact-goal {𝓁}
+quotient_full-returns-clause-exact known =
+    let ys = known.args.ys.now in
+    let vnum = zeros-value known.args.xs.now known.above_zeros-num.result known.args.z known.above_zeros-num.ensures.value in
+    elim known.if-len-eq1.branch [
+      inl w ↦
+        let vy = one-limb ys w.element-ys.value (sym known.len.ensures.value ∙ w.if-len-eq1.is) w.element-ys.is in
+        let dn = ap value w.deref.ensures.value ∙ vnum in
+        ap (λ t. t.1) w.value-is ∙ ap (λ t. eqb t 0) (w.div_mod_limb-q.ensures.remainder ∙ rw (dn, vy) refl)
+    | inr w ↦
+        let dn = ap value w.deref-else-len-eq1.ensures.value ∙ vnum in
+        let dr = ap value w.deref-else-len-eq1-2.ensures.value ∙ w.div_mod-q.ensures.remainder ∙ rw dn refl in
+        ap (λ t. t.1) w.value-is ∙ w.all_zero.ensures.value ∙ ap (λ t. eqb t 0) dr
+    ]
+
+-- ---- `quotient_high`
+
+-- **The test**: with `N = N_h·B + N_l`, `D = D_h·B + D_l`, and `q`, `r` the quotient and remainder of
+-- `N_h` by `D_h`, `q < r` makes `q` the quotient of `N` by `D`, which is not exact.
+pub top-quotient : (N D Nh Dh Nl Dl B q r : ℕ) → N ≡ Nl + B * Nh → D ≡ Dl + B * Dh → Nl < B → Dl < B
+    → q ≡ Nh / Dh → r ≡ Nh % Dh → 0 < Dh → q < r → (q ≡ N / D) × (eqb (N % D) 0 ≡ false)
+top-quotient N D Nh Dh Nl Dl B q r eN eD hNl hDl eq er dhp lt =
+    let dm : q * Dh + r ≡ Nh = rw (eq, er) (div-add-mod' Nh Dh) in
+    let rl : r < Dh = rw er (mod-lt Nh {m = Dh} dhp) in
+    let top : B * (r + 1) ≤ B * Dh = mul-le-mul_left B (omega rl) in
+    let bot : B * (q + 1) ≤ B * r = mul-le-mul_left B (omega lt) in
+    let low : q * Dl ≤ q * B = mul-le-mul_left q (omega hDl) in
+    let whole : N ≡ Nl + B * (q * Dh + r) = eN ∙ ap (λ t. Nl + B * t) (sym dm) in
+    let part : q * D ≡ q * (Dl + B * Dh) = ap (λ t. q * t) eD in
+    let S = N - q * D in
+    let e : q * D + S ≡ N = omega (whole, part, bot, low, hNl) in
+    let sp : 0 < S = omega (whole, part, bot, low, hDl, hNl) in
+    let sl : S < D = omega (whole, part, top, hNl, eD) in
+    let dp : 0 < D = omega sl in
+    let a : q ≤ N / D = (le-div_iff_mul-le {k = D} {x = q} {y = N} dp).1 (omega e) in
+    let b : N / D < q + 1 = (div-lt_iff_lt-mul {k = D} {x = N} {y = q + 1} dp).1 (omega (e, sl, add-mul q 1 D)) in
+    let qe : N / D ≡ q = omega (a, b) in
+    let re : N % D ≡ S = omega (div-add-mod' N D, e, ap (λ t. t * D) qe) in
+    (sym qe, grind only (re, sp))
+
+less-lt : (a b : ℕ) → nat_cmp a b ≡ Less → a < b
+less-lt a b h =
+    let cases : (a < b) ⊎ ((b < a) ⊎ (a ≡ b)) = omega in
+    elim cases [
+      inl lt ↦ lt
+    | inr c ↦ elim c [
+        inl gt ↦ let bad : Greater ≡ Less = sym (nat-greater {0} {x = a} {y = b} gt) ∙ h in grind_qf (bad)
+      | inr e ↦ let bad : Equal ≡ Less = sym (nat-equal {0} {x = a} {y = b} (omega e) (omega e)) ∙ h in grind_qf (bad)
+      ]
+    ]
+
+-- The dropped limbs of the numerator: `b` of them, from the `z` zero limbs and then from `x`.
+-- `f` limbs of `x` are dropped and `a` zero limbs kept.
+top-numerator : (xs : List ℕ) (z b f a : ℕ) → AreLimbs xs → ((b ≤ z) × (f ≡ 0) × (a ≡ z - b)) ⊎ ((z < b) × (f ≡ b - z) × (a ≡ 0))
+    → (Nl : ℕ) × (Nl < 2 ^ (64 * b)) × (value xs * 2 ^ (64 * z) ≡ Nl + 2 ^ (64 * b) * (value (drop f xs) * 2 ^ (64 * a)))
+top-numerator xs z b f a al h = elim h [
+      inl w ↦
+        let e : 2 ^ (64 * z) ≡ 2 ^ (64 * b) * 2 ^ (64 * a) = ap (λ t. 2 ^ t) (omega w) ∙ pow-add 2 (64 * b) (64 * a) in
+        let d : value (drop f xs) ≡ value xs = ap (λ i. value (drop i xs)) w.1 in
+        let m : value xs * 2 ^ (64 * z) ≡ value xs * (2 ^ (64 * b) * 2 ^ (64 * a)) = ap (λ t. value xs * t) e in
+        (0, two-pow-pos (64 * b), rw d (omega m))
+    | inr w ↦
+        let F = 2 ^ (64 * f) in
+        let Z = 2 ^ (64 * z) in
+        let xl = value (take f xs) in
+        let xh = value (drop f xs) in
+        let e : 2 ^ (64 * b) ≡ F * Z = ap (λ t. 2 ^ t) (omega w) ∙ pow-add 2 (64 * f) (64 * z) in
+        let one : 2 ^ (64 * a) ≡ 1 = ap (λ t. 2 ^ (64 * t)) w.2 in
+        let lt : xl * Z < F * Z = mul-lt-mul_of_pos_right {m = xl} {n = F} {k = Z} (value-take-lt f xs al) (two-pow-pos (64 * z)) in
+        let s : value xs * Z ≡ (xl + F * xh) * Z = ap (λ t. t * Z) (value-take-drop f xs) in
+        (xl * Z, rw e lt, rw (e, one) (omega s))
+    ]
+
+-- The top `k` limbs have the same top limb.
+high-top : (ys yh : List ℕ) (b k : ℕ) → yh ≡ drop b ys → b + k ≡ length ys → 2 ≤ k → 0 < get_or ys (length ys - 1) 0
+    → 0 < get_or yh (length yh - 1) 0
+high-top ys yh b k e bk two top =
+    let ly : length yh ≡ k = ap length e ∙ length-drop b ys ∙ omega bk in
+    let i-is : b + (length yh - 1) ≡ length ys - 1 = omega (ly, bk, two) in
+    let t : get_or yh (length yh - 1) 0 ≡ get_or ys (length ys - 1) 0 =
+        ap (λ t. get_or t (length yh - 1) 0) e ∙ get_or-drop b ys (length yh - 1) 0 ∙ ap (λ i. get_or ys i 0) i-is in
+    omega (t, top)
+
+pub quotient_high-div_mod-q-requires {𝓁} : quotient_high-div_mod-q-requires-goal {𝓁}
+quotient_high-div_mod-q-requires known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let z = known.args.z in
+    let k = known.args.k in
+    let b = known.b.result in
+    let f = known.if-b-z.value-field-0 in
+    let a = known.if-b-z.value-field-1 in
+    let bk : b + k ≡ length ys = omega (known.b.is, known.len.ensures.value, known.requires.shorter) in
+    let lx : length known.index.result.now ≡ length xs - f = ap length known.index.ensures.value ∙ length-drop f xs in
+    let ln : length known.deref.result.now ≡ a + (length xs - f) =
+        ap length (known.deref.ensures.value ∙ known.above_zeros-num.ensures.value)
+          ∙ length-append (replicate a 0) known.index.result.now ∙ omega (length-replicate {A = ℕ} a zero, lx) in
+    let ly : length known.index-2.result.now ≡ k = ap length known.index-2.ensures.value ∙ length-drop b ys ∙ omega bk in
+    let sum : k ≤ a + (length xs - f) = elim known.if-b-z.branch [
+        inl w ↦ omega (w.value-field-0-is, w.value-field-1-is, w.if-b-z.is, bk, known.requires.long)
+      | inr w ↦ omega (w.value-field-0-is, w.value-field-1-is, w.if-b-z.is, bk, known.requires.long)
+      ] in
+    record { unnamed-1 = omega (ly, known.requires.two)
+           ; unnamed-2 = omega (ly, ln, sum)
+           ; unnamed-3 = high-top ys known.index-2.result.now b k known.index-2.ensures.value bk known.requires.two known.requires.y_top }
+
+pub quotient_high-returns-in-Less-clause-decided {𝓁} : quotient_high-returns-in-Less-clause-decided-goal {𝓁}
+quotient_high-returns-in-Less-clause-decided known _ =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let z = known.args.z in
+    let b = known.b.result in
+    let f = known.if-b-z.value-field-0 in
+    let a = known.if-b-z.value-field-1 in
+    let alX = limbs-of-items xs known.ranges.xs-items in
+    let alY = limbs-of-items ys known.ranges.ys-items in
+    let dr = known.div_mod-q in
+    let q = value dr.result.0 in
+    let r = value dr.result.1 in
+    let nv = known.deref.result.now in
+    let dv = known.index-2.result.now in
+    let sh = top-numerator xs z b f a alX (elim known.if-b-z.branch [
+        inl w ↦ inl (w.if-b-z.is, w.value-field-0-is, w.value-field-1-is)
+      | inr w ↦ inr (w.if-b-z.is, w.value-field-0-is, w.value-field-1-is)
+      ]) in
+    let vn : value nv ≡ value (drop f xs) * 2 ^ (64 * a) =
+        ap value known.deref.ensures.value ∙ zeros-value known.index.result.now known.above_zeros-num.result a known.above_zeros-num.ensures.value
+          ∙ ap (λ t. value t * 2 ^ (64 * a)) known.index.ensures.value in
+    let eN : value xs * 2 ^ (64 * z) ≡ sh.0 + 2 ^ (64 * b) * value nv = sh.2 ∙ ap (λ t. sh.0 + 2 ^ (64 * b) * t) (sym vn) in
+    let eD : value ys ≡ value (take b ys) + 2 ^ (64 * b) * value dv =
+        value-take-drop b ys ∙ ap (λ t. value (take b ys) + 2 ^ (64 * b) * value t) (sym known.index-2.ensures.value) in
+    let c : nat_cmp q r ≡ Less =
+        ap (λ t. nat_cmp (value t) r) (sym known.deref-then-len-len.ensures.value)
+          ∙ ap (λ t. nat_cmp (value known.deref-then-len-len.result.now) (value t)) (sym known.deref-then-len-len-2.ensures.value)
+          ∙ sym known.cmp_same_length.ensures.value ∙ known.in-Less.is in
+    let bk : b + known.args.k ≡ length ys = omega (known.b.is, known.len.ensures.value, known.requires.shorter) in
+    let ht = high-top ys dv b known.args.k known.index-2.ensures.value bk known.requires.two known.requires.y_top in
+    let dhp : 0 < value dv = omega (value-ge-top dv (λ e. absurd (omega (e, ht))), two-pow-pos (64 * (length dv - 1))) in
+    top-quotient (value xs * 2 ^ (64 * z)) (value ys) (value nv) (value dv) sh.0 (value (take b ys)) (2 ^ (64 * b)) q r
+        eN eD sh.1 (value-take-lt b ys alY) dr.ensures.quotient dr.ensures.remainder dhp (less-lt q r c)
+
+-- ---- `quotient_split`
+
 pub quotient_split-returns-clause-split {𝓁} : quotient_split-returns-clause-split-goal {𝓁}
 quotient_split-returns-clause-split known =
     let xs = known.args.xs.now in
     let ys = known.args.ys.now in
     let z = known.args.z in
-    let num = known.loop-x.num in
-    let it = known.loop-x.x-iterator in
-    -- the numerator
-    let done = subst (λ r. YieldsFirstRef it r known.borrow-next.new) known.in-None.is known.next.ensures.value.lower in
-    let e1 : num ++ [] ≡ replicate z 0 ++ xs = subst (λ t. num ++ t ≡ replicate z 0 ++ xs) done.0 known.loop-x.invariant in
-    let num-is : num ≡ replicate z 0 ++ xs = sym (append-nil num) ∙ e1 in
     let N = value xs * 2 ^ (64 * z) in
     let D = value ys in
-    let va = subst (λ t. value (replicate z 0 ++ xs) ≡ value (replicate z 0) + 2 ^ (64 * t) * value xs) (length-replicate z 0)
-        (value-append (replicate z 0) xs) in
-    let vnum : value num ≡ N = ap value num-is ∙ omega (va, value-replicate-zero z) in
-    -- the quotient
-    let q = known.if-len-eq1.value-field-0 in
-    let exact = known.if-len-eq1.value-field-1 in
-    let ly : known.len-2.result ≡ length ys = known.len-2.ensures.value in
-    let quot : (value q ≡ N / D) × (exact ≡ eqb (N % D) 0) = elim known.if-len-eq1.branch [
-        inl w ↦
-          let d = w.element-ys.value in
-          let l1 : length ys ≡ 1 = omega (ly, w.if-len-eq1.is) in
-          let d-is : get_or ys 0 0 ≡ d = cc (get_elem?-eq-get_or ys 0 {n = 0} (omega l1), w.element-ys.is) in
-          let rest : drop 1 ys ≡ [] = drop_of_length-le ys {i = 1} (omega l1) in
-          let vy : D ≡ d = uncons ys ∙ omega (d-is, ap value rest) in
-          let dn : value w.deref.result.now ≡ N = ap value w.deref.ensures.value ∙ vnum in
-          ( rw w.value-field-0-is (w.div_mod_limb-q.ensures.quotient ∙ rw (dn, vy) refl)
-          , rw w.value-field-1-is (ap (λ t. eqb t 0) (w.div_mod_limb-q.ensures.remainder ∙ rw (dn, vy) refl)) )
+    -- the quotient, from either division
+    let q = known.after-if-k-ge2.value-field-0 in
+    let exact = known.after-if-k-ge2.value-field-1 in
+    let quot : (value q ≡ N / D) × (exact ≡ eqb (N % D) 0) = elim known.after-if-k-ge2.branch [
+        inl w ↦ elim w.if-decided.branch [
+          inl v ↦
+            let h = w.quotient_high-decided.ensures.decided v.if-decided.is in
+            ( ap value (w.value-field-0-is ∙ v.value-field-0-is) ∙ h.0
+            , w.value-field-1-is ∙ v.value-field-1-is ∙ sym h.1 )
+        | inr v ↦
+            ( ap value (w.value-field-0-is ∙ v.value-field-0-is) ∙ v.quotient_full-q.ensures.quotient
+            , w.value-field-1-is ∙ v.value-field-1-is ∙ v.quotient_full-q.ensures.exact )
+        ]
       | inr w ↦
-          let dn : value w.deref-else-len-eq1.result.now ≡ N = ap value w.deref-else-len-eq1.ensures.value ∙ vnum in
-          let dr : value w.deref-else-len-eq1-2.result.now ≡ N % D =
-              ap value w.deref-else-len-eq1-2.ensures.value ∙ w.div_mod-q.ensures.remainder ∙ rw dn refl in
-          ( rw w.value-field-0-is (w.div_mod-q.ensures.quotient ∙ rw dn refl)
-          , rw w.value-field-1-is (w.all_zero.ensures.value ∙ ap (λ t. eqb t 0) dr) )
+          ( ap value w.value-field-0-is ∙ w.quotient_full-q-else-k-ge2.ensures.quotient
+          , w.value-field-1-is ∙ w.quotient_full-q-else-k-ge2.ensures.exact )
       ] in
     -- the lowest limb and the rest
     let g = get_or q 0 0 in

@@ -251,8 +251,13 @@ Next, in order:
    to 16 limbs and 1.05× to 1.4× faster above; **behind** to half the precision from 16 limbs
    (1.5× to 1.8×: no truncated division yet) and by a one-limb divisor below 256 limbs (1.2× to
    1.5×). See `docs/ALGORITHMS.md`.
-9. **Next**: a truncated division for a precision below the operands', then `reciprocal`.
-   Then the allocations of short operands (see "Against MPFR").
+9. **The truncated division**, done (2026-12-26): for a precision below the operands',
+   `quotient_split` divides by only as many top limbs of the divisor as the quotient has. If the
+   remainder is above the quotient, as it nearly always is, that is the quotient of the whole
+   operands; else they are divided in full. To half the operands' precision: 1.4× faster at 16
+   and 32 limbs, 1.7× at 64 and 2.3× at 256; now ahead of Malachite from 64 limbs, 1.1× to 1.2×
+   behind it at 2 and 8 to 32, and about 2× behind MPFR from 16.
+10. **Next**: the allocations of short operands (see "Against MPFR"), then `reciprocal`.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
@@ -279,21 +284,21 @@ second operand is smaller by half the width; `word` is a one-limb operand.
 | limbs | square | square, half | div | div, half | div by word | div, double |
 |---|---|---|---|---|---|---|
 | 1 | 16 / 14 / 36 / 15 | 19 / 23 / 48 / 66 | 29 / 16 / 35 / 21 | 24 / 49 / 67 / 46 | 29 / 16 / 35 / 20 | 92 / 49 / 71 / 48 |
-| 2 | 61 / 25 / 51 / 75 | 57 / 24 / 47 / 75 | 137 / 43 / 72 / 120 | 136 / 38 / 67 / 128 | 99 / 49 / 72 / 46 | 154 / 52 / 74 / 122 |
+| 2 | 61 / 25 / 51 / 75 | 57 / 24 / 47 / 75 | 137 / 43 / 72 / 120 | 141 / 38 / 67 / 128 | 99 / 49 / 72 / 46 | 154 / 52 / 74 / 122 |
 | 4 | 72 / 30 / 56 / 94 | 70 / 28 / 52 / 94 | 169 / 87 / 120 / 177 | 146 / 71 / 101 / 157 | 115 / 53 / 76 / 51 | 222 / 142 / 172 / 216 |
-| 8 | 100 / 51 / 80 / 138 | 98 / 51 / 78 / 137 | 280 / 148 / 180 / 262 | 207 / 76 / 102 / 165 | 144 / 66 / 89 / 73 | 382 / 322 / 344 / 412 |
-| 16 | 174 / 132 / 154 / 258 | 136 / 129 / 152 / 251 | 664 / 316 / 342 / 617 | 459 / 142 / 168 / 284 | 170 / 101 / 121 / 116 | 1168 / 852 / 875 / 1025 |
-| 32 | 429 / 296 / 318 / 701 | 226 / 122 / 148 / 256 | 1748 / 855 / 881 / 1980 | 970 / 305 / 342 / 625 | 264 / 170 / 190 / 206 | 3315 / 2543 / 2566 / 4998 |
-| 64 | 1296 / 833 / 862 / 2005 | 508 / 291 / 311 / 444 | 5614 / 2538 / 2567 / 6726 | 2986 / 841 / 862 / 2220 | 465 / 303 / 322 / 357 | 10549 / 7414 / 7429 / 16947 |
-| 256 | 11765 / 7584 / 7650 / 19220 | 4115 / 2437 / 2488 / 3780 | 41674 / 22826 / 22893 / 58802 | 35014 / 7426 / 7462 / 19411 | 1616 / 1129 / 1157 / 1947 | 81630 / 66575 / 66655 / 152408 |
+| 8 | 100 / 51 / 80 / 138 | 98 / 51 / 78 / 137 | 280 / 148 / 180 / 262 | 191 / 76 / 102 / 165 | 144 / 66 / 89 / 73 | 382 / 322 / 344 / 412 |
+| 16 | 174 / 132 / 154 / 258 | 136 / 129 / 152 / 251 | 664 / 316 / 342 / 617 | 335 / 142 / 168 / 284 | 170 / 101 / 121 / 116 | 1168 / 852 / 875 / 1025 |
+| 32 | 429 / 296 / 318 / 701 | 226 / 122 / 148 / 256 | 1748 / 855 / 881 / 1980 | 707 / 305 / 342 / 625 | 264 / 170 / 190 / 206 | 3315 / 2543 / 2566 / 4998 |
+| 64 | 1296 / 833 / 862 / 2005 | 508 / 291 / 311 / 444 | 5614 / 2538 / 2567 / 6726 | 1805 / 841 / 862 / 2220 | 465 / 303 / 322 / 357 | 10549 / 7414 / 7429 / 16947 |
+| 256 | 11765 / 7584 / 7650 / 19220 | 4115 / 2437 / 2488 / 3780 | 41674 / 22826 / 22893 / 58802 | 14963 / 7426 / 7462 / 19411 | 1616 / 1129 / 1157 / 1947 | 81630 / 66575 / 66655 / 152408 |
 
 - **MPFR is faster than Turquoise nearly everywhere** (not in products of 256 limbs by one). Into a preallocated result: 1.1× to 5.6×
   for sums, 1.3× to 3.2× for products, 1.8× to 3.2× for quotients to the operands' precision.
 - **At 1 to 8 limbs much of that is allocation.** An `init2` and `clear` cost MPFR 20 to 30 ns a
   result. Counting them, Turquoise is ahead at one limb and 1.1× to 1.7× behind on sums and
   products at 2 to 8. Turquoise returns new floats, and some operations allocate more than once.
-- **The widest gap is a quotient to half the precision**: 2.7× at 8 limbs to 4.7× at 256, since
-  Turquoise divides in full.
+- **A quotient to half the precision was the widest gap**, up to 4.7× at 256 limbs, when Turquoise
+  divided in full. With the truncated division (the times above) it is 2.0× to 2.5× from 4 limbs.
 - **From 32 limbs products and squares are 1.3× to 1.6× behind**, which allocation does not explain.
 - These times read only the exponent and one limb of each result. `benches/float_add`,
   `float_mul` and `float_div` hash every limb of it on the clock, through a new `Vec`, which hid
