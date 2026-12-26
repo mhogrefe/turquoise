@@ -124,7 +124,7 @@ Done (2026-12-25):
 - `from_natural_prec_round` and `from_integer_prec_round` (`src/conversion.rt`), by one shift at
   the magnitude's bit length; contract `RoundsVal (some (fin (rat v)))` with `v` the number
   (`specs/Convert.antt`'s `int_value` for an integer). The rounding branch of all three is
-  `round_shifted` (`src/precision.rt`), whose contract is `rounds-div`'s.
+  `round_parts` (`src/precision.rt`), whose contract is `rounds-div`'s for every exponent.
 - `x << k` and `x >> k` for every primitive integer `k` (`src/shift.rt`): `shift_by`, exact, with
   `to_val-shift_by` for the value, `x · 2^k`.
 
@@ -146,14 +146,18 @@ Done (2026-12-25):
 
 Next, in order:
 
-1. **Use the core further**: `BigExponentFloat`'s `round_shifted` calls `round`, or `round_word`
+1. **Use the core further**: `BigExponentFloat`'s `round_parts` calls `round`, or `round_word`
    for `p ≤ 64` (no allocation), through `round_significand`; Exact is decided from the core's
    `Ordering`. `limbs_shift::shr` makes each limb independently and pushes instead of zeroing
    (2026-12-26), which took 1024 limbs to 32775 bits from 343 ns to 84. Against MPFR
    (ALGORITHMS, `from_float_prec_round`): ahead for one-limb inputs to one word, 5–8 ns behind
-   for longer ones, 2.3× behind at 256 limbs to 8199 bits and 15% behind at 1024. Next:
-   `Float`'s paths with a word exponent instead of going through `BigExponentFloat` and
-   `fit_range`.
+   for longer ones, 2.3× behind at 256 limbs to 8199 bits and 15% behind at 1024. `Float`'s
+   conversions from naturals, integers and floats have word-exponent paths (2026-12-26):
+   `BigExponentFloat::magnitude_parts` and `prec_round_parts` return the significand, a carry
+   flag and the ordering, with contracts that hold for every exponent (or name the bit length as
+   a `u128`), so `Float` keeps an `i64` and calls `fit_range` only out of range. One limb to 53
+   bits: 26 ns to 15 from a natural, 42 to 13 from a float. `BigExponentFloat`'s own conversions
+   are now thin wrappers over the same functions. Rationals still go through the big float.
 2. **Shifts for `Float`**, through `fit_range`, and Azurite's `clampReal` as a lemma (the range
    rules stated on the real value).
 

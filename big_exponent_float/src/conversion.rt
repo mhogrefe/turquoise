@@ -133,8 +133,35 @@ impl BigExponentFloat {
         }
     }
 
-    /// `±n` rounded to `prec` bits by `rm`: at `n`'s bit length `b`, exactly by one shift if
-    /// `b ≤ prec`, else by one rounded shift of `b - prec` bits.
+    /// `±n` rounded to `prec` bits by `rm`, as parts: `n`'s bit length `b` (0 for zero), whether
+    /// the rounding carried (the exponent is `b + 1`), the significand and the ordering. Exactly by
+    /// one shift if `b ≤ prec`, else by one rounded shift of `b - prec` bits. The exponent stays a
+    /// word, for callers that keep it in one.
+    pub fn magnitude_parts<level l>(sign: bool, n: Natural, prec: u64, rm: RoundingMode) -> (u128, bool, Natural, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures rounds {
+            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat (specs.Value.signed sign (nat n)))))
+                (specs.Value.of_parts sign result.0 result.1 prec result.2, result.3)
+        }
+        ensures aligned { 0 < result.0 → specs.Value.Aligned prec result.2 }
+        panics_only_if { (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Value.signed sign (nat n)))) → ⊥) }
+        total_if { ⊤ }
+    {
+        let bits = n.significant_bits();
+        if bits == 0 {
+            return (0, false, n, Ordering::Equal);
+        }
+        if bits <= prec as u128 {
+            let new_width = prec as u128 + ((64 - prec % 64) % 64) as u128;
+            let significand = n << (new_width - bits);
+            return (bits, false, significand, Ordering::Equal);
+        }
+        let (significand, carry, o) = BigExponentFloat::round_parts(sign, &n, bits - prec as u128, prec, rm);
+        (bits, carry, significand, o)
+    }
+
+    /// `±n` rounded to `prec` bits by `rm`: `magnitude_parts`, with the exponent as an `Integer`.
     fn magnitude_prec_round<level l>(sign: bool, n: Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
         where l >= 1, logic l
         requires { 1 ≤ prec }
@@ -142,19 +169,12 @@ impl BigExponentFloat {
         panics_only_if { (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Value.signed sign (nat n)))) → ⊥) }
         total_if { ⊤ }
     {
-        let bits = n.significant_bits();
+        let (bits, carry, significand, o) = BigExponentFloat::magnitude_parts(sign, n, prec, rm);
         if bits == 0 {
-            return (BigExponentFloat::Zero, Ordering::Equal);
+            return (BigExponentFloat::Zero, o);
         }
-        if bits <= prec as u128 {
-            let new_width = prec as u128 + ((64 - prec % 64) % 64) as u128;
-            let significand = n << (new_width - bits);
-            return (
-                BigExponentFloat::Finite { sign, exponent: Integer::from(bits), precision: prec, significand },
-                Ordering::Equal,
-            );
-        }
-        BigExponentFloat::round_shifted(sign, Integer::from(bits), n, bits - prec as u128, prec, rm)
+        let exponent = if carry { Integer::from(bits) + Integer::from(1u64) } else { Integer::from(bits) };
+        (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
     }
 
     /// A natural number rounded to `prec` bits by `rm`, and how the result compares with it

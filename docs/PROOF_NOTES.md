@@ -1710,3 +1710,19 @@ the Toom-3 notes:
 - **`to_vec` of a sub-slice.** `xs[s..]` gives `index.ensures.value : index.result.now ≡ drop s xs`,
   and `to_vec` gives `AreClones` over the clone relation, which for `u64` is equality:
   `equal_clones` (`Rattle.core.specs.Lemmas.Traits.Clone`) turns it into `result ≡ index.result.now`.
+- **A contract for every exponent instead of a ghost argument.** To share one rounding between
+  `BigExponentFloat` (an `Integer` exponent) and `Float` (an `i64`), `round_parts` and
+  `prec_round_parts` return only the significand, a carry flag and the ordering, with
+  `ensures rounds { (e : ℤ) → RoundsNum … (finite sign (cond carry (e +ℤ pos 1) e) prec m) o }`.
+  A ghost argument would not do: a caller's `Invariants.antt` may give it only as a function of
+  the caller's parameters, not of a local like a bit length. The quantified clause cost nothing
+  to prove: the old answers were already generic in the exponent, so they became `λ e. …` with
+  `exp-back e p` and `exp-back-carry e p`. The panic clause is quantified the same way, so each
+  caller instantiates it at its own exponent. Where the exponent is a local word (a natural's bit
+  length), `magnitude_parts` returns it, and `of_parts` (`specs/Value.antt`) builds the float.
+- **`fit` on an in-range exponent.** `fit-in-range` (`float/proofs`) needs only
+  `grind (rg.1)` and `grind (rg.0)` for the two `ltb_ℤ` tests, since `ltb_ℤ` is an `abbrev` over
+  naturals; after that, `Float::Finite`'s invariants for the new paths went through the tactic.
+- **A timing that moves between builds.** One cell (big float to big float, one limb) read 10 ns
+  in one build and 17–18 in others with the same source. Before calling a change a regression,
+  rebuild and rerun; compare columns timed in the same binary.

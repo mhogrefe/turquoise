@@ -1,9 +1,11 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Conversions into `Float` at a precision and mode: the `BigExponentFloat` conversion, fitted into
-//! the range (`specs/Range.antt`). An exact zero is `+0`, and rounding a float keeps the sign of a
-//! zero.
+//! Conversions into `Float` at a precision and mode, with contracts stated as the `BigExponentFloat`
+//! conversion fitted into the range (`specs/Range.antt`). An exact zero is `+0`, and rounding a
+//! float keeps the sign of a zero. Naturals, integers and floats are rounded by
+//! `BigExponentFloat`'s parts functions, which leave the exponent to the caller: it stays an `i64`,
+//! and `fit_range` runs only when it leaves the range. Rationals still go through the big float.
 
 use core::cmp::Ordering;
 
@@ -13,7 +15,7 @@ use integer::Integer;
 use natural::Natural;
 use rational::Rational;
 
-use crate::Float;
+use crate::{Float, MAX_EXPONENT};
 
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
@@ -25,6 +27,7 @@ ghost { from native.Rat use nat };
 ghost { from std.Option use some };
 ghost { from std.Bool use not };
 ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
 
 impl Float {
     /// A rational number rounded to `prec` bits by `rm`, fitted into the range, and how the result
@@ -39,6 +42,30 @@ impl Float {
         Float::fit_range(BigExponentFloat::from_rational_prec_round(q, prec, rm), prec, rm, true)
     }
 
+    /// `±n` rounded to `prec` bits by `rm`, fitted into the range: `magnitude_parts`, with the
+    /// exponent, `n`'s bit length or one more, kept in an `i64` unless it is out of range.
+    fn magnitude_prec_round<level l>(sign: bool, n: Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin (rat (Big.signed sign (nat n))))) result }
+        panics_only_if {
+            ((rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (Big.signed sign (nat n)))) → ⊥))
+            ⊎ specs.Range.ExactOutOfRange prec rm (some (fin (rat (Big.signed sign (nat n)))))
+        }
+        total_if { ⊤ }
+    {
+        let (bits, carry, significand, o) = BigExponentFloat::magnitude_parts(sign, n, prec, rm);
+        if bits == 0 {
+            return (Float::Zero(true), o);
+        }
+        if bits < MAX_EXPONENT as u128 {
+            let exponent = if carry { bits as i64 + 1 } else { bits as i64 };
+            return (Float::Finite { sign, exponent, precision: prec, significand }, o);
+        }
+        let exponent = if carry { Integer::from(bits) + Integer::from(1u64) } else { Integer::from(bits) };
+        Float::fit_range((BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o), prec, rm, true)
+    }
+
     /// A natural number rounded to `prec` bits by `rm`, fitted into the range (Malachite's
     /// `Float::from_natural_prec_round`).
     pub fn from_natural_prec_round<level l>(n: Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
@@ -48,7 +75,7 @@ impl Float {
         panics_only_if { ((rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (nat n))) → ⊥)) ⊎ specs.Range.ExactOutOfRange prec rm (some (fin (rat (nat n)))) }
         total_if { ⊤ }
     {
-        Float::fit_range(BigExponentFloat::from_natural_prec_round(n, prec, rm), prec, rm, true)
+        Float::magnitude_prec_round(true, n, prec, rm)
     }
 
     /// An integer rounded to `prec` bits by `rm`, fitted into the range (Malachite's
@@ -60,7 +87,8 @@ impl Float {
         panics_only_if { ((rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (BigConvert.int_value z))) → ⊥)) ⊎ specs.Range.ExactOutOfRange prec rm (some (fin (rat (BigConvert.int_value z)))) }
         total_if { ⊤ }
     {
-        Float::fit_range(BigExponentFloat::from_integer_prec_round(z, prec, rm), prec, rm, true)
+        let sign = z.sign();
+        Float::magnitude_prec_round(sign, z.into_unsigned_abs(), prec, rm)
     }
 
     /// `x` rounded to `prec` bits by `rm`, fitted into the range; a zero keeps its sign (Malachite's
@@ -72,9 +100,22 @@ impl Float {
         panics_only_if { BigConvert.set_prec_panics prec rm (specs.Value.to_big x) ⊎ specs.Range.ExactOutOfRangeE x prec rm }
         total_if { ⊤ }
     {
-        let zero_sign = !x.is_sign_negative();
-        let r = BigExponentFloat::from_float_prec_round(x.into_big_exponent_float(), prec, rm);
-        Float::fit_range(r, prec, rm, zero_sign)
+        match x {
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                let (significand, carry, o) = BigExponentFloat::prec_round_parts(sign, precision, significand, prec, rm);
+                if !carry {
+                    (Float::Finite { sign, exponent, precision: prec, significand }, o)
+                } else if exponent < MAX_EXPONENT as i64 {
+                    (Float::Finite { sign, exponent: exponent + 1, precision: prec, significand }, o)
+                } else {
+                    let e = Integer::from(exponent) + Integer::from(1u64);
+                    Float::fit_range((BigExponentFloat::Finite { sign, exponent: e, precision: prec, significand }, o), prec, rm, sign)
+                }
+            }
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => (Float::Infinity(s), Ordering::Equal),
+            Float::Zero(s) => (Float::Zero(s), Ordering::Equal),
+        }
     }
 
     /// Rounds this float to `prec` bits by `rm`, fitted into the range, and returns how the result

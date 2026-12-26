@@ -64,27 +64,30 @@ fn round_significand(m: &Natural, b: u128, prec: u64, rm: RoundingMode) -> (Natu
 }
 
 impl BigExponentFloat {
-    /// `±(m / 2^shift) · 2^(exponent - prec)` rounded to `prec` bits by `rm`, for
-    /// `m / 2^shift ∈ [2^(prec-1), 2^prec)`: one rounded shift of `m`, in the mode mirrored for a
-    /// negative sign, and a carry to `2^prec` halved.
-    pub(crate) fn round_shifted<level l>(sign: bool, exponent: Integer, m: Natural, shift: u128, prec: u64, rm: RoundingMode)
-        -> (BigExponentFloat, Ordering)
+    /// `±(m / 2^shift) · 2^(e - prec)` rounded to `prec` bits by `rm`, for
+    /// `m / 2^shift ∈ [2^(prec-1), 2^prec)`, as parts: the significand, whether the rounding
+    /// carried (the exponent rises by one) and the ordering. One rounded shift of `m`, in the mode
+    /// mirrored for a negative sign. The contract holds for every exponent `e`, which the caller
+    /// keeps in whatever type it likes.
+    pub fn round_parts<level l>(sign: bool, m: &Natural, shift: u128, prec: u64, rm: RoundingMode) -> (Natural, bool, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
-        requires low { 2 ^ (prec - 1) * 2 ^ shift ≤ m }
-        requires high { m < 2 ^ prec * 2 ^ shift }
-        ensures {
-            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign m (2 ^ shift) (exponent -ℤ pos prec))) result.0 result.1
+        requires low { 2 ^ (prec - 1) * 2 ^ shift ≤ m.now }
+        requires high { m.now < 2 ^ prec * 2 ^ shift }
+        ensures rounds {
+            (e : ℤ) → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign m.now (2 ^ shift) (e -ℤ pos prec)))
+                (specs.Value.finite sign (cond result.1 (e +ℤ pos 1) e) prec result.0) result.2
         }
+        ensures aligned { specs.Value.Aligned prec result.0 }
         panics_only_if {
-            (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign m (2 ^ shift) (exponent -ℤ pos prec)))) → ⊥)
+            (rm ≡ Exact) × ((e : ℤ) → is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign m.now (2 ^ shift) (e -ℤ pos prec)))) → ⊥)
         }
         total_if { ⊤ }
     {
         let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
         let b = m.significant_bits();
         prove! { b ≡ prec + shift };
-        let (significand, carry, o) = round_significand(&m, b, prec, y_rm);
+        let (significand, carry, o) = round_significand(m, b, prec, y_rm);
         // The rounding was exact exactly when the core says `Equal`: Exact needs no test of its own.
         if let RoundingMode::Exact = rm {
             match o {
@@ -93,12 +96,34 @@ impl BigExponentFloat {
             }
         }
         let o = if sign { o } else { o.reverse() };
-        if carry {
-            let exponent = exponent + Integer::from(1u64);
-            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
-        } else {
-            (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+        (significand, carry, o)
+    }
+
+    /// The finite float `±significand · 2^(e - w)` of precision `precision` rounded to `prec` bits
+    /// by `rm`, as parts: the significand, whether the exponent rises by one, and the ordering. To
+    /// as many bits or more, the significand is shifted left to the new width; to fewer,
+    /// `round_parts`. The contract holds for every exponent `e`.
+    pub fn prec_round_parts<level l>(sign: bool, precision: u64, significand: Natural, prec: u64, rm: RoundingMode)
+        -> (Natural, bool, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires aligned { specs.Value.Aligned precision significand }
+        ensures rounds {
+            (e : ℤ) → specs.Lift.LiftsE {R = ℝ} (λ v. v) (specs.Value.finite sign e precision significand) prec rm
+                (specs.Value.finite sign (cond result.1 (e +ℤ pos 1) e) prec result.0, result.2)
         }
+        ensures aligned { specs.Value.Aligned prec result.0 }
+        panics_only_if { (e : ℤ) → specs.Convert.set_prec_panics prec rm (specs.Value.finite sign e precision significand) }
+        total_if { ⊤ }
+    {
+        let old_width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+        let pad = (64 - prec % 64) % 64;
+        let new_width = prec as u128 + pad as u128;
+        if precision <= prec {
+            let widened = significand << (new_width - old_width);
+            return (widened, false, Ordering::Equal);
+        }
+        BigExponentFloat::round_parts(sign, &significand, old_width - prec as u128, prec, rm)
     }
 
     /// `x` rounded to `prec` bits by `rm`, and how the result compares with `x`. NaN, the
@@ -112,17 +137,13 @@ impl BigExponentFloat {
     {
         match x {
             BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => {
-                let old_width = precision as u128 + ((64 - precision % 64) % 64) as u128;
-                let pad = (64 - prec % 64) % 64;
-                let new_width = prec as u128 + pad as u128;
-                if precision <= prec {
-                    let widened = significand << (new_width - old_width);
-                    return (
-                        BigExponentFloat::Finite { sign, exponent, precision: prec, significand: widened },
-                        Ordering::Equal,
-                    );
+                let (significand, carry, o) = BigExponentFloat::prec_round_parts(sign, precision, significand, prec, rm);
+                if carry {
+                    let exponent = exponent + Integer::from(1u64);
+                    (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
+                } else {
+                    (BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o)
                 }
-                BigExponentFloat::round_shifted(sign, exponent, significand, old_width - prec as u128, prec, rm)
             }
             other => (other, Ordering::Equal),
         }
