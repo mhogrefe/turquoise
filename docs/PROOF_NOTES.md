@@ -1726,3 +1726,13 @@ the Toom-3 notes:
 - **A timing that moves between builds.** One cell (big float to big float, one limb) read 10 ns
   in one build and 17–18 in others with the same source. Before calling a change a regression,
   rebuild and rerun; compare columns timed in the same binary.
+- **Writing one field of an enum through `&mut`.** `match self { Float::Finite { exponent, .. } =>
+  { *exponent = e; … } }` on a `&mut Float` is accepted, and the tactic proved both the variant's
+  invariant for the new exponent (`invariant_of-self`, from the range test just above) and
+  `self.new` against a spec stated on `self.old`. So an in-place fast path needs no `mem::replace`
+  of the whole value. Moving a `Float` out and back cost 4 ns of a 4.5 ns shift.
+- **Shifts for `Float` went through the tactic whole**, signed amounts included
+  (`amount up m`, with `up = bits >= 0` and `m = bits.unsigned_abs()`). Planting bugs was
+  needed to believe it. Some plants are not bugs: the zero sign passed to `fit_range` on a finite
+  input is never read, so flipping it was correctly accepted; a fast-path bound of `2^40` instead
+  of `2^31` is still sound for `i64`, and was accepted too. `2^63` is refused (`cast-m`).

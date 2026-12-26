@@ -55,7 +55,7 @@ and the overflow and underflow rules, and Malachite is timed and compared as a b
 2. **Rounding.** From `Natural`, `Integer` and `Rational` at a precision and mode, with the
    `Ordering` (Azurite's `ofAzRatRound`: one rounded division of the scaled numerator); changing
    a float's precision (`set_prec_round`); shifts (exponent only for `BigExponentFloat`; the range
-   rule for `Float`); `Float`'s range rule itself.
+   rule for `Float`, done); `Float`'s range rule itself.
 3. **Comparison.** `partial_cmp` and equality (exponents, then significands), against the values.
 4. **Addition and subtraction.** MCA §3.2 as Azurite reorganized it: the near case formed exactly
    on the common scale and rounded once, the far case by a representative `8B ± 2^(e_B − T − 3)`.
@@ -136,6 +136,16 @@ Done (2026-12-25):
   `from_integer_prec_round`, `from_float_prec_round` and `set_prec_round`, with contracts
   `FitsVal` and `LiftsEF`: the big float's correct rounding `r`, and `result ≡ fit_range r p mode zs`
   (an exact zero is `+0`; rounding a float keeps a zero's sign).
+- `float/src/shift.rt`, **shifts for `Float`** (2026-12-26; `specs/Shift.antt`): `shl_round`,
+  `shr_round` and their `_assign` forms in a mode, `<<`, `>>`, `<<=`, `>>=` in Nearest, for every
+  primitive integer amount, a negative one shifting the other way. `shift_round x k mode` is
+  `fit (Big.finite s (e + k) p m) Equal p mode s` for a finite `x`, and keeps NaN, `±∞` and a
+  signed zero with `Equal`; Exact panics only out of range. In range, only the `i64` exponent
+  changes (in place for the `_assign` forms); otherwise the exponent is made as an `Integer` and
+  `fit_range` applies the range rules. Every contract went through the default tactic. Probed
+  against Malachite's public API at the edges (overflow and underflow in all five modes, a
+  half-minimum product, `u64::MAX`, `i64::MIN` and `u128` amounts, a negative zero): the same
+  results and orderings.
 
 - `limbs/float` (crate `limbs_float`), **the limb-level core**, begun: `round(xs, b, p, rm)`
   rounds a number of exactly `b ≥ p` bits to an aligned significand of `⌈p/64⌉` limbs, with a
@@ -158,8 +168,10 @@ Next, in order:
    a `u128`), so `Float` keeps an `i64` and calls `fit_range` only out of range. One limb to 53
    bits: 26 ns to 15 from a natural, 42 to 13 from a float. `BigExponentFloat`'s own conversions
    are now thin wrappers over the same functions. Rationals still go through the big float.
-2. **Shifts for `Float`**, through `fit_range`, and Azurite's `clampReal` as a lemma (the range
-   rules stated on the real value).
+2. **Azurite's `clampReal` as a lemma**: the range rules of `fit` stated on the real value, for
+   the conversions' and shifts' contracts alike. (Shifts for `Float` are done, stated with `fit`
+   as the conversions are.)
+3. **A word-exponent path for `from_rational_prec_round`**, like `magnitude_parts`.
 
 ## Special functions
 

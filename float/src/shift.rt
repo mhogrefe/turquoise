@@ -1,0 +1,283 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Multiplying a `Float` by a power of 2 (`specs/Shift.antt`): `shl_round` and `shr_round` in a
+//! mode, `<<` and `>>` in Nearest, by any primitive integer, a negative amount shifting the other
+//! way. A shift moves only the exponent. When it stays in range, the `i64` exponent is updated
+//! (written in place by the `_assign` forms); otherwise the exact exponent is made as an `Integer` and `fit_range` applies Malachite's
+//! overflow and underflow rules. Exact panics when the product is out of range.
+
+use core::cmp::Ordering;
+use core::ops::{Shl, ShlAssign, Shr, ShrAssign};
+
+use base::rounding::{RoundingMode, ShlRound, ShlRoundAssign, ShrRound, ShrRoundAssign};
+use big_exponent_float::BigExponentFloat;
+use integer::Integer;
+
+use crate::{Float, MAX_EXPONENT};
+
+ghost { from RattleIntegers.Integer use neg_ℤ };
+ghost { from Rattle.base.types use Nearest };
+
+impl Float {
+    /// `self · 2^(±magnitude)` (`+` when `up`), fitted into the range by `rm`, and how it compares
+    /// with the exact product.
+    fn shift_round_by(self, up: bool, magnitude: u128, rm: RoundingMode) -> (Float, Ordering)
+        ensures { result ≡ specs.Shift.shift_round self (specs.Shift.amount up magnitude) rm }
+        panics_only_if { specs.Shift.shift_panics self (specs.Shift.amount up magnitude) rm }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                if magnitude <= 1u128 << 31 {
+                    let m = magnitude as i64;
+                    let e = if up { exponent + m } else { exponent - m };
+                    if e >= -(MAX_EXPONENT as i64) && e <= MAX_EXPONENT as i64 {
+                        return (Float::Finite { sign, exponent: e, precision, significand }, Ordering::Equal);
+                    }
+                }
+                let k = Integer::from(magnitude);
+                let e = if up { Integer::from(exponent) + k } else { Integer::from(exponent) - k };
+                Float::fit_range(
+                    (BigExponentFloat::Finite { sign, exponent: e, precision, significand }, Ordering::Equal),
+                    precision,
+                    rm,
+                    sign,
+                )
+            }
+            x => (x, Ordering::Equal),
+        }
+    }
+
+    /// In place: `self · 2^(±magnitude)`, fitted into the range by `rm`. In range, only the
+    /// exponent is written; otherwise as `shift_round_by`.
+    fn shift_round_assign_by(&mut self, up: bool, magnitude: u128, rm: RoundingMode) -> Ordering
+        ensures { (self.new, result) ≡ specs.Shift.shift_round self.old (specs.Shift.amount up magnitude) rm }
+        panics_only_if { specs.Shift.shift_panics self.old (specs.Shift.amount up magnitude) rm }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { exponent, .. } => {
+                if magnitude <= 1u128 << 31 {
+                    let m = magnitude as i64;
+                    let e = if up { *exponent + m } else { *exponent - m };
+                    if e >= -(MAX_EXPONENT as i64) && e <= MAX_EXPONENT as i64 {
+                        *exponent = e;
+                        return Ordering::Equal;
+                    }
+                }
+            }
+            _ => return Ordering::Equal,
+        }
+        let x = core::mem::replace(self, Float::NaN);
+        let (y, o) = x.shift_round_by(up, magnitude, rm);
+        *self = y;
+        o
+    }
+}
+
+macro_rules! shifts_unsigned {
+    ($($T:ident)*) => {$(
+        impl ShlRound<$T> for Float {
+            type Output = Float;
+
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm result order. (result, order) ≡ specs.Shift.shift_round x (pos bits) rm };
+
+            /// `self · 2^bits`, fitted into the range by `rm`; Exact panics out of range.
+            fn shl_round(self, bits: $T, rm: RoundingMode) -> (Float, Ordering)
+                panics_only_if { specs.Shift.shift_panics self (pos bits) rm }
+                total_if { ⊤ }
+            {
+                self.shift_round_by(true, bits as u128, rm)
+            }
+        }
+
+        impl ShrRound<$T> for Float {
+            type Output = Float;
+
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm result order. (result, order) ≡ specs.Shift.shift_round x (neg_ℤ (pos bits)) rm };
+
+            /// `self / 2^bits`, fitted into the range by `rm`; Exact panics out of range.
+            fn shr_round(self, bits: $T, rm: RoundingMode) -> (Float, Ordering)
+                panics_only_if { specs.Shift.shift_panics self (neg_ℤ (pos bits)) rm }
+                total_if { ⊤ }
+            {
+                self.shift_round_by(false, bits as u128, rm)
+            }
+        }
+
+        impl ShlRoundAssign<$T> for Float {
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm after order. (after, order) ≡ specs.Shift.shift_round x (pos bits) rm };
+
+            fn shl_round_assign(&mut self, bits: $T, rm: RoundingMode) -> Ordering
+                panics_only_if { specs.Shift.shift_panics self.old (pos bits) rm }
+                total_if { ⊤ }
+            {
+                                self.shift_round_assign_by(true, bits as u128, rm)
+            }
+        }
+
+        impl ShrRoundAssign<$T> for Float {
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm after order. (after, order) ≡ specs.Shift.shift_round x (neg_ℤ (pos bits)) rm };
+
+            fn shr_round_assign(&mut self, bits: $T, rm: RoundingMode) -> Ordering
+                panics_only_if { specs.Shift.shift_panics self.old (neg_ℤ (pos bits)) rm }
+                total_if { ⊤ }
+            {
+                                self.shift_round_assign_by(false, bits as u128, rm)
+            }
+        }
+
+        impl Shl<$T> for Float {
+            type Output = Float;
+
+            ghost gives = { λ x bits result. result ≡ (specs.Shift.shift_round x (pos bits) Nearest).0 };
+
+            /// `self · 2^bits`, fitted into the range in Nearest.
+            #[total]
+            fn shl(self, bits: $T) -> Float {
+                self.shift_round_by(true, bits as u128, RoundingMode::Nearest).0
+            }
+        }
+
+        impl Shr<$T> for Float {
+            type Output = Float;
+
+            ghost gives = { λ x bits result. result ≡ (specs.Shift.shift_round x (neg_ℤ (pos bits)) Nearest).0 };
+
+            /// `self / 2^bits`, fitted into the range in Nearest.
+            #[total]
+            fn shr(self, bits: $T) -> Float {
+                self.shift_round_by(false, bits as u128, RoundingMode::Nearest).0
+            }
+        }
+
+        impl ShlAssign<$T> for Float {
+            ghost gives = { λ x bits after. after ≡ (specs.Shift.shift_round x (pos bits) Nearest).0 };
+
+            #[total]
+            fn shl_assign(&mut self, bits: $T) {
+                                self.shift_round_assign_by(true, bits as u128, RoundingMode::Nearest);
+            }
+        }
+
+        impl ShrAssign<$T> for Float {
+            ghost gives = { λ x bits after. after ≡ (specs.Shift.shift_round x (neg_ℤ (pos bits)) Nearest).0 };
+
+            #[total]
+            fn shr_assign(&mut self, bits: $T) {
+                                self.shift_round_assign_by(false, bits as u128, RoundingMode::Nearest);
+            }
+        }
+    )*};
+}
+
+shifts_unsigned!(u8 u16 u32 u64 u128 usize);
+
+macro_rules! shifts_signed {
+    ($($T:ident)*) => {$(
+        impl ShlRound<$T> for Float {
+            type Output = Float;
+
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm result order. (result, order) ≡ specs.Shift.shift_round x bits rm };
+
+            /// `self · 2^bits`, fitted into the range by `rm` (a negative amount shifts right); Exact panics
+            /// out of range.
+            fn shl_round(self, bits: $T, rm: RoundingMode) -> (Float, Ordering)
+                panics_only_if { specs.Shift.shift_panics self bits rm }
+                total_if { ⊤ }
+            {
+                self.shift_round_by(bits >= 0, bits.unsigned_abs() as u128, rm)
+            }
+        }
+
+        impl ShrRound<$T> for Float {
+            type Output = Float;
+
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm result order. (result, order) ≡ specs.Shift.shift_round x (neg_ℤ bits) rm };
+
+            /// `self / 2^bits`, fitted into the range by `rm` (a negative amount shifts left); Exact panics
+            /// out of range.
+            fn shr_round(self, bits: $T, rm: RoundingMode) -> (Float, Ordering)
+                panics_only_if { specs.Shift.shift_panics self (neg_ℤ bits) rm }
+                total_if { ⊤ }
+            {
+                self.shift_round_by(bits < 0, bits.unsigned_abs() as u128, rm)
+            }
+        }
+
+        impl ShlRoundAssign<$T> for Float {
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm after order. (after, order) ≡ specs.Shift.shift_round x bits rm };
+
+            fn shl_round_assign(&mut self, bits: $T, rm: RoundingMode) -> Ordering
+                panics_only_if { specs.Shift.shift_panics self.old bits rm }
+                total_if { ⊤ }
+            {
+                                self.shift_round_assign_by(bits >= 0, bits.unsigned_abs() as u128, rm)
+            }
+        }
+
+        impl ShrRoundAssign<$T> for Float {
+            ghost allows = { λ _ _ _. ⊤ };
+            ghost gives = { λ x bits rm after order. (after, order) ≡ specs.Shift.shift_round x (neg_ℤ bits) rm };
+
+            fn shr_round_assign(&mut self, bits: $T, rm: RoundingMode) -> Ordering
+                panics_only_if { specs.Shift.shift_panics self.old (neg_ℤ bits) rm }
+                total_if { ⊤ }
+            {
+                                self.shift_round_assign_by(bits < 0, bits.unsigned_abs() as u128, rm)
+            }
+        }
+
+        impl Shl<$T> for Float {
+            type Output = Float;
+
+            ghost gives = { λ x bits result. result ≡ (specs.Shift.shift_round x bits Nearest).0 };
+
+            /// `self · 2^bits`, fitted into the range in Nearest.
+            #[total]
+            fn shl(self, bits: $T) -> Float {
+                self.shift_round_by(bits >= 0, bits.unsigned_abs() as u128, RoundingMode::Nearest).0
+            }
+        }
+
+        impl Shr<$T> for Float {
+            type Output = Float;
+
+            ghost gives = { λ x bits result. result ≡ (specs.Shift.shift_round x (neg_ℤ bits) Nearest).0 };
+
+            /// `self / 2^bits`, fitted into the range in Nearest.
+            #[total]
+            fn shr(self, bits: $T) -> Float {
+                self.shift_round_by(bits < 0, bits.unsigned_abs() as u128, RoundingMode::Nearest).0
+            }
+        }
+
+        impl ShlAssign<$T> for Float {
+            ghost gives = { λ x bits after. after ≡ (specs.Shift.shift_round x bits Nearest).0 };
+
+            #[total]
+            fn shl_assign(&mut self, bits: $T) {
+                                self.shift_round_assign_by(bits >= 0, bits.unsigned_abs() as u128, RoundingMode::Nearest);
+            }
+        }
+
+        impl ShrAssign<$T> for Float {
+            ghost gives = { λ x bits after. after ≡ (specs.Shift.shift_round x (neg_ℤ bits) Nearest).0 };
+
+            #[total]
+            fn shr_assign(&mut self, bits: $T) {
+                                self.shift_round_assign_by(bits < 0, bits.unsigned_abs() as u128, RoundingMode::Nearest);
+            }
+        }
+    )*};
+}
+
+shifts_signed!(i8 i16 i32 i64 i128 isize);
