@@ -1684,4 +1684,14 @@ the Toom-3 notes:
   not: `from_owned_limbs_asc` stops at the first nonzero limb from the top, which an aligned
   significand's top limb is, and `Natural`'s owned `<<` shifts in its own buffer, so the core's
   allocating `widen` would have been slower.
+- **An early `return` renames the facts after it.** Adding `if prec <= 64 { … return … }` at the
+  top of `round_significand` renamed the later match `match-m` to `match-m-2`, and inside it
+  `in-Small` to `in-Small-m`, `in-Large` to `in-Large-m` and `deref` to `deref-in-Large`; the
+  steps named after a call's result (`round-limbs`) kept their names. A field error lists the
+  new names (`grep -oE "[a-zA-Z0-9_-]+ : record \{"` on its first line).
+- **A word read from two limbs.** `word-key` proves `⌊N / 2^(64i + s)⌋ = ⌊(x_i + x_{i+1} 2^64) / 2^s⌋`
+  whenever the left side fits in a word: `value-take-drop` puts the limbs below `i` under the
+  divisor (`div-eq_of_lt`, `add-mul-div_left`), two `value-drop-suc` steps expose `x_i` and
+  `x_{i+1}`, and the rest `R` must be 0, since `2^(128 − s) R ≥ 2^65 R` would put the quotient
+  past `2^64`.
 

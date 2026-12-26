@@ -166,3 +166,52 @@ pub fn round(xs: &[u64], b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, 
     };
     (ys, carry, o)
 }
+
+/// `⌊value / 2^t⌋`, for a quotient that fits in a word: the two limbs at bit `t`, joined in a
+/// 128-bit word and shifted. No limb below them is read.
+#[total]
+pub fn word_at(xs: &[u64], t: u128) -> u64
+    requires fits { value xs.now / 2 ^ t < 2 ^ 64 }
+    ensures { result ≡ value xs.now / 2 ^ t }
+{
+    let i = t / 64;
+    let n = xs.len() as u128;
+    let lo = if i < n { xs[i as usize] } else { 0 };
+    let hi = if i + 1 < n { xs[(i + 1) as usize] } else { 0 };
+    let w = lo as u128 + ((hi as u128) << 64);
+    (w >> (t % 64)) as u64
+}
+
+/// `round` for a precision of at most one word, with no allocation: the significand is one word,
+/// `⌊N/2^t⌋` read by `word_at` and rounded by `round_up`'s answer.
+#[total]
+pub fn round_word(xs: &[u64], b: u128, p: u64, rm: RoundingMode) -> (u64, bool, Ordering)
+    requires prec_pos { 1 ≤ p }
+    requires one_word { p ≤ 64 }
+    requires at_least { p ≤ b }
+    requires below { value xs.now < 2 ^ b }
+    requires needed { 2 ^ (b - 1) ≤ value xs.now }
+    ensures carry { result.1 ≡ eqb (round_div rm (value xs.now) (2 ^ (b - p))) (2 ^ p) }
+    ensures value {
+        result.0 ≡ cond result.1 (2 ^ 63) (round_div rm (value xs.now) (2 ^ (b - p)) * 2 ^ (64 - p))
+    }
+    ensures order {
+        result.2 ≡ nat_cmp (round_div rm (value xs.now) (2 ^ (b - p)) * 2 ^ (b - p)) (value xs.now)
+    }
+{
+    let t = b - p as u128;
+    let (exact, up) = round_up(xs, t, rm);
+    let q = word_at(xs, t);
+    let pad = 64 - p;
+    if up {
+        if q == u64::MAX >> pad {
+            (1u64 << 63, true, Ordering::Greater)
+        } else {
+            ((q + 1) << pad, false, Ordering::Greater)
+        }
+    } else if exact {
+        (q << pad, false, Ordering::Equal)
+    } else {
+        (q << pad, false, Ordering::Less)
+    }
+}
