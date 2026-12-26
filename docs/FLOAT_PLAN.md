@@ -210,7 +210,9 @@ Next, in order:
    at 256). Then (2026-12-26) the gap in one pass: the sum is formed one limb below `b`'s
    scale, `m_c`'s limbs added or subtracted shifted as they are read (`limbs_float::gap_sum_split`),
    and rounded in the top part's own buffer with the guard limb below it (`round_pair`): a gap is
-   now faster than Malachite's from 16 limbs (497 ns to its 540 at 256), level at 4, 1.3× at 2.
+   now faster than Malachite's from 16 limbs (497 ns to its 540 at 256), level at 4, 1.3× at 2. Then
+   (2026-12-26) the shifted loops take two limbs a step, keeping the carry in the flag: a gap
+   that is not a multiple of 64 bits is 17% faster at 256 limbs, 8% at 64.
 4. **Next**: `Add` and `Sub` for `Float`, whose `gives` must be in `Type 0` (the rounding relation
    over ℝ is in `Type 1`, so the traits want it over ℚ, with a lemma carrying a rounding from ℝ to
    ℚ); the by-value forms; then multiplication (step 5).

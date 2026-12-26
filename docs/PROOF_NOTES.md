@@ -1889,6 +1889,17 @@ the Toom-3 notes:
   `word_i` read from limbs `i` and `i + 1` (`read-shifted`), from limb `i` alone at the top
   (`read-top`), or as the limb itself when `s = 0` (`read-aligned`): three lemmas in
   `limbs/float/proofs/Gap.antt`, and one step lemma for adding and one for subtracting.
+- **How a word is built decides whether the carry stays in the flag.** With one limb a step, the
+  `or` that joins `y_i >> s` and `y_{i+1} << (64 − s)` sits between two `adc`s and clobbers the
+  flag, so the carry went through a register every limb. Building two words first and then doing
+  the two `adc`s kept it in the flag (219 to 181 ns). The `u128` form of the word,
+  `((y_i + y_{i+1}·2^64) >> s) as u64`, was slower even so (196), because the compiler doesn't know
+  that `s ≠ 0` and emits `shl $1` before the second shift. `+` in place of `|` costs the same and
+  is plain arithmetic to prove: `pair-word` (in `Gap.antt`) shows the parts don't overlap, so
+  the sum is below `2^64` and equals the `u128` form. The two-limb loop's invariant is the
+  one-limb loop's plus `1 ≤ s` and `r + s = 64`, and the tactic proved the entry into the one-limb
+  loop after it. Its answer is two `add-word-step`s, with `get_or-set-ne` to read limb `i + 1`
+  after limb `i` was written.
 - **A number held as limbs above a guard word needs two lemmas.** `round_up_pair` reads
   `N = x·2^64 + g` without forming it: `N % 2^(64+t) = (x % 2^t)·2^64 + g` (`pair-mod`) gives
   every exactness test, and `N / 2^64 = x` (`pair-high`, then `test_bit-div-two-pow`) every bit
