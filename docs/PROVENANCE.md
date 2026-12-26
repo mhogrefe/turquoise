@@ -39,7 +39,8 @@ What is always fine:
 - Timing MPFR and malachite-float as black boxes (asked for by the author, 2026-12-25): the
   system's `libmpfr.so` through `mpfr_init2` and `mpfr_set_z`, and malachite-float 0.14 through
   `Float::from_natural_prec_round`, from a harness outside the repository; neither's source is
-  read.
+  read. On 2026-12-26 the author asked for MPFR's arithmetic too: `mpfr_add`, `mpfr_mul`,
+  `mpfr_sqr`, `mpfr_div`, with `mpfr_clear`, `mpfr_neg` and `mpfr_mul_2si`, called the same way.
 
 ### Cleared Malachite material
 
