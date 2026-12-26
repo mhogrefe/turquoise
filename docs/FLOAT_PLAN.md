@@ -207,7 +207,10 @@ Next, in order:
    bit (`limbs_float::gap_sum`, then `integer_parts_sticky`, which rounds `n` with that bit set as
    it would round `n·2^(64q) + lo`), and `limbs_add::add_in_place` and `limbs_sub::sub_in_place`
    carry in a loop of their own: a gap is now 1.0–1.1× Malachite's from 4 limbs (541 ns to its 541
-   at 256).
+   at 256). Then (2026-12-26) the gap in one pass: the sum is formed one limb below `b`'s
+   scale, `m_c`'s limbs added or subtracted shifted as they are read (`limbs_float::gap_sum_split`),
+   and rounded in the top part's own buffer with the guard limb below it (`round_pair`): a gap is
+   now faster than Malachite's from 16 limbs (497 ns to its 540 at 256), level at 4, 1.3× at 2.
 4. **Next**: `Add` and `Sub` for `Float`, whose `gives` must be in `Type 0` (the rounding relation
    over ℝ is in `Type 1`, so the traits want it over ℚ, with a lemma carrying a rounding from ℝ to
    ℚ); the by-value forms; then multiplication (step 5).

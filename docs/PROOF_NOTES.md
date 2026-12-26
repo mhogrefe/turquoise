@@ -1882,6 +1882,28 @@ the Toom-3 notes:
   preconditions on its own and left each answer one small step. A clause states the result in
   terms of the arguments (`mb.now`, `mc.now`), so the four arms of a `match` on two `Natural`s are
   answered once.
+- **A `u128` read of two limbs is a shifted word with one lemma per case.** `add_shifted_in_place`
+  reads `ys[i] + 2^64·ys[i+1]` through a `u128` and masks it before `as u64` (the cast is a goal,
+  not a truncation). The invariant states `value xs + carry·2^(64i) = X₀ + (Y / 2^s) % 2^(64i)`,
+  and each step needs `(Y / 2^s) % 2^(64(i+1)) = (Y / 2^s) % 2^(64i) + 2^(64i)·word_i`, with
+  `word_i` read from limbs `i` and `i + 1` (`read-shifted`), from limb `i` alone at the top
+  (`read-top`), or as the limb itself when `s = 0` (`read-aligned`): three lemmas in
+  `limbs/float/proofs/Gap.antt`, and one step lemma for adding and one for subtracting.
+- **A number held as limbs above a guard word needs two lemmas.** `round_up_pair` reads
+  `N = x·2^64 + g` without forming it: `N % 2^(64+t) = (x % 2^t)·2^64 + g` (`pair-mod`) gives
+  every exactness test, and `N / 2^64 = x` (`pair-high`, then `test_bit-div-two-pow`) every bit
+  test above the guard. `round_pair`'s answers are `round_owned`'s, copied by a script, with
+  `N / 2^t = x / 2^(t−64)` (`pair-div`) between `floor_shifted_owned`'s clauses and the goal.
+- **A join that both arms reach by different calls is best summed up by a `prove!`.**
+  `integer_parts_sticky` now rounds by `round_significand_pair` or `round_significand_owned`;
+  one `prove!` after the join, stating the bounds and the three `ensures` on `top·2^64 + guard`,
+  left the old answers unchanged but for the names they read (`known.prove.k`). The pair arm
+  needed a second test, `tb < 2^69`, to keep `b = tb + 64` within the `2^70` that `bits`
+  promises: always true, since a `Vec` has fewer than `2^62` limbs, but not provable from
+  `significant_bits`'s contract alone.
+- **A submodule can't see its parent's private lemmas.** The `round_pair` answers use
+  `round-bounds` and others private to `Lib.antt`, so they live there and import `pair-div` from
+  `Gap`; the reverse import would need those lemmas made `pub`.
 - **A loop split in two needs the second loop's entry answered.** `while i < m {..} while carry
   && i < n {..}` gives `loop-carry-init` (or `loop-borrow-init`), which the default tactic may
   leave: from the first loop's exit (`m ≤ i`) and invariant (`i ≤ m`), `take i ys = ys`.

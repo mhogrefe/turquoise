@@ -1,0 +1,1033 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The sum across a gap in one pass: adding and subtracting `⌊y / 2^s⌋` with `y`'s limbs read
+-- shifted (`add_shifted_in_place`, `sub_shifted_in_place`), the split sum (`gap_sum_split`), and
+-- rounding a number held as its limbs above a guard limb (`round_up_pair`, `round_pair`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Gap ⦃this_target : ThisTarget⦄ where
+
+from Rattle.limbs_float.crate.needs use add_shifted_in_place-aligned-preserved-goal, add_shifted_in_place-shifted-preserved-goal,
+    add_shifted_in_place-carry-init-goal, add_shifted_in_place-carry-preserved-goal,
+    sub_shifted_in_place-aligned-preserved-goal, sub_shifted_in_place-shifted-preserved-goal, sub_shifted_in_place-borrow-init-goal, sub_shifted_in_place-borrow-preserved-goal, low_word_shifted-returns-goal,
+    gap_sum_split-prove-goal, gap_sum_split-overflow_sub-s-goal, gap_sum_split-prove-2-goal,
+    gap_sum_split-add_shifted_in_place-requires-clause-fits-goal, gap_sum_split-sub_shifted_in_place-requires-clause-fits-goal,
+    gap_sum_split-prove-4-goal, gap_sum_split-returns-goal, round_up_pair-prove-goal, round_up_pair-prove-in-Nearest-goal,
+    round_up_pair-prove-else-not-half-goal, round_up_pair-prove-else-not-half-2-goal, round_up_pair-returns-clause-up-goal
+from Rattle.limbs_value.specs.Value use value, AreLimbs
+from Rattle.limbs_value.specs.Lemmas.Value use value-append, limbs-of-items, value-set, value-drop-suc, value-lt, value-take-drop, value-take-lt,
+    limb-lt, weight-suc
+from native.Bits use test_bit, test_bit_def, test_bit-div-two-pow, bit_and-two-pow-sub-one, two-pow-pos, two-pow-le-two-pow, two-pow-lt-two-pow
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?-eq-get_or, get_or, get_or-eq_default, length, set, length-set, drop, take, length-drop, drop_of_length-le,
+    take_of_length-le
+from native.Nat use add-mul-div_left, div-eq_of_lt, mod-lt, mod-eq_of_lt, pow-add, mul-add, add-mul, mul_assoc, mul_comm,
+    div-div-eq-div-mul, mod-add-div, add-mul-mod_self_left, add-mul-mod_self_right, mul-le-mul_left, mul-lt-mul_of_pos_right,
+    div-one, div-le_self, mul-add-div_right, div-lt_iff_lt-mul, div-add-mod, div-add-mod', div-eq_of_lt-le, mul-le-mul_right
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use Bool, cond, false, true, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌, subst
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.base.specs.Lemmas.Rounding use nearest-by-shift
+from Rattle.base.specs.Rounding use ceiling_div, nearest_div, round_div
+
+-- ---- Words of a shifted number
+
+-- `V mod 2^(64(i+1))`: the low `i` limbs and limb `i` of `V`, for `W = 2^(64i)`, `B = 2^64`.
+pub mod-step : (V W B : ℕ) → 0 < W → 0 < B → V % (W * B) ≡ V % W + W * (V / W % B)
+mod-step V W B wp bp =
+    let q = V / W in
+    let r = V % W in
+    let e1 : r + W * q ≡ V = mod-add-div V W in
+    let e2 : q % B + B * (q / B) ≡ q = mod-add-div q B in
+    let x = r + W * (q % B) in
+    let e3 : W * q ≡ W * (q % B) + W * B * (q / B) =
+        ap (λ t. W * t) (sym e2) ∙ mul-add W (q % B) (B * (q / B)) ∙ ap (λ t. W * (q % B) + t) (sym (mul_assoc W B (q / B))) in
+    let rl : r < W = mod-lt V {m = W} wp in
+    let ql : q % B + 1 ≤ B = omega (mod-lt q {m = B} bp) in
+    let m1 : W * (q % B + 1) ≤ W * B = mul-le-mul_left W ql in
+    let m2 : W * (q % B + 1) ≡ W * (q % B) + W = mul-add W (q % B) 1 ∙ ap (λ t. W * (q % B) + t) (omega) in
+    let xl : x < W * B = omega (m1, m2, rl) in
+    let ve : V ≡ x + W * B * (q / B) = sym e1 ∙ ap (λ t. r + t) e3 ∙ omega in
+    ap (λ t. t % (W * B)) ve ∙ add-mul-mod_self_left x (W * B) (q / B) ∙ mod-eq_of_lt xl
+
+-- The word of the limbs from bit `64i + s`, `s < 64`, read from limbs `i` and `i + 1`: the
+-- limbs below `i` are under the divisor, and those above `i + 1` are a multiple of `2^64`.
+pub word-mod : (xs : List ℕ) (i s : ℕ) → AreLimbs xs → s < 64
+    → value xs / 2 ^ s / 2 ^ (64 * i) % 2 ^ 64 ≡ (get_or xs i 0 + get_or xs (suc i) 0 * 2 ^ 64) / 2 ^ s % 2 ^ 64
+word-mod xs i s fits small =
+    let W = 2 ^ (64 * i) in
+    let S = 2 ^ s in
+    let A = value (take i xs) in
+    let V = value (drop i xs) in
+    let lo = get_or xs i 0 in
+    let hi = get_or xs (suc i) 0 in
+    let R = value (drop (suc (suc i)) xs) in
+    let w = lo + hi * 2 ^ 64 in
+    let wpos : 0 < W = two-pow-pos (64 * i) in
+    let spos : 0 < S = two-pow-pos s in
+    let split : value xs ≡ A + W * V = value-take-drop i xs in
+    let a0 : A / W ≡ 0 = div-eq_of_lt {n = A} {m = W} (value-take-lt i xs fits) in
+    let nv : value xs / W ≡ V = ap (λ n. n / W) split ∙ add-mul-div_left A V {y = W} wpos ∙ ap (λ c. c + V) a0 ∙ omega in
+    let d1 = value-drop-suc i xs in
+    let d2 = value-drop-suc (suc i) xs in
+    let big : 2 ^ 128 ≡ S * 2 ^ (128 - s) =
+        let e : 128 ≡ s + (128 - s) = omega small in ap (λ c. 2 ^ c) e ∙ pow-add 2 s (128 - s) in
+    let vw : V ≡ w + S * (2 ^ (128 - s) * R) =
+        let m1 : 2 ^ 64 * (hi + 2 ^ 64 * R) ≡ hi * 2 ^ 64 + 2 ^ 128 * R =
+            mul-add (2 ^ 64) hi (2 ^ 64 * R) ∙ ap (λ c. c + 2 ^ 64 * (2 ^ 64 * R)) (mul_comm (2 ^ 64) hi)
+            ∙ ap (λ c. hi * 2 ^ 64 + c) (sym (mul_assoc (2 ^ 64) (2 ^ 64) R)) in
+        let m2 : 2 ^ 128 * R ≡ S * (2 ^ (128 - s) * R) = ap (λ c. c * R) big ∙ mul_assoc S (2 ^ (128 - s)) R in
+        d1 ∙ ap (λ c. lo + 2 ^ 64 * c) d2 ∙ omega (m1, m2) in
+    let q : value xs / S / W ≡ V / S =
+        div-div-eq-div-mul (value xs) S W ∙ ap (λ d. value xs / d) (mul_comm S W)
+        ∙ sym (div-div-eq-div-mul (value xs) W S) ∙ ap (λ n. n / S) nv in
+    let q2 : V / S ≡ w / S + 2 ^ (128 - s) * R = ap (λ n. n / S) vw ∙ add-mul-div_left w (2 ^ (128 - s) * R) {y = S} spos in
+    let high : 2 ^ (128 - s) * R ≡ 2 ^ 64 * (2 ^ (64 - s) * R) =
+        let e : 128 - s ≡ 64 + (64 - s) = omega small in
+        ap (λ c. 2 ^ c * R) e ∙ ap (λ c. c * R) (pow-add 2 64 (64 - s)) ∙ mul_assoc (2 ^ 64) (2 ^ (64 - s)) R in
+    ap (λ n. n % 2 ^ 64) (q ∙ q2 ∙ ap (λ c. w / S + c) high) ∙ add-mul-mod_self_left (w / S) (2 ^ 64) (2 ^ (64 - s) * R)
+
+-- Unshifted, the word is the limb.
+pub read-aligned : (ys : List ℕ) (i : ℕ) → AreLimbs ys → value ys / 2 ^ 0 / 2 ^ (64 * i) % 2 ^ 64 ≡ get_or ys i 0
+read-aligned ys i al =
+    let lo = get_or ys i 0 in
+    let hi = get_or ys (suc i) 0 in
+    let one : 2 ^ 0 ≡ 1 = refl in
+    word-mod ys i 0 al omega ∙ ap (λ d. (lo + hi * 2 ^ 64) / d % 2 ^ 64) one ∙ ap (λ t. t % 2 ^ 64) (div-one (lo + hi * 2 ^ 64))
+      ∙ add-mul-mod_self_right lo hi (2 ^ 64) ∙ mod-eq_of_lt (limb-lt ys i al)
+
+-- Shifted, the word as the code reads it: the two limbs as one 128-bit number, shifted down and
+-- masked to a word.
+pub read-shifted : (ys : List ℕ) (i s lo hi w : ℕ) → AreLimbs ys → s < 64 → get_or ys i 0 ≡ lo → get_or ys (suc i) 0 ≡ hi
+    → hi < 2 ^ 64 → w ≡ lo + hi * 2 ^ 64 % 2 ^ 128
+    → bit_and (w / 2 ^ s) 18446744073709551615 ≡ value ys / 2 ^ s / 2 ^ (64 * i) % 2 ^ 64
+read-shifted ys i s lo hi w al small lo-is hi-is hi-lt w-is =
+    let hi-small : hi * 2 ^ 64 < 2 ^ 128 =
+        let e : 2 ^ 128 ≡ 2 ^ 64 * 2 ^ 64 = refl in
+        omega (e, mul-lt-mul_of_pos_right {m = hi} {n = 2 ^ 64} {k = 2 ^ 64} hi-lt (two-pow-pos 64)) in
+    let w-e : w ≡ get_or ys i 0 + get_or ys (suc i) 0 * 2 ^ 64 =
+        w-is ∙ ap (λ c. lo + c) (mod-eq_of_lt hi-small) ∙ ap (λ c. c + hi * 2 ^ 64) (sym lo-is) ∙ ap (λ c. get_or ys i 0 + c * 2 ^ 64) (sym hi-is) in
+    let mask : 18446744073709551615 ≡ 2 ^ 64 - 1 = refl in
+    ap (λ m. bit_and (w / 2 ^ s) m) mask ∙ bit_and-two-pow-sub-one 64 (w / 2 ^ s) ∙ ap (λ c. c / 2 ^ s % 2 ^ 64) w-e
+      ∙ sym (word-mod ys i s al small)
+
+-- The top limb alone, shifted: nothing lies above it.
+pub read-top : (ys : List ℕ) (i s : ℕ) → AreLimbs ys → s < 64 → length ys ≤ suc i
+    → get_or ys i 0 / 2 ^ s ≡ value ys / 2 ^ s / 2 ^ (64 * i) % 2 ^ 64
+read-top ys i s al small top =
+    let lo = get_or ys i 0 in
+    let hz : get_or ys (suc i) 0 ≡ 0 = get_or-eq_default ys 0 {n = suc i} top in
+    let lt : lo / 2 ^ s < 2 ^ 64 = omega (div-le_self lo (2 ^ s), limb-lt ys i al) in
+    let z : lo ≡ lo + 0 * 2 ^ 64 = omega in
+    sym (mod-eq_of_lt lt) ∙ ap (λ c. c / 2 ^ s % 2 ^ 64) z ∙ ap (λ c. (lo + c * 2 ^ 64) / 2 ^ s % 2 ^ 64) (sym hz)
+      ∙ sym (word-mod ys i s al small)
+
+-- A number below `2^(64i)` is its own remainder.
+pub mod-all : (V i : ℕ) → V < 2 ^ (64 * i) → V % 2 ^ (64 * i) ≡ V
+mod-all V i lt = mod-eq_of_lt lt
+
+-- ---- One step of the shifted loops
+
+-- Adding word `y` of `V` and the carry `c` at limb `i`: the low `i + 1` limbs of `V` are in, with
+-- the carry `c'` owed at limb `i + 1`.
+pub add-word-step : (cur : List ℕ) (i x y t X0 V : ℕ) (c c' : Bool) → i < length cur → get_or cur i 0 ≡ x
+    → y ≡ V / 2 ^ (64 * i) % 2 ^ 64 → t + cond c' (2 ^ 64) 0 ≡ x + y + cond c 1 0
+    → value cur + cond c (2 ^ (64 * i)) 0 ≡ X0 + V % 2 ^ (64 * i)
+    → value (set cur i t) + cond c' (2 ^ (64 * suc i)) 0 ≡ X0 + V % 2 ^ (64 * suc i)
+add-word-step cur i x y t X0 V c c' inside x-at y-is step inv =
+    let W = 2 ^ (64 * i) in
+    let wpos : 0 < W = two-pow-pos (64 * i) in
+    let written : value (set cur i t) + W * get_or cur i 0 ≡ value cur + W * t = value-set cur i t inside in
+    let wx : W * get_or cur i 0 ≡ W * x = ap (λ v. W * v) x-at in
+    let weight : 2 ^ (64 * suc i) ≡ W * 2 ^ 64 = weight-suc i ∙ mul_comm (2 ^ 64) W in
+    let ms : V % (W * 2 ^ 64) ≡ V % W + W * (V / W % 2 ^ 64) = mod-step V W (2 ^ 64) wpos (two-pow-pos 64) in
+    let wy : W * y ≡ W * (V / W % 2 ^ 64) = ap (λ v. W * v) y-is in
+    let scaled : W * (t + cond c' (2 ^ 64) 0) ≡ W * (x + y + cond c 1 0) = ap (λ v. W * v) step in
+    let l1 : W * (t + cond c' (2 ^ 64) 0) ≡ W * t + W * cond c' (2 ^ 64) 0 = mul-add W t (cond c' (2 ^ 64) 0) in
+    let r1 : W * (x + y + cond c 1 0) ≡ W * x + W * y + W * cond c 1 0 =
+        mul-add W (x + y) (cond c 1 0) ∙ ap (λ v. v + W * cond c 1 0) (mul-add W x y) in
+    let new-carry : cond c' (2 ^ (64 * suc i)) 0 ≡ W * cond c' (2 ^ 64) 0 = elim c' as (λ b. cond b (2 ^ (64 * suc i)) 0 ≡ W * cond b (2 ^ 64) 0) [
+        true ↦ weight
+      | false ↦ omega
+      ] in
+    let old-carry : cond c W 0 ≡ W * cond c 1 0 = elim c as (λ b. cond b W 0 ≡ W * cond b 1 0) [
+        true ↦ omega
+      | false ↦ omega
+      ] in
+    let goal-mod : V % 2 ^ (64 * suc i) ≡ V % W + W * (V / W % 2 ^ 64) = ap (λ d. V % d) weight ∙ ms in
+    omega (written, wx, new-carry, old-carry, scaled, l1, r1, wy, goal-mod, inv)
+
+-- ---- `add_shifted_in_place`
+
+pub add_shifted_in_place-aligned-preserved {𝓁} : add_shifted_in_place-aligned-preserved-goal {𝓁}
+add_shifted_in_place-aligned-preserved known =
+    let cur = known.aligned.xs in
+    let ys = known.args.ys.now in
+    let i = known.aligned.i in
+    let inv = known.aligned.invariant in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let inside : i < length cur = omega (known.aligned-test.is, inv.0, inv.2, inv.6) in
+    let in-ys : i < length ys = omega (known.aligned-test.is, inv.0, inv.3, inv.5) in
+    let x-at : get_or cur i 0 ≡ known.element-xs.value = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let y-at : get_or ys i 0 ≡ known.element-ys.value = cc (get_elem?-eq-get_or ys 0 {n = i} in-ys, known.element-ys.is) in
+    let s0 = inv.7 in
+    let V = value ys / 2 ^ known.args.s in
+    let y-is : known.element-ys.value ≡ V / 2 ^ (64 * i) % 2 ^ 64 =
+        sym y-at ∙ sym (read-aligned ys i al) ∙ ap (λ e. value ys / 2 ^ e / 2 ^ (64 * i) % 2 ^ 64) (sym s0) in
+    let t = known.carrying_add-t.result.0 in
+    let c' = known.carrying_add-t.result.1 in
+    let step : t + cond c' (2 ^ 64) 0 ≡ known.element-xs.value + known.element-ys.value + cond known.aligned.c 1 0 =
+        known.carrying_add-t.ensures.value in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let st = add-word-step cur i known.element-xs.value known.element-ys.value t (value known.args.xs.old) V known.aligned.c c'
+        inside x-at y-is step inv.8 in
+    ( omega (next, known.aligned-test.is), inv.1, inv.2, inv.3, inv.4, inv.5, length-set cur i t ∙ inv.6, s0
+    , ap (λ k. value (set cur i t) + cond c' (2 ^ (64 * k)) 0) next ∙ st ∙ ap (λ k. value known.args.xs.old + V % 2 ^ (64 * k)) (sym next) )
+
+pub add_shifted_in_place-shifted-preserved {𝓁} : add_shifted_in_place-shifted-preserved-goal {𝓁}
+add_shifted_in_place-shifted-preserved known =
+    let cur = known.shifted.xs in
+    let ys = known.args.ys.now in
+    let i = known.shifted.i in
+    let inv = known.shifted.invariant in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let s = known.args.s in
+    let small : s < 64 = known.requires.short in
+    let inside : i < length cur = omega (known.shifted-test.is, inv.0, inv.2, inv.6) in
+    let in-ys : suc i < length ys = elim inv.3 [
+        inl z ↦ absurd (omega (z, known.shifted-test.is))
+      | inr lt ↦ omega (lt, known.shifted-test.is, inv.0, inv.5)
+      ] in
+    let x-at : get_or cur i 0 ≡ known.element-xs.value = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let lo-at : get_or ys i 0 ≡ known.element-ys.value = cc (get_elem?-eq-get_or ys 0 {n = i} (omega in-ys), known.element-ys.is) in
+    let at : i + 1 ≡ suc i = omega in
+    let hi-at : get_or ys (suc i) 0 ≡ known.element-ys-2.value =
+        cc (get_elem?-eq-get_or ys 0 {n = suc i} in-ys, known.element-ys-2.is, at) in
+    let V = value ys / 2 ^ s in
+    let y = bit_and (known.w.result / 2 ^ s) 18446744073709551615 in
+    let y-is : y ≡ V / 2 ^ (64 * i) % 2 ^ 64 =
+        read-shifted ys i s known.element-ys.value known.element-ys-2.value known.w.result al small lo-at hi-at
+          known.ranges-ys-2.value known.w.is in
+    let t = known.carrying_add-t-else-s-eq0.result.0 in
+    let c' = known.carrying_add-t-else-s-eq0.result.1 in
+    let step : t + cond c' (2 ^ 64) 0 ≡ known.element-xs.value + y + cond known.shifted.c 1 0 =
+        known.carrying_add-t-else-s-eq0.ensures.value in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let st = add-word-step cur i known.element-xs.value y t (value known.args.xs.old) V known.shifted.c c'
+        inside x-at y-is step inv.7 in
+    ( omega (next, known.shifted-test.is), inv.1, inv.2, inv.3, inv.4, inv.5, length-set cur i t ∙ inv.6
+    , ap (λ k. value (set cur i t) + cond c' (2 ^ (64 * k)) 0) next ∙ st ∙ ap (λ k. value known.args.xs.old + V % 2 ^ (64 * k)) (sym next) )
+
+-- Past the last limb that the loops read, the low limbs of `V` are all of it.
+pub shifted-done : (ys : List ℕ) (s m n i : ℕ) → AreLimbs ys → n ≡ length ys → value ys / 2 ^ s < 2 ^ (64 * m)
+    → (i ≡ m) ⊎ (n ≤ i) → value ys / 2 ^ s % 2 ^ (64 * i) ≡ value ys / 2 ^ s
+shifted-done ys s m n i al n-is fits c =
+    let V = value ys / 2 ^ s in
+    let lt : V < 2 ^ (64 * i) = elim c [
+        inl e ↦ subst (λ k. V < 2 ^ (64 * k)) (sym e) fits
+      | inr le ↦
+          let vn : V < 2 ^ (64 * length ys) = omega (div-le_self (value ys) (2 ^ s), value-lt ys al) in
+          let mono : 2 ^ (64 * length ys) ≤ 2 ^ (64 * i) = two-pow-le-two-pow (64 * length ys) (64 * i) (omega (le, n-is)) in
+          omega (vn, mono)
+      ] in
+    mod-eq_of_lt lt
+
+-- The carry `c` at limb `i`, from the loops' invariant once the low limbs are all of `V`.
+pub carry-entry : (L : List ℕ) (c : Bool) (i X0 V Vi : ℕ) → value L + cond c (2 ^ (64 * i)) 0 ≡ X0 + Vi → Vi ≡ V
+    → value L + cond c (2 ^ (64 * i)) 0 ≡ X0 + V
+carry-entry L c i X0 V Vi inv e = inv ∙ ap (λ r. X0 + r) e
+
+pub add_shifted_in_place-carry-init {𝓁} : add_shifted_in_place-carry-init-goal {𝓁}
+add_shifted_in_place-carry-init known =
+    let ys = known.args.ys.now in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let s = known.args.s in
+    let small : s < 64 = known.requires.short in
+    let X0 = value known.args.xs.old in
+    let m = known.len-m.result in
+    let n = known.len-n.result in
+    let m-is : m ≡ length known.args.xs.old = known.len-m.ensures.value in
+    let n-is : n ≡ length ys = known.len-n.ensures.value in
+    let V = value ys / 2 ^ s in
+    let fits : V < 2 ^ (64 * m) = subst (λ k. V < 2 ^ (64 * k)) (sym m-is) known.requires.fits in
+    let L = known.if-s-eq0.xs in
+    let c = known.if-s-eq0.c in
+    let i = known.if-s-eq0.i in
+    elim known.if-s-eq0.branch [
+      inl way ↦
+        let inv = way.aligned.invariant in
+        let ai = way.aligned.i in
+        let at-end : ai ≡ way.if-n-m.cnt = omega (inv.0, way.aligned-test.is) in
+        let ends : (ai ≡ m) ⊎ (n ≤ ai) = elim inv.1 [ inl e ↦ inr (omega (at-end, e)) | inr e ↦ inl (omega (at-end, e)) ] in
+        let done = shifted-done ys s m n ai al n-is fits ends in
+        let v0 = carry-entry way.aligned.xs way.aligned.c ai X0 V (V % 2 ^ (64 * ai)) inv.8 done in
+        let v1 : value L + cond c (2 ^ (64 * i)) 0 ≡ X0 + V =
+            ap (λ l. value l + cond c (2 ^ (64 * i)) 0) way.xs-is ∙ ap (λ b. value way.aligned.xs + cond b (2 ^ (64 * i)) 0) way.c-is
+            ∙ ap (λ k. value way.aligned.xs + cond way.aligned.c (2 ^ (64 * k)) 0) way.i-is ∙ v0 in
+        ( omega (way.i-is, inv.0, inv.2), m-is, omega (ap length way.xs-is, inv.6), v1 )
+    | inr way ↦
+        let inv = way.shifted.invariant in
+        let si = way.shifted.i in
+        let at-end : si ≡ way.if-n-eq0.cnt = omega (inv.0, way.shifted-test.is) in
+        let A = way.after-if-i-m in
+        elim A.branch [
+          inl v ↦
+            let cur = way.shifted.xs in
+            let inside : si < length cur = omega (v.if-i-m.is, inv.6) in
+            let x-at : get_or cur si 0 ≡ v.element-xs.value = cc (get_elem?-eq-get_or cur 0 {n = si} inside, v.element-xs.is) in
+            let lo-at : get_or ys si 0 ≡ v.element-ys.value =
+                cc (get_elem?-eq-get_or ys 0 {n = si} (omega (v.if-i-n.is, n-is)), v.element-ys.is) in
+            let last : n ≡ suc si = elim inv.1 [
+                inl z ↦ absurd (omega (z, v.if-i-n.is))
+              | inr r ↦ elim r [
+                  inl e ↦ omega (e, at-end)
+                | inr e ↦ absurd (omega (e, at-end, v.if-i-m.is))
+                ]
+              ] in
+            let y = v.element-ys.value / 2 ^ s in
+            let y-is : y ≡ V / 2 ^ (64 * si) % 2 ^ 64 =
+                ap (λ l. l / 2 ^ s) (sym lo-at) ∙ read-top ys si s al small (omega (last, n-is)) in
+            let t = v.carrying_add-t-then-i-n.result.0 in
+            let c' = v.carrying_add-t-then-i-n.result.1 in
+            let step : t + cond c' (2 ^ 64) 0 ≡ v.element-xs.value + y + cond way.shifted.c 1 0 =
+                v.carrying_add-t-then-i-n.ensures.value in
+            let st = add-word-step cur si v.element-xs.value y t X0 V way.shifted.c c' inside x-at y-is step inv.7 in
+            let next : v.i.result ≡ suc si = omega v.i.is in
+            let done = shifted-done ys s m n (suc si) al n-is fits (inr (omega last)) in
+            let v0 = carry-entry (set cur si t) c' (suc si) X0 V (V % 2 ^ (64 * suc si)) st done in
+            let L-is : L ≡ set cur si t = way.xs-is ∙ v.xs-is in
+            let c-is : c ≡ c' = way.c-is ∙ v.c-is in
+            let i-is : i ≡ suc si = way.i-is ∙ v.i-is ∙ next in
+            let v1 : value L + cond c (2 ^ (64 * i)) 0 ≡ X0 + V =
+                ap (λ l. value l + cond c (2 ^ (64 * i)) 0) L-is ∙ ap (λ b. value (set cur si t) + cond b (2 ^ (64 * i)) 0) c-is
+                ∙ ap (λ k. value (set cur si t) + cond c' (2 ^ (64 * k)) 0) i-is ∙ v0 in
+            ( omega (i-is, v.if-i-m.is), m-is, omega (ap length L-is, length-set cur si t, inv.6), v1 )
+        | inr v ↦
+            let ends : (si ≡ m) ⊎ (n ≤ si) = elim v.not-then-i-m.branch [
+                inl u ↦ inl (omega (u.if-i-m.is, inv.0, inv.2))
+              | inr u ↦ inr u.if-i-n.is
+              ] in
+            let done = shifted-done ys s m n si al n-is fits ends in
+            let v0 = carry-entry way.shifted.xs way.shifted.c si X0 V (V % 2 ^ (64 * si)) inv.7 done in
+            let L-is : L ≡ way.shifted.xs = way.xs-is ∙ v.xs-is in
+            let c-is : c ≡ way.shifted.c = way.c-is ∙ v.c-is in
+            let i-is : i ≡ si = way.i-is ∙ v.i-is in
+            let v1 : value L + cond c (2 ^ (64 * i)) 0 ≡ X0 + V =
+                ap (λ l. value l + cond c (2 ^ (64 * i)) 0) L-is ∙ ap (λ b. value way.shifted.xs + cond b (2 ^ (64 * i)) 0) c-is
+                ∙ ap (λ k. value way.shifted.xs + cond way.shifted.c (2 ^ (64 * k)) 0) i-is ∙ v0 in
+            ( omega (i-is, inv.0, inv.2), m-is, omega (ap length L-is, inv.6), v1 )
+        ]
+    ]
+
+-- Adding the carry at limb `i`.
+pub carry-word-step : (cur : List ℕ) (i x t T : ℕ) (c' : Bool) → i < length cur → get_or cur i 0 ≡ x
+    → t + cond c' (2 ^ 64) 0 ≡ x + 1 → value cur + 2 ^ (64 * i) ≡ T
+    → value (set cur i t) + cond c' (2 ^ (64 * suc i)) 0 ≡ T
+carry-word-step cur i x t T c' inside x-at step inv =
+    let st = add-word-step cur i x 0 t T 0 true c' inside x-at (omega) (omega step) (omega inv) in
+    let z : 0 % 2 ^ (64 * suc i) ≡ 0 = mod-eq_of_lt (two-pow-pos (64 * suc i)) in
+    st ∙ omega z
+
+pub add_shifted_in_place-carry-preserved {𝓁} : add_shifted_in_place-carry-preserved-goal {𝓁}
+add_shifted_in_place-carry-preserved known =
+    let cur = known.carry.xs in
+    let i = known.carry.i in
+    let inv = known.carry.invariant in
+    let inside : i < length cur = omega (known.if-i-m-then-c.is, inv.2) in
+    let x = known.element-xs.value in
+    let x-at : get_or cur i 0 ≡ x = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let t = known.overflowing_add-t.result.0 in
+    let c' = known.overflowing_add-t.result.1 in
+    let sv : t ≡ (x + 1) % 2 ^ 64 = known.overflowing_add-t.ensures.value in
+    let cv : c' ≡ leb (2 ^ 64) (x + 1) = known.overflowing_add-t.ensures.overflow in
+    let step : t + cond c' (2 ^ 64) 0 ≡ x + 1 = grind (sv, cv, known.ranges-xs.value) in
+    let was : value cur + 2 ^ (64 * i) ≡ value known.args.xs.old + value known.args.ys.now / 2 ^ known.args.s =
+        grind (inv.3, known.if-c.is) in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let st = carry-word-step cur i x t (value known.args.xs.old + value known.args.ys.now / 2 ^ known.args.s) c' inside x-at step was in
+    ( omega (next, known.if-i-m-then-c.is), inv.1, length-set cur i t ∙ inv.2
+    , ap (λ k. value (set cur i t) + cond c' (2 ^ (64 * k)) 0) next ∙ st )
+
+-- ---- `sub_shifted_in_place`
+
+-- Subtracting word `y` of `V` and the borrow `c` at limb `i`.
+pub sub-word-step : (cur : List ℕ) (i x y t X0 V : ℕ) (b c c' : Bool) → i < length cur → get_or cur i 0 ≡ x
+    → y ≡ V / 2 ^ (64 * i) % 2 ^ 64 → t + y + cond c 1 0 ≡ x + cond c' (2 ^ 64) 0
+    → value cur + V % 2 ^ (64 * i) + cond b 1 0 ≡ X0 + cond c (2 ^ (64 * i)) 0
+    → value (set cur i t) + V % 2 ^ (64 * suc i) + cond b 1 0 ≡ X0 + cond c' (2 ^ (64 * suc i)) 0
+sub-word-step cur i x y t X0 V b c c' inside x-at y-is step inv =
+    let W = 2 ^ (64 * i) in
+    let wpos : 0 < W = two-pow-pos (64 * i) in
+    let written : value (set cur i t) + W * get_or cur i 0 ≡ value cur + W * t = value-set cur i t inside in
+    let wx : W * get_or cur i 0 ≡ W * x = ap (λ v. W * v) x-at in
+    let weight : 2 ^ (64 * suc i) ≡ W * 2 ^ 64 = weight-suc i ∙ mul_comm (2 ^ 64) W in
+    let ms : V % (W * 2 ^ 64) ≡ V % W + W * (V / W % 2 ^ 64) = mod-step V W (2 ^ 64) wpos (two-pow-pos 64) in
+    let wy : W * y ≡ W * (V / W % 2 ^ 64) = ap (λ v. W * v) y-is in
+    let scaled : W * (t + y + cond c 1 0) ≡ W * (x + cond c' (2 ^ 64) 0) = ap (λ v. W * v) step in
+    let l1 : W * (t + y + cond c 1 0) ≡ W * t + W * y + W * cond c 1 0 =
+        mul-add W (t + y) (cond c 1 0) ∙ ap (λ v. v + W * cond c 1 0) (mul-add W t y) in
+    let r1 : W * (x + cond c' (2 ^ 64) 0) ≡ W * x + W * cond c' (2 ^ 64) 0 = mul-add W x (cond c' (2 ^ 64) 0) in
+    let new-borrow : cond c' (2 ^ (64 * suc i)) 0 ≡ W * cond c' (2 ^ 64) 0 = elim c' as (λ d. cond d (2 ^ (64 * suc i)) 0 ≡ W * cond d (2 ^ 64) 0) [
+        true ↦ weight
+      | false ↦ omega
+      ] in
+    let old-borrow : cond c W 0 ≡ W * cond c 1 0 = elim c as (λ d. cond d W 0 ≡ W * cond d 1 0) [
+        true ↦ omega
+      | false ↦ omega
+      ] in
+    let goal-mod : V % 2 ^ (64 * suc i) ≡ V % W + W * (V / W % 2 ^ 64) = ap (λ d. V % d) weight ∙ ms in
+    omega (written, wx, new-borrow, old-borrow, scaled, l1, r1, wy, goal-mod, inv)
+
+-- The borrow `c` at limb `i`, from the loops' invariant once the low limbs are all of `V`.
+pub borrow-entry : (L : List ℕ) (c : Bool) (i X0 V Vi : ℕ) (b : Bool) → value L + Vi + cond b 1 0 ≡ X0 + cond c (2 ^ (64 * i)) 0
+    → Vi ≡ V → value L + V + cond b 1 0 ≡ X0 + cond c (2 ^ (64 * i)) 0
+borrow-entry L c i X0 V Vi b inv e = ap (λ r. value L + r + cond b 1 0) (sym e) ∙ inv
+
+-- Subtracting the borrow at limb `i`.
+pub borrow-word-step : (cur : List ℕ) (i x t X0 V : ℕ) (b c' : Bool) → i < length cur → get_or cur i 0 ≡ x
+    → t + 1 ≡ x + cond c' (2 ^ 64) 0 → value cur + V + cond b 1 0 ≡ X0 + 2 ^ (64 * i)
+    → value (set cur i t) + V + cond b 1 0 ≡ X0 + cond c' (2 ^ (64 * suc i)) 0
+borrow-word-step cur i x t X0 V b c' inside x-at step inv =
+    let W = 2 ^ (64 * i) in
+    let written : value (set cur i t) + W * get_or cur i 0 ≡ value cur + W * t = value-set cur i t inside in
+    let wx : W * get_or cur i 0 ≡ W * x = ap (λ v. W * v) x-at in
+    let weight : 2 ^ (64 * suc i) ≡ W * 2 ^ 64 = weight-suc i ∙ mul_comm (2 ^ 64) W in
+    let scaled : W * (t + 1) ≡ W * (x + cond c' (2 ^ 64) 0) = ap (λ v. W * v) step in
+    let l1 : W * (t + 1) ≡ W * t + W = mul-add W t 1 ∙ omega in
+    let r1 : W * (x + cond c' (2 ^ 64) 0) ≡ W * x + W * cond c' (2 ^ 64) 0 = mul-add W x (cond c' (2 ^ 64) 0) in
+    let new-borrow : cond c' (2 ^ (64 * suc i)) 0 ≡ W * cond c' (2 ^ 64) 0 = elim c' as (λ d. cond d (2 ^ (64 * suc i)) 0 ≡ W * cond d (2 ^ 64) 0) [
+        true ↦ weight
+      | false ↦ omega
+      ] in
+    omega (written, wx, scaled, l1, r1, new-borrow, inv)
+
+pub sub_shifted_in_place-aligned-preserved {𝓁} : sub_shifted_in_place-aligned-preserved-goal {𝓁}
+sub_shifted_in_place-aligned-preserved known =
+    let cur = known.aligned.xs in
+    let ys = known.args.ys.now in
+    let i = known.aligned.i in
+    let inv = known.aligned.invariant in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let inside : i < length cur = omega (known.aligned-test.is, inv.0, inv.2, inv.6) in
+    let in-ys : i < length ys = omega (known.aligned-test.is, inv.0, inv.3, inv.5) in
+    let x-at : get_or cur i 0 ≡ known.element-xs.value = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let y-at : get_or ys i 0 ≡ known.element-ys.value = cc (get_elem?-eq-get_or ys 0 {n = i} in-ys, known.element-ys.is) in
+    let s0 = inv.7 in
+    let V = value ys / 2 ^ known.args.s in
+    let y-is : known.element-ys.value ≡ V / 2 ^ (64 * i) % 2 ^ 64 =
+        sym y-at ∙ sym (read-aligned ys i al) ∙ ap (λ e. value ys / 2 ^ e / 2 ^ (64 * i) % 2 ^ 64) (sym s0) in
+    let t = known.borrowing_sub-t.result.0 in
+    let c' = known.borrowing_sub-t.result.1 in
+    let step : t + known.element-ys.value + cond known.aligned.c 1 0 ≡ known.element-xs.value + cond c' (2 ^ 64) 0 =
+        known.borrowing_sub-t.ensures.value in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let st = sub-word-step cur i known.element-xs.value known.element-ys.value t (value known.args.xs.old) V known.args.b known.aligned.c c'
+        inside x-at y-is step inv.8 in
+    ( omega (next, known.aligned-test.is), inv.1, inv.2, inv.3, inv.4, inv.5, length-set cur i t ∙ inv.6, s0
+    , ap (λ k. value (set cur i t) + V % 2 ^ (64 * k) + cond known.args.b 1 0) next ∙ st ∙ ap (λ k. value known.args.xs.old + cond c' (2 ^ (64 * k)) 0) (sym next) )
+
+pub sub_shifted_in_place-shifted-preserved {𝓁} : sub_shifted_in_place-shifted-preserved-goal {𝓁}
+sub_shifted_in_place-shifted-preserved known =
+    let cur = known.shifted.xs in
+    let ys = known.args.ys.now in
+    let i = known.shifted.i in
+    let inv = known.shifted.invariant in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let s = known.args.s in
+    let small : s < 64 = known.requires.short in
+    let inside : i < length cur = omega (known.shifted-test.is, inv.0, inv.2, inv.6) in
+    let in-ys : suc i < length ys = elim inv.3 [
+        inl z ↦ absurd (omega (z, known.shifted-test.is))
+      | inr lt ↦ omega (lt, known.shifted-test.is, inv.0, inv.5)
+      ] in
+    let x-at : get_or cur i 0 ≡ known.element-xs.value = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let lo-at : get_or ys i 0 ≡ known.element-ys.value = cc (get_elem?-eq-get_or ys 0 {n = i} (omega in-ys), known.element-ys.is) in
+    let at : i + 1 ≡ suc i = omega in
+    let hi-at : get_or ys (suc i) 0 ≡ known.element-ys-2.value =
+        cc (get_elem?-eq-get_or ys 0 {n = suc i} in-ys, known.element-ys-2.is, at) in
+    let V = value ys / 2 ^ s in
+    let y = bit_and (known.w.result / 2 ^ s) 18446744073709551615 in
+    let y-is : y ≡ V / 2 ^ (64 * i) % 2 ^ 64 =
+        read-shifted ys i s known.element-ys.value known.element-ys-2.value known.w.result al small lo-at hi-at
+          known.ranges-ys-2.value known.w.is in
+    let t = known.borrowing_sub-t-else-s-eq0.result.0 in
+    let c' = known.borrowing_sub-t-else-s-eq0.result.1 in
+    let step : t + y + cond known.shifted.c 1 0 ≡ known.element-xs.value + cond c' (2 ^ 64) 0 =
+        known.borrowing_sub-t-else-s-eq0.ensures.value in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let st = sub-word-step cur i known.element-xs.value y t (value known.args.xs.old) V known.args.b known.shifted.c c'
+        inside x-at y-is step inv.7 in
+    ( omega (next, known.shifted-test.is), inv.1, inv.2, inv.3, inv.4, inv.5, length-set cur i t ∙ inv.6
+    , ap (λ k. value (set cur i t) + V % 2 ^ (64 * k) + cond known.args.b 1 0) next ∙ st ∙ ap (λ k. value known.args.xs.old + cond c' (2 ^ (64 * k)) 0) (sym next) )
+
+pub sub_shifted_in_place-borrow-init {𝓁} : sub_shifted_in_place-borrow-init-goal {𝓁}
+sub_shifted_in_place-borrow-init known =
+    let ys = known.args.ys.now in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let s = known.args.s in
+    let small : s < 64 = known.requires.short in
+    let X0 = value known.args.xs.old in
+    let m = known.len-m.result in
+    let n = known.len-n.result in
+    let m-is : m ≡ length known.args.xs.old = known.len-m.ensures.value in
+    let n-is : n ≡ length ys = known.len-n.ensures.value in
+    let V = value ys / 2 ^ s in
+    let fits : V < 2 ^ (64 * m) = subst (λ k. V < 2 ^ (64 * k)) (sym m-is) known.requires.fits in
+    let b = known.args.b in
+    let L = known.if-s-eq0.xs in
+    let c = known.if-s-eq0.c in
+    let i = known.if-s-eq0.i in
+    elim known.if-s-eq0.branch [
+      inl way ↦
+        let inv = way.aligned.invariant in
+        let ai = way.aligned.i in
+        let at-end : ai ≡ way.if-n-m.cnt = omega (inv.0, way.aligned-test.is) in
+        let ends : (ai ≡ m) ⊎ (n ≤ ai) = elim inv.1 [ inl e ↦ inr (omega (at-end, e)) | inr e ↦ inl (omega (at-end, e)) ] in
+        let done = shifted-done ys s m n ai al n-is fits ends in
+        let v0 = borrow-entry way.aligned.xs way.aligned.c ai X0 V (V % 2 ^ (64 * ai)) b inv.8 done in
+        let v1 : value L + V + cond b 1 0 ≡ X0 + cond c (2 ^ (64 * i)) 0 =
+            ap (λ l. value l + V + cond b 1 0) way.xs-is ∙ v0 ∙ ap (λ d. X0 + cond d (2 ^ (64 * ai)) 0) (sym way.c-is)
+            ∙ ap (λ k. X0 + cond c (2 ^ (64 * k)) 0) (sym way.i-is) in
+        ( omega (way.i-is, inv.0, inv.2), m-is, omega (ap length way.xs-is, inv.6), v1 )
+    | inr way ↦
+        let inv = way.shifted.invariant in
+        let si = way.shifted.i in
+        let at-end : si ≡ way.if-n-eq0.cnt = omega (inv.0, way.shifted-test.is) in
+        let A = way.after-if-i-m in
+        elim A.branch [
+          inl v ↦
+            let cur = way.shifted.xs in
+            let inside : si < length cur = omega (v.if-i-m.is, inv.6) in
+            let x-at : get_or cur si 0 ≡ v.element-xs.value = cc (get_elem?-eq-get_or cur 0 {n = si} inside, v.element-xs.is) in
+            let lo-at : get_or ys si 0 ≡ v.element-ys.value =
+                cc (get_elem?-eq-get_or ys 0 {n = si} (omega (v.if-i-n.is, n-is)), v.element-ys.is) in
+            let last : n ≡ suc si = elim inv.1 [
+                inl z ↦ absurd (omega (z, v.if-i-n.is))
+              | inr r ↦ elim r [
+                  inl e ↦ omega (e, at-end)
+                | inr e ↦ absurd (omega (e, at-end, v.if-i-m.is))
+                ]
+              ] in
+            let y = v.element-ys.value / 2 ^ s in
+            let y-is : y ≡ V / 2 ^ (64 * si) % 2 ^ 64 =
+                ap (λ l. l / 2 ^ s) (sym lo-at) ∙ read-top ys si s al small (omega (last, n-is)) in
+            let t = v.borrowing_sub-t-then-i-n.result.0 in
+            let c' = v.borrowing_sub-t-then-i-n.result.1 in
+            let step : t + y + cond way.shifted.c 1 0 ≡ v.element-xs.value + cond c' (2 ^ 64) 0 =
+                v.borrowing_sub-t-then-i-n.ensures.value in
+            let st = sub-word-step cur si v.element-xs.value y t X0 V b way.shifted.c c' inside x-at y-is step inv.7 in
+            let next : v.i.result ≡ suc si = omega v.i.is in
+            let done = shifted-done ys s m n (suc si) al n-is fits (inr (omega last)) in
+            let v0 = borrow-entry (set cur si t) c' (suc si) X0 V (V % 2 ^ (64 * suc si)) b st done in
+            let L-is : L ≡ set cur si t = way.xs-is ∙ v.xs-is in
+            let c-is : c ≡ c' = way.c-is ∙ v.c-is in
+            let i-is : i ≡ suc si = way.i-is ∙ v.i-is ∙ next in
+            let v1 : value L + V + cond b 1 0 ≡ X0 + cond c (2 ^ (64 * i)) 0 =
+                ap (λ l. value l + V + cond b 1 0) L-is ∙ v0 ∙ ap (λ d. X0 + cond d (2 ^ (64 * suc si)) 0) (sym c-is)
+                ∙ ap (λ k. X0 + cond c (2 ^ (64 * k)) 0) (sym i-is) in
+            ( omega (i-is, v.if-i-m.is), m-is, omega (ap length L-is, length-set cur si t, inv.6), v1 )
+        | inr v ↦
+            let ends : (si ≡ m) ⊎ (n ≤ si) = elim v.not-then-i-m.branch [
+                inl u ↦ inl (omega (u.if-i-m.is, inv.0, inv.2))
+              | inr u ↦ inr u.if-i-n.is
+              ] in
+            let done = shifted-done ys s m n si al n-is fits ends in
+            let v0 = borrow-entry way.shifted.xs way.shifted.c si X0 V (V % 2 ^ (64 * si)) b inv.7 done in
+            let L-is : L ≡ way.shifted.xs = way.xs-is ∙ v.xs-is in
+            let c-is : c ≡ way.shifted.c = way.c-is ∙ v.c-is in
+            let i-is : i ≡ si = way.i-is ∙ v.i-is in
+            let v1 : value L + V + cond b 1 0 ≡ X0 + cond c (2 ^ (64 * i)) 0 =
+                ap (λ l. value l + V + cond b 1 0) L-is ∙ v0 ∙ ap (λ d. X0 + cond d (2 ^ (64 * si)) 0) (sym c-is)
+                ∙ ap (λ k. X0 + cond c (2 ^ (64 * k)) 0) (sym i-is) in
+            ( omega (i-is, inv.0, inv.2), m-is, omega (ap length L-is, inv.6), v1 )
+        ]
+    ]
+
+
+pub sub_shifted_in_place-borrow-preserved {𝓁} : sub_shifted_in_place-borrow-preserved-goal {𝓁}
+sub_shifted_in_place-borrow-preserved known =
+    let cur = known.borrow.xs in
+    let i = known.borrow.i in
+    let inv = known.borrow.invariant in
+    let inside : i < length cur = omega (known.if-i-m-then-c.is, inv.2) in
+    let x = known.element-xs.value in
+    let x-at : get_or cur i 0 ≡ x = cc (get_elem?-eq-get_or cur 0 {n = i} inside, known.element-xs.is) in
+    let t = known.overflowing_sub-t.result.0 in
+    let c' = known.overflowing_sub-t.result.1 in
+    let sv : t ≡ (x + 2 ^ 64 - 1) % 2 ^ 64 = known.overflowing_sub-t.ensures.value in
+    let cv : c' ≡ ltb x 1 = known.overflowing_sub-t.ensures.overflow in
+    let step : t + 1 ≡ x + cond c' (2 ^ 64) 0 = grind (sv, cv, known.ranges-xs.value) in
+    let X0 = value known.args.xs.old in
+    let V = value known.args.ys.now / 2 ^ known.args.s in
+    let was : value cur + V + cond known.args.b 1 0 ≡ X0 + 2 ^ (64 * i) = grind (inv.3, known.if-c.is) in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let st = borrow-word-step cur i x t X0 V known.args.b c' inside x-at step was in
+    ( omega (next, known.if-i-m-then-c.is), inv.1, length-set cur i t ∙ inv.2
+    , st ∙ ap (λ k. X0 + cond c' (2 ^ (64 * k)) 0) (sym next) )
+
+-- ---- `low_word_shifted`
+
+pub low_word_shifted-returns {𝓁} : low_word_shifted-returns-goal {𝓁}
+low_word_shifted-returns known =
+    let ys = known.args.ys.now in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let n-is : known.len-n.result ≡ length ys = known.len-n.ensures.value in
+    let lo-at : get_or ys 0 0 ≡ known.if-n-gt0.lo = elim known.if-n-gt0.branch [
+        inl w ↦ cc (get_elem?-eq-get_or ys 0 {n = 0} (omega (w.if-n-gt0.is, n-is)), w.element-ys.is) ∙ sym w.lo-is
+      | inr w ↦ get_or-eq_default ys 0 {n = 0} (omega (w.if-n-gt0.is, n-is)) ∙ sym w.lo-is
+      ] in
+    let hi-at : get_or ys (suc 0) 0 ≡ known.if-n-gt1.hi = elim known.if-n-gt1.branch [
+        inl w ↦ cc (get_elem?-eq-get_or ys 0 {n = 1} (omega (w.if-n-gt1.is, n-is)), w.element-ys.is) ∙ sym w.hi-is
+      | inr w ↦ get_or-eq_default ys 0 {n = 1} (omega (w.if-n-gt1.is, n-is)) ∙ sym w.hi-is
+      ] in
+    let r = read-shifted ys 0 known.args.s known.if-n-gt0.lo known.if-n-gt1.hi known.w.result al known.requires.short lo-at hi-at
+        known.ranges-if-n-gt1.hi known.w.is in
+    let one : 2 ^ (64 * 0) ≡ 1 = refl in
+    r ∙ ap (λ d. value ys / 2 ^ known.args.s / d % 2 ^ 64) one ∙ ap (λ c. c % 2 ^ 64) (div-one (value ys / 2 ^ known.args.s))
+
+-- ---- `gap_sum_split`
+
+-- Splitting `ys` at `k = min q (length ys)` limbs: the quotient and remainder by `2^(64q)`.
+split-limbs : (ys : List ℕ) (q k : ℕ) → AreLimbs ys → (k ≡ q) ⊎ ((k ≡ length ys) × (length ys ≤ q))
+    → (value ys / 2 ^ (64 * q) ≡ value (drop k ys)) × (value ys % 2 ^ (64 * q) ≡ value (take k ys))
+split-limbs ys q k al c =
+    let td = value-take-drop k ys in
+    let tl : value (take k ys) < 2 ^ (64 * k) = value-take-lt k ys al in
+    elim c [
+      inl e ↦
+        let D = 2 ^ (64 * q) in
+        let dp : 0 < D = two-pow-pos (64 * q) in
+        let w : 2 ^ (64 * k) ≡ D = ap (λ t. 2 ^ (64 * t)) e in
+        let m = value (drop k ys) in
+        let pm : 2 ^ (64 * k) * m ≡ m * D = ap (λ t. t * m) w ∙ mul_comm D m in
+        let lo : m * D ≤ value ys = omega (td, pm) in
+        let ad : (m + 1) * D ≡ m * D + 1 * D = add-mul m 1 D in
+        let hi : value ys < (m + 1) * D = omega (td, w, tl, ad, pm) in
+        let qe : value ys / D ≡ m = div-eq_of_lt-le D lo hi in
+        let dm = div-add-mod' (value ys) D in
+        (qe, omega (dm, ap (λ t. t * D) qe, td, pm))
+    | inr e ↦
+        let dr : drop k ys ≡ [] = ap (λ t. drop t ys) e.0 ∙ drop_of_length-le ys {i = length ys} (omega) in
+        let tk : take k ys ≡ ys = ap (λ t. take t ys) e.0 ∙ take_of_length-le ys (omega) in
+        let small : value ys < 2 ^ (64 * q) =
+            let l = value-lt ys al in
+            let m : 2 ^ (64 * length ys) ≤ 2 ^ (64 * q) = two-pow-le-two-pow (64 * length ys) (64 * q) (omega e.1) in
+            omega (l, m) in
+        ( div-eq_of_lt small ∙ sym (ap value dr)
+        , mod-eq_of_lt small ∙ sym (ap value tk) )
+    ]
+
+-- The last step's shape: `Z` with its lowest bit set if `st`, written as the contract has it.
+final-shape : (add st : Bool) (A B Z R : ℕ) → Z ≡ cond add A (B - cond st 1 0) → R ≡ Z + cond (st && eqb (Z % 2) 0) 1 0
+    → R ≡ cond add A (B - cond st 1 0) + cond (st && eqb (cond add A (B - 1) % 2) 0) 1 0
+final-shape add true A B Z R z r = r ∙ ap (λ t. t + cond (eqb (t % 2) 0) 1 0) z
+final-shape add false A B Z R z r = r ∙ ap (λ t. t + 0) z
+
+-- A number's remainder by `2^s`, `s ≤ 64`, is that of its lowest limb.
+pub value-mod-low : (xs : List ℕ) (s : ℕ) → s ≤ 64 → value xs % 2 ^ s ≡ get_or xs 0 0 % 2 ^ s
+value-mod-low xs s small =
+    let d = value-drop-suc 0 xs in
+    let R = value (drop 1 xs) in
+    let e : 2 ^ 64 * R ≡ 2 ^ s * (2 ^ (64 - s) * R) =
+        let f : 64 ≡ s + (64 - s) = omega small in
+        ap (λ c. 2 ^ c * R) f ∙ ap (λ c. c * R) (pow-add 2 s (64 - s)) ∙ mul_assoc (2 ^ s) (2 ^ (64 - s)) R in
+    let v : value xs ≡ get_or xs 0 0 + 2 ^ s * (2 ^ (64 - s) * R) = d ∙ ap (λ c. get_or xs 0 0 + c) e in
+    ap (λ c. c % 2 ^ s) v ∙ add-mul-mod_self_left (get_or xs 0 0) (2 ^ s) (2 ^ (64 - s) * R)
+
+pub gap_sum_split-prove {𝓁} : gap_sum_split-prove-goal {𝓁}
+gap_sum_split-prove known =
+    let ys = known.args.ys.now in
+    let h = known.args.h in
+    let s = known.s.result in
+    let q = h / 64 in
+    let k = known.if-h-n.k in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let n-is : known.len-n.result ≡ length ys = known.len-n.ensures.value in
+    let c : (k ≡ q) ⊎ ((k ≡ length ys) × (length ys ≤ q)) = elim known.if-h-n.branch [
+        inl w ↦ inl (w.k-is ∙ w.k.is)
+      | inr w ↦ inr (w.k-is ∙ n-is, omega (w.if-h-n.is, n-is))
+      ] in
+    let sp = split-limbs ys q k al c in
+    let hi = known.index-hi.result.now in
+    let lo = known.index-lo.result.now in
+    let hi-is : value hi ≡ value (drop k ys) = ap value known.index-hi.ensures.value in
+    let lo-is : value lo ≡ value (take k ys) = ap value known.index-lo.ensures.value in
+    let h-is : h ≡ 64 * q + s = omega (div-add-mod h 64, known.s.is) in
+    let Q = 2 ^ (64 * q) in
+    let S = 2 ^ s in
+    let pw : 2 ^ h ≡ Q * S = ap (λ e. 2 ^ e) h-is ∙ pow-add 2 (64 * q) s in
+    let Y = value ys in
+    let quot : value hi / S ≡ Y / 2 ^ h =
+        ap (λ v. v / S) (hi-is ∙ sym sp.0) ∙ div-div-eq-div-mul Y Q S ∙ ap (λ d. Y / d) (sym pw) in
+    let rem0 : Y % 2 ^ h ≡ Y % Q + Q * (Y / Q % S) = ap (λ d. Y % d) pw ∙ mod-step Y Q S (two-pow-pos (64 * q)) (two-pow-pos s) in
+    let r1 : Y % Q ≡ value lo = sp.1 ∙ sym lo-is in
+    let rem : Y % 2 ^ h ≡ value lo + 2 ^ (64 * k) * (value hi % S) = elim c [
+        inl e ↦
+          let r2 : Y / Q ≡ value hi = sp.0 ∙ sym hi-is in
+          let r3 : Q ≡ 2 ^ (64 * k) = ap (λ t. 2 ^ (64 * t)) (sym e) in
+          rem0 ∙ ap (λ v. v + Q * (Y / Q % S)) r1 ∙ ap (λ v. value lo + Q * (v % S)) r2 ∙ ap (λ d. value lo + d * (value hi % S)) r3
+      | inr e ↦
+          let dr : drop k ys ≡ [] = ap (λ t. drop t ys) e.0 ∙ drop_of_length-le ys {i = length ys} (omega) in
+          let hz : value hi ≡ 0 = hi-is ∙ ap value dr in
+          let qz : Y / Q ≡ 0 = sp.0 ∙ ap value dr in
+          let z0 : 0 % S ≡ 0 = mod-eq_of_lt (two-pow-pos s) in
+          let p1 : Q * (Y / Q % S) ≡ 0 = ap (λ v. Q * (v % S)) qz ∙ ap (λ v. Q * v) z0 ∙ omega in
+          let p2 : 2 ^ (64 * k) * (value hi % S) ≡ 0 = ap (λ v. 2 ^ (64 * k) * (v % S)) hz ∙ ap (λ v. 2 ^ (64 * k) * v) z0 ∙ omega in
+          omega (rem0, r1, p1, p2)
+      ] in
+    (quot, rem)
+
+pub gap_sum_split-overflow_sub-s {𝓁} : gap_sum_split-overflow_sub-s-goal {𝓁}
+gap_sum_split-overflow_sub-s known =
+    let s = known.s.result in
+    let small : s < 64 = omega (known.s.is, mod-lt known.args.h {m = 64} omega) in
+    let lt : 1 * 2 ^ s < 2 ^ 64 = omega (two-pow-lt-two-pow s 64 small) in
+    omega (mod-eq_of_lt lt, two-pow-pos s)
+
+pub gap_sum_split-prove-2 {𝓁} : gap_sum_split-prove-2-goal {𝓁}
+gap_sum_split-prove-2 known =
+    let ys = known.args.ys.now in
+    let h = known.args.h in
+    let s = known.s.result in
+    let k = known.if-h-n.k in
+    let hi = known.index-hi.result.now in
+    let lo = known.index-lo.result.now in
+    let S = 2 ^ s in
+    let W = 2 ^ (64 * k) in
+    let small : s < 64 = omega (known.s.is, mod-lt known.args.h {m = 64} omega) in
+    let n-is : known.len-n.result ≡ length ys = known.len-n.ensures.value in
+    let hl : length hi ≡ length ys - k = ap length known.index-hi.ensures.value ∙ length-drop k ys in
+    let rem = known.prove.1 in
+    let lz : known.all_zero.result ≡ eqb (value lo) 0 = known.all_zero.ensures.value in
+    let wr : value hi % S ≤ W * (value hi % S) = omega (mul-le-mul_right (value hi % S) (two-pow-pos (64 * k))) in
+    let vm : value hi % S ≡ get_or hi 0 0 % S = value-mod-low hi s (omega small) in
+    let pm : 1 * 2 ^ s % 2 ^ 64 ≡ S =
+        let e : 1 * 2 ^ s ≡ 2 ^ s = omega in ap (λ c. c % 2 ^ 64) e ∙ mod-eq_of_lt {n = 2 ^ s} {m = 2 ^ 64} (two-pow-lt-two-pow s 64 small) in
+    let mask : 1 * 2 ^ s % 2 ^ 64 - 1 ≡ S - 1 = ap (λ c. c - 1) pm in
+    let quiet : value hi % S ≡ 0 → known.after-if-k-n.sticky ≡ known.sticky.result
+        → known.after-if-k-n.sticky ≡ not (eqb (value ys % 2 ^ h) 0) =
+        λ z st. let low : value ys % 2 ^ h ≡ value lo = omega (rem, z, ap (λ v. W * v) z) in
+          st ∙ known.sticky.is ∙ ap not (lz ∙ ap (λ v. eqb v 0) (sym low)) in
+    elim known.after-if-k-n.branch [
+      inl w ↦
+        let el-at : get_or hi 0 0 ≡ w.element-hi.value =
+            cc (get_elem?-eq-get_or hi 0 {n = 0} (omega (hl, w.if-k-n.is, n-is)), w.element-hi.is) in
+        let em : bit_and w.element-hi.value (S - 1) ≡ w.element-hi.value % S = bit_and-two-pow-sub-one s w.element-hi.value in
+        let nz : value hi % S ≢ 0 = λ z. w.if-hi-ne0.is (ap (λ m. bit_and w.element-hi.value m) mask ∙ em ∙ ap (λ v. v % S) (sym el-at) ∙ sym vm ∙ z) in
+        let ne : value ys % 2 ^ h ≢ 0 = λ z. nz (omega (rem, z, wr)) in
+        grind (w.sticky-is, ne)
+    | inr w ↦ elim w.not-then-k-n.branch [
+        inl v ↦
+          let dr : hi ≡ [] = known.index-hi.ensures.value ∙ drop_of_length-le ys {i = k} (omega (v.if-k-n.is, n-is)) in
+          let z : value hi % S ≡ 0 = ap (λ l. value l % S) dr ∙ mod-eq_of_lt (two-pow-pos s) in
+          quiet z w.sticky-is
+      | inr v ↦
+          let el-at : get_or hi 0 0 ≡ v.element-hi.value =
+              cc (get_elem?-eq-get_or hi 0 {n = 0} (omega (hl, v.if-k-n.is, n-is)), v.element-hi.is) in
+          let em : bit_and v.element-hi.value (S - 1) ≡ v.element-hi.value % S = bit_and-two-pow-sub-one s v.element-hi.value in
+          let z : value hi % S ≡ 0 = vm ∙ ap (λ v2. v2 % S) el-at ∙ sym em ∙ ap (λ m. bit_and v.element-hi.value m) (sym mask) ∙ v.if-hi-ne0.is in
+          quiet z w.sticky-is
+      ]
+    ]
+
+-- The shifted rest of `y` lies below `x`: the gap sum's top limbs are `x`'s, give or take.
+pub rest-below : (X Y V low : ℕ) → Y < X * 2 ^ 64 → Y ≡ low + 2 ^ 64 * V → V < X
+rest-below X Y V low lt e = omega (lt, e)
+
+pub gap_sum_split-add_shifted_in_place-requires-clause-fits {𝓁} : gap_sum_split-add_shifted_in_place-requires-clause-fits-goal {𝓁}
+gap_sum_split-add_shifted_in_place-requires-clause-fits known =
+    let xs = known.args.xs.now in
+    let tv : known.to_vec-top.result ≡ xs = equal_clones xs known.to_vec-top.result known.to_vec-top.ensures.value in
+    let dv : known.deref_mut.result.old ≡ known.to_vec-top.result = grind_qf (known.deref_mut.ensures.before) in
+    let V = value known.index-rest.result.now / 2 ^ known.s.result in
+    let below : V < value xs =
+        rest-below (value xs) (value known.args.ys.now / 2 ^ known.args.h) V known.low_word_shifted-low.result known.requires.smaller
+          (sym known.prove.0 ∙ known.prove-3) in
+    let fits : value xs < 2 ^ (64 * length xs) = value-lt xs (limbs-of-items xs known.ranges.xs-items) in
+    let L : length known.deref_mut.result.old ≡ length xs = ap length (dv ∙ tv) in
+    omega (below, fits, ap (λ k. 2 ^ (64 * k)) L)
+
+pub gap_sum_split-sub_shifted_in_place-requires-clause-fits {𝓁} : gap_sum_split-sub_shifted_in_place-requires-clause-fits-goal {𝓁}
+gap_sum_split-sub_shifted_in_place-requires-clause-fits known =
+    let xs = known.args.xs.now in
+    let tv : known.to_vec-top.result ≡ xs = equal_clones xs known.to_vec-top.result known.to_vec-top.ensures.value in
+    let dv : known.deref_mut-else-add.result.old ≡ known.to_vec-top.result = grind_qf (known.deref_mut-else-add.ensures.before) in
+    let V = value known.index-rest.result.now / 2 ^ known.s.result in
+    let below : V < value xs =
+        rest-below (value xs) (value known.args.ys.now / 2 ^ known.args.h) V known.low_word_shifted-low.result known.requires.smaller
+          (sym known.prove.0 ∙ known.prove-3) in
+    let fits : value xs < 2 ^ (64 * length xs) = value-lt xs (limbs-of-items xs known.ranges.xs-items) in
+    let L : length known.deref_mut-else-add.result.old ≡ length xs = ap length (dv ∙ tv) in
+    omega (below, fits, ap (λ k. 2 ^ (64 * k)) L)
+
+pub bool-split : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool-split true = inl refl
+bool-split false = inr refl
+
+pub gap_sum_split-prove-4 {𝓁} : gap_sum_split-prove-4-goal {𝓁}
+gap_sum_split-prove-4 known =
+    let xs = known.args.xs.now in
+    let X = value xs in
+    let YH = value known.args.ys.now / 2 ^ known.args.h in
+    let low = known.low_word_shifted-low.result in
+    let V = value known.index-rest.result.now / 2 ^ known.s.result in
+    let split : YH ≡ low + 2 ^ 64 * V = sym known.prove.0 ∙ known.prove-3 in
+    let below : V < X = rest-below X YH V low known.requires.smaller split in
+    let tv : known.to_vec-top.result ≡ xs = equal_clones xs known.to_vec-top.result known.to_vec-top.ensures.value in
+    let st = known.after-if-k-n.sticky in
+    elim known.if-add.branch [
+      inl w ↦
+        let dv : w.deref_mut.result.old ≡ known.to_vec-top.result = grind_qf (w.deref_mut.ensures.before) in
+        let av : w.borrow-deref_mut.new ≡ w.deref_mut.result.new = grind_qf (w.deref_mut.ensures.after) in
+        let L0 = w.deref_mut.result.old in
+        let Bn = w.borrow-deref_mut.new in
+        let r = w.add_shifted_in_place.result in
+        let e : value w.deref_mut.result.new + cond r (2 ^ (64 * length L0)) 0 ≡ value L0 + V = w.add_shifted_in_place.ensures.value in
+        let ln : length Bn ≡ length L0 = ap length av ∙ w.add_shifted_in_place.ensures.length in
+        let x0 : value L0 ≡ X = ap value (dv ∙ tv) in
+        let eb : value Bn + cond r (2 ^ (64 * length L0)) 0 ≡ X + V = ap (λ l. value l + cond r (2 ^ (64 * length L0)) 0) av ∙ e ∙ ap (λ v. v + V) x0 in
+        let topv : value known.if-add.top ≡ X + V = elim w.if-add_shifted_in_place.branch [
+            inl v ↦
+              let pushed : value known.if-add.top ≡ value Bn + 2 ^ (64 * length L0) =
+                  ap value (w.top-is ∙ v.top-is ∙ v.push.ensures.value) ∙ value-append Bn (1 ∷ [])
+                  ∙ ap (λ k. value Bn + 2 ^ (64 * k) * (1 + 2 ^ 64 * 0)) ln ∙ omega in
+              omega (pushed, eb, ap (λ b. cond b (2 ^ (64 * length L0)) 0) v.if-add_shifted_in_place.is)
+          | inr v ↦
+              let same : value known.if-add.top ≡ value Bn = ap value (w.top-is ∙ v.top-is) in
+              omega (same, eb, ap (λ b. cond b (2 ^ (64 * length L0)) 0) v.if-add_shifted_in_place.is)
+          ] in
+        let g : known.if-add.guard ≡ low = w.guard-is in
+        let A = X * 2 ^ 64 + YH in
+        let B = X * 2 ^ 64 - YH - cond st 1 0 in
+        let sum : value known.if-add.top * 2 ^ 64 + known.if-add.guard ≡ A = omega (topv, g, split) in
+        sum ∙ ap (λ a. cond a A B) (sym w.if-add.is)
+    | inr w ↦
+        let dv : w.deref_mut-else-add.result.old ≡ known.to_vec-top.result = grind_qf (w.deref_mut-else-add.ensures.before) in
+        let av : w.borrow-deref_mut-else-add.new ≡ w.deref_mut-else-add.result.new = grind_qf (w.deref_mut-else-add.ensures.after) in
+        let L0 = w.deref_mut-else-add.result.old in
+        let Bn = w.borrow-deref_mut-else-add.new in
+        let r = w.sub_shifted_in_place.result in
+        let b = w.borrowing_sub-g.result.1 in
+        let g = w.borrowing_sub-g.result.0 in
+        let e : value w.deref_mut-else-add.result.new + V + cond b 1 0 ≡ value L0 + cond r (2 ^ (64 * length L0)) 0 =
+            w.sub_shifted_in_place.ensures.value in
+        let ln : length Bn ≡ length L0 = ap length av ∙ w.sub_shifted_in_place.ensures.length in
+        let x0 : value L0 ≡ X = ap value (dv ∙ tv) in
+        let eb : value Bn + V + cond b 1 0 ≡ X + cond r (2 ^ (64 * length L0)) 0 =
+            ap (λ l. value l + V + cond b 1 0) av ∙ e ∙ ap (λ v. v + cond r (2 ^ (64 * length L0)) 0) x0 in
+        let bs : g + low + cond st 1 0 ≡ 0 + cond b (2 ^ 64) 0 = w.borrowing_sub-g.ensures.value in
+        let bn-lt : value Bn < 2 ^ (64 * length L0) =
+            subst (λ k. value Bn < 2 ^ (64 * k)) ln (value-lt Bn (limbs-of-items Bn w.ranges-returned-top.top-facts.1)) in
+        let b1 : cond b 1 0 ≤ 1 = elim (bool-split b) [ inl t ↦ omega (ap {B = ℕ} (λ c. cond c 1 0) t) | inr f ↦ omega (ap {B = ℕ} (λ c. cond c 1 0) f) ] in
+        let rf : cond r (2 ^ (64 * length L0)) 0 ≡ 0 = elim (bool-split r) [
+            inl t ↦ absurd (omega (eb, ap (λ c. cond c (2 ^ (64 * length L0)) 0) t, bn-lt, below, b1))
+          | inr f ↦ ap (λ c. cond c (2 ^ (64 * length L0)) 0) f
+          ] in
+        let bw : cond b (2 ^ 64) 0 ≡ 2 ^ 64 * cond b 1 0 = elim (bool-split b) [
+            inl t ↦ ap (λ c. cond c (2 ^ 64) 0) t ∙ omega ∙ ap (λ c. 2 ^ 64 * cond c 1 0) (sym t)
+          | inr f ↦ ap (λ c. cond c (2 ^ 64) 0) f ∙ omega ∙ ap (λ c. 2 ^ 64 * cond c 1 0) (sym f)
+          ] in
+        let topv : value known.if-add.top ≡ value Bn = ap value w.top-is in
+        let gi : known.if-add.guard ≡ g = w.guard-is in
+        let A = X * 2 ^ 64 + YH in
+        let B = X * 2 ^ 64 - YH - cond st 1 0 in
+        let diff : value known.if-add.top * 2 ^ 64 + known.if-add.guard ≡ B = omega (topv, gi, eb, rf, bs, bw, split) in
+        diff ∙ ap (λ a. cond a A B) (sym w.if-add.is)
+    ]
+
+pub gap_sum_split-returns {𝓁} : gap_sum_split-returns-goal {𝓁}
+gap_sum_split-returns known =
+    let top = known.if-add.top in
+    let g = known.if-add.guard in
+    let Z = value top * 2 ^ 64 + g in
+    let st = known.after-if-k-n.sticky in
+    let zm : Z % 2 ≡ g % 2 = omega in
+    let core : value top * 2 ^ 64 + known.after-if-sticky.guard ≡ Z + cond (st && eqb (Z % 2) 0) 1 0 = elim known.after-if-sticky.branch [
+        inl w ↦
+          let even : g % 2 ≡ 0 = sym (bit_and-two-pow-sub-one 1 g) ∙ w.if-guard-eq0.is in
+          let flag : (st && eqb (Z % 2) 0) ≡ true = grind (w.if-sticky.is, even, zm) in
+          let one : cond (st && eqb (Z % 2) 0) 1 0 ≡ 1 = ap {B = ℕ} (λ c. cond c 1 0) flag in
+          omega (w.guard-is, w.guard.is, one)
+      | inr w ↦
+          let flag : (st && eqb (Z % 2) 0) ≡ false = elim w.not-then-sticky.branch [
+              inl v ↦ grind (v.if-sticky.is)
+            | inr v ↦
+                let odd : g % 2 ≢ 0 = λ e. v.if-guard-eq0.is (bit_and-two-pow-sub-one 1 g ∙ e) in
+                grind (odd, zm)
+            ] in
+          let zero : cond (st && eqb (Z % 2) 0) 1 0 ≡ 0 = ap {B = ℕ} (λ c. cond c 1 0) flag in
+          omega (w.guard-is, zero)
+      ] in
+    let X = value known.args.xs.now in
+    let YH = value known.args.ys.now / 2 ^ known.args.h in
+    let A = X * 2 ^ 64 + YH in
+    let B = X * 2 ^ 64 - YH in
+    final-shape known.args.add (not (eqb (value known.args.ys.now % 2 ^ known.args.h) 0))
+      A B Z (value top * 2 ^ 64 + known.after-if-sticky.guard)
+      (known.prove-4 ∙ ap (λ b. cond known.args.add A (B - cond b 1 0)) known.prove-2)
+      (core ∙ ap (λ b. Z + cond (b && eqb (Z % 2) 0) 1 0) known.prove-2)
+
+-- ---- `round_up_pair`: the number `N = x·2^64 + g`, `g < 2^64`
+
+-- The low `64 + t` bits of `N` are the low `t` bits of `x` above `g`.
+pub pair-mod : (X g t : ℕ) → g < 2 ^ 64 → (X * 2 ^ 64 + g) % 2 ^ (64 + t) ≡ X % 2 ^ t * 2 ^ 64 + g
+pair-mod X g t gl =
+    let T = 2 ^ t in
+    let q = X / T in
+    let r = X % T in
+    let tp : 0 < T = two-pow-pos t in
+    let e1 : r + T * q ≡ X = mod-add-div X T in
+    let rl : r < T = mod-lt X {m = T} tp in
+    let pw : 2 ^ (64 + t) * q ≡ 2 ^ 64 * (T * q) = ap (λ c. c * q) (pow-add 2 64 t) ∙ mul_assoc (2 ^ 64) T q in
+    let ne : X * 2 ^ 64 + g ≡ r * 2 ^ 64 + g + 2 ^ (64 + t) * q = omega (e1, pw) in
+    let pw2 : 2 ^ (64 + t) ≡ 2 ^ 64 * T = pow-add 2 64 t in
+    let xl : r * 2 ^ 64 + g < 2 ^ (64 + t) = omega (rl, gl, pw2) in
+    ap (λ n. n % 2 ^ (64 + t)) ne ∙ add-mul-mod_self_left (r * 2 ^ 64 + g) (2 ^ (64 + t)) q ∙ mod-eq_of_lt xl
+
+pub pair-zero : (X g t : ℕ) → g < 2 ^ 64 → eqb ((X * 2 ^ 64 + g) % 2 ^ (64 + t)) 0 ≡ (eqb g 0 && eqb (X % 2 ^ t) 0)
+pair-zero X g t gl = ap (λ v. eqb v 0) (pair-mod X g t gl) ∙ grind
+
+-- `N`'s quotient by `2^64` is `x`.
+pub pair-high : (X g : ℕ) → g < 2 ^ 64 → (X * 2 ^ 64 + g) / 2 ^ 64 ≡ X
+pair-high X g gl = mul-add-div_right {m = 2 ^ 64} (two-pow-pos 64) X g ∙ ap (λ c. X + c) (div-eq_of_lt gl) ∙ omega
+
+-- Bit `64 + i` of `N` is bit `i` of `x`.
+pub pair-test : (X g i : ℕ) → g < 2 ^ 64 → test_bit (X * 2 ^ 64 + g) (64 + i) ≡ test_bit X i
+pair-test X g i gl = sym (test_bit-div-two-pow 64 (X * 2 ^ 64 + g) i) ∙ ap (λ v. test_bit v i) (pair-high X g gl)
+
+-- Bit 63 of `N`, as the code reads it: `g >> 63 == 1`.
+pub pair-half : (X g : ℕ) → g < 2 ^ 64 → eqb (g / 2 ^ 63) 1 ≡ test_bit (X * 2 ^ 64 + g) 63
+pair-half X g gl =
+    let e : X * 2 ^ 64 + g ≡ 2 * X * 2 ^ 63 + g = omega in
+    let d : (X * 2 ^ 64 + g) / 2 ^ 63 ≡ 2 * X + g / 2 ^ 63 =
+        ap (λ n. n / 2 ^ 63) e ∙ mul-add-div_right {m = 2 ^ 63} (two-pow-pos 63) (2 * X) g in
+    let top : g / 2 ^ 63 < 2 = (div-lt_iff_lt-mul {k = 2 ^ 63} {x = g} {y = 2} (two-pow-pos 63)).1 (omega gl) in
+    let m : (2 * X + g / 2 ^ 63) % 2 ≡ g / 2 ^ 63 = omega top in
+    sym (test_bit_def (X * 2 ^ 64 + g) 63 ∙ ap (λ v. eqb (v % 2) 1) d ∙ ap (λ v. eqb v 1) m)
+
+-- The low 63 bits of `N`, as the code reads them: `g & (2^63 - 1)`.
+pub pair-low63 : (X g : ℕ) → eqb (bit_and g 9223372036854775807) 0 ≡ eqb ((X * 2 ^ 64 + g) % 2 ^ 63) 0
+pair-low63 X g =
+    let mask : 9223372036854775807 ≡ 2 ^ 63 - 1 = refl in
+    let e : X * 2 ^ 64 + g ≡ g + 2 ^ 63 * (2 * X) = omega in
+    let r : (X * 2 ^ 64 + g) % 2 ^ 63 ≡ g % 2 ^ 63 = ap (λ n. n % 2 ^ 63) e ∙ add-mul-mod_self_left g (2 ^ 63) (2 * X) in
+    ap (λ m. eqb (bit_and g m) 0) mask ∙ ap (λ v. eqb v 0) (bit_and-two-pow-sub-one 63 g ∙ sym r)
+
+pub round_up_pair-prove {𝓁} : round_up_pair-prove-goal {𝓁}
+round_up_pair-prove known =
+    let X = value known.args.xs.now in
+    let g = known.args.guard in
+    let t = known.t.result in
+    let bits-is : known.args.bits ≡ 64 + t = omega (known.t.is, known.requires.wide) in
+    let pz : eqb ((X * 2 ^ 64 + g) % 2 ^ known.args.bits) 0 ≡ (eqb g 0 && eqb (X % 2 ^ t) 0) =
+        ap (λ b. eqb ((X * 2 ^ 64 + g) % 2 ^ b) 0) bits-is ∙ pair-zero X g t known.ranges.guard in
+    elim known.after-if-guard-eq0.branch [
+      inl w ↦ grind (w.exact-is, w.if-guard-eq0.is, w.divisible_by_power_of_two.ensures.value, w.if-divisible_by_power_of_two.is, pz)
+    | inr w ↦ elim w.not-then-guard-eq0.branch [
+        inl v ↦ grind (w.exact-is, v.if-guard-eq0.is, pz)
+      | inr v ↦ grind (w.exact-is, v.if-guard-eq0.is, v.divisible_by_power_of_two.ensures.value, v.if-divisible_by_power_of_two.is, pz)
+      ]
+    ]
+
+pub round_up_pair-prove-in-Nearest {𝓁} : round_up_pair-prove-in-Nearest-goal {𝓁}
+round_up_pair-prove-in-Nearest known =
+    let X = value known.args.xs.now in
+    let g = known.args.guard in
+    let t = known.t.result in
+    let gl = known.ranges.guard in
+    elim known.if-t-eq0.branch [
+      inl w ↦
+        let b63 : known.args.bits - 1 ≡ 63 = omega (known.t.is, known.requires.wide, w.if-t-eq0.is) in
+        w.half-is ∙ w.half.is ∙ pair-half X g gl ∙ ap (λ b. test_bit (X * 2 ^ 64 + g) b) (sym b63)
+    | inr w ↦
+        let bi : known.args.bits - 1 ≡ 64 + (t - 1) = omega (known.t.is, known.requires.wide, w.if-t-eq0.is) in
+        w.half-is ∙ w.bit_at-half.ensures.value ∙ sym (pair-test X g (t - 1) gl) ∙ ap (λ b. test_bit (X * 2 ^ 64 + g) b) (sym bi)
+    ]
+
+pub round_up_pair-prove-else-not-half {𝓁} : round_up_pair-prove-else-not-half-goal {𝓁}
+round_up_pair-prove-else-not-half known =
+    let X = value known.args.xs.now in
+    let g = known.args.guard in
+    let t = known.t.result in
+    let gl = known.ranges.guard in
+    elim known.if-t-eq0-else-not-half.branch [
+      inl w ↦
+        let b63 : known.args.bits - 1 ≡ 63 = omega (known.t.is, known.requires.wide, w.if-t-eq0-else-not-half.is) in
+        w.low_zero-is ∙ w.low_zero.is ∙ pair-low63 X g ∙ ap (λ b. eqb ((X * 2 ^ 64 + g) % 2 ^ b) 0) (sym b63)
+    | inr w ↦
+        let bi : known.args.bits - 1 ≡ 64 + (t - 1) = omega (known.t.is, known.requires.wide, w.if-t-eq0-else-not-half.is) in
+        let pz : eqb ((X * 2 ^ 64 + g) % 2 ^ (known.args.bits - 1)) 0 ≡ (eqb g 0 && eqb (X % 2 ^ (t - 1)) 0) =
+            ap (λ b. eqb ((X * 2 ^ 64 + g) % 2 ^ b) 0) bi ∙ pair-zero X g (t - 1) gl in
+        let A = w.after-if-guard-eq0-else-t-eq0 in
+        elim A.branch [
+          inl v ↦ grind (w.low_zero-is, v.low_zero-is, v.if-guard-eq0-else-t-eq0.is, v.divisible_by_power_of_two-then-guard-eq0.ensures.value,
+              v.if-divisible_by_power_of_two-then-guard-eq0.is, pz)
+        | inr v ↦ elim v.not-then-guard-eq0-else-t-eq0.branch [
+            inl u ↦ grind (w.low_zero-is, v.low_zero-is, u.if-guard-eq0-else-t-eq0.is, pz)
+          | inr u ↦ grind (w.low_zero-is, v.low_zero-is, u.if-guard-eq0-else-t-eq0.is, u.divisible_by_power_of_two-then-guard-eq0.ensures.value,
+              u.if-divisible_by_power_of_two-then-guard-eq0.is, pz)
+          ]
+        ]
+    ]
+
+pub round_up_pair-prove-else-not-half-2 {𝓁} : round_up_pair-prove-else-not-half-2-goal {𝓁}
+round_up_pair-prove-else-not-half-2 known =
+    let X = value known.args.xs.now in
+    let g = known.args.guard in
+    let t = known.t.result in
+    let bi : known.args.bits ≡ 64 + t = omega (known.t.is, known.requires.wide) in
+    known.bit_at-odd.ensures.value ∙ sym (pair-test X g t known.ranges.guard) ∙ ap (λ b. test_bit (X * 2 ^ 64 + g) b) (sym bi)
+
+pub round_up_pair-returns-clause-up {𝓁} : round_up_pair-returns-clause-up-goal {𝓁}
+round_up_pair-returns-clause-up known =
+    let n = value known.args.xs.now * 2 ^ 64 + known.args.guard in
+    let bits = known.args.bits in
+    let inexact : n % 2 ^ bits ≡ 0 → ⊥ =
+        λ e. grind_qf (known.prove, known.if-exact.is, e) in
+    let ceiling : ceiling_div n (2 ^ bits) ≡ n / 2 ^ bits + 1 = grind inexact in
+    elim known.match-rm.branch [
+      inl way ↦ grind_qf (way.value-is, way.in-Down.is)
+    | inr r1 ↦ elim r1 [
+        inl way ↦ grind_qf (way.value-is, way.in-Floor.is)
+      | inr r2 ↦ elim r2 [
+          inl way ↦ grind_qf (way.value-is, way.in-Up.is, ceiling)
+        | inr r3 ↦ elim r3 [
+            inl way ↦ grind_qf (way.value-is, way.in-Ceiling.is, ceiling)
+          | inr r4 ↦ elim r4 [
+            inl way ↦
+              let some : 0 < bits = omega known.requires.wide in
+              let nb = nearest-by-shift n bits some inexact in
+              let parity : test_bit (n / 2 ^ bits) 0 ≡ test_bit n bits = test_bit-div-two-pow bits n 0 ∙ ap (λ k. test_bit n k) (omega) in
+              elim way.if-not-half.branch [
+                inl w ↦ grind_qf (way.value-is, way.in-Nearest.is, w.value-is, w.if-not-half.is, way.prove-in-Nearest, nb)
+              | inr w ↦
+                  let up : nearest_div n (2 ^ bits) ≡ n / 2 ^ bits + cond w.after-if-not-low_zero.value 1 0 =
+                      elim w.after-if-not-low_zero.branch [
+                        inl v ↦ elim v.after-if-not-low_zero-else-not-half.branch [
+                            inl u ↦ grind_qf (nb, way.prove-in-Nearest, w.if-not-half.is, w.prove-else-not-half, u.if-not-low_zero.is, v.value-is)
+                          | inr u ↦ grind_qf (nb, way.prove-in-Nearest, w.if-not-half.is, w.prove-else-not-half, u.if-not-low_zero.is,
+                                w.prove-else-not-half-2, u.if-odd.is, parity, v.value-is)
+                          ]
+                      | inr v ↦ grind_qf (nb, way.prove-in-Nearest, w.if-not-half.is, w.prove-else-not-half, v.if-not-low_zero.is,
+                            w.prove-else-not-half-2, v.if-odd.is, parity, v.value-is)
+                      ] in
+                  grind_qf (way.value-is, way.in-Nearest.is, w.value-is, up)
+              ]
+          | inr way ↦ grind_qf (way.value-is, way.in-Exact.is)
+          ]
+          ]
+        ]
+      ]
+    ]
+
+-- `N`'s quotient by `2^t`, `t ≥ 64`, is `x`'s by `2^(t - 64)`.
+pub pair-div : (X g t : ℕ) → 64 ≤ t → g < 2 ^ 64 → X / 2 ^ (t - 64) ≡ (X * 2 ^ 64 + g) / 2 ^ t
+pair-div X g t ge gl =
+    let e : t ≡ 64 + (t - 64) = omega ge in
+    let pw : 2 ^ t ≡ 2 ^ 64 * 2 ^ (t - 64) = ap (λ c. 2 ^ c) e ∙ pow-add 2 64 (t - 64) in
+    sym (ap (λ d. (X * 2 ^ 64 + g) / d) pw ∙ sym (div-div-eq-div-mul (X * 2 ^ 64 + g) (2 ^ 64) (2 ^ (t - 64)))
+      ∙ ap (λ v. v / 2 ^ (t - 64)) (pair-high X g gl))

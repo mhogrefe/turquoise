@@ -101,6 +101,31 @@ fn round_significand_owned(m: Natural, b: u128, prec: u64, rm: RoundingMode) -> 
     (Natural::from_owned_limbs_asc(limbs), carry, o)
 }
 
+/// `round_significand_owned` for `m = top·2^64 + guard` of `b ≥ prec + 64` bits, by
+/// `limbs_float::round_pair` on `top`'s limbs: every kept bit lies in `top`, which is rounded in
+/// its own buffer, and the guard limb only decides the rounding.
+#[total]
+fn round_significand_pair(top: Natural, guard: u64, b: u128, prec: u64, rm: RoundingMode) -> (Natural, bool, Ordering)
+    requires prec_pos { 1 ≤ prec }
+    requires at_least { prec + 64 ≤ b }
+    requires low { 2 ^ (b - 1) ≤ top * 2 ^ 64 + guard }
+    requires high { top * 2 ^ 64 + guard < 2 ^ b }
+    ensures carry { result.1 ≡ eqb (round_div rm (top * 2 ^ 64 + guard) (2 ^ (b - prec))) (2 ^ prec) }
+    ensures significand {
+        result.0 ≡ cond result.1 (round_div rm (top * 2 ^ 64 + guard) (2 ^ (b - prec)) / 2 ^ 1 * 2 ^ ((64 - prec % 64) % 64))
+            (round_div rm (top * 2 ^ 64 + guard) (2 ^ (b - prec)) * 2 ^ ((64 - prec % 64) % 64))
+    }
+    ensures order {
+        result.2 ≡ nat_cmp (round_div rm (top * 2 ^ 64 + guard) (2 ^ (b - prec)) * 2 ^ (b - prec)) (top * 2 ^ 64 + guard)
+    }
+{
+    let (limbs, carry, o) = match top {
+        Natural::Small(x) => limbs_float::round_pair(vec![x], guard, b, prec, rm),
+        Natural::Large { limbs, .. } => limbs_float::round_pair(limbs, guard, b, prec, rm),
+    };
+    (Natural::from_owned_limbs_asc(limbs), carry, o)
+}
+
 impl BigExponentFloat {
     /// `±(m / 2^shift) · 2^(e - prec)` rounded to `prec` bits by `rm`, for
     /// `m / 2^shift ∈ [2^(prec-1), 2^prec)`, as parts: the significand, whether the rounding
@@ -200,31 +225,51 @@ impl BigExponentFloat {
     }
 
     /// `±(n · 2^j + lo) · 2^w` rounded to `prec` bits by `rm`, for any `lo < 2^j` and `n` of more
-    /// than `prec + 1` bits, from `s`: `n` with its lowest bit set if `lo` is nonzero. As parts:
-    /// `s`'s bit length `b`, the significand, whether the exponent `w + j + b` rises by one, and
-    /// the ordering. The rounding bit of `n · 2^j + lo` lies above `n`'s lowest bit, so `lo` only
-    /// says whether the number is exact or past a tie, as that bit does in `s`; `s` is rounded in
-    /// its own buffer.
-    pub fn integer_parts_sticky<level l>(sign: bool, s: Natural, prec: u64, rm: RoundingMode) -> (u128, Natural, bool, Ordering)
+    /// than `prec + 1` bits, from `s = top·2^64 + guard`: `n` with its lowest bit set if `lo` is
+    /// nonzero. As parts: `s`'s bit length `b`, the significand, whether the exponent `w + j + b`
+    /// rises by one, and the ordering. The rounding bit of `n · 2^j + lo` lies above `n`'s lowest
+    /// bit, so `lo` only says whether the number is exact or past a tie, as that bit does in `s`.
+    /// When `top` holds every kept bit it is rounded in its own buffer, the guard limb only
+    /// deciding the rounding; otherwise `s` is formed.
+    pub fn integer_parts_sticky<level l>(sign: bool, top: Natural, guard: u64, prec: u64, rm: RoundingMode) -> (u128, Natural, bool, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
-        requires above { 2 ^ (prec + 1) ≤ s }
+        requires above { 2 ^ (prec + 1) ≤ top * 2 ^ 64 + guard }
         ensures rounds {
-            (n j lo : ℕ) (w : ℤ) → lo < 2 ^ j → s ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0
+            (n j lo : ℕ) (w : ℤ) → lo < 2 ^ j → top * 2 ^ 64 + guard ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0
                 → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Value.signed sign (nat (n * 2 ^ j + lo) *ℚ specs.Value.pow2 w)))
                     (specs.Value.finite sign (cond result.2 ((w +ℤ pos (j + result.0)) +ℤ pos 1) (w +ℤ pos (j + result.0))) prec result.1) result.3
         }
         ensures aligned { specs.Value.Aligned prec result.1 }
-        ensures bits { (s < 2 ^ result.0) × (2 ^ (result.0 - 1) ≤ s) × (prec + 2 ≤ result.0) × (result.0 ≤ 2 ^ 70) }
+        ensures bits { (top * 2 ^ 64 + guard < 2 ^ result.0) × (2 ^ (result.0 - 1) ≤ top * 2 ^ 64 + guard) × (prec + 2 ≤ result.0) × (result.0 ≤ 2 ^ 70) }
         panics_only_if {
-            (rm ≡ Exact) × ((n j lo : ℕ) (w : ℤ) → lo < 2 ^ j → s ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0
+            (rm ≡ Exact) × ((n j lo : ℕ) (w : ℤ) → lo < 2 ^ j → top * 2 ^ 64 + guard ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0
                 → is_float {R = ℝ} prec (fin (rat (specs.Value.signed sign (nat (n * 2 ^ j + lo) *ℚ specs.Value.pow2 w)))) → ⊥)
         }
         total_if { ⊤ }
     {
-        let b = s.significant_bits();
         let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
-        let (significand, carry, o) = round_significand_owned(s, b, prec, y_rm);
+        let tb = top.significant_bits();
+        let (b, significand, carry, o) = if tb >= prec as u128 && tb < 1u128 << 69 {
+            // Every kept bit lies in `top`: round it in place, the guard limb only deciding. (The
+            // second test, which keeps `b` within the bound that `bits` promises, always holds: a
+            // `Vec` holds fewer than `2^62` limbs.)
+            let b = tb + 64;
+            let (significand, carry, o) = round_significand_pair(top, guard, b, prec, y_rm);
+            (b, significand, carry, o)
+        } else {
+            let s = (top << 64u128) + Natural::Small(guard);
+            let b = s.significant_bits();
+            let (significand, carry, o) = round_significand_owned(s, b, prec, y_rm);
+            (b, significand, carry, o)
+        };
+        prove! {
+            (top * 2 ^ 64 + guard < 2 ^ b) × (0 < b → 2 ^ (b - 1) ≤ top * 2 ^ 64 + guard) × (b ≤ 2 ^ 70)
+          × (carry ≡ eqb (round_div y_rm (top * 2 ^ 64 + guard) (2 ^ (b - prec))) (2 ^ prec))
+          × (significand ≡ cond carry (round_div y_rm (top * 2 ^ 64 + guard) (2 ^ (b - prec)) / 2 ^ 1 * 2 ^ ((64 - prec % 64) % 64))
+                (round_div y_rm (top * 2 ^ 64 + guard) (2 ^ (b - prec)) * 2 ^ ((64 - prec % 64) % 64)))
+          × (o ≡ nat_cmp (round_div y_rm (top * 2 ^ 64 + guard) (2 ^ (b - prec)) * 2 ^ (b - prec)) (top * 2 ^ 64 + guard))
+        };
         if let RoundingMode::Exact = rm {
             match o {
                 Ordering::Equal => {}

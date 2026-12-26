@@ -229,48 +229,256 @@ pub fn round_owned(xs: Vec<u64>, b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>
     (ys, carry, o)
 }
 
-/// The sum or difference `x·2^g ± ⌊y / 2^(64q)⌋` of the top limbs of a sum `x·2^(g + 64q) ± y`,
-/// less one for a difference whose dropped limbs of `y` are not all zero, and with its lowest bit
-/// set if those limbs are not all zero: the dropped part of the exact sum then shows only as a
-/// sticky bit below the rounding bit. The top limbs of `y` are added in place, unshifted.
+/// `⌊y / 2^s⌋ mod 2^64`, for `s < 64`: the word of `y`'s limbs that starts at bit `s`.
 #[total]
-pub fn gap_sum(add: bool, xs: &[u64], g: u64, ys: &[u64], q: usize) -> Vec<u64>
-    requires fits { add ≡ false → value ys.now / 2 ^ (64 * q) + 1 ≤ value xs.now * 2 ^ g }
-    ensures {
-        value result ≡ cond add (value xs.now * 2 ^ g + value ys.now / 2 ^ (64 * q))
-            (value xs.now * 2 ^ g - value ys.now / 2 ^ (64 * q) - cond (not (eqb (value ys.now % 2 ^ (64 * q)) 0)) 1 0)
-          + cond (not (eqb (value ys.now % 2 ^ (64 * q)) 0)
-              && eqb (cond add (value xs.now * 2 ^ g + value ys.now / 2 ^ (64 * q))
-                  (value xs.now * 2 ^ g - value ys.now / 2 ^ (64 * q) - 1) % 2) 0) 1 0
-    }
+pub fn low_word_shifted(ys: &[u64], s: u64) -> u64
+    requires short { s < 64 }
+    ensures { result ≡ value ys.now / 2 ^ s % 2 ^ 64 }
 {
-    let mut zs = limbs_shift::shl(xs, g);
     let n = ys.len();
-    let k = if q < n { q } else { n };
-    let hi = &ys[k..];
-    prove! { value hi.now ≡ value ys.now / 2 ^ (64 * q) };
-    if zs.len() < hi.len() {
-        zs.resize_with_copies(hi.len(), 0);
-    }
-    prove! { (value zs ≡ value xs.now * 2 ^ g) × (length hi.now ≤ length zs) × (1 ≤ length zs) };
-    let sticky = !limbs_cmp::all_zero(&ys[..k]);
-    prove! { sticky ≡ not (eqb (value ys.now % 2 ^ (64 * q)) 0) };
-    if add {
-        limbs_add::add_in_place(&mut zs, hi);
+    let lo = if n > 0 { ys[0] } else { 0 };
+    let hi = if n > 1 { ys[1] } else { 0 };
+    let w = lo as u128 + ((hi as u128) << 64);
+    ((w >> s) & 0xffff_ffff_ffff_ffff) as u64
+}
+
+/// Adds `⌊y / 2^s⌋`, for `s < 64`, to `xs` in place, reading `y`'s limbs shifted as it goes, and
+/// returns the carry out of `xs`'s top limb. One pass: each word of the shifted `y` is read from
+/// two of its limbs and added at once.
+#[total]
+pub fn add_shifted_in_place(xs: &mut [u64], ys: &[u64], s: u64) -> bool
+    requires short { s < 64 }
+    requires fits { value ys.now / 2 ^ s < 2 ^ (64 * length xs.old) }
+    ensures value { value xs.new + cond result (2 ^ (64 * length xs.old)) 0 ≡ value xs.old + value ys.now / 2 ^ s }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let m = xs.len();
+    let n = ys.len();
+    let mut c = false;
+    let mut i = 0;
+    if s == 0 {
+        let cnt = if n < m { n } else { m };
+        'aligned: while i < cnt {
+            let (t, next) = xs[i].carrying_add(ys[i], c);
+            xs[i] = t;
+            c = next;
+            i += 1;
+        }
     } else {
-        limbs_sub::sub_in_place(&mut zs, hi);
-        if sticky {
-            limbs_sub::sub_in_place(&mut zs, &[1]);
+        let cnt = if n == 0 { 0 } else if n - 1 < m { n - 1 } else { m };
+        'shifted: while i < cnt {
+            let w = ys[i] as u128 + ((ys[i + 1] as u128) << 64);
+            let (t, next) = xs[i].carrying_add(((w >> s) & 0xffff_ffff_ffff_ffff) as u64, c);
+            xs[i] = t;
+            c = next;
+            i += 1;
+        }
+        if i < m && i < n {
+            let (t, next) = xs[i].carrying_add(ys[i] >> s, c);
+            xs[i] = t;
+            c = next;
+            i += 1;
         }
     }
-    prove! {
-        (value zs ≡ cond add (value xs.now * 2 ^ g + value ys.now / 2 ^ (64 * q))
-            (value xs.now * 2 ^ g - value ys.now / 2 ^ (64 * q) - cond sticky 1 0)) × (1 ≤ length zs)
-    };
-    if sticky && zs[0] & 1 == 0 {
-        zs[0] += 1;
+    'carry: while c && i < m {
+        let (t, next) = xs[i].overflowing_add(1);
+        xs[i] = t;
+        c = next;
+        i += 1;
     }
-    zs
+    c
+}
+
+/// Subtracts `⌊y / 2^s⌋`, for `s < 64`, and a borrow `b` from `xs` in place, reading `y`'s limbs
+/// shifted as it goes, and returns the borrow out of `xs`'s top limb: `add_shifted_in_place`'s
+/// pass, subtracting.
+#[total]
+pub fn sub_shifted_in_place(xs: &mut [u64], ys: &[u64], s: u64, b: bool) -> bool
+    requires short { s < 64 }
+    requires fits { value ys.now / 2 ^ s < 2 ^ (64 * length xs.old) }
+    ensures value {
+        value xs.new + value ys.now / 2 ^ s + cond b 1 0 ≡ value xs.old + cond result (2 ^ (64 * length xs.old)) 0
+    }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let m = xs.len();
+    let n = ys.len();
+    let mut c = b;
+    let mut i = 0;
+    if s == 0 {
+        let cnt = if n < m { n } else { m };
+        'aligned: while i < cnt {
+            let (t, next) = xs[i].borrowing_sub(ys[i], c);
+            xs[i] = t;
+            c = next;
+            i += 1;
+        }
+    } else {
+        let cnt = if n == 0 { 0 } else if n - 1 < m { n - 1 } else { m };
+        'shifted: while i < cnt {
+            let w = ys[i] as u128 + ((ys[i + 1] as u128) << 64);
+            let (t, next) = xs[i].borrowing_sub(((w >> s) & 0xffff_ffff_ffff_ffff) as u64, c);
+            xs[i] = t;
+            c = next;
+            i += 1;
+        }
+        if i < m && i < n {
+            let (t, next) = xs[i].borrowing_sub(ys[i] >> s, c);
+            xs[i] = t;
+            c = next;
+            i += 1;
+        }
+    }
+    'borrow: while c && i < m {
+        let (t, next) = xs[i].overflowing_sub(1);
+        xs[i] = t;
+        c = next;
+        i += 1;
+    }
+    c
+}
+
+/// The top of a sum or difference `x·2^(64 + h) ± y` with a gap, as its limbs from the second up
+/// and its lowest limb: `x·2^64 ± ⌊y / 2^h⌋`, less one for a difference whose bits of `y` below
+/// `2^h` are not all zero, and with its lowest bit set if they are not. The dropped part of the
+/// exact sum then shows only as a sticky bit below the rounding bit. One pass over `x`'s limbs adds
+/// `y`'s, shifted into place as they are read; `y`'s limbs below `2^h` are only tested for zero.
+#[total]
+pub fn gap_sum_split(add: bool, xs: &[u64], ys: &[u64], h: u128) -> (Vec<u64>, u64)
+    requires smaller { value ys.now / 2 ^ h < value xs.now * 2 ^ 64 }
+    ensures {
+        value result.0 * 2 ^ 64 + result.1 ≡ cond add (value xs.now * 2 ^ 64 + value ys.now / 2 ^ h)
+            (value xs.now * 2 ^ 64 - value ys.now / 2 ^ h - cond (not (eqb (value ys.now % 2 ^ h) 0)) 1 0)
+          + cond (not (eqb (value ys.now % 2 ^ h) 0)
+              && eqb (cond add (value xs.now * 2 ^ 64 + value ys.now / 2 ^ h)
+                  (value xs.now * 2 ^ 64 - value ys.now / 2 ^ h - 1) % 2) 0) 1 0
+    }
+{
+    let n = ys.len();
+    let s = (h % 64) as u64;
+    let k = if h / 64 < n as u128 { (h / 64) as usize } else { n };
+    let lo = &ys[..k];
+    let hi = &ys[k..];
+    prove! {
+        (value hi.now / 2 ^ s ≡ value ys.now / 2 ^ h)
+      × (value ys.now % 2 ^ h ≡ value lo.now + 2 ^ (64 * k) * (value hi.now % 2 ^ s))
+    };
+    let mut sticky = !limbs_cmp::all_zero(lo);
+    if k < n && hi[0] & ((1u64 << s) - 1) != 0 {
+        sticky = true;
+    }
+    prove! { sticky ≡ not (eqb (value ys.now % 2 ^ h) 0) };
+    let low = low_word_shifted(hi, s);
+    let one = if k < n { 1 } else { 0 };
+    let rest = &hi[one..];
+    prove! { value hi.now / 2 ^ s ≡ low + 2 ^ 64 * (value rest.now / 2 ^ s) };
+    let mut top = xs.to_vec();
+    let mut guard = low;
+    if add {
+        if add_shifted_in_place(&mut top, rest, s) {
+            top.push(1);
+        }
+    } else {
+        let (g, b) = 0u64.borrowing_sub(low, sticky);
+        guard = g;
+        sub_shifted_in_place(&mut top, rest, s, b);
+    }
+    prove! {
+        value top * 2 ^ 64 + guard ≡ cond add (value xs.now * 2 ^ 64 + value ys.now / 2 ^ h)
+            (value xs.now * 2 ^ 64 - value ys.now / 2 ^ h - cond sticky 1 0)
+    };
+    if sticky && guard & 1 == 0 {
+        guard += 1;
+    }
+    (top, guard)
+}
+
+/// `round_up` for the number `x·2^64 + guard` and `bits ≥ 64`: whether the low `bits` bits are
+/// zero, and whether `rm` rounds the quotient by `2^bits` up. The guard limb is read for the
+/// rounding bit only when `bits = 64`, and otherwise only for whether it is zero.
+#[total]
+pub fn round_up_pair(xs: &[u64], guard: u64, bits: u128, rm: RoundingMode) -> (bool, bool)
+    requires wide { 64 ≤ bits }
+    ensures exact { result.0 ≡ eqb ((value xs.now * 2 ^ 64 + guard) % 2 ^ bits) 0 }
+    ensures up {
+        round_div rm (value xs.now * 2 ^ 64 + guard) (2 ^ bits)
+            ≡ (value xs.now * 2 ^ 64 + guard) / 2 ^ bits + cond result.1 1 0
+    }
+    ensures sides { result.0 ≡ true → result.1 ≡ false }
+{
+    let t = bits - 64;
+    let exact = guard == 0 && limbs_shift::divisible_by_power_of_two(xs, t);
+    prove! { exact ≡ eqb ((value xs.now * 2 ^ 64 + guard) % 2 ^ bits) 0 };
+    if exact {
+        return (true, false);
+    }
+    match rm {
+        RoundingMode::Down => (false, false),
+        RoundingMode::Floor => (false, false),
+        RoundingMode::Up => (false, true),
+        RoundingMode::Ceiling => (false, true),
+        RoundingMode::Nearest => {
+            // Bit `bits - 1` says whether the remainder is at least half, the bits below it
+            // whether it is more, and bit `bits`, the quotient's lowest, settles a tie.
+            let half = if t == 0 { guard >> 63 == 1 } else { bit_at(xs, t - 1) };
+            prove! { half ≡ test_bit (value xs.now * 2 ^ 64 + guard) (bits - 1) };
+            if !half {
+                (false, false)
+            } else {
+                let low_zero = if t == 0 {
+                    guard & 0x7fff_ffff_ffff_ffff == 0
+                } else {
+                    guard == 0 && limbs_shift::divisible_by_power_of_two(xs, t - 1)
+                };
+                prove! { low_zero ≡ eqb ((value xs.now * 2 ^ 64 + guard) % 2 ^ (bits - 1)) 0 };
+                let odd = bit_at(xs, t);
+                prove! { odd ≡ test_bit (value xs.now * 2 ^ 64 + guard) bits };
+                (false, !low_zero || odd)
+            }
+        }
+        RoundingMode::Exact => (false, false),
+    }
+}
+
+/// `round_owned` for the number `x·2^64 + guard` of `b ≥ p + 64` bits: every kept bit lies in
+/// `x`, which is rounded in its own buffer, and the guard limb only decides the rounding.
+#[total]
+pub fn round_pair(xs: Vec<u64>, guard: u64, b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, Ordering)
+    requires prec_pos { 1 ≤ p }
+    requires at_least { p + 64 ≤ b }
+    requires below { value xs * 2 ^ 64 + guard < 2 ^ b }
+    requires needed { 2 ^ (b - 1) ≤ value xs * 2 ^ 64 + guard }
+    ensures length { length result.0 ≡ (p + 63) / 64 }
+    ensures carry { result.1 ≡ eqb (round_div rm (value xs * 2 ^ 64 + guard) (2 ^ (b - p))) (2 ^ p) }
+    ensures value {
+        value result.0 ≡ cond result.1 (2 ^ (64 * ((p + 63) / 64) - 1))
+            (round_div rm (value xs * 2 ^ 64 + guard) (2 ^ (b - p)) * 2 ^ (64 * ((p + 63) / 64) - p))
+    }
+    ensures order {
+        result.2 ≡ nat_cmp (round_div rm (value xs * 2 ^ 64 + guard) (2 ^ (b - p)) * 2 ^ (b - p))
+            (value xs * 2 ^ 64 + guard)
+    }
+{
+    let l = ((p as u128 + 63) / 64) as usize;
+    let pad = (64 - p % 64) % 64;
+    let t = b - p as u128;
+    let (exact, up) = round_up_pair(&xs, guard, t, rm);
+    let mut ys = floor_shifted_owned(xs, t - 64, pad, l);
+    let mut carry = false;
+    if up {
+        carry = limbs_add::add_limb_in_place(&mut ys, 1u64 << pad);
+        if carry {
+            set_top(&mut ys);
+        }
+    }
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (ys, carry, o)
 }
 
 /// `⌊N / 2^(b-p)⌋ + up` for a number `N` of `b ≥ p` bits and an increment the caller has decided,

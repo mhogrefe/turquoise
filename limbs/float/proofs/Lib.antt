@@ -5,13 +5,14 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.limbs_float.crate.needs use round_word-word_at-q-requires-clause-fits-goal, round_word-overflow_add-result-goal,
+from Rattle.limbs_float.crate.proofs.Gap use pair-div
+from Rattle.limbs_float.crate.needs use round_pair-floor_shifted_owned-ys-requires-clause-low-goal, round_pair-floor_shifted_owned-ys-requires-clause-high-goal,
+    round_pair-set_top-requires-clause-zero-goal, round_pair-returns-clause-carry-goal, round_pair-returns-goal, round_word-word_at-q-requires-clause-fits-goal, round_word-overflow_add-result-goal,
     round_word-returns-clause-carry-goal, round_word-returns-goal, word_at-cast-result-goal, word_at-returns-goal, round-floor_shifted-ys-requires-clause-low-goal,
     round-floor_shifted-ys-requires-clause-high-goal, round-set_top-requires-clause-zero-goal, round-returns-clause-carry-goal,
     round-returns-goal, round_owned-floor_shifted_owned-ys-requires-clause-low-goal, round_owned-floor_shifted_owned-ys-requires-clause-high-goal, round_owned-set_top-requires-clause-zero-goal, round_owned-returns-clause-carry-goal, round_owned-returns-goal, floor_shifted_owned-clear_low_bits-requires-clause-nonempty-goal, floor_shifted_owned-returns-goal, floor_shifted_owned-returns-clause-length-goal, round_fixed-floor_shifted-ys-requires-clause-low-goal, round_fixed-floor_shifted-ys-requires-clause-high-goal, round_fixed-set_top-requires-clause-zero-goal, round_fixed-returns-clause-carry-goal, round_fixed-returns-goal, bit_at-returns-goal, round_up-returns-clause-up-goal, clear_low_bits-overflow_sub-low-goal,
     clear_low_bits-returns-goal, set_top-returns-goal, widen-returns-goal, widen-returns-clause-length-goal,
-    floor_shifted-clear_low_bits-requires-clause-nonempty-goal, floor_shifted-returns-goal, floor_shifted-returns-clause-length-goal,
-    gap_sum-prove-goal, gap_sum-prove-2-goal, gap_sum-prove-3-goal, gap_sum-returns-goal
+    floor_shifted-clear_low_bits-requires-clause-nonempty-goal, floor_shifted-returns-goal, floor_shifted-returns-clause-length-goal
 from Rattle.limbs_value.specs.Lemmas.Value use value-append, value-replicate-zero
 from native.List use length-replicate, replicate, length-append, take_of_length-le, drop_of_length-le
 from std.Bool use not, ◌&&◌
@@ -31,6 +32,8 @@ from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub mod Gap
 
 pub ruleset default_tactic = (auto)
 
@@ -1274,132 +1277,206 @@ round_owned-returns known =
           ∙ ap (λ x. cond x (2 ^ (64 * ((p + 63) / 64) - 1)) (round_div known.args.rm N (2 ^ (b - p)) * 2 ^ (64 * ((p + 63) / 64) - p))) (sym u.carry-is)
     ]
 
--- ---- The sum across a gap
 
--- Splitting `ys` at `k = min q (length ys)` limbs: the quotient and remainder by `2^(64q)`.
-split-limbs : (ys : List ℕ) (q k : ℕ) → AreLimbs ys → (k ≡ q) ⊎ ((k ≡ length ys) × (length ys ≤ q))
-    → (value ys / 2 ^ (64 * q) ≡ value (drop k ys)) × (value ys % 2 ^ (64 * q) ≡ value (take k ys))
-split-limbs ys q k al c =
-    let td = value-take-drop k ys in
-    let tl : value (take k ys) < 2 ^ (64 * k) = value-take-lt k ys al in
-    elim c [
-      inl e ↦
-        let D = 2 ^ (64 * q) in
-        let dp : 0 < D = two-pow-pos (64 * q) in
-        let w : 2 ^ (64 * k) ≡ D = ap (λ t. 2 ^ (64 * t)) e in
-        let m = value (drop k ys) in
-        let pm : 2 ^ (64 * k) * m ≡ m * D = ap (λ t. t * m) w ∙ mul_comm D m in
-        let lo : m * D ≤ value ys = omega (td, pm) in
-        let ad : (m + 1) * D ≡ m * D + 1 * D = add-mul m 1 D in
-        let hi : value ys < (m + 1) * D = omega (td, w, tl, ad, pm) in
-        let qe : value ys / D ≡ m = div-eq_of_lt-le D lo hi in
-        let dm = div-add-mod' (value ys) D in
-        (qe, omega (dm, ap (λ t. t * D) qe, td, pm))
-    | inr e ↦
-        let dr : drop k ys ≡ [] = ap (λ t. drop t ys) e.0 ∙ drop_of_length-le ys {i = length ys} (omega) in
-        let tk : take k ys ≡ ys = ap (λ t. take t ys) e.0 ∙ take_of_length-le ys (omega) in
-        let small : value ys < 2 ^ (64 * q) =
-            let l = value-lt ys al in
-            let m : 2 ^ (64 * length ys) ≤ 2 ^ (64 * q) = two-pow-le-two-pow (64 * length ys) (64 * q) (omega e.1) in
-            omega (l, m) in
-        ( div-eq_of_lt small ∙ sym (ap value dr)
-        , mod-eq_of_lt small ∙ sym (ap value tk) )
+-- `round_pair`: `round_owned` for a number held as its limbs above a guard limb.
+
+pub round_pair-floor_shifted_owned-ys-requires-clause-low {𝓁} : round_pair-floor_shifted_owned-ys-requires-clause-low-goal {𝓁}
+round_pair-floor_shifted_owned-ys-requires-clause-low known =
+    let N = value known.args.xs * 2 ^ 64 + known.args.guard in
+    let pd : value known.args.xs / 2 ^ (known.t.result - 64) ≡ N / 2 ^ known.t.result =
+        pair-div (value known.args.xs) known.args.guard known.t.result (omega (known.t.is, known.requires.at_least)) known.ranges.guard in
+    let b = known.args.b in
+    let p = known.args.p in
+    let t = known.t.result in
+    let pad = known.pad.result in
+    let l = known.l.result in
+    let P = 2 ^ pad in
+    let q = N / 2 ^ t in
+    let t-is : b - p ≡ t = sym known.t.is in
+    let w : 64 * l ≡ p + pad = ap (λ m. 64 * m) known.l.is ∙ width-pad p ∙ ap (λ c. p + c) (sym known.pad.is) in
+    let bounds0 = round-bounds N b p pad l known.requires.prec_pos (omega known.requires.at_least) w known.requires.needed known.requires.below in
+    let q-hi : q < 2 ^ p = subst (λ c. N / 2 ^ c < 2 ^ p) t-is bounds0.0 in
+    let f-lo : 2 ^ (64 * l - 1) ≤ q * P = subst (λ c. 2 ^ (64 * l - 1) ≤ N / 2 ^ c * P) t-is bounds0.1 in
+    let f-hi : q * P < 2 ^ (64 * l) = subst (λ c. N / 2 ^ c * P < 2 ^ (64 * l)) t-is bounds0.2 in
+    subst (λ v. 2 ^ (64 * l - 1) ≤ v * P) (sym pd) f-lo
+
+pub round_pair-floor_shifted_owned-ys-requires-clause-high {𝓁} : round_pair-floor_shifted_owned-ys-requires-clause-high-goal {𝓁}
+round_pair-floor_shifted_owned-ys-requires-clause-high known =
+    let N = value known.args.xs * 2 ^ 64 + known.args.guard in
+    let pd : value known.args.xs / 2 ^ (known.t.result - 64) ≡ N / 2 ^ known.t.result =
+        pair-div (value known.args.xs) known.args.guard known.t.result (omega (known.t.is, known.requires.at_least)) known.ranges.guard in
+    let b = known.args.b in
+    let p = known.args.p in
+    let t = known.t.result in
+    let pad = known.pad.result in
+    let l = known.l.result in
+    let P = 2 ^ pad in
+    let q = N / 2 ^ t in
+    let t-is : b - p ≡ t = sym known.t.is in
+    let w : 64 * l ≡ p + pad = ap (λ m. 64 * m) known.l.is ∙ width-pad p ∙ ap (λ c. p + c) (sym known.pad.is) in
+    let bounds0 = round-bounds N b p pad l known.requires.prec_pos (omega known.requires.at_least) w known.requires.needed known.requires.below in
+    let q-hi : q < 2 ^ p = subst (λ c. N / 2 ^ c < 2 ^ p) t-is bounds0.0 in
+    let f-lo : 2 ^ (64 * l - 1) ≤ q * P = subst (λ c. 2 ^ (64 * l - 1) ≤ N / 2 ^ c * P) t-is bounds0.1 in
+    let f-hi : q * P < 2 ^ (64 * l) = subst (λ c. N / 2 ^ c * P < 2 ^ (64 * l)) t-is bounds0.2 in
+    subst (λ v. v * P < 2 ^ (64 * l)) (sym pd) f-hi
+
+pub round_pair-set_top-requires-clause-zero {𝓁} : round_pair-set_top-requires-clause-zero-goal {𝓁}
+round_pair-set_top-requires-clause-zero known =
+    let N = value known.args.xs * 2 ^ 64 + known.args.guard in
+    let pd : value known.args.xs / 2 ^ (known.t.result - 64) ≡ N / 2 ^ known.t.result =
+        pair-div (value known.args.xs) known.args.guard known.t.result (omega (known.t.is, known.requires.at_least)) known.ranges.guard in
+    let b = known.args.b in
+    let p = known.args.p in
+    let t = known.t.result in
+    let pad = known.pad.result in
+    let l = known.l.result in
+    let P = 2 ^ pad in
+    let q = N / 2 ^ t in
+    let t-is : b - p ≡ t = sym known.t.is in
+    let w : 64 * l ≡ p + pad = ap (λ m. 64 * m) known.l.is ∙ width-pad p ∙ ap (λ c. p + c) (sym known.pad.is) in
+    let bounds0 = round-bounds N b p pad l known.requires.prec_pos (omega known.requires.at_least) w known.requires.needed known.requires.below in
+    let q-hi : q < 2 ^ p = subst (λ c. N / 2 ^ c < 2 ^ p) t-is bounds0.0 in
+    let f-lo : 2 ^ (64 * l - 1) ≤ q * P = subst (λ c. 2 ^ (64 * l - 1) ≤ N / 2 ^ c * P) t-is bounds0.1 in
+    let f-hi : q * P < 2 ^ (64 * l) = subst (λ c. N / 2 ^ c * P < 2 ^ (64 * l)) t-is bounds0.2 in
+    let pad-small : pad < 64 = omega known.pad.is in
+    let y-is : 1 * 2 ^ pad % 2 ^ 64 ≡ P = small-pow pad pad-small in
+    let W-is : 2 ^ (64 * l) ≡ 2 ^ p * P = ap (λ c. 2 ^ c) w ∙ pow-add 2 p pad in
+    let dv : known.deref.result.now ≡ known.args.xs = grind_qf (known.deref.ensures.value) in
+    let ud : round_div known.args.rm N (2 ^ t) ≡ N / 2 ^ t + cond known.round_up_pair-exact.result.1 1 0 =
+        subst (λ v. round_div known.args.rm (value v * 2 ^ 64 + known.args.guard) (2 ^ t) ≡ (value v * 2 ^ 64 + known.args.guard) / 2 ^ t + cond known.round_up_pair-exact.result.1 1 0) dv known.round_up_pair-exact.ensures.up in
+        let before : known.deref_mut.result.old ≡ known.floor_shifted_owned-ys.result = grind_qf (known.deref_mut.ensures.before) in
+        let after : known.borrow-deref_mut.new ≡ known.deref_mut.result.new = grind_qf (known.deref_mut.ensures.after) in
+        let zs = known.borrow-deref_mut.new in
+        let len-old : length known.deref_mut.result.old ≡ l = ap length before ∙ known.floor_shifted_owned-ys.ensures.length in
+        let len-new : length zs ≡ l = ap length after ∙ known.add_limb_in_place-carry.ensures.length ∙ len-old in
+        let v-lt : value zs < 2 ^ (64 * l) =
+            subst (λ n. value zs < 2 ^ (64 * n)) len-new (value-lt zs (limbs-of-items zs known.ranges-returned-ys.ys-facts.1)) in
+        let c = known.add_limb_in_place-carry.result in
+        let add-e : value zs + 2 ^ (64 * l) * cond c 1 0 ≡ q * P + P =
+            ap (λ v. v + 2 ^ (64 * l) * cond c 1 0) (ap value after)
+            ∙ ap (λ n. value known.deref_mut.result.new + 2 ^ (64 * n) * cond c 1 0) (sym len-old)
+            ∙ known.add_limb_in_place-carry.ensures.value
+            ∙ ap (λ v. value v + 1 * 2 ^ pad % 2 ^ 64) before ∙ ap (λ y. value known.floor_shifted_owned-ys.result + y) y-is
+            ∙ ap (λ v. v + P) (known.floor_shifted_owned-ys.ensures.value ∙ ap (λ v. v * P) pd) in
+        let st = round-step q p pad (value zs) (2 ^ (64 * l)) c q-hi W-is v-lt add-e in
+        let b2 : known.deref_mut-then-carry.result.old ≡ zs = grind_qf (known.deref_mut-then-carry.ensures.before) in
+        ap value b2 ∙ st.1 known.if-carry.is
+
+pub round_pair-returns-clause-carry {𝓁} : round_pair-returns-clause-carry-goal {𝓁}
+round_pair-returns-clause-carry known =
+    let N = value known.args.xs * 2 ^ 64 + known.args.guard in
+    let pd : value known.args.xs / 2 ^ (known.t.result - 64) ≡ N / 2 ^ known.t.result =
+        pair-div (value known.args.xs) known.args.guard known.t.result (omega (known.t.is, known.requires.at_least)) known.ranges.guard in
+    let b = known.args.b in
+    let p = known.args.p in
+    let t = known.t.result in
+    let pad = known.pad.result in
+    let l = known.l.result in
+    let P = 2 ^ pad in
+    let q = N / 2 ^ t in
+    let t-is : b - p ≡ t = sym known.t.is in
+    let w : 64 * l ≡ p + pad = ap (λ m. 64 * m) known.l.is ∙ width-pad p ∙ ap (λ c. p + c) (sym known.pad.is) in
+    let bounds0 = round-bounds N b p pad l known.requires.prec_pos (omega known.requires.at_least) w known.requires.needed known.requires.below in
+    let q-hi : q < 2 ^ p = subst (λ c. N / 2 ^ c < 2 ^ p) t-is bounds0.0 in
+    let f-lo : 2 ^ (64 * l - 1) ≤ q * P = subst (λ c. 2 ^ (64 * l - 1) ≤ N / 2 ^ c * P) t-is bounds0.1 in
+    let f-hi : q * P < 2 ^ (64 * l) = subst (λ c. N / 2 ^ c * P < 2 ^ (64 * l)) t-is bounds0.2 in
+    let pad-small : pad < 64 = omega known.pad.is in
+    let y-is : 1 * 2 ^ pad % 2 ^ 64 ≡ P = small-pow pad pad-small in
+    let W-is : 2 ^ (64 * l) ≡ 2 ^ p * P = ap (λ c. 2 ^ c) w ∙ pow-add 2 p pad in
+    let dv : known.deref.result.now ≡ known.args.xs = grind_qf (known.deref.ensures.value) in
+    let ud : round_div known.args.rm N (2 ^ t) ≡ N / 2 ^ t + cond known.round_up_pair-exact.result.1 1 0 =
+        subst (λ v. round_div known.args.rm (value v * 2 ^ 64 + known.args.guard) (2 ^ t) ≡ (value v * 2 ^ 64 + known.args.guard) / 2 ^ t + cond known.round_up_pair-exact.result.1 1 0) dv known.round_up_pair-exact.ensures.up in
+    let rd-t : round_div known.args.rm N (2 ^ (b - p)) ≡ round_div known.args.rm N (2 ^ t) = ap (λ c. round_div known.args.rm N (2 ^ c)) t-is in
+    elim known.if-up.branch [
+      inl u ↦
+        let before : u.deref_mut.result.old ≡ known.floor_shifted_owned-ys.result = grind_qf (u.deref_mut.ensures.before) in
+        let after : u.borrow-deref_mut.new ≡ u.deref_mut.result.new = grind_qf (u.deref_mut.ensures.after) in
+        let zs = u.borrow-deref_mut.new in
+        let len-old : length u.deref_mut.result.old ≡ l = ap length before ∙ known.floor_shifted_owned-ys.ensures.length in
+        let len-new : length zs ≡ l = ap length after ∙ u.add_limb_in_place-carry.ensures.length ∙ len-old in
+        let v-lt : value zs < 2 ^ (64 * l) =
+            subst (λ n. value zs < 2 ^ (64 * n)) len-new (value-lt zs (limbs-of-items zs u.ranges-returned-ys.ys-facts.1)) in
+        let c = u.add_limb_in_place-carry.result in
+        let add-e : value zs + 2 ^ (64 * l) * cond c 1 0 ≡ q * P + P =
+            ap (λ v. v + 2 ^ (64 * l) * cond c 1 0) (ap value after)
+            ∙ ap (λ n. value u.deref_mut.result.new + 2 ^ (64 * n) * cond c 1 0) (sym len-old)
+            ∙ u.add_limb_in_place-carry.ensures.value
+            ∙ ap (λ v. value v + 1 * 2 ^ pad % 2 ^ 64) before ∙ ap (λ y. value known.floor_shifted_owned-ys.result + y) y-is
+            ∙ ap (λ v. v + P) (known.floor_shifted_owned-ys.ensures.value ∙ ap (λ v. v * P) pd) in
+        let st = round-step q p pad (value zs) (2 ^ (64 * l)) c q-hi W-is v-lt add-e in
+        let rd : round_div known.args.rm N (2 ^ (b - p)) ≡ q + 1 = rd-t ∙ ud ∙ ap (λ x. q + cond x 1 0) u.if-up.is in
+        u.carry-is ∙ st.0 ∙ ap (λ r. eqb r (2 ^ p)) (sym rd)
+    | inr u ↦
+        let rd : round_div known.args.rm N (2 ^ (b - p)) ≡ q = rd-t ∙ ud ∙ ap (λ x. q + cond x 1 0) u.if-up.is ∙ omega in
+        let ne : q ≢ 2 ^ p = λ h. omega (h, q-hi) in
+        u.carry-is ∙ sym ((eqb-eq-false_iff q (2 ^ p)).1 ne) ∙ ap (λ r. eqb r (2 ^ p)) (sym rd)
     ]
 
-pub gap_sum-prove {𝓁} : gap_sum-prove-goal {𝓁}
-gap_sum-prove known =
-    let ys = known.args.ys.now in
-    let k = known.if-q-n.k in
-    let al = limbs-of-items ys known.ranges.ys-items in
-    let c : (k ≡ known.args.q) ⊎ ((k ≡ length ys) × (length ys ≤ known.args.q)) = elim known.if-q-n.branch [
-        inl w ↦ inl w.k-is
-      | inr w ↦ inr (w.k-is ∙ known.len-n.ensures.value, omega (w.if-q-n.is, known.len-n.ensures.value))
-      ] in
-    ap value known.index-hi.ensures.value ∙ sym (split-limbs ys known.args.q k al c).0
-
-pub gap_sum-prove-2 {𝓁} : gap_sum-prove-2-goal {𝓁}
-gap_sum-prove-2 known =
-    let z = known.shl-zs.result in
-    let X = value known.args.xs.now * 2 ^ known.args.g in
-    let one : 1 ≤ length z = omega (known.shl-zs.ensures.length) in
-    elim known.if-len-len.branch [
-      inl w ↦
-        let L = w.len-then-len-len.result in
-        let short : length z < L = omega (w.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value, w.len-then-len-len.ensures.value) in
-        let grown : known.if-len-len.zs ≡ take L z ++ replicate (L - length z) 0 = w.zs-is ∙ w.resize_with_copies.ensures.value in
-        let tk : take L z ≡ z = take_of_length-le z (omega short) in
-        let v : value known.if-len-len.zs ≡ X =
-            ap value grown ∙ value-append (take L z) (replicate (L - length z) 0)
-              ∙ ap (λ l. value l + 2 ^ (64 * length l) * value (replicate (L - length z) 0)) tk
-              ∙ ap (λ r. value z + 2 ^ (64 * length z) * r) (value-replicate-zero (L - length z)) ∙ omega ∙ known.shl-zs.ensures.value in
-        let len : length known.if-len-len.zs ≡ L =
-            ap length grown ∙ length-append (take L z) (replicate (L - length z) 0) ∙ ap (λ l. length l + length (replicate (L - length z) 0)) tk
-              ∙ ap (λ r. length z + r) (length-replicate {A = ℕ} (L - length z) 0) ∙ omega in
-        (v, omega (len, w.len-then-len-len.ensures.value), omega (len, short))
-    | inr w ↦
-        ( ap value w.zs-is ∙ known.shl-zs.ensures.value
-        , omega (ap length w.zs-is, w.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value)
-        , omega (ap length w.zs-is, one) )
+pub round_pair-returns {𝓁} : round_pair-returns-goal {𝓁}
+round_pair-returns known =
+    let N = value known.args.xs * 2 ^ 64 + known.args.guard in
+    let pd : value known.args.xs / 2 ^ (known.t.result - 64) ≡ N / 2 ^ known.t.result =
+        pair-div (value known.args.xs) known.args.guard known.t.result (omega (known.t.is, known.requires.at_least)) known.ranges.guard in
+    let b = known.args.b in
+    let p = known.args.p in
+    let t = known.t.result in
+    let pad = known.pad.result in
+    let l = known.l.result in
+    let P = 2 ^ pad in
+    let q = N / 2 ^ t in
+    let t-is : b - p ≡ t = sym known.t.is in
+    let w : 64 * l ≡ p + pad = ap (λ m. 64 * m) known.l.is ∙ width-pad p ∙ ap (λ c. p + c) (sym known.pad.is) in
+    let bounds0 = round-bounds N b p pad l known.requires.prec_pos (omega known.requires.at_least) w known.requires.needed known.requires.below in
+    let q-hi : q < 2 ^ p = subst (λ c. N / 2 ^ c < 2 ^ p) t-is bounds0.0 in
+    let f-lo : 2 ^ (64 * l - 1) ≤ q * P = subst (λ c. 2 ^ (64 * l - 1) ≤ N / 2 ^ c * P) t-is bounds0.1 in
+    let f-hi : q * P < 2 ^ (64 * l) = subst (λ c. N / 2 ^ c * P < 2 ^ (64 * l)) t-is bounds0.2 in
+    let pad-small : pad < 64 = omega known.pad.is in
+    let y-is : 1 * 2 ^ pad % 2 ^ 64 ≡ P = small-pow pad pad-small in
+    let W-is : 2 ^ (64 * l) ≡ 2 ^ p * P = ap (λ c. 2 ^ c) w ∙ pow-add 2 p pad in
+    let dv : known.deref.result.now ≡ known.args.xs = grind_qf (known.deref.ensures.value) in
+    let ud : round_div known.args.rm N (2 ^ t) ≡ N / 2 ^ t + cond known.round_up_pair-exact.result.1 1 0 =
+        subst (λ v. round_div known.args.rm (value v * 2 ^ 64 + known.args.guard) (2 ^ t) ≡ (value v * 2 ^ 64 + known.args.guard) / 2 ^ t + cond known.round_up_pair-exact.result.1 1 0) dv known.round_up_pair-exact.ensures.up in
+    let rd-t : round_div known.args.rm N (2 ^ (b - p)) ≡ round_div known.args.rm N (2 ^ t) = ap (λ c. round_div known.args.rm N (2 ^ c)) t-is in
+    let l-is : (p + 63) / 64 ≡ l = sym known.l.is in
+    let pad-e : 64 * l - p ≡ pad = omega w in
+    elim known.if-up.branch [
+      inl u ↦
+        let before : u.deref_mut.result.old ≡ known.floor_shifted_owned-ys.result = grind_qf (u.deref_mut.ensures.before) in
+        let after : u.borrow-deref_mut.new ≡ u.deref_mut.result.new = grind_qf (u.deref_mut.ensures.after) in
+        let zs = u.borrow-deref_mut.new in
+        let len-old : length u.deref_mut.result.old ≡ l = ap length before ∙ known.floor_shifted_owned-ys.ensures.length in
+        let len-new : length zs ≡ l = ap length after ∙ u.add_limb_in_place-carry.ensures.length ∙ len-old in
+        let v-lt : value zs < 2 ^ (64 * l) =
+            subst (λ n. value zs < 2 ^ (64 * n)) len-new (value-lt zs (limbs-of-items zs u.ranges-returned-ys.ys-facts.1)) in
+        let c = u.add_limb_in_place-carry.result in
+        let add-e : value zs + 2 ^ (64 * l) * cond c 1 0 ≡ q * P + P =
+            ap (λ v. v + 2 ^ (64 * l) * cond c 1 0) (ap value after)
+            ∙ ap (λ n. value u.deref_mut.result.new + 2 ^ (64 * n) * cond c 1 0) (sym len-old)
+            ∙ u.add_limb_in_place-carry.ensures.value
+            ∙ ap (λ v. value v + 1 * 2 ^ pad % 2 ^ 64) before ∙ ap (λ y. value known.floor_shifted_owned-ys.result + y) y-is
+            ∙ ap (λ v. v + P) (known.floor_shifted_owned-ys.ensures.value ∙ ap (λ v. v * P) pd) in
+        let st = round-step q p pad (value zs) (2 ^ (64 * l)) c q-hi W-is v-lt add-e in
+        let rd : round_div known.args.rm N (2 ^ (b - p)) ≡ q + 1 = rd-t ∙ ud ∙ ap (λ x. q + cond x 1 0) u.if-up.is in
+        elim u.if-carry.branch [
+          inl v ↦
+            let b2 : v.deref_mut-then-carry.result.old ≡ zs = grind_qf (v.deref_mut-then-carry.ensures.before) in
+            let a2 : v.borrow-deref_mut-then-carry.new ≡ v.deref_mut-then-carry.result.new = grind_qf (v.deref_mut-then-carry.ensures.after) in
+            let top : value known.if-up.ys ≡ 2 ^ (64 * l - 1) =
+                ap value (u.ys-is ∙ v.ys-is ∙ a2) ∙ v.set_top.ensures.value ∙ ap (λ n. 2 ^ (64 * n - 1)) (ap length b2 ∙ len-new) in
+            let carried : known.if-up.carry ≡ true = u.carry-is ∙ v.if-carry.is in
+            top ∙ ap (λ n. 2 ^ (64 * n - 1)) (sym l-is)
+              ∙ ap (λ x. cond x (2 ^ (64 * ((p + 63) / 64) - 1)) (round_div known.args.rm N (2 ^ (b - p)) * 2 ^ (64 * ((p + 63) / 64) - p))) (sym carried)
+        | inr v ↦
+            let plain : value known.if-up.ys ≡ (q + 1) * P = ap value (u.ys-is ∙ v.ys-is) ∙ st.2 v.if-carry.is in
+            let carried : known.if-up.carry ≡ false = u.carry-is ∙ v.if-carry.is in
+            plain ∙ ap (λ r. r * P) (sym rd) ∙ ap (λ e. round_div known.args.rm N (2 ^ (b - p)) * 2 ^ e) (sym pad-e)
+              ∙ ap (λ n. round_div known.args.rm N (2 ^ (b - p)) * 2 ^ (64 * n - p)) (sym l-is)
+              ∙ ap (λ x. cond x (2 ^ (64 * ((p + 63) / 64) - 1)) (round_div known.args.rm N (2 ^ (b - p)) * 2 ^ (64 * ((p + 63) / 64) - p))) (sym carried)
+        ]
+    | inr u ↦
+        let rd : round_div known.args.rm N (2 ^ (b - p)) ≡ q = rd-t ∙ ud ∙ ap (λ x. q + cond x 1 0) u.if-up.is ∙ omega in
+        let plain : value known.if-up.ys ≡ q * P = ap value u.ys-is ∙ known.floor_shifted_owned-ys.ensures.value ∙ ap (λ v. v * P) pd in
+        plain ∙ ap (λ r. r * P) (sym rd) ∙ ap (λ e. round_div known.args.rm N (2 ^ (b - p)) * 2 ^ e) (sym pad-e)
+          ∙ ap (λ n. round_div known.args.rm N (2 ^ (b - p)) * 2 ^ (64 * n - p)) (sym l-is)
+          ∙ ap (λ x. cond x (2 ^ (64 * ((p + 63) / 64) - 1)) (round_div known.args.rm N (2 ^ (b - p)) * 2 ^ (64 * ((p + 63) / 64) - p))) (sym u.carry-is)
     ]
-
-pub gap_sum-prove-3 {𝓁} : gap_sum-prove-3-goal {𝓁}
-gap_sum-prove-3 known =
-    let ys = known.args.ys.now in
-    let k = known.if-q-n.k in
-    let al = limbs-of-items ys known.ranges.ys-items in
-    let c : (k ≡ known.args.q) ⊎ ((k ≡ length ys) × (length ys ≤ known.args.q)) = elim known.if-q-n.branch [
-        inl w ↦ inl w.k-is
-      | inr w ↦ inr (w.k-is ∙ known.len-n.ensures.value, omega (w.if-q-n.is, known.len-n.ensures.value))
-      ] in
-    let lo : value known.index.result.now ≡ value ys % 2 ^ (64 * known.args.q) =
-        ap value known.index.ensures.value ∙ sym (split-limbs ys known.args.q k al c).1 in
-    known.sticky.is ∙ ap not (known.all_zero.ensures.value ∙ ap (λ t. eqb t 0) lo)
-
--- The last step's shape: `Z` with its lowest bit set if `st`, written as the contract has it.
-final-shape : (add st : Bool) (A B Z R : ℕ) → Z ≡ cond add A (B - cond st 1 0) → R ≡ Z + cond (st && eqb (Z % 2) 0) 1 0
-    → R ≡ cond add A (B - cond st 1 0) + cond (st && eqb (cond add A (B - 1) % 2) 0) 1 0
-final-shape add true A B Z R z r = r ∙ ap (λ t. t + cond (eqb (t % 2) 0) 1 0) z
-final-shape add false A B Z R z r = r ∙ ap (λ t. t + 0) z
-
-pub gap_sum-returns {𝓁} : gap_sum-returns-goal {𝓁}
-gap_sum-returns known =
-    let z = known.if-add.zs in
-    let P = known.prove-4 in
-    let st = known.sticky.result in
-    let core : value known.after-if-sticky.zs ≡ value z + cond (st && eqb (value z % 2) 0) 1 0 = elim known.after-if-sticky.branch [
-        inl w ↦
-          let x = w.element-value-2.value in
-          let xe : get_or z 0 0 ≡ x =
-              cc (get_elem?-eq-get_or z 0 {n = 0} (omega P.1), w.element-value-2.is, w.deref_mut-then-deref-eq0.ensures.before) in
-          let x1 : get_or z 0 0 ≡ w.element-value.value =
-              cc (get_elem?-eq-get_or z 0 {n = 0} (omega P.1), w.element-value.is, w.deref.ensures.value) in
-          let even : w.element-value.value % 2 ≡ 0 =
-              sym (bit_and-two-pow-sub-one 1 w.element-value.value) ∙ w.if-deref-eq0.is in
-          let new : known.after-if-sticky.zs ≡ set z 0 (x + 1) =
-              w.zs-is ∙ grind_qf (w.deref_mut-then-deref-eq0.ensures.before, w.deref_mut-then-deref-eq0.ensures.after, w.end-value) in
-          let vs = value-set z 0 (x + 1) (omega P.1) in
-          let ds = value-drop-suc 0 z in
-          let ze : eqb (value z % 2) 0 ≡ true = grind (ds, xe, x1, even) in
-          let w0 : 2 ^ (64 * 0) ≡ 1 = refl in
-          let s1 : value (set z 0 (x + 1)) ≡ value z + 1 = omega (vs, xe, w0) in
-          let s2 : value z + 1 ≡ value z + cond (st && eqb (value z % 2) 0) 1 0 = grind (ze, w.if-sticky-2.is) in
-          ap value new ∙ s1 ∙ s2
-      | inr w ↦
-          let flag : (st && eqb (value z % 2) 0) ≡ false = elim w.not-then-sticky.branch [
-              inl v ↦ grind (v.if-sticky-2.is)
-            | inr v ↦
-                let x1 : get_or z 0 0 ≡ v.element-value.value =
-                    cc (get_elem?-eq-get_or z 0 {n = 0} (omega P.1), v.element-value.is, v.deref.ensures.value) in
-                let odd : v.element-value.value % 2 ≢ 0 =
-                    λ e. v.if-deref-eq0.is (bit_and-two-pow-sub-one 1 v.element-value.value ∙ e) in
-                let ds = value-drop-suc 0 z in
-                grind (ds, x1, odd)
-            ] in
-          ap value w.zs-is ∙ grind (flag)
-      ] in
-    let A = value known.args.xs.now * 2 ^ known.args.g + value known.args.ys.now / 2 ^ (64 * known.args.q) in
-    let B = value known.args.xs.now * 2 ^ known.args.g - value known.args.ys.now / 2 ^ (64 * known.args.q) in
-    final-shape known.args.add (not (eqb (value known.args.ys.now % 2 ^ (64 * known.args.q)) 0))
-      A B (value z) (value known.after-if-sticky.zs)
-      (P.0 ∙ ap (λ b. cond known.args.add A (B - cond b 1 0)) known.prove-3)
-      (core ∙ ap (λ b. value z + cond (b && eqb (value z % 2) 0) 1 0) known.prove-3)
