@@ -192,6 +192,94 @@ impl BigExponentFloat {
         }
     }
 
+    /// `round_guarded` with an inexact flag for `c` the top `prec + 1` bits of `m`, a number of
+    /// `b ≥ prec` bits, without forming `c`: `⌊c/2⌋` is `m`'s top `prec` bits and `c`'s low bit is
+    /// bit `b - prec - 1` of `m`, so the rounding of `2c + 1` by two bits is those top bits plus an
+    /// increment the mode and that bit decide, and `round_fixed` writes them into the significand
+    /// in one shift of `m`.
+    pub fn round_above<level l>(sign: bool, m: &Natural, b: u128, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires at_least { prec ≤ b }
+        requires below { m.now < 2 ^ b }
+        requires needed { 2 ^ (b - 1) ≤ m.now }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        requires prec_small { prec < 2 ^ 62 }
+        requires inexact_mode { rm ≡ Exact → ⊥ }
+        ensures rounds {
+            (N D : ℕ) → 0 < D → specs.Convert.brackets (specs.Convert.top_bits m.now b prec) true (2 * N) D
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D k))
+                    (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        let t = b - prec as u128;
+        let g = t != 0 && m.bit_at(t - 1);
+        let up = match y_rm {
+            RoundingMode::Nearest => g,
+            RoundingMode::Up => true,
+            RoundingMode::Ceiling => true,
+            _ => false,
+        };
+        let (limbs, carry) = match m {
+            Natural::Small(x) => {
+                let xs = [*x];
+                limbs_float::round_fixed(&xs, b, prec, up)
+            }
+            Natural::Large { limbs, .. } => limbs_float::round_fixed(limbs, b, prec, up),
+        };
+        let o = if up { Ordering::Greater } else { Ordering::Less };
+        let o = if sign { o } else { o.reverse() };
+        let significand = Natural::from_owned_limbs_asc(limbs);
+        if carry {
+            (k + prec as i128 + 1, significand, o)
+        } else {
+            (k + prec as i128, significand, o)
+        }
+    }
+
+    /// `round_guarded` to a precision of at most one word, with `c` in a `u128`: the significand is
+    /// a word, and nothing is allocated. After the same halving, `2c + inexact` is rounded by two
+    /// bits by `round_word`, whose carry raises the exponent.
+    pub fn round_guarded_word<level l>(sign: bool, c: u128, inexact: bool, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, u64, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires one_word { prec ≤ 64 }
+        requires low { 2 ^ prec ≤ c }
+        requires high { c < 2 ^ (prec + 2) }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        requires inexact_mode { rm ≡ Exact → ⊥ }
+        ensures rounds {
+            (N D : ℕ) → 0 < D → specs.Convert.brackets c inexact (2 * N) D
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D k))
+                    (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        let (c, inexact, k) = if c >> (prec + 1) != 0 {
+            (c >> 1, inexact || c & 1 != 0, k + 1)
+        } else {
+            (c, inexact, k)
+        };
+        let m = if inexact { (c << 1) + 1 } else { c << 1 };
+        let xs = [(m & (u64::MAX as u128)) as u64, (m >> 64) as u64];
+        let (significand, carry, o) = limbs_float::round_word(&xs, prec as u128 + 2, prec, y_rm);
+        let o = if sign { o } else { o.reverse() };
+        if carry {
+            (k + prec as i128 + 1, significand, o)
+        } else {
+            (k + prec as i128, significand, o)
+        }
+    }
+
     /// `q` rounded to `prec` bits by `rm`, as parts: `q`'s sign, the exponent (in a word), the
     /// significand (0 for zero) and how the result compares with `q`. With `x = |q| / 2^k` in
     /// `[2^(prec-1), 2^(prec+1))`, `guarded_quotient` finds `⌊2x⌋` and whether `2x` is exact from the

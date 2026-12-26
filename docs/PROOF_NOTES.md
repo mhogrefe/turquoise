@@ -1832,3 +1832,25 @@ the Toom-3 notes:
   `sum x y = some (fin (rat 0 + v))`: `subst (λ t. FitsVal p rm zs t result) e`, with `e` from
   FieldLaws' `zero-add` or `add-zero`. Write the family's other arguments in full; `_` there was
   refused as not inferable.
+- **A gap in `ℤ` needs a split before `omega` meets `positive_part`.** `add_words` tests
+  `eb - ec < 64` on `i64`s, a fact in `<ℤ`, while the widths are naturals through
+  `positive_part (eb -ℤ ec)`; `omega` relates neither. A small lemma split on `pos n` and
+  `negsuc n` (`lt-64`, `ge-66` in `float/proofs/Add.antt`) turns it into a fact about `d`.
+- **State a bit length once with `prove!`.** `integer_parts_word` reads `b = 128 − leading_zeros`;
+  `prove! { (s < 2 ^ b) × (2 ^ (b - 1) ≤ s) × (1 ≤ b) × (b ≤ 128) };` right after it gives every
+  later goal the four facts, where each would otherwise rebuild them from `LeadingZeros`.
+- **Abstract a lemma over what differs between two callers.** `round_word`'s facts mention its
+  argument `value [lo, hi]`, `round_parts`'s a `Natural`: a lemma that takes the number `m` and an
+  equation `value xs ≡ m` (`word-rounds`) serves both, and only the equation is proved per caller.
+- **A new branch renames the steps after it.** Adding the far fast path to `add_magnitudes` gave the
+  old `prove!` the name `prove-then-d-t`, the old `if` `if-wb-p-then-d-t-2` and the old panic
+  `panic!abort-in-Exact-allowed`; the new code took the plain names. Rename the old answers by the
+  names the errors suggest, and move a long answer's body into a lemma (`far-notf`) so that both
+  panics call it.
+- **A clause that needs no hypothesis can still borrow one by choosing a witness.** `round_above`'s
+  `aligned` clause follows from the same core lemma as `rounds`, which wants some `N` and `D` that
+  `c` brackets; `N = 2c + 1`, `D = 4` always do (`(4c + 2 < 4(c + 1)) × (4c < 4c + 2)`, by `omega`).
+- **A rounding with a fixed increment is `round` with the decision taken out.** `round_fixed` is
+  `round`'s body without `round_up`, so its answers are `round`'s with `round_div rm N 2^t`
+  replaced by `N / 2^t + cond up 1 0`, copied by a script; the caller proves that its increment
+  is the rounding's (`above-round`, one clause per mode, by `omega` and `grind`).

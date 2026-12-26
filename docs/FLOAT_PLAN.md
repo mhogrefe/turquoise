@@ -193,10 +193,16 @@ Next, in order:
    the rational conversion's `round_guarded`, so its cost does not grow with the gap. The same
    answers as Malachite on 930,250 mixed sums and differences, but 4× its time at one limb and
    about 2× at 256 (ALGORITHMS). The rational conversion and comparison were done before it.
-3. **Next**: a word path for addition (`p, p_b, p_c ≤ 64` in `u128`, no allocation) and a
-   one-buffer near case; `Add` and `Sub` for `Float`, whose `gives` must be in `Type 0` (the
-   rounding relation over ℝ is in `Type 1`, so the traits want it over ℚ, with a lemma carrying a
-   rounding from ℝ to ℚ); the by-value forms; then multiplication (step 5).
+3. **Faster addition**, done (2026-12-26): a word path (`add_words`: `p, p_b, p_c ≤ 64`, one-limb
+   significands, `u128` arithmetic and `round_word`, no `Natural` until the result), a near case
+   that shifts only the operand that needs it and adds the other into that buffer, a far case
+   that rounds from `b`'s significand itself (`round_above`, through `limbs_float::round_fixed`),
+   and `limbs_shift::shl` allocating once. One limb: 118 ns to 35 (Malachite 30); 256 limbs far:
+   1102 to 404 (Malachite 472); a near addition at 2 to 256 limbs is still 1.4–1.7× Malachite's
+   (ALGORITHMS).
+4. **Next**: `Add` and `Sub` for `Float`, whose `gives` must be in `Type 0` (the rounding relation
+   over ℝ is in `Type 1`, so the traits want it over ℚ, with a lemma carrying a rounding from ℝ to
+   ℚ); the by-value forms; then multiplication (step 5).
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
