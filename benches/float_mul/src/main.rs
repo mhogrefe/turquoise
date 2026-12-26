@@ -5,7 +5,7 @@
 //! every pair of a set of mixed random floats (NaN, the infinities, the zeros, and values of many
 //! precisions, near and far exponents, each with a close neighbour of the opposite sign), in
 //! five rounding modes at random precisions, and over pairs of wide floats (for the short product),
-//! then times products of floats of `n` limbs.
+//! then the squares of both sets, and times products and squares of floats of `n` limbs.
 
 use base::rounding::RoundingMode;
 use core::cmp::Ordering;
@@ -183,6 +183,13 @@ fn mul_nearest(x: &Float, y: &Float, prec: u64) -> (Float, Ordering) {
     x.mul_prec_round_ref_ref(y, prec, RoundingMode::Nearest)
 }
 
+fn square_nearest(x: &Float, prec: u64) -> (Float, Ordering) {
+    if prec == 0 {
+        panic!("precision 0");
+    }
+    x.square_prec_round_ref(prec, RoundingMode::Nearest)
+}
+
 fn main() {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     // Every pair of mixed floats, in five modes, at a random precision, and once to the larger
@@ -222,11 +229,43 @@ fn main() {
         }
     }
     println!("wide ops {} hash {:016x}", wide_ops, wide_hash);
+    // Squares: every mixed float in five modes at 40 random precisions and once to its own
+    // precision, and every wide float in five modes at 40 random precisions of up to 1400 bits.
+    let mut square_hash: u64 = 0;
+    let mut square_ops: u64 = 0;
+    for i in 0..xs.len() {
+        for m in 0..5 {
+            for _ in 0..40 {
+                let prec = 1 + next(&mut state) % 300;
+                let (s, o) = xs[i].square_prec_round_ref(prec, mode(m));
+                square_hash = float_code(square_hash, &s);
+                square_hash = mix(square_hash, order_code(o));
+                square_ops += 1;
+            }
+        }
+        let (s, o) = xs[i].square_round_ref(RoundingMode::Nearest);
+        square_hash = float_code(square_hash, &s);
+        square_hash = mix(square_hash, order_code(o));
+        square_ops += 1;
+    }
+    for i in 0..ws.len() {
+        for m in 0..5 {
+            for _ in 0..40 {
+                let prec = 1 + next(&mut state) % 1400;
+                let (s, o) = ws[i].square_prec_round_ref(prec, mode(m));
+                square_hash = float_code(square_hash, &s);
+                square_hash = mix(square_hash, order_code(o));
+                square_ops += 1;
+            }
+        }
+    }
+    println!("square ops {} hash {:016x}", square_ops, square_hash);
     // Timings, ns per product in Nearest, best of three, of floats of `n` limbs. `mul`: to the
-    // operands' precision; `half`: to half of it; `word`: by a float of one limb.
+    // operands' precision; `half`: to half of it; `word`: by a float of one limb; `square` and
+    // `sqhalf`: the square to the operand's precision and to half of it.
     let lengths: Vec<usize> = vec![1, 2, 4, 8, 16, 32, 64, 256];
     let mut checksum: u64 = 0;
-    println!("{:>6} {:>10} {:>10} {:>10}", "limbs", "mul", "half", "word");
+    println!("{:>6} {:>10} {:>10} {:>10} {:>10} {:>10}", "limbs", "mul", "half", "word", "square", "sqhalf");
     for &n in lengths.iter() {
         let count = 64;
         let prec = 64 * n as u64;
@@ -242,16 +281,18 @@ fn main() {
             w.push(build(&z, 64, 0, false));
         }
         let rounds = core::cmp::max(2048, (1usize << 24) / (n * n + 16));
-        let mut best = [f64::MAX; 3];
+        let mut best = [f64::MAX; 5];
         for _ in 0..3 {
-            for which in 0..3 {
+            for which in 0..5 {
                 let start = Instant::now();
                 for round in 0..rounds {
                     let i = round % count;
                     let (r, _) = match which {
                         0 => mul_nearest(&a[i], &b[i], prec),
                         1 => mul_nearest(&a[i], &b[i], prec / 2),
-                        _ => mul_nearest(&a[i], &w[i], prec),
+                        2 => mul_nearest(&a[i], &w[i], prec),
+                        3 => square_nearest(&a[i], prec),
+                        _ => square_nearest(&a[i], prec / 2),
                     };
                     checksum = float_code(checksum, &r);
                 }
@@ -261,7 +302,7 @@ fn main() {
                 }
             }
         }
-        println!("{:>6} {:>10.2} {:>10.2} {:>10.2}", n, best[0], best[1], best[2]);
+        println!("{:>6} {:>10.2} {:>10.2} {:>10.2} {:>10.2} {:>10.2}", n, best[0], best[1], best[2], best[3], best[4]);
     }
     println!("checksum {:016x}", checksum);
 }

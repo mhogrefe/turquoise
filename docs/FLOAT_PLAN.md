@@ -236,7 +236,12 @@ Next, in order:
    behind above. This is phase 3 of Azurite's `docs/float_mul_short_product_plan.md`; its phases
    1 and 2 (a high-half product when the precision is about the operands') are not done:
    Turquoise is already ahead of Malachite there.
-7. **Next**: squaring (`square_prec_round` and its forms).
+7. **Squaring**, done (2026-12-26): `square_prec_round_ref` and its `_prec`, `_round`, by-value
+   and `_assign` forms, and `Square`/`SquareAssign` (`src/square.rt`), with the spec of
+   multiplication at `(x, x)`. The significand is squared (`Natural::square`), on the short path
+   only its top limbs. At full precision 1.3× to 1.9× faster than Malachite, whose square costs
+   what its product does; to half the precision ahead up to 32 limbs and 8–9% behind above.
+8. **Next**: division (`div_prec_round` and its forms), then `reciprocal`.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 

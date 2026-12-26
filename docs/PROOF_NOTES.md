@@ -1956,6 +1956,22 @@ the Toom-3 notes:
   rename the field in the proof and read the real refusal.
 - **A tactic's goal can't be given in braces.** `omega {a ≡ b}` and `grind {…}` are not syntax;
   use `let e : a ≡ b = omega in`.
+- **A variant of a proved function: a flag and a `requires`, not a copy.** Squaring's short
+  path needed `short_product_split` with `limbs_product::square`. A `square: bool` parameter with
+  `requires same { square ≡ true → xs.now ≡ ys.now }` and
+  `let t = if square { square(xh) } else { mul(xh, yh) };` changed one step of the proof: the two
+  facts about `t` (value and length) come from `elim known.if-square.branch`, and the rest of the
+  80 lines stands. The caller passes the same slice twice and the `same` goal closes by itself.
+- **A proof of the same code at equal arguments is a text substitution.** `square_finite` is
+  `mul_finite` with `y := x` and the sign `true`; its ten answers are `mul_finite`'s with
+  `a.sy → true`, `known.sign.is → refl`, `a.my → a.mx` and so on, over the same (now `pub`)
+  lemmas, and all passed on the second run. The one thing a substitution breaks: `rw (e, e) t`
+  fails, since the first use leaves nothing for the second; and a term `f dx dy` no longer fits a
+  goal that `rw` has turned into `f dx dx`. Chain `ap`s instead.
+- **Keep a sign out of a helper when the spec can absorb it.** `square_finite` takes no sign and
+  promises `finite_product true … true …`; the caller turns `finite_product s … s …` into that
+  by `square-sign` (cases on `s`; `rat-product-value` at `false false` and at `true true` meet at
+  `signed (beq s s) …`, which computes).
 - **How a word is built decides whether the carry stays in the flag.** With one limb a step, the
   `or` that joins `y_i >> s` and `y_{i+1} << (64 − s)` sits between two `adc`s and clobbers the
   flag, so the carry went through a register every limb. Building two words first and then doing
