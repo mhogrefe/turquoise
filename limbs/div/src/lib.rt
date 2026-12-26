@@ -9,7 +9,9 @@
 #![targets("x86_64-linux")]
 
 ghost { from Rattle.limbs_value.specs.Value use value };
-ghost { from native.List use get_or };
+ghost { from native.List use drop, get_or, take };
+
+use core::cmp::Ordering;
 
 /// Below this many limbs, dividing by one limb uses the hardware division: the reciprocal costs
 /// more than it saves. Measured by `benches/div_limb` on Sapphire Rapids.
@@ -86,6 +88,29 @@ pub fn div_mod_limb_reciprocal(xs: &[u64], d: u64) -> (Vec<u64>, u64)
     let (q, r) = div_2_by_1(rest, pending, dn, inv);
     out[0] = q;
     (out, r >> k)
+}
+
+/// `div_mod_limb` in place, by a divisor whose top bit is set: the quotient replaces the number, and
+/// the remainder is returned. Nothing is allocated or shifted, and the reciprocal costs one
+/// hardware division.
+#[total]
+pub fn div_mod_limb_in_place(xs: &mut [u64], d: u64) -> u64
+    requires { 2 ^ 63 ≤ d }
+    ensures quotient { value xs.new ≡ value xs.old / d }
+    ensures remainder { result ≡ value xs.old % d }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let inv = reciprocal(d);
+    // What is left of the limbs above `i`, below `d`.
+    let mut rest: u64 = 0;
+    let mut i = xs.len();
+    while i > 0 {
+        i -= 1;
+        let (q, r) = div_2_by_1(rest, xs[i], d, inv);
+        xs[i] = q;
+        rest = r;
+    }
+    rest
 }
 
 /// `x * 2 ^ k` as its high and low words. The low word is a multiple of `2 ^ k`, so the high word
@@ -251,15 +276,105 @@ pub fn div_3_by_2(u2: u64, u1: u64, u0: u64, d1: u64, d0: u64, v: u64) -> (u64, 
     }
 }
 
-/// The quotient and remainder of `xs` by `ys`, which has at least two limbs and a nonzero top
-/// limb, by Knuth's Algorithm D (TAOCP 4.3.1) with Möller and Granlund's division of three limbs
-/// by two for each quotient limb, after Azurite's `schoolbookDivModLimbs`. Both numbers are
-/// shifted left until the divisor's top bit is set. Each quotient limb is estimated from the top
-/// three limbs of the remainder and the top two of the divisor, which also gives the remainder's
-/// top two limbs, so only the divisor's other limbs are multiplied and subtracted; when the
-/// remainder's top two limbs equal the divisor's, the estimate is `2 ^ 64 - 1` and the whole
-/// divisor is subtracted. The estimate is never too small, and while it is too large the divisor
-/// is added back. The quotient has `xs.len() - ys.len() + 1` limbs and the remainder `ys.len()`.
+/// One step of long division, in place: the lowest quotient limb of `w`, `n + 1` limbs, by `d`, `n`
+/// limbs with its top bit set, for `w` below `d · 2^64`. `d1` and `d0` are the divisor's top two
+/// limbs and `v` their `reciprocal_3_by_2`. The estimate from the top three limbs by the top two
+/// comes with its remainder, so only the divisor's low `n − 2` limbs are multiplied by it and
+/// subtracted; it is never too small, and while it is too large the divisor is added back. What
+/// is left in `w` is the remainder, its top limb zero.
+#[total]
+#[inline(always)]
+fn div_step(w: &mut [u64], d: &[u64], d1: u64, d0: u64, v: u64) -> u64
+    requires two { 2 ≤ length d.now }
+    requires long { length w.old ≡ length d.now + 1 }
+    requires d1_is { get_or d.now (length d.now - 1) 0 ≡ d1 }
+    requires d0_is { get_or d.now (length d.now - 2) 0 ≡ d0 }
+    requires top { 2 ^ 63 ≤ d1 }
+    requires below { (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) < 2 ^ 192 }
+    requires above { 2 ^ 192 ≤ (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0) }
+    requires fits { value w.old < value d.now * 2 ^ 64 }
+    ensures sum { value w.new + value d.now * result ≡ value w.old }
+    ensures small { value w.new < value d.now }
+    ensures length { length w.new ≡ length w.old }
+{
+    let n = d.len();
+    let u2 = w[n];
+    let u1 = w[n - 1];
+    let u0 = w[n - 2];
+    let (estimate, negative) = if u2 == d1 && u1 == d0 {
+        let c = limbs_mul::sub_mul_limb_at(w, 0, d, u64::MAX);
+        let (top, b) = u2.borrowing_sub(c, false);
+        w[n] = top;
+        (u64::MAX, b)
+    } else {
+        let (q_hat, r1, r0) = div_3_by_2(u2, u1, u0, d1, d0, v);
+        let c = limbs_mul::sub_mul_limb_at(w, 0, &d[..n - 2], q_hat);
+        let (low, b0) = r0.borrowing_sub(c, false);
+        let (high, b1) = r1.borrowing_sub(0, b0);
+        w[n - 2] = low;
+        w[n - 1] = high;
+        w[n] = if b1 { u64::MAX } else { 0 };
+        (q_hat, b1)
+    };
+    let mut q_hat = estimate;
+    let mut borrow = negative;
+    while borrow {
+        q_hat -= 1;
+        let carry = limbs_add::add_at(w, 0, d);
+        let (top, over) = w[n].carrying_add(0, carry);
+        w[n] = top;
+        borrow = !over;
+    }
+    q_hat
+}
+
+/// Schoolbook long division in place, by Knuth's Algorithm D (TAOCP 4.3.1) with Möller and
+/// Granlund's division of three limbs by two for each quotient limb, after Azurite's
+/// `schoolbookDivModLimbs`, by `b` of `n ≥ 2` limbs with its top bit set: the
+/// remainder is left in `a`'s low `n` limbs, the quotient's limbs above it, and the quotient's top
+/// limb, 0 or 1, is returned. Nothing is allocated. The top limb is a comparison with `a`'s top
+/// `n` limbs. Then, from the top down, `div_step` divides a window of `n + 1` limbs, whose top limb
+/// it leaves zero, and the quotient limb goes there.
+#[total]
+pub fn div_mod_in_place(a: &mut [u64], b: &[u64]) -> u64
+    requires two { 2 ≤ length b.now }
+    requires longer { length b.now ≤ length a.old }
+    requires top { 2 ^ 63 ≤ get_or b.now (length b.now - 1) 0 }
+    ensures remainder { value (take (length b.now) a.new) ≡ value a.old % value b.now }
+    ensures quotient {
+        value (drop (length b.now) a.new) + 2 ^ (64 * (length a.old - length b.now)) * result ≡ value a.old / value b.now
+    }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { result ≤ 1 }
+{
+    let n = b.len();
+    let m = a.len() - n;
+    let d1 = b[n - 1];
+    let d0 = b[n - 2];
+    let v = reciprocal_3_by_2(d1, d0);
+    let (_, high) = a.split_at_mut(m);
+    let top = if let Ordering::Less = limbs_cmp::cmp_same_length(high, b) {
+        0
+    } else {
+        limbs_sub::sub_in_place(high, b);
+        1
+    };
+    let mut i = m;
+    while i > 0 {
+        let j = i - 1;
+        let (_, rest) = a.split_at_mut(j);
+        let (w, _) = rest.split_at_mut(n + 1);
+        let q = div_step(w, b, d1, d0, v);
+        w[n] = q;
+        i = j;
+    }
+    top
+}
+
+/// The quotient and remainder of a number by one with at least two limbs and a nonzero top limb:
+/// both are shifted left until the divisor's top bit is set, `div_mod_in_place` divides, and the
+/// remainder is shifted back. The quotient has `xs.len() - ys.len() + 1` limbs and the remainder
+/// `ys.len()`.
 #[total]
 pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
     requires { 2 ≤ length ys.now }
@@ -271,49 +386,13 @@ pub fn div_mod(xs: &[u64], ys: &[u64]) -> (Vec<u64>, Vec<u64>)
     ensures remainder_length { length result.1 ≡ length ys.now }
 {
     let n = ys.len();
-    let l = xs.len();
     let s = ys[n - 1].leading_zeros() as u64;
     let mut d = limbs_shift::shl(ys, s);
     d.truncate(n);
-    let d1 = d[n - 1];
-    let d0 = d[n - 2];
-    let v = reciprocal_3_by_2(d1, d0);
     let mut u = limbs_shift::shl(xs, s);
-    let mut q = vec![0; l - n + 1];
-    let mut i = l - n + 1;
-    while i > 0 {
-        let j = i - 1;
-        let u2 = u[j + n];
-        let u1 = u[j + n - 1];
-        let u0 = u[j + n - 2];
-        let (estimate, negative) = if u2 == d1 && u1 == d0 {
-            let c = limbs_mul::sub_mul_limb_at(&mut u, j, &d, u64::MAX);
-            let (top, b) = u2.borrowing_sub(c, false);
-            u[j + n] = top;
-            (u64::MAX, b)
-        } else {
-            let (q_hat, r1, r0) = div_3_by_2(u2, u1, u0, d1, d0, v);
-            let c = limbs_mul::sub_mul_limb_at(&mut u, j, &d[..n - 2], q_hat);
-            let (low, b0) = r0.borrowing_sub(c, false);
-            let (high, b1) = r1.borrowing_sub(0, b0);
-            u[j + n - 2] = low;
-            u[j + n - 1] = high;
-            u[j + n] = if b1 { u64::MAX } else { 0 };
-            (q_hat, b1)
-        };
-        let mut q_hat = estimate;
-        let mut borrow = negative;
-        while borrow {
-            q_hat -= 1;
-            let carry = limbs_add::add_at(&mut u, j, &d);
-            let (top, over) = u[j + n].carrying_add(0, carry);
-            u[j + n] = top;
-            borrow = !over;
-        }
-        q[j] = q_hat;
-        u.truncate(j + n);
-        i = j;
-    }
+    div_mod_in_place(&mut u, &d);
+    let q = u[n..].to_vec();
+    u.truncate(n);
     limbs_shift::shr_bits_in_place(&mut u, s);
     (q, u)
 }

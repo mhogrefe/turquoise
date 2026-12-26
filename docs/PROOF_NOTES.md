@@ -2039,3 +2039,15 @@ the Toom-3 notes:
 - **`requires` clauses without names are a record with `unnamed-1`, `unnamed-2`..**, and
   `known.at-STEP-requires` is the state before the step, not the fact: a requirement proved for a
   call has to be proved again for a later goal, so state it as a lemma.
+- **Prove a loop's step as a function on a window.** Long division in place is `div_step` on
+  `n + 1` limbs, called on a `split_at_mut` of the dividend. Its lemmas lost the weight
+  `2^(64j)`, the quotient so far and the shift, and the loop around it needs one arithmetic lemma
+  (`window-step`) and one about lists (`window-split`). `div_mod` became a wrapper, and its own
+  400 lines of loop proof went.
+- **Count allocations before cutting them.** The binaries are static, so `LD_PRELOAD` sees
+  nothing. `perf stat -e mem:ADDRESS:x:u` counts calls: an execute breakpoint on the
+  allocator's symbol (`nm`), at the base address in `/proc/PID/maps` of a process stopped just
+  after it starts. Three of the four suspected operations already allocated once.
+- **A buffer can hold both results.** Returning the buffer and an index, with contracts on
+  `take n` and `drop n`, let the quotient's limbs stay above the remainder until one
+  `shr_in_place` moves them down; its contract, `value xs / 2^bits`, needs only `from-limb`.

@@ -257,7 +257,14 @@ Next, in order:
    operands; else they are divided in full. To half the operands' precision: 1.4× faster at 16
    and 32 limbs, 1.7× at 64 and 2.3× at 256; now ahead of Malachite from 64 limbs, 1.1× to 1.2×
    behind it at 2 and 8 to 32, and about 2× behind MPFR from 16.
-10. **Next**: the allocations of short operands (see "Against MPFR"), then `reciprocal`.
+10. **The allocations of short operands**, done (2026-12-26), counted at 2 limbs with hardware
+   breakpoints. Sums, products and squares already made one a result, about a fifth of their
+   time; a quotient made four. Now it makes one: a divisor with its top bit set is not shifted or
+   copied, and the division is done in the dividend's buffer, whose upper limbs become the
+   quotient (`limbs_div::div_mod_in_place`, also the base case of `limbs_quotient::div_dc`). To
+   the operands' precision: 139 ns to 71 at 2 limbs, 168 to 96 at 4, 287 to 193 at 8, 6% to 21%
+   less above. The rounding helpers are inlined, which took 4 to 8 ns off a sum of 2 to 16 limbs.
+11. **Next**: `reciprocal`.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
@@ -272,33 +279,35 @@ second operand is smaller by half the width; `word` is a one-limb operand.
 
 | limbs | add | sub | gap | mul | mul, half | mul by word |
 |---|---|---|---|---|---|---|
-| 1 | 25 / 10 / 33 / 15 | 16 / 9 / 32 / 25 | 29 / 12 / 36 / 17 | 21 / 15 / 36 / 18 | 23 / 20 / 44 / 68 | 21 / 15 / 36 / 18 |
-| 2 | 57 / 10 / 33 / 28 | 44 / 10 / 33 / 36 | 60 / 14 / 38 / 30 | 66 / 21 / 47 / 70 | 58 / 20 / 46 / 68 | 58 / 20 / 45 / 68 |
-| 4 | 63 / 15 / 41 / 40 | 49 / 15 / 40 / 53 | 60 / 19 / 40 / 46 | 77 / 31 / 63 / 92 | 77 / 31 / 62 / 92 | 60 / 27 / 54 / 82 |
-| 8 | 69 / 18 / 43 / 44 | 53 / 18 / 42 / 63 | 62 / 21 / 44 / 46 | 108 / 62 / 86 / 134 | 108 / 62 / 88 / 134 | 61 / 28 / 58 / 84 |
-| 16 | 77 / 25 / 50 / 57 | 66 / 29 / 51 / 86 | 65 / 24 / 47 / 54 | 218 / 170 / 193 / 358 | 153 / 78 / 102 / 405 | 64 / 35 / 64 / 116 |
-| 32 | 93 / 44 / 67 / 67 | 91 / 50 / 68 / 121 | 73 / 33 / 53 / 59 | 588 / 463 / 487 / 702 | 282 / 160 / 187 / 264 | 80 / 53 / 74 / 124 |
-| 64 | 130 / 88 / 105 / 100 | 142 / 88 / 103 / 204 | 80 / 48 / 66 / 83 | 1811 / 1384 / 1408 / 2000 | 772 / 458 / 480 / 656 | 113 / 108 / 128 / 185 |
-| 256 | 362 / 312 / 340 / 270 | 479 / 316 / 338 / 699 | 142 / 130 / 158 / 153 | 16445 / 11519 / 11601 / 19279 | 5932 / 3824 / 3871 / 5712 | 284 / 349 / 378 / 330 |
+| 1 | 22 / 10 / 33 / 15 | 16 / 9 / 32 / 25 | 27 / 12 / 36 / 17 | 20 / 15 / 36 / 18 | 22 / 20 / 44 / 68 | 21 / 15 / 36 / 18 |
+| 2 | 52 / 10 / 33 / 28 | 44 / 10 / 33 / 36 | 55 / 14 / 38 / 30 | 61 / 21 / 47 / 70 | 56 / 20 / 46 / 68 | 51 / 20 / 45 / 68 |
+| 4 | 58 / 15 / 41 / 40 | 47 / 15 / 40 / 53 | 55 / 19 / 40 / 46 | 69 / 31 / 63 / 92 | 69 / 31 / 62 / 92 | 53 / 27 / 54 / 82 |
+| 8 | 62 / 18 / 43 / 44 | 53 / 18 / 42 / 63 | 56 / 21 / 44 / 46 | 101 / 62 / 86 / 134 | 103 / 62 / 88 / 134 | 54 / 28 / 58 / 84 |
+| 16 | 70 / 25 / 50 / 57 | 65 / 29 / 51 / 86 | 60 / 24 / 47 / 54 | 215 / 170 / 193 / 358 | 148 / 78 / 102 / 405 | 60 / 35 / 64 / 116 |
+| 32 | 90 / 44 / 67 / 67 | 92 / 50 / 68 / 121 | 68 / 33 / 53 / 59 | 582 / 463 / 487 / 702 | 276 / 160 / 187 / 264 | 77 / 53 / 74 / 124 |
+| 64 | 123 / 88 / 105 / 100 | 142 / 88 / 103 / 204 | 76 / 48 / 66 / 83 | 1816 / 1384 / 1408 / 2000 | 763 / 458 / 480 / 656 | 106 / 108 / 128 / 185 |
+| 256 | 360 / 312 / 340 / 270 | 484 / 316 / 338 / 699 | 137 / 130 / 158 / 153 | 16503 / 11519 / 11601 / 19279 | 5979 / 3824 / 3871 / 5712 | 279 / 349 / 378 / 330 |
 
 | limbs | square | square, half | div | div, half | div by word | div, double |
 |---|---|---|---|---|---|---|
-| 1 | 16 / 14 / 36 / 15 | 19 / 23 / 48 / 66 | 29 / 16 / 35 / 21 | 24 / 49 / 67 / 46 | 29 / 16 / 35 / 20 | 92 / 49 / 71 / 48 |
-| 2 | 61 / 25 / 51 / 75 | 57 / 24 / 47 / 75 | 137 / 43 / 72 / 120 | 141 / 38 / 67 / 128 | 99 / 49 / 72 / 46 | 154 / 52 / 74 / 122 |
-| 4 | 72 / 30 / 56 / 94 | 70 / 28 / 52 / 94 | 169 / 87 / 120 / 177 | 146 / 71 / 101 / 157 | 115 / 53 / 76 / 51 | 222 / 142 / 172 / 216 |
-| 8 | 100 / 51 / 80 / 138 | 98 / 51 / 78 / 137 | 280 / 148 / 180 / 262 | 191 / 76 / 102 / 165 | 144 / 66 / 89 / 73 | 382 / 322 / 344 / 412 |
-| 16 | 174 / 132 / 154 / 258 | 136 / 129 / 152 / 251 | 664 / 316 / 342 / 617 | 335 / 142 / 168 / 284 | 170 / 101 / 121 / 116 | 1168 / 852 / 875 / 1025 |
-| 32 | 429 / 296 / 318 / 701 | 226 / 122 / 148 / 256 | 1748 / 855 / 881 / 1980 | 707 / 305 / 342 / 625 | 264 / 170 / 190 / 206 | 3315 / 2543 / 2566 / 4998 |
-| 64 | 1296 / 833 / 862 / 2005 | 508 / 291 / 311 / 444 | 5614 / 2538 / 2567 / 6726 | 1805 / 841 / 862 / 2220 | 465 / 303 / 322 / 357 | 10549 / 7414 / 7429 / 16947 |
-| 256 | 11765 / 7584 / 7650 / 19220 | 4115 / 2437 / 2488 / 3780 | 41674 / 22826 / 22893 / 58802 | 14963 / 7426 / 7462 / 19411 | 1616 / 1129 / 1157 / 1947 | 81630 / 66575 / 66655 / 152408 |
+| 1 | 17 / 14 / 36 / 15 | 18 / 23 / 48 / 66 | 29 / 16 / 35 / 21 | 24 / 49 / 67 / 46 | 29 / 16 / 35 / 20 | 68 / 49 / 71 / 48 |
+| 2 | 57 / 25 / 51 / 75 | 54 / 24 / 47 / 75 | 70 / 43 / 72 / 120 | 64 / 38 / 67 / 128 | 67 / 49 / 72 / 46 | 84 / 52 / 74 / 122 |
+| 4 | 65 / 30 / 56 / 94 | 64 / 28 / 52 / 94 | 96 / 87 / 120 / 177 | 76 / 71 / 101 / 157 | 76 / 53 / 76 / 51 | 136 / 142 / 172 / 216 |
+| 8 | 94 / 51 / 80 / 138 | 94 / 51 / 78 / 137 | 193 / 148 / 180 / 262 | 115 / 76 / 102 / 165 | 102 / 66 / 89 / 73 | 323 / 322 / 344 / 412 |
+| 16 | 168 / 132 / 154 / 258 | 124 / 129 / 152 / 251 | 522 / 316 / 342 / 617 | 218 / 142 / 168 / 284 | 151 / 101 / 121 / 116 | 987 / 852 / 875 / 1025 |
+| 32 | 419 / 296 / 318 / 701 | 214 / 122 / 148 / 256 | 1613 / 855 / 881 / 1980 | 609 / 305 / 342 / 625 | 246 / 170 / 190 / 206 | 3178 / 2543 / 2566 / 4998 |
+| 64 | 1291 / 833 / 862 / 2005 | 494 / 291 / 311 / 444 | 4751 / 2538 / 2567 / 6726 | 1712 / 841 / 862 / 2220 | 440 / 303 / 322 / 357 | 9394 / 7414 / 7429 / 16947 |
+| 256 | 11781 / 7584 / 7650 / 19220 | 4100 / 2437 / 2488 / 3780 | 39179 / 22826 / 22893 / 58802 | 13666 / 7426 / 7462 / 19411 | 1622 / 1129 / 1157 / 1947 | 77744 / 66575 / 66655 / 152408 |
 
-- **MPFR is faster than Turquoise nearly everywhere** (not in products of 256 limbs by one). Into a preallocated result: 1.1× to 5.6×
-  for sums, 1.3× to 3.2× for products, 1.8× to 3.2× for quotients to the operands' precision.
+- **MPFR is faster than Turquoise nearly everywhere.** Into a preallocated result: 1.1× to 5.2×
+  for sums, 1.3× to 2.9× for products, 1.1× to 1.9× for quotients to the operands' precision.
 - **At 1 to 8 limbs much of that is allocation.** An `init2` and `clear` cost MPFR 20 to 30 ns a
-  result. Counting them, Turquoise is ahead at one limb and 1.1× to 1.7× behind on sums and
-  products at 2 to 8. Turquoise returns new floats, and some operations allocate more than once.
-- **A quotient to half the precision was the widest gap**, up to 4.7× at 256 limbs, when Turquoise
-  divided in full. With the truncated division (the times above) it is 2.0× to 2.5× from 4 limbs.
+  result. Counting them, Turquoise is ahead at one limb, 1.1× to 1.6× behind on sums and
+  products at 2 to 8, and level or ahead on quotients at 2 and 4. Each of its operations at 2
+  limbs allocates once, for the result; what is left at these sizes is the general code's many
+  small steps, which only paths written for two limbs would remove.
+- **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
+  and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
 - **From 32 limbs products and squares are 1.3× to 1.6× behind**, which allocation does not explain.
 - These times read only the exponent and one limb of each result. `benches/float_add`,
   `float_mul` and `float_div` hash every limb of it on the clock, through a new `Vec`, which hid

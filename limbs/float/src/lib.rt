@@ -10,6 +10,7 @@
 
 use base::rounding::RoundingMode;
 use core::cmp::Ordering;
+use limbs_quotient::NEWTON_DIV_THRESHOLD;
 
 ghost { from Rattle.limbs_value.specs.Value use value };
 ghost { from native.Bits use test_bit };
@@ -17,10 +18,11 @@ ghost { from Rattle.base.specs.Rounding use round_div };
 ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
 ghost { from native.Bool use eqb };
 ghost { from std.Bool use cond, not, ◌&&◌ };
-ghost { from native.List use get_or, replicate };
+ghost { from native.List use drop, get_or, replicate, take };
 
 /// Bit `index` of the number.
 #[total]
+#[inline(always)]
 pub fn bit_at(xs: &[u64], index: u128) -> bool
     ensures { result ≡ test_bit (value xs.now) index }
 {
@@ -35,6 +37,7 @@ pub fn bit_at(xs: &[u64], index: u128) -> bool
 /// Whether `value / 2 ^ bits` is exact, and whether rounding it by `rm` takes the floor plus one.
 /// Only bits are read. `Exact` takes the floor: its callers have proved that the shift is exact.
 #[total]
+#[inline(always)]
 pub fn round_up(xs: &[u64], bits: u128, rm: RoundingMode) -> (bool, bool)
     ensures exact { result.0 ≡ eqb (value xs.now % 2 ^ bits) 0 }
     ensures up { round_div rm (value xs.now) (2 ^ bits) ≡ value xs.now / 2 ^ bits + cond result.1 1 0 }
@@ -84,6 +87,7 @@ pub fn widen(xs: &[u64], b: u128, p: u64) -> Vec<u64>
 
 /// Clears the low `bits` bits, for `bits < 64`: they lie in the lowest limb.
 #[total]
+#[inline(always)]
 pub fn clear_low_bits(xs: &mut [u64], bits: u64)
     requires nonempty { 1 ≤ length xs.old }
     requires short { bits < 64 }
@@ -96,6 +100,7 @@ pub fn clear_low_bits(xs: &mut [u64], bits: u64)
 
 /// A zero of `n ≥ 1` limbs made `2^(64n - 1)`: the significand of a carry to the next power of 2.
 #[total]
+#[inline(always)]
 pub fn set_top(xs: &mut [u64])
     requires nonempty { 1 ≤ length xs.old }
     requires zero { value xs.old ≡ 0 }
@@ -130,6 +135,7 @@ pub fn floor_shifted(xs: &[u64], t: u128, pad: u64, l: usize) -> Vec<u64>
 /// `floor_shifted`, in the number's own buffer: the shift is done in place, then the vector is cut
 /// to `l` limbs.
 #[total]
+#[inline(always)]
 pub fn floor_shifted_owned(mut xs: Vec<u64>, t: u128, pad: u64, l: usize) -> Vec<u64>
     requires short { pad < 64 }
     requires low { 2 ^ (64 * l - 1) ≤ value xs / 2 ^ t * 2 ^ pad }
@@ -195,6 +201,7 @@ pub fn round(xs: &[u64], b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, 
 /// the vector is cut to the significand's length, so nothing is allocated unless a left shift
 /// outgrows the buffer.
 #[total]
+#[inline(always)]
 pub fn round_owned(xs: Vec<u64>, b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, Ordering)
     requires prec_pos { 1 ≤ p }
     requires at_least { p ≤ b }
@@ -422,6 +429,7 @@ pub fn gap_sum_split(add: bool, xs: &[u64], ys: &[u64], h: u128) -> (Vec<u64>, u
 /// zero, and whether `rm` rounds the quotient by `2^bits` up. The guard limb is read for the
 /// rounding bit only when `bits = 64`, and otherwise only for whether it is zero.
 #[total]
+#[inline(always)]
 pub fn round_up_pair(xs: &[u64], guard: u64, bits: u128, rm: RoundingMode) -> (bool, bool)
     requires wide { 64 ≤ bits }
     ensures exact { result.0 ≡ eqb ((value xs.now * 2 ^ 64 + guard) % 2 ^ bits) 0 }
@@ -468,6 +476,7 @@ pub fn round_up_pair(xs: &[u64], guard: u64, bits: u128, rm: RoundingMode) -> (b
 /// `round_owned` for the number `x·2^64 + guard` of `b ≥ p + 64` bits: every kept bit lies in
 /// `x`, which is rounded in its own buffer, and the guard limb only decides the rounding.
 #[total]
+#[inline(always)]
 pub fn round_pair(xs: Vec<u64>, guard: u64, b: u128, p: u64, rm: RoundingMode) -> (Vec<u64>, bool, Ordering)
     requires prec_pos { 1 ≤ p }
     requires at_least { p + 64 ≤ b }
@@ -610,7 +619,7 @@ pub fn short_product_split(xs: &[u64], ys: &[u64], k: usize, square: bool) -> (b
     let ny = ys.len();
     let xh = &xs[nx - k..];
     let yh = &ys[ny - k..];
-    let t = if square { limbs_product::square(xh) } else { limbs_product::mul(xh, yh) };
+    let mut t = if square { limbs_product::square(xh) } else { limbs_product::mul(xh, yh) };
     let c = t[k];
     if c == 0 || c >= u64::MAX - 1 {
         return (false, Vec::new(), 0);
@@ -619,18 +628,18 @@ pub fn short_product_split(xs: &[u64], ys: &[u64], k: usize, square: bool) -> (b
     if guard & 1 == 0 {
         guard += 1;
     }
-    let top = t[k + 2..].to_vec();
-    (true, top, guard)
+    limbs_shift::shr_in_place(&mut t, 64 * (k as u128 + 2));
+    (true, t, guard)
 }
 
-/// The limbs of `x·2^(64z)`: `z` zero limbs, then `xs`.
+/// The limbs of `x·2^(64z)`: `z` zero limbs, then `xs`. There is room for one more limb.
 #[total]
 #[inline(always)]
 fn above_zeros(xs: &[u64], z: usize) -> Vec<u64>
     requires z_small { z < 2 ^ 62 }
     ensures { result ≡ replicate z 0 ++ xs.now }
 {
-    let mut num: Vec<u64> = Vec::with_capacity(z + xs.len());
+    let mut num: Vec<u64> = Vec::with_capacity(z + xs.len() + 1);
     num.resize_with_copies(z, 0);
     for &x in xs {
         num.push(x);
@@ -638,24 +647,71 @@ fn above_zeros(xs: &[u64], z: usize) -> Vec<u64>
     num
 }
 
-/// `⌊x·2^(64z) / y⌋`, and whether the division is exact, by dividing in full:
-/// `limbs_div::div_mod_limb` for a one-limb `y`, else `limbs_quotient::div_mod`.
+/// The limbs `xs`, then `ys`.
+#[total]
+fn joined(mut xs: Vec<u64>, ys: &[u64]) -> Vec<u64>
+    ensures { result ≡ xs ++ ys.now }
+{
+    for &y in ys {
+        xs.push(y);
+    }
+    xs
+}
+
+/// The number `a` divided by `ys`, of `n ≥ 2` limbs: the remainder in the low `n` limbs of the
+/// result, and the quotient above it. For a `ys` with its top bit set, as every significand has,
+/// `limbs_quotient::div_mod_in_place` divides in `a`'s own buffer, which has room for the
+/// quotient's top limb: nothing is allocated. Otherwise, and where Newton's method is faster,
+/// `limbs_quotient::div_mod`.
 #[total]
 #[inline(always)]
-fn quotient_full(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, bool)
+fn divide(mut a: Vec<u64>, ys: &[u64]) -> Vec<u64>
+    requires two { 2 ≤ length ys.now }
+    requires longer { length ys.now ≤ length a }
+    requires y_top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures remainder { value (take (length ys.now) result) ≡ value a % value ys.now }
+    ensures quotient { value (drop (length ys.now) result) ≡ value a / value ys.now }
+    ensures length { length result ≡ length a + 1 }
+{
+    let n = ys.len();
+    if ys[n - 1] >= 0x8000_0000_0000_0000 && (n < NEWTON_DIV_THRESHOLD || a.len() - n < n) {
+        let top = limbs_quotient::div_mod_in_place(&mut a, ys);
+        a.push(top);
+        a
+    } else {
+        let (q, r) = limbs_quotient::div_mod(&a, ys);
+        joined(r, &q)
+    }
+}
+
+/// `⌊x·2^(64z) / y⌋`, and whether the division is exact, by dividing in full. The quotient is the
+/// limbs of the buffer returned from the index returned up: those below it are the remainder that
+/// `divide` leaves. A one-limb `y` divides in place too, by `limbs_div::div_mod_limb_in_place`.
+#[total]
+#[inline(always)]
+fn quotient_full(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, usize, bool)
     requires y_top { 0 < get_or ys.now (length ys.now - 1) 0 }
     requires long { length ys.now ≤ z + length xs.now }
     requires z_small { z < 2 ^ 62 }
-    ensures quotient { value result.0 ≡ value xs.now * 2 ^ (64 * z) / value ys.now }
-    ensures exact { result.1 ≡ eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0 }
+    ensures quotient { value (drop result.1 result.0) ≡ value xs.now * 2 ^ (64 * z) / value ys.now }
+    ensures exact { result.2 ≡ eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0 }
+    ensures inside { result.1 ≤ length result.0 }
 {
-    let num = above_zeros(xs, z);
-    if ys.len() == 1 {
-        let (q, r) = limbs_div::div_mod_limb(&num, ys[0]);
-        (q, r == 0)
+    let mut num = above_zeros(xs, z);
+    let n = ys.len();
+    if n == 1 {
+        let y = ys[0];
+        if y >= 0x8000_0000_0000_0000 {
+            let r = limbs_div::div_mod_limb_in_place(&mut num, y);
+            (num, 0, r == 0)
+        } else {
+            let (q, r) = limbs_div::div_mod_limb(&num, y);
+            (q, 0, r == 0)
+        }
     } else {
-        let (q, r) = limbs_quotient::div_mod(&num, ys);
-        (q, limbs_cmp::all_zero(&r))
+        let a = divide(num, ys);
+        let exact = limbs_cmp::all_zero(&a[..n]);
+        (a, n, exact)
     }
 }
 
@@ -664,7 +720,8 @@ fn quotient_full(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, bool)
 /// `y` and as many fewer of `N`. With `N = N_h·B + N_l` and `D = D_h·B + D_l`, let `q` and `r` be
 /// the quotient and remainder of `N_h` by `D_h`. Then `N − q·D = r·B + N_l − q·D_l`, which is below
 /// `D`, and positive if `q < r`. So if `q < r` the result is `true` and `q`, which is `⌊N / D⌋`, and
-/// the division is inexact. Otherwise nothing is decided, and the result is `false`.
+/// the division is inexact. Otherwise nothing is decided, and the result is `false`. The quotient
+/// is the limbs of the buffer from `k` up.
 #[total]
 #[inline(never)]
 fn quotient_high(xs: &[u64], ys: &[u64], z: usize, k: usize) -> (bool, Vec<u64>)
@@ -674,20 +731,21 @@ fn quotient_high(xs: &[u64], ys: &[u64], z: usize, k: usize) -> (bool, Vec<u64>)
     requires long { length ys.now ≤ z + length xs.now }
     requires z_small { z < 2 ^ 62 }
     ensures decided {
-        result.0 ≡ true → (value result.1 ≡ value xs.now * 2 ^ (64 * z) / value ys.now)
+        result.0 ≡ true → (value (drop k result.1) ≡ value xs.now * 2 ^ (64 * z) / value ys.now)
             × (eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0 ≡ false)
     }
+    ensures inside { k ≤ length result.1 }
 {
     let b = ys.len() - k;
     let (from, above) = if b <= z { (0, z - b) } else { (b - z, 0) };
     let num = above_zeros(&xs[from..], above);
-    let (q, r) = limbs_quotient::div_mod(&num, &ys[b..]);
-    if q.len() == r.len() {
-        if let Ordering::Less = limbs_cmp::cmp_same_length(&q, &r) {
-            return (true, q);
+    let a = divide(num, &ys[b..]);
+    if a.len() - k == k {
+        if let Ordering::Less = limbs_cmp::cmp_same_length(&a[k..], &a[..k]) {
+            return (true, a);
         }
     }
-    (false, q)
+    (false, a)
 }
 
 /// **A quotient with a sticky bit**, for rounding `x·2^(64z) / y`: with `q = ⌊x·2^(64z) / y⌋`, the
@@ -696,7 +754,8 @@ fn quotient_high(xs: &[u64], ys: &[u64], z: usize, k: usize) -> (bool, Vec<u64>)
 /// at least two of its bits are dropped. When `q` has fewer limbs than `y`, as for a precision
 /// below the operands', `quotient_high` divides by as many top limbs of `y` as `q` has: the
 /// remainder is then nearly always above `q`, which decides. Otherwise `quotient_full`.
-/// The limbs above the lowest are the quotient's own buffer, its first limb removed.
+/// For a `y` with its top bit set the dividend's buffer is the only one: it is divided in place, and
+/// the limbs of `q` above the lowest are moved down to its start.
 #[total]
 pub fn quotient_split(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, u64)
     requires y_top { 0 < get_or ys.now (length ys.now - 1) 0 }
@@ -709,18 +768,15 @@ pub fn quotient_split(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, u64)
     }
 {
     let k = z + xs.len() - ys.len() + 1;
-    let (mut q, exact) = if k >= 2 && k < ys.len() {
-        let (decided, q) = quotient_high(xs, ys, z, k);
-        if decided { (q, false) } else { quotient_full(xs, ys, z) }
+    let (mut a, n, exact) = if k >= 2 && k < ys.len() {
+        let (decided, a) = quotient_high(xs, ys, z, k);
+        if decided { (a, k, false) } else { quotient_full(xs, ys, z) }
     } else {
         quotient_full(xs, ys, z)
     };
-    let low = if q.len() > 0 { q[0] } else { 0 };
+    let low = if n < a.len() { a[n] } else { 0 };
     let bump = !exact && low & 1 == 0;
     let guard = if bump { low + 1 } else { low };
-    // The quotient's buffer, less its lowest limb, is the result: nothing more is allocated.
-    if q.len() > 0 {
-        q.remove(0);
-    }
-    (q, guard)
+    limbs_shift::shr_in_place(&mut a, 64 * (n as u128 + 1));
+    (a, guard)
 }
