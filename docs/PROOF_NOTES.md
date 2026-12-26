@@ -1818,3 +1818,17 @@ the Toom-3 notes:
   has `value-ge-top` and `value-lt`, so a value in `[2^(64k−1), 2^(64k))` has exactly `k` limbs
   (`limbs-count` in `float/proofs/Compare.antt`); a `Small` one has `k = 1`. That turns a limb
   routine's contract, written in `length`, into one in a precision.
+- **A `prove!` before a panic is a fact for the panic's goal.** In `add_magnitudes` the far case's
+  Exact panic needs the bracket (`FarCase`) to show that the sum is no float; with the panic above
+  the `prove!`, its goal could not see it. Put the claim first.
+- **A `Σ` in a `prove!` comes back flat.** `FarCase`'s `(r s1 s2) × Far … × … × …` is read with
+  `F.0` to `F.5`; a typed `let F : FarCase … = known.prove in` makes the fields reachable.
+- **A precondition you can't drop becomes a panic clause.** `add_magnitudes` shifts by up to a
+  width, which panics past `2^64`; dropping the bound `p < 2^62` left that shift's goal open. The
+  public functions test it and panic, and `AddPanics` says so (`huge`), rather than strengthening
+  a `requires` that callers would have to meet.
+- **Carry a rounding between two descriptions of one value with `subst` on the value.** A zero
+  operand gives `round_finite`'s `FitsVal` at `some (fin v)`, and the goal wants it at
+  `sum x y = some (fin (rat 0 + v))`: `subst (λ t. FitsVal p rm zs t result) e`, with `e` from
+  FieldLaws' `zero-add` or `add-zero`. Write the family's other arguments in full; `_` there was
+  refused as not inferable.

@@ -1,0 +1,382 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Adding the magnitudes of two floats (`add_magnitudes` in `src/add.rt`). Both magnitudes are
+-- put on the scale `2^(eb - W)` of naturals relative to the larger exponent `eb`, with
+-- `W = d + wc` for the gap `d`, or the larger width. Near, the sum is that natural; far, it is
+-- bracketed between `c/2` and `(c+1)/2` units of `2^(eb - prec)` for `c` the top `prec + 1`
+-- bits of `b`, less one for a difference that drops nothing of `b`.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use add-mul, div-add-mod', mul-le-mul_right, mul-lt-mul_of_pos_right, mul_assoc, mul_comm, mul-one, pow-add
+from Rattle.big_exponent_float.specs.Value use pow2, signed
+from Rattle.big_exponent_float.specs.Convert use brackets, scaled_value
+from Rattle.big_exponent_float.specs.Target use is-float
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-mul, pow2-add
+from Rattle.big_exponent_float.specs.Lemmas.Convert use lt-cancel, member-divides
+from Rattle.big_exponent_float.specs.Lemmas.Add use shifted-scale
+from Rattle.float.specs.Lemmas.Compare use rescale
+from Rattle.float.specs.Add use combine
+from Rattle.base.specs.RoundingTarget use fin
+from reals.Field.CompleteField use OrderedField, rat, ◌+◌ as ◌+ᵣ◌
+from reals.Field.FieldLaws use rat-add, zero-add
+from std.Bool use Bool, cond, false, true, not
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Exponents
+
+-- `c`'s scale, `ec - wc`, is `eb - (d + wc)` for the gap `d`.
+pub exp-gap : (eb ec : ℤ) (d wc : ℕ) → ec ≤ℤ eb → d ≡ positive_part (eb -ℤ ec)
+    → ec -ℤ pos wc ≡ eb -ℤ pos (d + wc)
+exp-gap eb ec d wc le e =
+    let a1 = positive_part-add eb (neg_ℤ ec) in
+    let b1 = negative_part-add eb (neg_ℤ ec) in
+    let a2 = positive_part-add ec (neg_ℤ (pos wc)) in
+    let b2 = negative_part-add ec (neg_ℤ (pos wc)) in
+    let a3 = positive_part-add eb (neg_ℤ (pos (d + wc))) in
+    let b3 = negative_part-add eb (neg_ℤ (pos (d + wc))) in
+    let c1 = positive_part-neg ec in
+    let d1 = negative_part-neg ec in
+    let c2 = positive_part-neg (pos wc) in
+    let d2 = negative_part-neg (pos wc) in
+    let c3 = positive_part-neg (pos (d + wc)) in
+    let d3 = negative_part-neg (pos (d + wc)) in
+    eq_of_parts _ _ (omega (le.by_parts, e, a1, b1, a2, b2, a3, b3, c1, d1, c2, d2, c3, d3))
+
+-- ---- ℚ
+
+-- A difference of naturals, in ℚ.
+pub nat-sub : (x y : ℕ) → y ≤ x → nat x -ℚ nat y ≡ nat (x - y)
+nat-sub x y le =
+    let e : nat x ≡ nat (x - y) +ℚ nat y = ap nat (omega le) ∙ Q.nat-add (x - y) y in
+    ap (λ t. t -ℚ nat y) e ∙ Q.add_assoc (nat (x - y)) (nat y) (Q.neg (nat y)) ∙ ap (λ t. nat (x - y) +ℚ t) (Q.add-neg (nat y))
+      ∙ Q.add-zero (nat (x - y))
+
+-- `x·P ± y·P = (x ± y)·P`.
+pub combine-scale : (add : Bool) (x y : ℕ) (P : ℚ) → (add ≡ false → y ≤ x)
+    → combine add (nat x *ℚ P) (nat y *ℚ P) ≡ nat (cond add (x + y) (x - y)) *ℚ P
+combine-scale true x y P _ =
+    sym (ap (λ t. t *ℚ P) (Q.nat-add x y) ∙ Q.mul_comm (nat x +ℚ nat y) P
+      ∙ Q.mul-add P (nat x) (nat y) ∙ ap (λ t. t +ℚ P *ℚ nat y) (Q.mul_comm P (nat x)) ∙ ap (λ t. nat x *ℚ P +ℚ t) (Q.mul_comm P (nat y)))
+combine-scale false x y P le =
+    let l = le refl in
+    let e : nat x *ℚ P ≡ nat (x - y) *ℚ P +ℚ nat y *ℚ P =
+        ap (λ t. nat t *ℚ P) (omega l) ∙ ap (λ t. t *ℚ P) (Q.nat-add (x - y) y) ∙ Q.mul_comm (nat (x - y) +ℚ nat y) P
+          ∙ Q.mul-add P (nat (x - y)) (nat y) ∙ ap (λ t. t +ℚ P *ℚ nat y) (Q.mul_comm P (nat (x - y)))
+          ∙ ap (λ t. nat (x - y) *ℚ P +ℚ t) (Q.mul_comm P (nat y)) in
+    ap (λ t. t -ℚ nat y *ℚ P) e ∙ Q.add_assoc (nat (x - y) *ℚ P) (nat y *ℚ P) (Q.neg (nat y *ℚ P))
+      ∙ ap (λ t. nat (x - y) *ℚ P +ℚ t) (Q.add-neg (nat y *ℚ P)) ∙ Q.add-zero (nat (x - y) *ℚ P)
+
+-- **Both magnitudes on the scale `2^(eb - W)`**: `b`'s significand shifted by `W - wb`, `c`'s by
+-- `W - (d + wc)`.
+pub on-scale : (add : Bool) (mb mc wb wc d W : ℕ) (eb ec : ℤ) → ec -ℤ pos wc ≡ eb -ℤ pos (d + wc) → wb ≤ W
+    → d + wc ≤ W → (add ≡ false → mc * 2 ^ (W - (d + wc)) ≤ mb * 2 ^ (W - wb))
+    → combine add (nat mb *ℚ pow2 (eb -ℤ pos wb)) (nat mc *ℚ pow2 (ec -ℤ pos wc))
+      ≡ nat (cond add (mb * 2 ^ (W - wb) + mc * 2 ^ (W - (d + wc))) (mb * 2 ^ (W - wb) - mc * 2 ^ (W - (d + wc))))
+        *ℚ pow2 (eb -ℤ pos W)
+on-scale add mb mc wb wc d W eb ec gap hb hc le =
+    let x = mb * 2 ^ (W - wb) in
+    let y = mc * 2 ^ (W - (d + wc)) in
+    let B : nat mb *ℚ pow2 (eb -ℤ pos wb) ≡ nat x *ℚ pow2 (eb -ℤ pos W) = rescale mb wb W eb hb in
+    let C : nat mc *ℚ pow2 (ec -ℤ pos wc) ≡ nat y *ℚ pow2 (eb -ℤ pos W) =
+        ap (λ z. nat mc *ℚ pow2 z) gap ∙ rescale mc (d + wc) W eb hc in
+    rw (B, C) (combine-scale add x y (pow2 (eb -ℤ pos W)) le)
+
+-- A smaller magnitude on one scale has the smaller natural.
+pub scale-reflects : (x y : ℕ) (z : ℤ) → (nat x *ℚ pow2 z Q.≤ nat y *ℚ pow2 z → ⊥) → y < x
+scale-reflects x y z h =
+    let c : (y < x) ⊎ (x ≤ y) = omega in
+    elim c [ inl lt ↦ lt | inr ge ↦ absurd (h (scale-le x y z ge)) ]
+  where
+    scale-le : (m M : ℕ) (z : ℤ) → m ≤ M → nat m *ℚ pow2 z Q.≤ nat M *ℚ pow2 z
+    scale-le = Rattle.float.specs.Lemmas.Compare.scale-le
+
+-- ---- The far case in naturals
+
+-- Powers of two are strictly monotone.
+pub pow-lt-reflects : (x y : ℕ) → 2 ^ x < 2 ^ y → x < y
+pow-lt-reflects x y h =
+    let c : (x < y) ⊎ (y ≤ x) = omega in
+    elim c [ inl lt ↦ lt | inr ge ↦ absurd (omega (h, two-pow-le-two-pow y x ge)) ]
+
+-- `c` from `b`'s significand: `c · 2^s1 + r = mb · 2^s2` with `r < 2^s1`. With `j + s2 = s1 + a + 1`
+-- and `mc · 2^(s2 + 1) < 2^a`, twice the sum on the scale `2^(eb - W)`, `M ± 2mc` for
+-- `M = 2 · mb · 2^a`, against `D = 2^j`: `M = c·D + r·G` for `G = 2^(a + 1 - s2)`, which is above
+-- `4mc`, and `(r + 1)·G ≤ D`.
+pub far-split : (c r mb mc s1 s2 a j : ℕ) → c * 2 ^ s1 + r ≡ mb * 2 ^ s2 → r < 2 ^ s1 → j + s2 ≡ s1 + a + 1
+    → 0 < mc → mc * 2 ^ (s2 + 1) < 2 ^ a
+    → (2 * (mb * 2 ^ a) ≡ c * 2 ^ j + r * 2 ^ (a + 1 - s2)) × (r * 2 ^ (a + 1 - s2) + 2 ^ (a + 1 - s2) ≤ 2 ^ j)
+      × (4 * mc < 2 ^ (a + 1 - s2)) × (2 * mc < 2 ^ (j - 1))
+far-split c r mb mc s1 s2 a j e rl je mp h =
+    let g = a + 1 - s2 in
+    let G = 2 ^ g in
+    let hp : 2 ^ (s2 + 1) < 2 ^ a = omega (h, mul-le-mul_right (2 ^ (s2 + 1)) mp) in
+    let sa : s2 + 1 < a = pow-lt-reflects (s2 + 1) a hp in
+    let jg : j ≡ s1 + g = omega (je, sa) in
+    let pj : 2 ^ j ≡ 2 ^ s1 * G = ap (λ t. 2 ^ t) jg ∙ pow-add 2 s1 g in
+    let pa : 2 ^ (a + 1) ≡ 2 ^ s2 * G = ap (λ t. 2 ^ t) (omega sa) ∙ pow-add 2 s2 g in
+    let m1 : 2 * (mb * 2 ^ a) ≡ mb * 2 ^ s2 * G =
+        let t : 2 * 2 ^ a ≡ 2 ^ (a + 1) = omega (pow-add 2 a 1) in
+        grind only (t, pa, mul_assoc mb (2 ^ s2) G, mul_assoc 2 mb (2 ^ a), mul_comm 2 mb, mul_assoc mb 2 (2 ^ a)) in
+    let m2 : mb * 2 ^ s2 * G ≡ c * 2 ^ j + r * G =
+        ap (λ t. t * G) (sym e) ∙ add-mul (c * 2 ^ s1) r G ∙ ap (λ t. t + r * G) (mul_assoc c (2 ^ s1) G ∙ ap (λ t. c * t) (sym pj)) in
+    let r1 : r * G + G ≤ 2 ^ j =
+        let t : (r + 1) * G ≤ 2 ^ s1 * G = mul-le-mul_right G (omega rl) in
+        grind only (t, pj) in
+    let q1 : 4 * mc < G =
+        let t : 4 * mc * 2 ^ s2 < G * 2 ^ s2 =
+            grind only (h, pa, pow-add 2 s2 1, pow-add 2 a 1, mul_assoc mc (2 ^ s2) 2, mul_comm G (2 ^ s2)) in
+        lt-cancel (4 * mc) G (2 ^ s2) t in
+    let q2 : G ≤ 2 ^ j = two-pow-le-two-pow g j (omega (je, sa)) in
+    let j1 : 2 ^ j ≡ 2 * 2 ^ (j - 1) = ap (λ t. 2 ^ t) (omega (je, sa)) ∙ pow-add 2 1 (j - 1) in
+    (m1 ∙ m2, r1, q1, omega (q1, q2, j1))
+
+-- **The brackets of the far case**, from `M = c·D + Y` with `Y + G ≤ D`, `4mc < G` and `Y` zero
+-- or at least `G`: twice the exact quotient lies strictly between `c` and `c + 1`.
+pub far-add : (N c D M Y G mc : ℕ) → 2 * N ≡ M + 2 * mc → M ≡ c * D + Y → Y + G ≤ D → 4 * mc < G → 0 < mc
+    → brackets c true (2 * N) D
+far-add N c D M Y G mc n m y g mp = (omega (n, m, y, g, add-mul c 1 D), omega (n, m, mp))
+
+pub far-dropped : (N c D M Y G mc : ℕ) → 2 * N + 2 * mc ≡ M → M ≡ c * D + Y → Y + G ≤ D → 4 * mc < G → 0 < mc
+    → G ≤ Y → brackets c true (2 * N) D
+far-dropped N c D M Y G mc n m y g mp gy = (omega (n, m, y, g, add-mul c 1 D), omega (n, m, g, gy))
+
+-- With nothing dropped, the floor is one less.
+pub far-exact : (N c D M mc : ℕ) → 2 * N + 2 * mc ≡ M → M ≡ c * D → 2 * mc < D → 0 < mc
+    → (1 ≤ c) × brackets (c - 1) true (2 * N) D
+far-exact N c D M mc n m g mp =
+    let c0 : (c ≡ 0) ⊎ (1 ≤ c) = omega in
+    let one : 1 ≤ c = elim c0 [ inl z ↦ absurd (omega (n, m, mp, ap (λ t. t * D) z)) | inr o ↦ o ] in
+    let e : (c - 1 + 1) * D ≡ c * D = ap (λ t. t * D) (omega one) in
+    let f : (c - 1) * D + D ≡ c * D = omega (add-mul (c - 1) 1 D, e) in
+    (one, (omega (n, m, mp, e), omega (n, m, g, f)))
+
+-- ... and, one bit further, `2(c - 1) + 1` units of `D / 2`.
+pub far-low : (N c D D' M mc : ℕ) → 2 * N + 2 * mc ≡ M → M ≡ c * D → D ≡ 2 * D' → 2 * mc < D' → 0 < mc → 1 ≤ c
+    → brackets (2 * (c - 1) + 1) true (2 * N) D'
+far-low N c D D' M mc n m dd g mp one =
+    let a1 = add-mul (2 * (c - 1) + 1) 1 D' in
+    let a2 : (2 * (c - 1) + 1 + 1) * D' ≡ (2 * c) * D' = ap (λ t. t * D') (omega one) in
+    let a3 = mul_assoc 2 c D' in
+    let a4 : c * D ≡ 2 * (c * D') = ap (λ t. c * t) dd ∙ sym (mul_assoc c 2 D') ∙ ap (λ t. t * D') (mul_comm c 2) ∙ mul_assoc 2 c D' in
+    let e : (2 * (c - 1) + 1) * D' + D' ≡ c * D = omega (a1, a2, a3, a4) in
+    let f : (2 * (c - 1) + 1 + 1) * D' ≡ (2 * (c - 1) + 1) * D' + D' = omega a1 in
+    (omega (n, m, mp, e, f), omega (n, m, g, e))
+
+-- ---- A strict bracket is no float
+
+-- `N / (2D) · 2^(k + 1) = N / D · 2^k`.
+pub scaled-double : (s : Bool) (N D : ℕ) (k : ℤ) → 0 < D → scaled_value s N (2 * D) (k +ℤ pos 1) ≡ scaled_value s N D k
+scaled-double s N D k dp =
+    let q : N // (2 * D) *ℚ nat 2 ≡ N // D = frac-mul N (2 * D) 2 1 ∙ frac-eq (N * 2) (2 * D * 1) N D (omega dp) dp (grind only (mul_comm N 2, mul_assoc 2 D 1, mul-one D, mul_assoc N 2 D, mul_assoc 2 N D)) in
+    ap (λ t. signed s (N // (2 * D) *ℚ t)) (pow2-add k (pos 1) ∙ Q.mul_comm (pow2 k) (nat 2))
+      ∙ ap (signed s) (sym (Q.mul_assoc (N // (2 * D)) (nat 2) (pow2 k)) ∙ ap (λ t. t *ℚ pow2 k) q)
+
+-- `c < 2q < c + 1` has no solution.
+no-between : (c q D N : ℕ) → N ≡ q * D → brackets c true (2 * N) D → ⊥
+no-between c q D N e b =
+    let t = mul_assoc 2 q D in
+    let l : c * D < (2 * q) * D = omega (e, b.1, t) in
+    let h : (2 * q) * D < (c + 1) * D = omega (e, b.0, t) in
+    let l' = lt-cancel c (2 * q) D l in
+    let h' = lt-cancel (2 * q) (c + 1) D h in
+    absurd (omega (l', h'))
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- **A value strictly between `c/2` and `(c+1)/2` units of `2^k`**, for `c` of `p + 1` or
+  -- `p + 2` bits, is not a float of precision `p`: it lies in a binade where floats are whole
+  -- multiples of the unit `2^k` or `2^(k+1)`, and twice it is not a whole number.
+  pub far-not-float : (s : Bool) (N D p c : ℕ) (k : ℤ) → 1 ≤ p → 0 < D → 2 ^ p ≤ c → c < 2 ^ (p + 2)
+      → brackets c true (2 * N) D → is-float {R = R} p (fin (rat (scaled_value s N D k))) → ⊥
+  far-not-float s N D p c k one dp lo hi b f =
+      let p1 : 2 ^ p ≡ 2 * 2 ^ (p - 1) = let q : p ≡ p - 1 + 1 = omega one in omega (ap (λ t. 2 ^ t) q ∙ pow-add 2 (p - 1) 1) in
+      let p2 : 2 ^ (p + 1) ≡ 2 * 2 ^ p = omega (pow-add 2 p 1) in
+      let p3 : 2 ^ (p + 2) ≡ 2 * 2 ^ (p + 1) = let q : p + 2 ≡ p + 1 + 1 = omega in omega (ap (λ t. 2 ^ t) q ∙ pow-add 2 (p + 1) 1) in
+      let cd : 2 ^ p * D ≤ c * D = mul-le-mul_right D lo in
+      let cases : (c < 2 ^ (p + 1)) ⊎ (2 ^ (p + 1) ≤ c) = omega in
+      elim cases [
+        inl small ↦
+          let up : (c + 1) * D ≤ 2 ^ (p + 1) * D = mul-le-mul_right D (omega small) in
+          let l : 2 ^ (p - 1) * D ≤ N = grind only (b.1, cd, p1, mul_assoc 2 (2 ^ (p - 1)) D) in
+          let h : N < 2 ^ p * D = grind only (b.0, up, p2, mul_assoc 2 (2 ^ p) D) in
+          let z = member-divides {R = R} s N D p k one dp l h f in
+          no-between c (N / D) D N (omega (div-add-mod' N D, z)) b
+      | inr big ↦
+          let cd2 : 2 ^ (p + 1) * D ≤ c * D = mul-le-mul_right D big in
+          let up : (c + 1) * D ≤ 2 ^ (p + 2) * D = mul-le-mul_right D (omega hi) in
+          let l : 2 ^ (p - 1) * (2 * D) ≤ N =
+              grind only (b.1, cd2, p1, p2, mul_assoc 2 (2 ^ (p - 1)) D, mul_assoc (2 ^ (p - 1)) 2 D, mul_comm (2 ^ (p - 1)) 2, mul_assoc 2 (2 ^ p) D) in
+          let h : N < 2 ^ p * (2 * D) =
+              grind only (b.0, up, p3, p2, mul_assoc 2 (2 ^ (p + 1)) D, mul_assoc (2 ^ p) 2 D, mul_comm (2 ^ p) 2, mul_assoc 2 (2 ^ p) D) in
+          let f' = subst (λ x. is-float {R = R} p (fin (rat x))) (sym (scaled-double s N D k dp)) f in
+          let z = member-divides {R = R} s N (2 * D) p (k +ℤ pos 1) one (omega dp) l h f' in
+          let e : N ≡ (2 * (N / (2 * D))) * D = omega (div-add-mod' N (2 * D), z, mul_assoc (N / (2 * D)) 2 D) in
+          let ap2 : brackets (c) true (2 * N) D = b in
+          no-between' c (N / (2 * D)) D N e ap2
+      ]
+    where
+      no-between' : (c q D N : ℕ) → N ≡ (2 * q) * D → brackets c true (2 * N) D → ⊥
+      no-between' c q D N e b =
+          let l : c * D < (4 * q) * D = grind only (e, b.1, mul_assoc 2 (2 * q) D, mul_assoc 2 2 q) in
+          let h : (4 * q) * D < (c + 1) * D = grind only (e, b.0, mul_assoc 2 (2 * q) D, mul_assoc 2 2 q) in
+          absurd (omega (lt-cancel c (4 * q) D l, lt-cancel (4 * q) (c + 1) D h))
+
+-- ---- The far case, assembled
+
+-- **The far configuration**: `b`'s significand `mb` of `wb` bits, `c`'s `mc` of at most `wc`, a gap
+-- `d` at least two past both `wb` and `p`, and `c` read off `mb` as `c · 2^s1 + r = mb · 2^s2`
+-- (a shift right by `s1`, or left by `s2`) so that `c` has `p + 1` bits.
+pub record Far (p wb wc mb mc d c r s1 s2 : ℕ) : Type 0 where
+  pub one : 1 ≤ p
+  pub wb1 : 1 ≤ wb
+  pub lo : 2 ^ (wb - 1) ≤ mb
+  pub hi : mb < 2 ^ wb
+  pub mc0 : 0 < mc
+  pub mch : mc < 2 ^ wc
+  pub gap_b : wb + 2 ≤ d
+  pub gap_p : p + 2 ≤ d
+  pub split : c * 2 ^ s1 + r ≡ mb * 2 ^ s2
+  pub rl : r < 2 ^ s1
+  pub widths : wb + s2 ≡ p + 1 + s1
+  pub one_side : (s2 ≡ 0) ⊎ (s1 ≡ 0)
+
+-- What the far branch of `add_magnitudes` knows of `c` and `dropped`.
+abbrev pub FarCase : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+FarCase p wb wc mb mc d c dropped =
+    (r s1 s2 : ℕ) × Far p wb wc mb mc d c r s1 s2 × (dropped ≡ true → 0 < r) × (dropped ≡ false → r ≡ 0)
+
+-- The exact result's numerator on the scale `2^(eb - (d + wc))`.
+abbrev pub far_N : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+far_N add mb mc wb wc d = cond add (mb * 2 ^ (d + wc - wb) + mc) (mb * 2 ^ (d + wc - wb) - mc)
+
+-- `c` has `p + 1` bits.
+pub far-c : (p wb wc mb mc d c r s1 s2 : ℕ) → Far p wb wc mb mc d c r s1 s2 → (2 ^ p ≤ c) × (c < 2 ^ (p + 1))
+far-c p wb wc mb mc d c r s1 s2 f =
+    let e1 : 2 ^ (wb - 1) * 2 ^ s2 ≡ 2 ^ p * 2 ^ s1 = sym (pow-add 2 (wb - 1) s2) ∙ ap (λ t. 2 ^ t) (omega (f.widths, f.wb1)) ∙ pow-add 2 p s1 in
+    let e2 : 2 ^ wb * 2 ^ s2 ≡ 2 ^ (p + 1) * 2 ^ s1 = sym (pow-add 2 wb s2) ∙ ap (λ t. 2 ^ t) (omega (f.widths)) ∙ pow-add 2 (p + 1) s1 in
+    let l1 : 2 ^ (wb - 1) * 2 ^ s2 ≤ mb * 2 ^ s2 = mul-le-mul_right (2 ^ s2) f.lo in
+    let h1 : mb * 2 ^ s2 < 2 ^ wb * 2 ^ s2 = mul-lt-mul_of_pos_right f.hi (two-pow-pos s2) in
+    let a1 = add-mul c 1 (2 ^ s1) in
+    let lo : 2 ^ p < c + 1 = lt-cancel (2 ^ p) (c + 1) (2 ^ s1) (omega (e1, l1, f.split, f.rl, a1)) in
+    let hi : c < 2 ^ (p + 1) = lt-cancel c (2 ^ (p + 1)) (2 ^ s1) (omega (e2, h1, f.split)) in
+    (omega lo, hi)
+
+-- The parts of the far case in naturals: `a = d + wc - wb`, `j = d + wc - p`.
+pub far-parts : (p wb wc mb mc d c r s1 s2 : ℕ) → Far p wb wc mb mc d c r s1 s2
+    → (2 * (mb * 2 ^ (d + wc - wb)) ≡ c * 2 ^ (d + wc - p) + r * 2 ^ (d + wc - wb + 1 - s2))
+      × (r * 2 ^ (d + wc - wb + 1 - s2) + 2 ^ (d + wc - wb + 1 - s2) ≤ 2 ^ (d + wc - p))
+      × (4 * mc < 2 ^ (d + wc - wb + 1 - s2)) × (2 * mc < 2 ^ (d + wc - p - 1))
+      × (mc < mb * 2 ^ (d + wc - wb))
+far-parts p wb wc mb mc d c r s1 s2 f =
+    let a = d + wc - wb in
+    let h : mc * 2 ^ (s2 + 1) < 2 ^ a =
+        let le : wc + (s2 + 1) ≤ a = elim f.one_side [ inl z ↦ omega (z, f.gap_b, f.widths) | inr z ↦ omega (z, f.gap_p, f.widths) ] in
+        let t : mc * 2 ^ (s2 + 1) < 2 ^ wc * 2 ^ (s2 + 1) = mul-lt-mul_of_pos_right f.mch (two-pow-pos (s2 + 1)) in
+        omega (t, pow-add 2 wc (s2 + 1), two-pow-le-two-pow (wc + (s2 + 1)) a le) in
+    let s = far-split c r mb mc s1 s2 a (d + wc - p) f.split f.rl (omega (f.widths, f.gap_b, f.gap_p)) f.mc0 h in
+    let mb1 : 1 ≤ mb = omega (f.lo, two-pow-pos (wb - 1)) in
+    let m1 : 2 ^ a ≤ mb * 2 ^ a = omega (mul-le-mul_right (2 ^ a) mb1) in
+    let m2 : mc < 2 ^ a = omega (h, mul-le-mul_right {m = 1} {n = 2 ^ (s2 + 1)} mc (two-pow-pos (s2 + 1)), mul_comm mc (2 ^ (s2 + 1))) in
+    (s.0, s.1, s.2, s.3, omega (m1, m2))
+
+pub far-add-br : (p wb wc mb mc d c r s1 s2 : ℕ) → Far p wb wc mb mc d c r s1 s2
+    → brackets c true (2 * far_N true mb mc wb wc d) (2 ^ (d + wc - p))
+far-add-br p wb wc mb mc d c r s1 s2 f =
+    let q = far-parts p wb wc mb mc d c r s1 s2 f in
+    let G = 2 ^ (d + wc - wb + 1 - s2) in
+    far-add (far_N true mb mc wb wc d) c (2 ^ (d + wc - p)) (2 * (mb * 2 ^ (d + wc - wb))) (r * G) G mc omega q.0 q.1 q.2 f.mc0
+
+pub far-dropped-br : (p wb wc mb mc d c r s1 s2 : ℕ) → Far p wb wc mb mc d c r s1 s2 → 0 < r
+    → brackets c true (2 * far_N false mb mc wb wc d) (2 ^ (d + wc - p))
+far-dropped-br p wb wc mb mc d c r s1 s2 f rp =
+    let q = far-parts p wb wc mb mc d c r s1 s2 f in
+    let G = 2 ^ (d + wc - wb + 1 - s2) in
+    let gy : G ≤ r * G = omega (mul-le-mul_right {m = 1} {n = r} G rp) in
+    far-dropped (far_N false mb mc wb wc d) c (2 ^ (d + wc - p)) (2 * (mb * 2 ^ (d + wc - wb))) (r * G) G mc (omega q.4) q.0 q.1 q.2 f.mc0 gy
+
+pub far-exact-br : (p wb wc mb mc d c r s1 s2 : ℕ) → Far p wb wc mb mc d c r s1 s2 → r ≡ 0
+    → (1 ≤ c) × brackets (c - 1) true (2 * far_N false mb mc wb wc d) (2 ^ (d + wc - p))
+      × brackets (2 * (c - 1) + 1) true (2 * far_N false mb mc wb wc d) (2 ^ (d + wc - (p + 1)))
+far-exact-br p wb wc mb mc d c r s1 s2 f rz =
+    let q = far-parts p wb wc mb mc d c r s1 s2 f in
+    let N = far_N false mb mc wb wc d in
+    let D = 2 ^ (d + wc - p) in
+    let M = 2 * (mb * 2 ^ (d + wc - wb)) in
+    let G = 2 ^ (d + wc - wb + 1 - s2) in
+    let y0 : r * G ≡ 0 = omega (ap (λ t. t * G) rz) in
+    let m : M ≡ c * D = omega (q.0, y0) in
+    let n : 2 * N + 2 * mc ≡ M = omega q.4 in
+    let jj : d + wc - p ≡ d + wc - (p + 1) + 1 = omega (f.gap_p) in
+    let dd : D ≡ 2 * 2 ^ (d + wc - (p + 1)) = omega (ap (λ t. 2 ^ t) jj ∙ pow-add 2 (d + wc - (p + 1)) 1) in
+    let ex = far-exact N c D M mc n m (omega (q.3, dd)) f.mc0 in
+    let lw = far-low N c D (2 ^ (d + wc - (p + 1))) M mc n m dd (omega (q.3)) f.mc0 ex.0 in
+    (ex.0, ex.1, lw)
+
+-- **The far value**: the exact sum is `far_N / 2^(d + wc - q)` units of `2^(eb - q)`.
+pub far-value : (sign add : Bool) (mb mc wb wc d q : ℕ) (eb ec : ℤ) → ec -ℤ pos wc ≡ eb -ℤ pos (d + wc) → wb ≤ d + wc
+    → q ≤ d + wc → (add ≡ false → mc ≤ mb * 2 ^ (d + wc - wb))
+    → signed sign (combine add (nat mb *ℚ pow2 (eb -ℤ pos wb)) (nat mc *ℚ pow2 (ec -ℤ pos wc)))
+      ≡ scaled_value sign (far_N add mb mc wb wc d) (2 ^ (d + wc - q)) (eb -ℤ pos q)
+far-value sign add mb mc wb wc d q eb ec gap hb hq le =
+    let W = d + wc in
+    let z : W - W ≡ 0 = omega in
+    let one : mc * 2 ^ (W - W) ≡ mc = ap (λ t. mc * 2 ^ t) z ∙ mul-one mc in
+    let le' : add ≡ false → mc * 2 ^ (W - W) ≤ mb * 2 ^ (W - wb) = λ h. rw one (le h) in
+    let o = on-scale add mb mc wb wc d W eb ec gap hb (omega) le' in
+    let n : cond add (mb * 2 ^ (W - wb) + mc * 2 ^ (W - W)) (mb * 2 ^ (W - wb) - mc * 2 ^ (W - W)) ≡ far_N add mb mc wb wc d =
+        ap (λ t. cond add (mb * 2 ^ (W - wb) + t) (mb * 2 ^ (W - wb) - t)) one in
+    ap (signed sign) (o ∙ ap (λ t. nat t *ℚ pow2 (eb -ℤ pos W)) n)
+      ∙ sym (shifted-scale sign (far_N add mb mc wb wc d) W q eb hq)
+
+-- ---- Signs
+
+-- An additive inverse is unique.
+neg-unique : (a b : ℚ) → a +ℚ b ≡ Q.𝟘 → b ≡ Q.neg a
+neg-unique a b h =
+    sym (Q.add-zero b) ∙ ap (λ t. b +ℚ t) (sym (Q.add-neg a)) ∙ sym (Q.add_assoc b a (Q.neg a)) ∙ ap (λ t. t +ℚ Q.neg a) (Q.add_comm b a ∙ h)
+      ∙ Q.add_comm Q.𝟘 (Q.neg a) ∙ Q.add-zero (Q.neg a)
+
+-- `(a + b) + (c + d) = (a + c) + (b + d)`.
+swap4 : (a b c d : ℚ) → (a +ℚ b) +ℚ (c +ℚ d) ≡ (a +ℚ c) +ℚ (b +ℚ d)
+swap4 a b c d =
+    Q.add_assoc a b (c +ℚ d) ∙ ap (λ t. a +ℚ t) (sym (Q.add_assoc b c d) ∙ ap (λ t. t +ℚ d) (Q.add_comm b c) ∙ Q.add_assoc c b d)
+      ∙ sym (Q.add_assoc a c (b +ℚ d))
+
+neg-add : (a b : ℚ) → Q.neg (a +ℚ b) ≡ Q.neg a +ℚ Q.neg b
+neg-add a b =
+    sym (neg-unique (a +ℚ b) (Q.neg a +ℚ Q.neg b)
+      (swap4 a b (Q.neg a) (Q.neg b) ∙ ap (λ t. t +ℚ (b +ℚ Q.neg b)) (Q.add-neg a) ∙ ap (λ t. Q.𝟘 +ℚ t) (Q.add-neg b) ∙ Q.add-zero Q.𝟘))
+
+neg-neg : (a : ℚ) → Q.neg (Q.neg a) ≡ a
+neg-neg a = sym (neg-unique (Q.neg a) a (Q.add_comm (Q.neg a) a ∙ Q.add-neg a))
+
+-- **A signed sum or difference** is the sum of the signed parts: `±(B + C) = ±B + ±C` and
+-- `±(B − C) = ±B + ∓C`.
+pub signed-combine : (s add : Bool) (B C : ℚ) → signed s (combine add B C) ≡ signed s B +ℚ signed (cond add s (not s)) C
+signed-combine true true B C = refl
+signed-combine true false B C = refl
+signed-combine false true B C = neg-add B C
+signed-combine false false B C = neg-add B (Q.neg C) ∙ ap (λ t. Q.neg B +ℚ t) (neg-neg C)
+
+-- Opposite signs cancel.
+pub signed-cancel : (s : Bool) (B : ℚ) → signed s B +ℚ signed (not s) B ≡ Q.𝟘
+signed-cancel true B = Q.add-neg B
+signed-cancel false B = Q.add_comm (Q.neg B) B ∙ Q.add-neg B
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- The same, in `R`.
+  pub rat-signed-combine : (s add : Bool) (B C : ℚ)
+      → rat {R = R} (signed s (combine add B C)) ≡ rat (signed s B) +ᵣ rat (signed (cond add s (not s)) C)
+  rat-signed-combine s add B C = ap rat (signed-combine s add B C) ∙ rat-add (signed s B) (signed (cond add s (not s)) C)
+
+  pub rat-signed-cancel : (s : Bool) (B : ℚ) → rat {R = R} (signed s B) +ᵣ rat (signed (not s) B) ≡ rat Q.𝟘
+  rat-signed-cancel s B = sym (rat-add (signed s B) (signed (not s) B)) ∙ ap rat (signed-cancel s B)
+
+  pub rat-zero-add : (x : R) → rat Q.𝟘 +ᵣ x ≡ x
+  rat-zero-add x = zero-add x

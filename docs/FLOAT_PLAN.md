@@ -186,15 +186,19 @@ Next, in order:
    a `u128`), so `Float` keeps an `i64` and calls `fit_range` only out of range. One limb to 53
    bits: 26 ns to 15 from a natural, 42 to 13 from a float. `BigExponentFloat`'s own conversions
    are now thin wrappers over the same functions. Rationals followed (`rational_parts`), with an `i128` exponent.
-2. **Addition and subtraction** (step 4 above). The rational conversion is done (2026-12-26): its
-   top bits decide the quotient, so a short result costs about 250 ns at any operand length (2.4×
-   MPFR's `mpfr_set_q`, faster than Malachite from 16 limbs on), and a long one is 0.75×
-   Malachite's, 2× MPFR's (ALGORITHMS). Comparison is done (2026-12-26): `PartialOrd` and
-   `PartialEq` for `Float` against `specs/Compare.antt` (values in ℚ with `±∞`, `none` for
-   `NaN`), with the traits' laws proved (`lemmas/Compare.antt`); 0.5 to 0.8 of Malachite's time,
-   and the same answers on 648,025 mixed pairs. `partial_cmp_abs`, comparisons with primitive
-   floats and integers, `Clone`, and a `Float` `cmp` by total order (Malachite's `ComparableFloat`)
-   are still to come.
+2. **Addition and subtraction** (step 4 above), done (2026-12-26): `add_prec_round_ref_ref`,
+   `sub_prec_round_ref_ref` and their `prec` and `round` forms, against `specs/Add.antt` (the
+   values' `spec_add`, NaN for `∞ − ∞`, Azurite's `addZeroSign`). The near case rounds the exact
+   integer sum once (`integer_parts`); the far case reads `⌊2x⌋` from `b`'s top bits and reuses
+   the rational conversion's `round_guarded`, so its cost does not grow with the gap. The same
+   answers as Malachite on 930,250 mixed sums and differences, but 4× its time at one limb and
+   about 2× at 256 (ALGORITHMS). The rational conversion and comparison were done before it.
+3. **Next**: a word path for addition (`p, p_b, p_c ≤ 64` in `u128`, no allocation) and a
+   one-buffer near case; `Add` and `Sub` for `Float`, whose `gives` must be in `Type 0` (the
+   rounding relation over ℝ is in `Type 1`, so the traits want it over ℚ, with a lemma carrying a
+   rounding from ℝ to ℚ); the by-value forms; then multiplication (step 5).
+   `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
+   `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
 ## Special functions
 

@@ -1,0 +1,106 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Addition and subtraction of floats (Malachite's `add_prec_round` and `sub_prec_round`): the
+-- exact sum or difference of the values (`spec_add`, `NaN` for `∞ − ∞`), correctly rounded and
+-- fitted into the range, with Azurite's `addZeroSign` for a zero result.
+
+from Rattle.float.specs.Value use FloatModel, nan, infinity, zero, finite, negate, to_val
+from Rattle.big_exponent_float.specs.Lift use obind
+from Rattle.big_exponent_float.specs.Arith use spec_add
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from Rattle.big_exponent_float.specs.Target use is-float
+use Rattle.big_exponent_float.specs.Value as Big
+from reals.Field.CompleteField use rat, ◌+◌
+from std.Option use some, none
+from Rattle.base.types use rounding-RoundingMode, Floor, Ceiling, Down, Up, Nearest, Exact
+from reals.Field.CompleteField use OrderedField
+from std.Bool use Bool, cond, false, true, not, ◌&&◌
+from std.Option use Option
+from Rattle.float.specs.Range use ExactOutOfRange
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from native.Bool use leb
+from std.Path use ◌≡◌
+from std.Logic use ◌⊎◌
+from Prim.Native.Nat use ℕ, ◌≤◌, ◌^◌
+from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌
+from Rattle.big_exponent_float.specs.Value use pow2, width
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌
+
+-- Whether the mode is not Floor.
+abbrev pub not_floor : rounding-RoundingMode → Bool
+not_floor Floor = false
+not_floor Ceiling = true
+not_floor Down = true
+not_floor Up = true
+not_floor Nearest = true
+not_floor Exact = true
+
+-- **The sign of a zero sum** (`true` for `+0`; Azurite's `addZeroSign`): two zeros of one sign
+-- keep it; any other zero sum, such as `x + (−x)`, is `+0`, or `−0` in Floor.
+abbrev pub add_zero_sign : FloatModel → FloatModel → rounding-RoundingMode → Bool
+add_zero_sign (zero s) (zero t) mode = cond s (cond t true (not_floor mode)) (cond t (not_floor mode) false)
+add_zero_sign nan _ mode = not_floor mode
+add_zero_sign (infinity _) _ mode = not_floor mode
+add_zero_sign (finite _ _ _ _) _ mode = not_floor mode
+add_zero_sign (zero _) nan mode = not_floor mode
+add_zero_sign (zero _) (infinity _) mode = not_floor mode
+add_zero_sign (zero _) (finite _ _ _ _) mode = not_floor mode
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- The exact sum of two finite nonzero floats.
+  abbrev pub finite_sum : Bool → ℤ → ℕ → ℕ → Bool → ℤ → ℕ → ℕ → Option (Ext R)
+  finite_sum sx ex px mx sy ey py my = some (fin (rat (Big.finite_value sx ex px mx) + rat (Big.finite_value sy ey py my)))
+
+  -- A value that is a number and no float of precision `p`: an `Exact` operation panics.
+  abbrev pub NotFloat : ℕ → Option (Ext R) → Type 0
+  NotFloat p none = ⊥
+  NotFloat p (some bot) = ⊥
+  NotFloat p (some top) = ⊥
+  NotFloat p (some (fin r)) = is-float {R = R} p (fin r) → ⊥
+
+  -- The exact sum of two floats' values.
+  abbrev pub sum : FloatModel → FloatModel → Option (Ext R)
+  sum a b = obind (to_val a) (λ u. obind (to_val b) (λ w. spec_add u w))
+
+-- `y`, negated if `flip`: subtraction adds the negation.
+abbrev pub flipped : Bool → FloatModel → FloatModel
+flipped flip y = cond flip (negate y) y
+
+-- The magnitude `m · 2^(e - width p)` of a finite float.
+abbrev pub magnitude : ℤ → ℕ → ℕ → ℚ
+magnitude e p m = nat m *ℚ pow2 (e -ℤ pos (width p))
+
+-- `a + b` or `a − b`.
+abbrev pub combine : Bool → ℚ → ℚ → ℚ
+combine add a b = cond add (a Q.+ b) (a Q.- b)
+
+-- Two finite floats one of whose precisions is `2^62` or more: such a significand could not be
+-- held in memory, and the sum may panic rather than shift by `2^64` bits or more.
+abbrev pub huge : FloatModel → FloatModel → Type 0
+huge (finite _ _ p _) (finite _ _ q _) = (2 ^ 62 ≤ p) ⊎ (2 ^ 62 ≤ q)
+huge nan _ = ⊥
+huge (infinity _) _ = ⊥
+huge (zero _) _ = ⊥
+huge (finite _ _ _ _) nan = ⊥
+huge (finite _ _ _ _) (infinity _) = ⊥
+huge (finite _ _ _ _) (zero _) = ⊥
+
+-- **When a sum may panic**: in `Exact`, a value that is no float of precision `p` or out of the
+-- range; or an operand too large to exist.
+abbrev pub AddPanics : ℕ → rounding-RoundingMode → FloatModel → FloatModel → Type 1
+AddPanics p mode x y =
+    ((mode ≡ Exact) × NotFloat {R = ℝ} p (sum {R = ℝ} x y)) ⊎ (ExactOutOfRange p mode (sum {R = ℝ} x y) ⊎ huge x y)
+
+-- The precision of a finite nonzero float, else 1 (Malachite's `significant_bits`).
+abbrev pub prec_or_one : FloatModel → ℕ
+prec_or_one (finite _ _ p _) = p
+prec_or_one nan = 1
+prec_or_one (infinity _) = 1
+prec_or_one (zero _) = 1
+
+-- The precision of a sum by `+` or `add_round`: the larger of the operands'.
+abbrev pub max_prec : FloatModel → FloatModel → ℕ
+max_prec x y = cond (leb (prec_or_one y) (prec_or_one x)) (prec_or_one x) (prec_or_one y)

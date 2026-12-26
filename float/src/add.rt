@@ -1,0 +1,388 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Addition and subtraction of `Float`s (`specs/Add.antt`), correctly rounded to a precision in a
+//! mode and fitted into the range, after Azurite's `addPrecRound` (Brent and Zimmermann, *Modern
+//! Computer Arithmetic*, §3.2, rounding once from the exact value). With `b` the operand of larger
+//! magnitude (or exponent, for a sum), `w` its significand's width, `T = max(w, p)` and the gap
+//! `d` between the exponents:
+//!
+//! * **near** (`d ≤ T + 1`): the exact sum or difference is an integer on the operands' common
+//!   scale, at most `T + w_c + 2` bits; `integer_parts` rounds it.
+//! * **far** (`d ≥ T + 2`): the other operand is below half an ulp of `b` at `T` bits, so the top
+//!   `p + 1` bits of `b`, less one for a difference that drops no bit of `b`, are `⌊2x⌋` for the
+//!   exact `x`, and `x` is not a whole number; `round_guarded` rounds from that. The cost does not
+//!   grow with the gap.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use integer::Integer;
+use natural::Natural;
+
+use crate::cmp::cmp_significands;
+use crate::{Float, MAX_EXPONENT};
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { from std.Option use some };
+ghost { from std.Bool use Bool };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+ghost { from native.Rat use ◌<◌ as ◌<ℚ◌ };
+ghost { use Rattle.float.specs.Lemmas.Add as AddLemmas };
+
+impl Float {
+    /// A correctly rounded finite result `±significand · 2^(e - w)` and its ordering, kept with an
+    /// `i64` exponent when in range, else fitted by `fit_range`.
+    fn from_rounded_parts(sign: bool, e: i128, significand: Natural, o: Ordering, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        requires prec_pos { 1 ≤ prec }
+        requires aligned { Big.Aligned prec significand }
+        ensures { result ≡ specs.Range.fit (Big.finite sign e prec significand) o prec rm true }
+        panics_only_if { (rm ≡ Exact) × (specs.Range.out_of_range (Big.finite sign e prec significand) ≡ true) }
+        total_if { ⊤ }
+    {
+        if e >= -(MAX_EXPONENT as i128) && e <= MAX_EXPONENT as i128 {
+            return (Float::Finite { sign, exponent: e as i64, precision: prec, significand }, o);
+        }
+        let exponent = Integer::from(e);
+        Float::fit_range((BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o), prec, rm, true)
+    }
+}
+
+/// `±(|b| + |c|)` (`add`) or `±(|b| − |c|)`, for finite `b` and `c` with `e_c ≤ e_b` (and
+/// `|c| < |b|` for a difference), rounded to `prec` bits by `rm`: the exponent, the significand
+/// and the ordering.
+fn add_magnitudes<level l>(
+    sign: bool,
+    add: bool,
+    eb: i64,
+    pb: u64,
+    mb: &Natural,
+    ec: i64,
+    pc: u64,
+    mc: &Natural,
+    prec: u64,
+    rm: RoundingMode,
+) -> (i128, Natural, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires b_range { specs.Value.InRange eb }
+    requires c_range { specs.Value.InRange ec }
+    requires b_aligned { Big.Aligned pb mb.now }
+    requires c_aligned { Big.Aligned pc mc.now }
+    requires b_small { pb < 2 ^ 62 }
+    requires c_small { pc < 2 ^ 62 }
+    requires order { ec ≤ℤ eb }
+    requires larger { add ≡ false → specs.Add.magnitude ec pc mc.now <ℚ specs.Add.magnitude eb pb mb.now }
+    ensures rounds {
+        BigLift.RoundsNum {R = ℝ} prec rm
+            (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb mb.now) (specs.Add.magnitude ec pc mc.now))))
+            (Big.finite sign result.0 prec result.1) result.2
+    }
+    ensures aligned { Big.Aligned prec result.1 }
+    panics_only_if {
+        (rm ≡ Exact) × (is_float {R = ℝ} prec (fin (rat (Big.signed sign
+            (specs.Add.combine add (specs.Add.magnitude eb pb mb.now) (specs.Add.magnitude ec pc mc.now))))) → ⊥)
+    }
+    total_if { ⊤ }
+{
+    let wb = pb as u128 + ((64 - pb % 64) % 64) as u128;
+    let wc = pc as u128 + ((64 - pc % 64) % 64) as u128;
+    let p = prec as u128;
+    let d = (eb - ec) as u128;
+    let t = if wb > p { wb } else { p };
+    if d >= t + 2 {
+        // Far: `c` is below half an ulp of `b` at `t` bits.
+        let (c, dropped) = if wb > p + 1 {
+            let s = wb - p - 1;
+            (mb >> s, !mb.divisible_by_power_of_two(s))
+        } else {
+            (mb << (p + 1 - wb), false)
+        };
+        prove! { AddLemmas.FarCase prec wb wc mb.now mc.now d c dropped };
+        if let RoundingMode::Exact = rm {
+            panic!("an Exact sum that is not a float");
+        }
+        let k = eb as i128 - prec as i128;
+        if add || dropped {
+            return BigExponentFloat::round_guarded(sign, c, true, k, prec, rm);
+        }
+        // A difference that drops nothing of `b` is just below `c`; for `c = 2^prec`, take one
+        // more bit so that the floor stays at least `2^prec`.
+        let c1 = c - Natural::Small(1);
+        if c1.significant_bits() > p {
+            return BigExponentFloat::round_guarded(sign, c1, true, k, prec, rm);
+        }
+        let c2 = (c1 << 1u128) + Natural::Small(1);
+        let k2 = eb as i128 - (prec as i128 + 1);
+        return BigExponentFloat::round_guarded(sign, c2, true, k2, prec, rm);
+    }
+    // Near: the exact result on the common scale `2^(eb - w)`, `w` the wider of `b`'s width and
+    // `c`'s width plus the gap.
+    let lc = d + wc;
+    let w = if wb > lc { wb } else { lc };
+    let x = mb << (w - wb);
+    let y = mc << (w - lc);
+    let s = if add { x + y } else { x - y };
+    let (bits, significand, carry, o) = BigExponentFloat::integer_parts(sign, s, prec, rm);
+    let u = eb as i128 - w as i128;
+    let e = if carry { u + bits as i128 + 1 } else { u + bits as i128 };
+    (e, significand, o)
+}
+
+impl Float {
+    /// `±m · 2^(e - w)` of precision `precision`, a finite nonzero float, rounded to `prec` bits by
+    /// `rm` and fitted into the range.
+    fn round_finite<level l>(sign: bool, exponent: i64, precision: u64, significand: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires in_range { specs.Value.InRange exponent }
+        requires aligned { Big.Aligned precision significand.now }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (rat (Big.finite_value sign exponent precision significand.now)))) result
+        }
+        panics_only_if {
+            ((rm ≡ Exact) × specs.Add.NotFloat {R = ℝ} prec (some (fin (rat (Big.finite_value sign exponent precision significand.now)))))
+              ⊎ specs.Range.ExactOutOfRange prec rm (some (fin (rat (Big.finite_value sign exponent precision significand.now))))
+        }
+        total_if { ⊤ }
+    {
+        let (m, carry, o) = BigExponentFloat::prec_round_parts(sign, precision, significand.clone(), prec, rm);
+        let e = if carry { exponent as i128 + 1 } else { exponent as i128 };
+        Float::from_rounded_parts(sign, e, m, o, prec, rm)
+    }
+
+    /// The sum of two finite nonzero floats, rounded to `prec` bits by `rm` and fitted into the
+    /// range; an exact zero is `+0`, or `-0` in `Floor`.
+    fn add_finite<level l>(
+        sx: bool,
+        ex: i64,
+        px: u64,
+        mx: &Natural,
+        sy: bool,
+        ey: i64,
+        py: u64,
+        my: &Natural,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires x_range { specs.Value.InRange ex }
+        requires y_range { specs.Value.InRange ey }
+        requires x_aligned { Big.Aligned px mx.now }
+        requires y_aligned { Big.Aligned py my.now }
+        requires x_small { px < 2 ^ 62 }
+        requires y_small { py < 2 ^ 62 }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm) (specs.Add.finite_sum sx ex px mx.now sy ey py my.now) result
+        }
+        panics_only_if {
+            ((rm ≡ Exact) × specs.Add.NotFloat {R = ℝ} prec (specs.Add.finite_sum sx ex px mx.now sy ey py my.now))
+              ⊎ specs.Range.ExactOutOfRange prec rm (specs.Add.finite_sum sx ex px mx.now sy ey py my.now)
+        }
+        total_if { ⊤ }
+    {
+        if sx == sy {
+            let (e, m, o) = if ex >= ey {
+                add_magnitudes(sx, true, ex, px, mx, ey, py, my, prec, rm)
+            } else {
+                add_magnitudes(sx, true, ey, py, my, ex, px, mx, prec, rm)
+            };
+            return Float::from_rounded_parts(sx, e, m, o, prec, rm);
+        }
+        let c = if ex > ey {
+            Ordering::Greater
+        } else if ex < ey {
+            Ordering::Less
+        } else {
+            cmp_significands(mx, px, my, py)
+        };
+        match c {
+            Ordering::Greater => {
+                let (e, m, o) = add_magnitudes(sx, false, ex, px, mx, ey, py, my, prec, rm);
+                Float::from_rounded_parts(sx, e, m, o, prec, rm)
+            }
+            Ordering::Less => {
+                let (e, m, o) = add_magnitudes(sy, false, ey, py, my, ex, px, mx, prec, rm);
+                Float::from_rounded_parts(sy, e, m, o, prec, rm)
+            }
+            Ordering::Equal => {
+                let zs = match rm {
+                    RoundingMode::Floor => false,
+                    _ => true,
+                };
+                (Float::Zero(zs), Ordering::Equal)
+            }
+        }
+    }
+}
+
+/// `x + y`, or `x - y` if `negate`, rounded to `prec` bits by `rm` and fitted into the range.
+fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires { 1 ≤ prec }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.now) rm)
+            (specs.Add.sum x.now (specs.Add.flipped negate y.now)) result
+    }
+    panics_only_if { specs.Add.AddPanics prec rm x.now (specs.Add.flipped negate y.now) }
+    total_if { ⊤ }
+{
+    match x {
+        Float::NaN => (Float::NaN, Ordering::Equal),
+        Float::Infinity(a) => match y {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(b) => {
+                if *a == (*b != negate) {
+                    (Float::Infinity(*a), Ordering::Equal)
+                } else {
+                    (Float::NaN, Ordering::Equal)
+                }
+            }
+            _ => (Float::Infinity(*a), Ordering::Equal),
+        },
+        Float::Zero(a) => match y {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(b) => (Float::Infinity(*b != negate), Ordering::Equal),
+            Float::Zero(b) => {
+                let s = if *a == (*b != negate) {
+                    *a
+                } else {
+                    match rm {
+                        RoundingMode::Floor => false,
+                        _ => true,
+                    }
+                };
+                (Float::Zero(s), Ordering::Equal)
+            }
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                Float::round_finite(*sign != negate, *exponent, *precision, significand, prec, rm)
+            }
+        },
+        Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } => match y {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(b) => (Float::Infinity(*b != negate), Ordering::Equal),
+            Float::Zero(_) => Float::round_finite(*sx, *ex, *px, mx, prec, rm),
+            Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } => {
+                if *px >= 1u64 << 62 || *py >= 1u64 << 62 {
+                    panic!("a significand too large to add");
+                }
+                Float::add_finite(*sx, *ex, *px, mx, *sy != negate, *ey, *py, my, prec, rm)
+            }
+        },
+    }
+}
+
+impl Float {
+    /// The precision of a finite nonzero float, else 1 (Malachite's `significant_bits`).
+    #[total]
+    fn prec_or_one(&self) -> u64
+        ensures value { result ≡ specs.Add.prec_or_one self.now }
+        ensures pos { 1 ≤ result }
+    {
+        match self {
+            Float::Finite { precision, .. } => *precision,
+            _ => 1,
+        }
+    }
+
+    /// `self + other`, rounded to `prec` bits by `rm` and fitted into the range, and how the
+    /// result compares with the exact sum (Malachite's `Float::add_prec_round_ref_ref`). `∞ − ∞`
+    /// is NaN; an exact zero is `+0`, or `-0` in `Floor`, unless both operands are zeros of one
+    /// sign. In `Exact`, an inexact or out-of-range sum panics.
+    pub fn add_prec_round_ref_ref<level l>(&self, other: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign self.now other.now rm) (specs.Add.sum self.now other.now) result
+        }
+        panics_only_if { specs.Add.AddPanics prec rm self.now other.now }
+        total_if { ⊤ }
+    {
+        add_or_sub(self, other, false, prec, rm)
+    }
+
+    /// `self - other`, as `self + (-other)` (Malachite's `Float::sub_prec_round_ref_ref`).
+    pub fn sub_prec_round_ref_ref<level l>(&self, other: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign self.now (specs.Value.negate other.now) rm)
+                (specs.Add.sum self.now (specs.Value.negate other.now)) result
+        }
+        panics_only_if { specs.Add.AddPanics prec rm self.now (specs.Value.negate other.now) }
+        total_if { ⊤ }
+    {
+        add_or_sub(self, other, true, prec, rm)
+    }
+
+    /// `self + other` to the nearest float of precision `prec` (Malachite's
+    /// `Float::add_prec_ref_ref`).
+    pub fn add_prec_ref_ref<level l>(&self, other: &Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Add.add_zero_sign self.now other.now Nearest) (specs.Add.sum self.now other.now) result
+        }
+        panics_only_if { specs.Add.huge self.now other.now }
+        total_if { ⊤ }
+    {
+        add_or_sub(self, other, false, prec, RoundingMode::Nearest)
+    }
+
+    /// `self - other` to the nearest float of precision `prec` (Malachite's
+    /// `Float::sub_prec_ref_ref`).
+    pub fn sub_prec_ref_ref<level l>(&self, other: &Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Add.add_zero_sign self.now (specs.Value.negate other.now) Nearest)
+                (specs.Add.sum self.now (specs.Value.negate other.now)) result
+        }
+        panics_only_if { specs.Add.huge self.now (specs.Value.negate other.now) }
+        total_if { ⊤ }
+    {
+        add_or_sub(self, other, true, prec, RoundingMode::Nearest)
+    }
+
+    /// `self + other` rounded by `rm` to the larger of the operands' precisions (Malachite's
+    /// `Float::add_round_ref_ref`).
+    pub fn add_round_ref_ref<level l>(&self, other: &Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.Add.max_prec self.now other.now) rm (specs.Add.add_zero_sign self.now other.now rm)
+                (specs.Add.sum self.now other.now) result
+        }
+        panics_only_if { specs.Add.AddPanics (specs.Add.max_prec self.now other.now) rm self.now other.now }
+        total_if { ⊤ }
+    {
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        add_or_sub(self, other, false, if p >= q { p } else { q }, rm)
+    }
+
+    /// `self - other` rounded by `rm` to the larger of the operands' precisions (Malachite's
+    /// `Float::sub_round_ref_ref`).
+    pub fn sub_round_ref_ref<level l>(&self, other: &Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.Add.max_prec self.now other.now) rm
+                (specs.Add.add_zero_sign self.now (specs.Value.negate other.now) rm) (specs.Add.sum self.now (specs.Value.negate other.now)) result
+        }
+        panics_only_if { specs.Add.AddPanics (specs.Add.max_prec self.now other.now) rm self.now (specs.Value.negate other.now) }
+        total_if { ⊤ }
+    {
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        add_or_sub(self, other, true, if p >= q { p } else { q }, rm)
+    }
+}
