@@ -16,7 +16,8 @@ ghost { from native.Bits use test_bit };
 ghost { from Rattle.base.specs.Rounding use round_div };
 ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
 ghost { from native.Bool use eqb };
-ghost { from std.Bool use cond };
+ghost { from std.Bool use cond, not, ◌&&◌ };
+ghost { from native.List use get_or, replicate };
 
 /// Bit `index` of the number.
 #[total]
@@ -620,4 +621,43 @@ pub fn short_product_split(xs: &[u64], ys: &[u64], k: usize, square: bool) -> (b
     }
     let top = t[k + 2..].to_vec();
     (true, top, guard)
+}
+
+/// **A quotient with a sticky bit**, for rounding `x·2^(64z) / y`: with `q = ⌊x·2^(64z) / y⌋`, the
+/// limbs of `q` above the lowest, and the lowest with its lowest bit set if the division left a
+/// remainder. That is `q` made odd when inexact, which rounds as the exact quotient does whenever
+/// at least two of its bits are dropped. `x` is written above `z` zero limbs and divided by
+/// `limbs_div::div_mod_limb` for a one-limb `y`, else by `limbs_quotient::div_mod`.
+/// The limbs above the lowest are the quotient's own buffer, its first limb removed.
+#[total]
+pub fn quotient_split(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, u64)
+    requires y_top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    requires long { length ys.now ≤ z + length xs.now }
+    requires z_small { z < 2 ^ 62 }
+    ensures split {
+        value result.0 * 2 ^ 64 + result.1
+          ≡ value xs.now * 2 ^ (64 * z) / value ys.now
+            + cond (not (eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0) && eqb (value xs.now * 2 ^ (64 * z) / value ys.now % 2) 0) 1 0
+    }
+{
+    let mut num: Vec<u64> = Vec::with_capacity(z + xs.len());
+    num.resize_with_copies(z, 0);
+    for &x in xs {
+        num.push(x);
+    }
+    let (mut q, exact) = if ys.len() == 1 {
+        let (q, r) = limbs_div::div_mod_limb(&num, ys[0]);
+        (q, r == 0)
+    } else {
+        let (q, r) = limbs_quotient::div_mod(&num, ys);
+        (q, limbs_cmp::all_zero(&r))
+    };
+    let low = if q.len() > 0 { q[0] } else { 0 };
+    let bump = !exact && low & 1 == 0;
+    let guard = if bump { low + 1 } else { low };
+    // The quotient's buffer, less its lowest limb, is the result: nothing more is allocated.
+    if q.len() > 0 {
+        q.remove(0);
+    }
+    (q, guard)
 }

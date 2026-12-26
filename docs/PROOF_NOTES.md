@@ -2005,3 +2005,28 @@ the Toom-3 notes:
   `add_in_place(&mut zs, ..)` needs `0 < length zs`, which `add_in_place`'s contract did not say;
   an `ensures length { length xs.old ≤ length xs.new }`, carried as `length args.xs.old ≤ n` in
   both invariants, fixed it.
+- **A quotient in a spec is easiest as ℚ's.** An ordered field's `inv` takes a proof that its
+  argument is apart from 0, so `finite_quotient` is `rat (x / y)` with ℚ's total `/`
+  (`x * inv y`), and the transfer to ℚ is `rat-rat`. `x / y ≡ z` then comes from `z * y ≡ x` and
+  `y ≢ 0` (`div-unique`: `mul_assoc`, `Q.mul-inv`, `mul-one`), with no order facts.
+- **A new clause on an old function costs its callers nothing if `panics_only_if` stays a flat
+  product.** `integer_parts_sticky` and `integer_parts_word` gained a `ratio` clause and a third
+  component of `panics_only_if`; the callers' `h.0` and `h.1` still name what they did.
+- **A premise that makes a clause true belongs in the clause, not in `requires`.**
+  `integer_parts_word`'s `ratio` clause holds only for `2^(p+1) ≤ s`; as a premise of the clause
+  it leaves the function's other callers alone, and the early `b ≤ p` return answers it by
+  contradiction.
+- **An answer that needs the parent's private lemmas can move to the parent.** The
+  `integer_parts_word` panic answer needed `ratio-facts` from `Lib.antt`, which `Add.antt` (a
+  submodule) cannot see; the answer moved to `Lib.antt`, which imports `two-words` and
+  `word-sig` from `Add`.
+- **`omega` does not substitute into a product.** With `Q ≡ q1` known, `Q * d` and `q1 * d`
+  are two atoms: hand it `ap (λ v. v * d) e`. The same for `(r + q * d) * A ≡ n * A`, which it
+  then multiplies out.
+- **An early `return` renumbers what follows.** Adding the one-word path to `div_finite` turned
+  the general path's `if-carry` and `from_rounded_parts` into `if-carry-2` and
+  `from_rounded_parts-2`, and gave the old names to the new path, so the old answers failed on
+  missing fields rather than on a wrong goal.
+- **`Vec::remove(0)` splits off a first limb without a copy**: `rest` gives
+  `take 0 q ++ drop (0 + 1) q`, and `take 0 q ≡ []` is `refl`.
+

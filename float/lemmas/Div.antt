@@ -1,0 +1,147 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The quotient of two finite floats (`div_finite` in `src/div.rt`): `±mx·2^a / ±my·2^b` is
+-- `±(mx·2^s / my)·2^(a − b − s)`, with the product of the signs, so the quotient of the shifted
+-- significands, a fraction of naturals, is the exact quotient on the scale `2^(a − b − s)`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌, ◌<◌ as ◌<ℚ◌
+from native.Nat use add-mul, div-add-mod', div-lt_iff_lt-mul, le-div_iff_mul-le, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from Rattle.big_exponent_float.specs.Value use Aligned, finite_value, pow2, signed, width
+from Rattle.big_exponent_float.specs.Convert use scaled_value
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-lt, negQ-zero, pow2-add, pow2-pos
+from Rattle.float.specs.Lemmas.Add use neg-neg
+from Rattle.float.specs.Lemmas.Mul use signed-mul
+from std.Bool use Bool, beq, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A quotient is what times the divisor gives the dividend.
+div-unique : (x y z : ℚ) → (y ≡ Q.𝟘 → ⊥) → z *ℚ y ≡ x → Q.◌/◌ x y ≡ z
+div-unique x y z ne e =
+    ap (λ t. t *ℚ Q.inv y) (sym e) ∙ Q.mul_assoc z y (Q.inv y) ∙ ap (λ t. z *ℚ t) (Q.mul-inv y ne) ∙ Q.mul-one z
+
+-- A signed positive magnitude is not 0.
+signed-nonzero : (s : Bool) (v : ℚ) → Q.𝟘 <ℚ v → signed s v ≡ Q.𝟘 → ⊥
+signed-nonzero true v h e = Q.<_irrefl Q.𝟘 (subst (λ t. Q.𝟘 <ℚ t) e h)
+signed-nonzero false v h e =
+    let z : v ≡ Q.𝟘 = sym (neg-neg v) ∙ ap Q.neg e ∙ negQ-zero in
+    Q.<_irrefl Q.𝟘 (subst (λ t. Q.𝟘 <ℚ t) z h)
+
+-- The quotient's sign times the divisor's is the dividend's.
+signed-back : (s t : Bool) (A B : ℚ) → signed (beq s t) A *ℚ signed t B ≡ signed s (A *ℚ B)
+signed-back true true A B = signed-mul true true A B
+signed-back true false A B = signed-mul false false A B
+signed-back false true A B = signed-mul false true A B
+signed-back false false A B = signed-mul true false A B
+
+-- `(x·2^s / y)·2^u · y·2^b = x·2^a` for `a = (u + b) + s`.
+scale-back : (x y s : ℕ) (a b u : ℤ) → 0 < y → a ≡ (u +ℤ b) +ℤ pos s
+    → (((x * 2 ^ s) // y) *ℚ pow2 u) *ℚ (nat y *ℚ pow2 b) ≡ nat x *ℚ pow2 a
+scale-back x y s a b u yp ae =
+    let F = (x * 2 ^ s) // y in
+    let U = pow2 u in
+    let Y = nat y in
+    let B = pow2 b in
+    let X = nat x in
+    let T = nat (2 ^ s) in
+    Q.mul_assoc F U (Y *ℚ B) ∙ ap (λ t. F *ℚ t) (sym (Q.mul_assoc U Y B) ∙ ap (λ t. t *ℚ B) (Q.mul_comm U Y) ∙ Q.mul_assoc Y U B)
+      ∙ sym (Q.mul_assoc F Y (U *ℚ B)) ∙ ap (λ t. t *ℚ (U *ℚ B)) (Q.//-mul (x * 2 ^ s) y yp ∙ Q.nat-mul x (2 ^ s))
+      ∙ ap (λ t. (X *ℚ T) *ℚ t) (sym (pow2-add u b)) ∙ Q.mul_assoc X T (pow2 (u +ℤ b))
+      ∙ ap (λ t. X *ℚ t) (Q.mul_comm T (pow2 (u +ℤ b)) ∙ sym (pow2-add (u +ℤ b) (pos s)) ∙ ap pow2 (sym ae))
+
+-- The scale of the quotient, as the code computes it: `a − b − s` for `a = ex − wx`, `b = ey − wy`.
+pub exp-quot : (ex ey : ℤ) (wx wy s : ℕ)
+    → ex -ℤ pos wx ≡ (((((ex -ℤ ey) -ℤ pos wx) +ℤ pos wy) -ℤ pos s) +ℤ (ey -ℤ pos wy)) +ℤ pos s
+exp-quot ex ey wx wy s =
+    let ny = neg_ℤ ey in
+    let nx = neg_ℤ (pos wx) in
+    let nw = neg_ℤ (pos wy) in
+    let ns = neg_ℤ (pos s) in
+    let t1 = ex +ℤ ny in
+    let t2 = t1 +ℤ nx in
+    let t3 = t2 +ℤ pos wy in
+    let t4 = t3 +ℤ ns in
+    let b = ey +ℤ nw in
+    let t5 = t4 +ℤ b in
+    eq_of_parts _ _ (omega
+      ( positive_part-add ex nx, negative_part-add ex nx
+      , positive_part-add ex ny, negative_part-add ex ny, positive_part-neg ey, negative_part-neg ey
+      , positive_part-add t1 nx, negative_part-add t1 nx
+      , positive_part-add t2 (pos wy), negative_part-add t2 (pos wy)
+      , positive_part-add t3 ns, negative_part-add t3 ns
+      , positive_part-add ey nw, negative_part-add ey nw
+      , positive_part-add t4 b, negative_part-add t4 b
+      , positive_part-add t5 (pos s), negative_part-add t5 (pos s)
+      , positive_part-neg (pos wx), negative_part-neg (pos wx), positive_part-neg (pos wy), negative_part-neg (pos wy)
+      , positive_part-neg (pos s), negative_part-neg (pos s) ))
+
+-- **The quotient of two finite values**, on the scale of the quotient of the significands.
+pub quotient-value : (sx sy : Bool) (ex ey : ℤ) (px py mx my s : ℕ) (u : ℤ) → 0 < my
+    → u ≡ (((ex -ℤ ey) -ℤ pos (width px)) +ℤ pos (width py)) -ℤ pos s
+    → scaled_value (beq sx sy) (mx * 2 ^ s) my u ≡ Q.◌/◌ (finite_value sx ex px mx) (finite_value sy ey py my)
+quotient-value sx sy ex ey px py mx my s u yp ue =
+    let a = ex -ℤ pos (width px) in
+    let b = ey -ℤ pos (width py) in
+    let A = ((mx * 2 ^ s) // my) *ℚ pow2 u in
+    let B = nat my *ℚ pow2 b in
+    let ae : a ≡ (u +ℤ b) +ℤ pos s = exp-quot ex ey (width px) (width py) s ∙ ap (λ t. (t +ℤ b) +ℤ pos s) (sym ue) in
+    let ypos : Q.𝟘 <ℚ nat my = frac-lt 0 1 my 1 omega omega (omega yp) in
+    let bpos : Q.𝟘 <ℚ B = Q.mul-pos (nat my) (pow2 b) ypos (pow2-pos b) in
+    sym (div-unique (finite_value sx ex px mx) (finite_value sy ey py my) (signed (beq sx sy) A)
+      (signed-nonzero sy B bpos)
+      (signed-back sx sy A B ∙ ap (signed sx) (scale-back mx my s a b u yp ae)))
+
+-- The shifted quotient has more than `p + 1` bits, and the divisor is no more than the shifted
+-- dividend.
+pub quotient-large : (mx my wx wy s p : ℕ) → 1 ≤ wx → 2 ^ (wx - 1) ≤ mx → my < 2 ^ wy → 0 < my → p + 2 + wy ≤ wx + s
+    → (2 ^ (p + 1) ≤ mx * 2 ^ s / my) × (my ≤ mx * 2 ^ s)
+quotient-large mx my wx wy s p one lo hi yp need =
+    let P = 2 ^ (p + 1) in
+    let a : P * my ≤ P * 2 ^ wy = mul-le-mul_left P (omega hi) in
+    let b : P * 2 ^ wy ≡ 2 ^ (p + 1 + wy) = sym (pow-add 2 (p + 1) wy) in
+    let c : 2 ^ (p + 1 + wy) ≤ 2 ^ ((wx - 1) + s) = two-pow-le-two-pow (p + 1 + wy) ((wx - 1) + s) (omega (need, one)) in
+    let d : 2 ^ ((wx - 1) + s) ≡ 2 ^ (wx - 1) * 2 ^ s = pow-add 2 (wx - 1) s in
+    let e : 2 ^ (wx - 1) * 2 ^ s ≤ mx * 2 ^ s = mul-le-mul_right (2 ^ s) lo in
+    let all : P * my ≤ mx * 2 ^ s = omega (a, b, c, d, e) in
+    let f : my ≤ P * my = omega (mul-le-mul_right my (two-pow-pos (p + 1))) in
+    ((le-div_iff_mul-le {k = my} {x = P} {y = mx * 2 ^ s} yp).1 all, omega (f, all))
+
+-- A divisor of `ly` limbs, its top limb not 0, that is no more than a dividend of `lx` limbs above
+-- `z` zero limbs has at most `z + lx` limbs.
+pub limbs-long : (X Y lx ly z : ℕ) → X < 2 ^ (64 * lx) → 2 ^ (64 * (ly - 1)) ≤ Y → Y ≤ X * 2 ^ (64 * z) → ly ≤ z + lx
+limbs-long X Y lx ly z hx hy le =
+    let a : X * 2 ^ (64 * z) < 2 ^ (64 * lx) * 2 ^ (64 * z) = mul-lt-mul_of_pos_right hx (two-pow-pos (64 * z)) in
+    let b : 2 ^ (64 * lx + 64 * z) ≡ 2 ^ (64 * lx) * 2 ^ (64 * z) = pow-add 2 (64 * lx) (64 * z) in
+    let c : (ly ≤ z + lx) ⊎ (z + lx + 1 ≤ ly) = omega in
+    elim c [
+      inl ok ↦ ok
+    | inr far ↦ absurd (omega (a, b, hy, le, two-pow-le-two-pow (64 * lx + 64 * z) (64 * (ly - 1)) (omega far)))
+    ]
+
+-- A quotient and a remainder are what satisfy the division's equation.
+pub quot-unique : (N d Q R : ℕ) → 0 < d → Q * d + R ≡ N → R < d → (N / d ≡ Q) × (N % d ≡ R)
+quot-unique N d Q R dp e lt =
+    let a : Q ≤ N / d = (le-div_iff_mul-le {k = d} {x = Q} {y = N} dp).1 (omega e) in
+    let b : N / d < Q + 1 = (div-lt_iff_lt-mul {k = d} {x = N} {y = Q + 1} dp).1 (omega (e, lt, add-mul Q 1 d)) in
+    let qe : N / d ≡ Q = omega (a, b) in
+    (qe, omega (div-add-mod' N d, e, ap (λ t. t * d) qe))
+
+-- The scale of a quotient of one-word significands.
+pub exp-word : (A : ℤ) (e : ℕ) → (A -ℤ pos 64) -ℤ pos e ≡ ((A -ℤ pos 64) +ℤ pos 64) -ℤ pos (64 + e)
+exp-word A e =
+    let n = neg_ℤ (pos 64) in
+    let ne = neg_ℤ (pos e) in
+    let nf = neg_ℤ (pos (64 + e)) in
+    let t = A +ℤ n in
+    eq_of_parts _ _ (omega
+      ( positive_part-add A n, negative_part-add A n, positive_part-add t ne, negative_part-add t ne
+      , positive_part-add t (pos 64), negative_part-add t (pos 64)
+      , positive_part-add (t +ℤ pos 64) nf, negative_part-add (t +ℤ pos 64) nf
+      , positive_part-neg (pos 64), negative_part-neg (pos 64), positive_part-neg (pos e), negative_part-neg (pos e)
+      , positive_part-neg (pos (64 + e)), negative_part-neg (pos (64 + e)) ))

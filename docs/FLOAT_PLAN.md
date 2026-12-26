@@ -241,7 +241,17 @@ Next, in order:
    multiplication at `(x, x)`. The significand is squared (`Natural::square`), on the short path
    only its top limbs. At full precision 1.3× to 1.9× faster than Malachite, whose square costs
    what its product does; to half the precision ahead up to 32 limbs and 8–9% behind above.
-8. **Next**: division (`div_prec_round` and its forms), then `reciprocal`.
+8. **Division**, done (2026-12-26): `div_prec_round_ref_ref` and its `_prec`, `_round`, by-value,
+   `_val_ref`, `_ref_val` and `_assign` forms, and `Div`/`DivAssign` (`src/div.rt`,
+   `specs/Div.antt`). The quotient `⌊m_x·2^(64z) / m_y⌋` of the significands with a sticky bit
+   (`limbs_float::quotient_split`) is rounded by `integer_parts_sticky`, whose new `ratio` clause
+   says that such a quotient rounds as `N / D` does; one-word significands to at most 64 bits
+   take one or two `u128` divisions and allocate nothing. The same results as Malachite on
+   566,150 quotients (`benches/float_div`). Level with Malachite to the operands' precision up
+   to 16 limbs and 1.05× to 1.4× faster above; **behind** to half the precision from 16 limbs
+   (1.5× to 1.8×: no truncated division yet) and by a one-limb divisor below 256 limbs (1.2× to
+   1.5×). See `docs/ALGORITHMS.md`.
+9. **Next**: a truncated division for a precision below the operands', then `reciprocal`.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
