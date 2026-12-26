@@ -1803,3 +1803,18 @@ the Toom-3 notes:
   knowing `x`'s numerator and denominator, which are never computed; its clause says "for every
   `N` and `D` that `c` brackets, the result rounds `N / D`", and the caller instantiates it with
   the spec values `n·2^(-k)` and `d·2^k`.
+- **A comparison's laws come from the order of what it compares.** `PartialOrd` and `PartialEq`
+  each owe a `laws` record (`IsPartialOrder`, `IsPartialEquivalence`), answered in
+  `proofs/Impls.antt` under the names the error gives (`cmp-impl-PartialOrd-for-Float-laws`); the
+  generated `impls` module does not export the ghost members, so state the laws over the spec
+  functions themselves. Define the comparison as one on a value (`value_cmp x y = option_cmp
+  (value x) (value y)`), prove the laws there once, and carry them over with
+  `PartialCmp.order_on value` and `of_order`. ℚ's order is total and antisymmetric, so a tie is
+  equality and `congr` is a rewrite.
+- **Name variables away from constructors in scope.** In a file that imports `Ext`'s `top`, a
+  pattern variable `top` is refused ("`top` is a constructor"). A `let top` was accepted, but
+  rename both.
+- **Lengths of a `Natural`'s limbs follow from the value.** A trimmed limb list (top limb nonzero)
+  has `value-ge-top` and `value-lt`, so a value in `[2^(64k−1), 2^(64k))` has exactly `k` limbs
+  (`limbs-count` in `float/proofs/Compare.antt`); a `Small` one has `k = 1`. That turns a limb
+  routine's contract, written in `length`, into one in a precision.

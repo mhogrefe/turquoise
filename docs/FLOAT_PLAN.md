@@ -186,10 +186,15 @@ Next, in order:
    a `u128`), so `Float` keeps an `i64` and calls `fit_range` only out of range. One limb to 53
    bits: 26 ns to 15 from a natural, 42 to 13 from a float. `BigExponentFloat`'s own conversions
    are now thin wrappers over the same functions. Rationals followed (`rational_parts`), with an `i128` exponent.
-2. **Comparison** (step 3 above). The rational conversion is done (2026-12-26): its top bits
-   decide the quotient, so a short result costs about 250 ns at any operand length (2.4× MPFR's
-   `mpfr_set_q`, faster than Malachite from 16 limbs on), and a long one is 0.75× Malachite's,
-   2× MPFR's (ALGORITHMS).
+2. **Addition and subtraction** (step 4 above). The rational conversion is done (2026-12-26): its
+   top bits decide the quotient, so a short result costs about 250 ns at any operand length (2.4×
+   MPFR's `mpfr_set_q`, faster than Malachite from 16 limbs on), and a long one is 0.75×
+   Malachite's, 2× MPFR's (ALGORITHMS). Comparison is done (2026-12-26): `PartialOrd` and
+   `PartialEq` for `Float` against `specs/Compare.antt` (values in ℚ with `±∞`, `none` for
+   `NaN`), with the traits' laws proved (`lemmas/Compare.antt`); 0.5 to 0.8 of Malachite's time,
+   and the same answers on 648,025 mixed pairs. `partial_cmp_abs`, comparisons with primitive
+   floats and integers, `Clone`, and a `Float` `cmp` by total order (Malachite's `ComparableFloat`)
+   are still to come.
 
 ## Special functions
 

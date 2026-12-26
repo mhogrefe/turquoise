@@ -1,0 +1,108 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Comparing `Float`s (`specs/Compare.antt`) by value, as Malachite does: `NaN` is comparable with
+//! nothing, the zeros are equal, and so are equal values of different precisions. Signs first, then
+//! the `i64` exponents (`2^(e - 1) ≤ |x| < 2^e`), then the significands, top limbs first, as
+//! fractions of their widths.
+
+use core::cmp::Ordering;
+
+use natural::Natural;
+
+use crate::Float;
+
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+
+/// Compares two significands of precisions `pa` and `pb` as the fractions `a / 2^width(pa)` and
+/// `b / 2^width(pb)`: the shorter is padded with zero limbs, which `cmp_left_aligned` reads as zero.
+#[total]
+fn cmp_significands(a: &Natural, pa: u64, b: &Natural, pb: u64) -> Ordering
+    requires a_aligned { Big.Aligned pa a.now }
+    requires b_aligned { Big.Aligned pb b.now }
+    ensures {
+        result ≡ nat_cmp (a.now * 2 ^ (Big.width pb - Big.width pa)) (b.now * 2 ^ (Big.width pa - Big.width pb))
+    }
+{
+    match a {
+        Natural::Small(x) => match b {
+            Natural::Small(y) => {
+                if x < y {
+                    Ordering::Less
+                } else if x > y {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            }
+            Natural::Large { limbs, .. } => {
+                let xs = [*x];
+                limbs_cmp::cmp_left_aligned(&xs, limbs)
+            }
+        },
+        Natural::Large { limbs, .. } => match b {
+            Natural::Small(y) => {
+                let ys = [*y];
+                limbs_cmp::cmp_left_aligned(limbs, &ys)
+            }
+            Natural::Large { limbs: ys, .. } => limbs_cmp::cmp_left_aligned(limbs, ys),
+        },
+    }
+}
+
+impl PartialOrd for Float {
+    ghost partial_cmp = { specs.Compare.value_cmp };
+
+    fn partial_cmp(&self, other: &Float) -> Option<Ordering> {
+        match self {
+            Float::NaN => None,
+            Float::Infinity(s) => match other {
+                Float::NaN => None,
+                Float::Infinity(t) => Some(if *s == *t {
+                    Ordering::Equal
+                } else if *s {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                }),
+                _ => Some(if *s { Ordering::Greater } else { Ordering::Less }),
+            },
+            Float::Zero(_) => match other {
+                Float::NaN => None,
+                Float::Infinity(t) => Some(if *t { Ordering::Less } else { Ordering::Greater }),
+                Float::Zero(_) => Some(Ordering::Equal),
+                Float::Finite { sign, .. } => Some(if *sign { Ordering::Less } else { Ordering::Greater }),
+            },
+            Float::Finite { sign, exponent, precision, significand, .. } => match other {
+                Float::NaN => None,
+                Float::Infinity(t) => Some(if *t { Ordering::Less } else { Ordering::Greater }),
+                Float::Zero(_) => Some(if *sign { Ordering::Greater } else { Ordering::Less }),
+                Float::Finite { sign: t, exponent: f, precision: q, significand: n, .. } => {
+                    if *sign != *t {
+                        return Some(if *sign { Ordering::Greater } else { Ordering::Less });
+                    }
+                    let o = if *exponent < *f {
+                        Ordering::Less
+                    } else if *exponent > *f {
+                        Ordering::Greater
+                    } else {
+                        cmp_significands(significand, *precision, n, *q)
+                    };
+                    Some(if *sign { o } else { o.reverse() })
+                }
+            },
+        }
+    }
+}
+
+impl PartialEq for Float {
+    ghost eq = { specs.Compare.value_eq };
+
+    fn eq(&self, other: &Float) -> bool {
+        match self.partial_cmp(other) {
+            Some(Ordering::Equal) => true,
+            _ => false,
+        }
+    }
+}

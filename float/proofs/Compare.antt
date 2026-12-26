@@ -1,0 +1,263 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Comparing floats: the significands' limbs, and the cases of `partial_cmp`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Compare ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.float.crate.needs use cmp-cmp_significands-returns-goal, cmp-impl-PartialOrd-for-Float-partial_cmp-returns-then-sign-t-goal,
+    cmp-impl-PartialOrd-for-Float-partial_cmp-returns-goal
+from Rattle.float.specs.Compare use q_cmp, ext_cmp, value_cmp
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+use native.Rat as Q
+from native.Rat use ℚ
+from RattleIntegers.Integer use negsuc, ◌≤ℤ◌
+from std.Bool use true, false
+from Rattle.float.specs.Lemmas.Compare use signs-differ, mag-pos, signed-cmp, same-exp, exp-lt, zero-vs, vs-zero, q-antisymm, q-same, q-lt, q-gt
+from Rattle.big_exponent_float.specs.Value use signed, pow2, width, finite_value
+from Rattle.core.specs.Traits.Cmp use Less, Equal, Greater, reversed
+from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌
+from native.Rat use nat, ◌*◌ as ◌*ℚ◌
+from native.Bits use two-pow-pos
+from std.Bool use Bool, cond, beq
+from std.Option use some
+from Rattle.core.specs.Traits.Cmp use Ordering, nat_cmp
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-ge-top, value-lt
+from Rattle.big_exponent_float.specs.Value use Aligned, limbs_of
+from native.Nat use mul-one
+from native.Bits use two-pow-le-two-pow
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A trimmed limb list whose value is in `[2^(64k - 1), 2^(64k))` has `k` limbs.
+limbs-count : (xs : List ℕ) (k : ℕ) → AreLimbs xs → get_or xs (length xs - 1) 0 ≢ 0
+    → 1 ≤ k → 2 ^ (64 * k - 1) ≤ value xs → value xs < 2 ^ (64 * k) → length xs ≡ k
+limbs-count xs k fits trim one lo hi =
+    let a = value-ge-top xs trim in
+    let b = value-lt xs fits in
+    let cases : (length xs ≡ k) ⊎ ((length xs < k) ⊎ (k < length xs)) = omega in
+    elim cases [
+      inl e ↦ e
+    | inr c ↦ elim c [
+        inl lt ↦ absurd (omega (two-pow-le-two-pow (64 * length xs) (64 * k - 1) (omega lt), b, lo))
+      | inr gt ↦ absurd (omega (two-pow-le-two-pow (64 * k) (64 * (length xs - 1)) (omega gt), a, hi))
+      ]
+    ]
+
+-- One word in `[2^(64k - 1), 2^(64k))` means `k = 1`.
+word-count : (x k : ℕ) → x < 2 ^ 64 → 1 ≤ k → 2 ^ (64 * k - 1) ≤ x → k ≡ 1
+word-count x k fits one lo =
+    let cases : (k ≡ 1) ⊎ (1 < k) = omega in
+    elim cases [
+      inl e ↦ e
+    | inr gt ↦ absurd (omega (two-pow-le-two-pow 64 (64 * k - 1) (omega gt), fits, lo))
+    ]
+
+-- The limbs' comparison is the significands', once the lengths are known.
+finish : (r : Ordering) (A B la lb ka kb : ℕ)
+    → r ≡ nat_cmp (A * 2 ^ (64 * (lb - la))) (B * 2 ^ (64 * (la - lb))) → la ≡ ka → lb ≡ kb
+    → r ≡ nat_cmp (A * 2 ^ (64 * kb - 64 * ka)) (B * 2 ^ (64 * ka - 64 * kb))
+finish r A B la lb ka kb h ea eb =
+    let x : 64 * (lb - la) ≡ 64 * kb - 64 * ka = omega (ea, eb) in
+    let y : 64 * (la - lb) ≡ 64 * ka - 64 * kb = omega (ea, eb) in
+    h ∙ ap (λ s. nat_cmp (A * 2 ^ s) (B * 2 ^ (64 * (la - lb)))) x ∙ ap (λ s. nat_cmp (A * 2 ^ (64 * kb - 64 * ka)) (B * 2 ^ s)) y
+
+-- A significand's limbs, or its one word, number `limbs_of p`.
+large-count : (xs : List ℕ) (m p : ℕ) → AreLimbs xs → get_or xs (length xs - 1) 0 ≢ 0 → value xs ≡ m
+    → Aligned p m → length xs ≡ limbs_of p
+large-count xs m p fits trim e al =
+    limbs-count xs (limbs_of p) fits trim (omega (al.0)) (rw e al.1) (rw e al.2)
+
+small-count : (x p : ℕ) → x < 2 ^ 64 → Aligned p x → 1 ≡ limbs_of p
+small-count x p fits al = sym (word-count x (limbs_of p) fits (omega (al.0)) al.1)
+
+pub cmp-cmp_significands-returns {𝓁} : cmp-cmp_significands-returns-goal {𝓁}
+cmp-cmp_significands-returns known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let pa = known.args.pa in
+    let pb = known.args.pb in
+    let al-a = known.requires.a_aligned in
+    let al-b = known.requires.b_aligned in
+    elim known.match-a.branch [
+      inl wa ↦
+        let x = wa.in-Small.field-0 in
+        let ea : a ≡ x = grind_qf (wa.in-Small.is) in
+        let ka : 1 ≡ limbs_of pa = small-count x pa wa.ranges-x.x (rw (← ea) al-a) in
+        elim wa.match-b.branch [
+          inl wb ↦
+            let y = wb.in-Small-b.field-0 in
+            let eb : b ≡ y = grind_qf (wb.in-Small-b.is) in
+            let kb : 1 ≡ limbs_of pb = small-count y pb wb.ranges-y.y (rw (← eb) al-b) in
+            let r : known.match-a.value ≡ nat_cmp (x * 2 ^ (64 * (1 - 1))) (y * 2 ^ (64 * (1 - 1))) =
+                let one : 2 ^ (64 * (1 - 1)) ≡ 1 = refl in
+                rw (one, mul-one x, mul-one y) (grind_qf (wa.value-is, wb.value-is, wb.if-x-y.branch)) in
+            rw (ea, eb) (finish _ x y 1 1 (limbs_of pa) (limbs_of pb) r ka kb)
+        | inr wb ↦
+            let ys = wb.deref.result.now in
+            let same : ys ≡ wb.in-Large.limbs = wb.deref.ensures.value in
+            let vb : value ys ≡ b = grind_qf (wb.in-Large.is, wb.deref.ensures.value) in
+            let trim : get_or ys (length ys - 1) 0 ≢ 0 = rw same wb.invariant_of-b.trimmed in
+            let kb = large-count ys b pb (limbs-of-items ys wb.deref.range-items) trim vb al-b in
+            let vx : value (x ∷ []) ≡ x = grind_qf (wa.in-Small.is) in
+            let r = wa.value-is ∙ wb.value-is ∙ wb.cmp_left_aligned.ensures.value in
+            rw (ea, ← vb, ← vx) (finish _ (value (x ∷ [])) (value ys) 1 (length ys) (limbs_of pa) (limbs_of pb) r ka kb)
+        ]
+    | inr wa ↦
+        elim wa.match-b-in-Large.branch [
+          inl wb ↦
+            let xs = wb.deref-in-Small.result.now in
+            let same : xs ≡ wa.in-Large-a.limbs = wb.deref-in-Small.ensures.value in
+            let va : value xs ≡ a = grind_qf (wa.in-Large-a.is, wb.deref-in-Small.ensures.value) in
+            let trim : get_or xs (length xs - 1) 0 ≢ 0 = rw same wa.invariant_of-a.trimmed in
+            let ka = large-count xs a pa (limbs-of-items xs wb.deref-in-Small.range-items) trim va al-a in
+            let y = wb.in-Small-b-2.field-0 in
+            let eb : b ≡ y = grind_qf (wb.in-Small-b-2.is) in
+            let kb : 1 ≡ limbs_of pb = small-count y pb wb.ranges-y.y (rw (← eb) al-b) in
+            let vy : value (y ∷ []) ≡ y = grind_qf (wb.in-Small-b-2.is) in
+            let r = wa.value-is ∙ wb.value-is ∙ wb.cmp_left_aligned-in-Small.ensures.value in
+            rw (eb, ← va, ← vy) (finish _ (value xs) (value (y ∷ [])) (length xs) 1 (limbs_of pa) (limbs_of pb) r ka kb)
+        | inr wb ↦
+            let xs = wb.deref-in-Large.result.now in
+            let same-a : xs ≡ wa.in-Large-a.limbs = wb.deref-in-Large.ensures.value in
+            let va : value xs ≡ a = grind_qf (wa.in-Large-a.is, wb.deref-in-Large.ensures.value) in
+            let top-a : get_or xs (length xs - 1) 0 ≢ 0 = rw same-a wa.invariant_of-a.trimmed in
+            let ka = large-count xs a pa (limbs-of-items xs wb.deref-in-Large.range-items) top-a va al-a in
+            let ys = wb.deref-in-Large-2.result.now in
+            let same-b : ys ≡ wb.in-Large-b.limbs = wb.deref-in-Large-2.ensures.value in
+            let vb : value ys ≡ b = grind_qf (wb.in-Large-b.is, wb.deref-in-Large-2.ensures.value) in
+            let top-b : get_or ys (length ys - 1) 0 ≢ 0 = rw same-b wb.invariant_of-b.trimmed in
+            let kb = large-count ys b pb (limbs-of-items ys wb.deref-in-Large-2.range-items) top-b vb al-b in
+            let r = wa.value-is ∙ wb.value-is ∙ wb.cmp_left_aligned-in-Large.ensures.value in
+            rw (← va, ← vb) (finish _ (value xs) (value ys) (length xs) (length ys) (limbs_of pa) (limbs_of pb) r ka kb)
+        ]
+    ]
+
+pub cmp-impl-PartialOrd-for-Float-partial_cmp-returns-then-sign-t {𝓁} : cmp-impl-PartialOrd-for-Float-partial_cmp-returns-then-sign-t-goal {𝓁}
+cmp-impl-PartialOrd-for-Float-partial_cmp-returns-then-sign-t known =
+    let x = known.in-Finite-self in
+    let y = known.in-Finite-other in
+    let ax = known.invariant_of-self.aligned in
+    let ay = known.invariant_of-other.aligned in
+    let U = nat x.significand *ℚ pow2 (x.exponent -ℤ pos (width x.precision)) in
+    let V = nat y.significand *ℚ pow2 (y.exponent -ℤ pos (width y.precision)) in
+    let sd = signs-differ x.sign y.sign U V
+        (mag-pos _ _ (omega (ax.1, two-pow-pos (width x.precision - 1))))
+        (mag-pos _ _ (omega (ay.1, two-pow-pos (width y.precision - 1)))) known.if-sign-t.is in
+    let code : known.if-sign-then-sign-t.value ≡ cond x.sign Greater Less = grind_qf (known.if-sign-then-sign-t.branch) in
+    let target : value_cmp known.args.self.now known.args.other.now ≡ some (q_cmp (signed x.sign U) (signed y.sign V)) =
+        rw (x.is, y.is) refl in
+    ap some (code ∙ sym sd) ∙ sym target
+
+inf-fin : (s : Bool) (q : ℚ) → ext_cmp (cond s top bot) (fin q) ≡ cond s Greater Less
+inf-fin true _ = refl
+inf-fin false _ = refl
+
+fin-inf : (t : Bool) (q : ℚ) → ext_cmp (fin q) (cond t top bot) ≡ cond t Less Greater
+fin-inf true _ = refl
+fin-inf false _ = refl
+
+int-antisymm : (a b : ℤ) → a ≤ℤ b → b ≤ℤ a → a ≡ b
+int-antisymm (pos a) (pos b) h k = ap pos (grind (h.by_parts, k.by_parts))
+int-antisymm (pos a) (negsuc b) h k = absurd (grind (h.by_parts, k.by_parts))
+int-antisymm (negsuc a) (pos b) h k = absurd (grind (h.by_parts, k.by_parts))
+int-antisymm (negsuc a) (negsuc b) h k = ap negsuc (grind (h.by_parts, k.by_parts))
+
+beq-same : (s t : Bool) → beq s t ≡ true → s ≡ t
+beq-same true true _ = refl
+beq-same true false h = absurd (cc h)
+beq-same false true h = absurd (cc h)
+beq-same false false _ = refl
+
+pub cmp-impl-PartialOrd-for-Float-partial_cmp-returns {𝓁} : cmp-impl-PartialOrd-for-Float-partial_cmp-returns-goal {𝓁}
+cmp-impl-PartialOrd-for-Float-partial_cmp-returns known =
+    elim known.match-self.branch [
+      inl w ↦ w.value-is ∙ sym (rw w.in-NaN.is refl)
+    | inr r ↦ elim r [
+        inl w ↦
+          let sx = w.in-Infinity.field-0 in
+          w.value-is ∙ elim w.match-other.branch [
+            inl v ↦ v.value-is ∙ sym (rw (w.in-Infinity.is, v.in-NaN-other.is) refl)
+          | inr r3 ↦ elim r3 [
+              inl v ↦
+                let c : v.if-s-t.value ≡ ext_cmp (cond sx top bot) (cond v.in-Infinity-other.field-0 top bot) =
+                    grind_qf (v.if-s-t.branch) in
+                v.value-is ∙ ap some c ∙ sym (rw (w.in-Infinity.is, v.in-Infinity-other.is) refl)
+            | inr v ↦
+                let c : v.if-s-in_default.value ≡ cond sx Greater Less = grind_qf (v.if-s-in_default.branch) in
+                v.value-is ∙ ap some c ∙ elim v.in_default.is [
+                  inl z ↦ ap some (sym (inf-fin sx Q.𝟘)) ∙ sym (rw (w.in-Infinity.is, z.is) refl)
+                | inr f ↦ ap some (sym (inf-fin sx (finite_value f.sign f.exponent f.precision f.significand))) ∙ sym (rw (w.in-Infinity.is, f.is) refl)
+                ]
+            ]
+          ]
+      | inr r2 ↦ elim r2 [
+          inl w ↦
+            w.value-is ∙ elim w.match-other-in-Zero.branch [
+              inl v ↦ v.value-is ∙ sym (rw (w.in-Zero.is, v.in-NaN-other-2.is) refl)
+            | inr r3 ↦ elim r3 [
+                inl v ↦
+                  let t = v.in-Infinity-other-2.field-0 in
+                  let c : v.if-t.value ≡ cond t Less Greater = grind_qf (v.if-t.branch) in
+                  v.value-is ∙ ap some (c ∙ sym (fin-inf t Q.𝟘)) ∙ sym (rw (w.in-Zero.is, v.in-Infinity-other-2.is) refl)
+              | inr r4 ↦ elim r4 [
+                  inl v ↦ v.value-is ∙ ap some (sym (q-same Q.𝟘)) ∙ sym (rw (w.in-Zero.is, v.in-Zero-other.is) refl)
+                | inr v ↦
+                    let y = v.in-Finite in
+                    let ay = v.invariant_of-other.aligned in
+                    let V = nat y.significand *ℚ pow2 (y.exponent -ℤ pos (width y.precision)) in
+                    let c : v.if-sign.value ≡ cond y.sign Less Greater = grind_qf (v.if-sign.branch) in
+                    let z = zero-vs y.sign V (mag-pos _ _ (omega (ay.1, two-pow-pos (width y.precision - 1)))) in
+                    v.value-is ∙ ap some (c ∙ sym z) ∙ sym (rw (w.in-Zero.is, y.is) refl)
+                ]
+              ]
+            ]
+        | inr w ↦
+          let x = w.in-Finite-self in
+          let ax = w.invariant_of-self.aligned in
+          let U = nat x.significand *ℚ pow2 (x.exponent -ℤ pos (width x.precision)) in
+          let pu = mag-pos _ (x.exponent -ℤ pos (width x.precision)) (omega (ax.1, two-pow-pos (width x.precision - 1))) in
+          w.value-is ∙ elim w.match-other-in-Finite.branch [
+            inl v ↦ v.value-is ∙ sym (rw (x.is, v.in-NaN-other-3.is) refl)
+          | inr r3 ↦ elim r3 [
+              inl v ↦
+                let t = v.in-Infinity-other-3.field-0 in
+                let c : v.if-t-in-Infinity.value ≡ cond t Less Greater = grind_qf (v.if-t-in-Infinity.branch) in
+                v.value-is ∙ ap some (c ∙ sym (fin-inf t (signed x.sign U))) ∙ sym (rw (x.is, v.in-Infinity-other-3.is) refl)
+            | inr r4 ↦ elim r4 [
+                inl v ↦
+                  let c : v.if-sign-in-Zero.value ≡ cond x.sign Greater Less = grind_qf (v.if-sign-in-Zero.branch) in
+                  v.value-is ∙ ap some (c ∙ sym (vs-zero x.sign U pu)) ∙ sym (rw (x.is, v.in-Zero-other-2.is) refl)
+              | inr v ↦
+                  let y = v.in-Finite-other in
+                  let ay = v.invariant_of-other.aligned in
+                  let V = nat y.significand *ℚ pow2 (y.exponent -ℤ pos (width y.precision)) in
+                  let o = v.if-exponent-f.o in
+                  let oq : o ≡ q_cmp U V = elim v.if-exponent-f.branch [
+                      inl b ↦ b.o-is ∙ sym (q-lt U V (exp-lt _ _ _ _ _ _ ax ay b.if-exponent-f.is))
+                    | inr b ↦ b.o-is ∙ elim b.if-exponent-f-else-exponent-f.branch [
+                        inl c ↦ c.o-is ∙ sym (q-gt U V (exp-lt _ _ _ _ _ _ ay ax c.if-exponent-f-else-exponent-f.is))
+                      | inr c ↦
+                          let ef : x.exponent ≡ y.exponent =
+                              int-antisymm _ _ c.if-exponent-f-else-exponent-f.is b.if-exponent-f.is in
+                          c.o-is ∙ c.cmp_significands-o.ensures.value
+                            ∙ rw (← ef) (sym (same-exp x.exponent x.precision y.precision x.significand y.significand))
+                      ]
+                    ] in
+                  let st : x.sign ≡ y.sign = beq-same _ _ v.if-sign-t.is in
+                  let code : v.if-sign-in-Finite.value ≡ cond x.sign o (reversed o) = grind_qf (v.if-sign-in-Finite.branch) in
+                  let target : value_cmp known.args.self.now known.args.other.now ≡ some (q_cmp (signed x.sign U) (signed y.sign V)) =
+                      rw (x.is, y.is) refl in
+                  v.value-is ∙ ap some (code ∙ ap (λ k. cond x.sign k (reversed k)) oq ∙ sym (signed-cmp x.sign U V)
+                    ∙ ap (λ k. q_cmp (signed x.sign U) (signed k V)) st) ∙ sym target
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
