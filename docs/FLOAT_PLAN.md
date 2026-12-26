@@ -228,8 +228,15 @@ Next, in order:
    The same results as Malachite on 558,150 products of mixed floats (`benches/float_mul`), and
    faster than it at the operands' precision at every size timed; slower from 32 limbs when the
    result has half the operands' precision, where Malachite multiplies less (ALGORITHMS).
-6. **Next**: the short product for a precision below the operands' (Azurite's
-   `docs/float_mul_short_product_plan.md`), then squaring (`square_prec_round` and its forms).
+6. **The short product for a low precision**, done (2026-12-26): for a precision well below the
+   operands', only their top `⌊prec/64⌋ + 3` limbs are multiplied
+   (`limbs_float::short_product_split`); the product brackets the exact one and nearly always
+   decides the rounding, else the whole product is formed. To half the operands' precision this is
+   1.4× faster at 16 limbs, 2× at 32 and 2.7× at 256, level with Malachite at 32 limbs and 5–18%
+   behind above. This is phase 3 of Azurite's `docs/float_mul_short_product_plan.md`; its phases
+   1 and 2 (a high-half product when the precision is about the operands') are not done:
+   Turquoise is already ahead of Malachite there.
+7. **Next**: squaring (`square_prec_round` and its forms).
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 

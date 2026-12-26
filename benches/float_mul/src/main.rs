@@ -4,7 +4,8 @@
 //! Multiplies `Float`s: hashes `mul_prec_round_ref_ref` and `mul_round_ref_ref` over
 //! every pair of a set of mixed random floats (NaN, the infinities, the zeros, and values of many
 //! precisions, near and far exponents, each with a close neighbour of the opposite sign), in
-//! five rounding modes at random precisions, then times products of floats of `n` limbs.
+//! five rounding modes at random precisions, and over pairs of wide floats (for the short product),
+//! then times products of floats of `n` limbs.
 
 use base::rounding::RoundingMode;
 use core::cmp::Ordering;
@@ -138,6 +139,20 @@ fn mixed(state: &mut u64) -> Vec<Float> {
     xs
 }
 
+// Wide values, of 300 to 2600 bits, for products to a precision well below the operands'.
+fn wide(state: &mut u64) -> Vec<Float> {
+    let mut xs = Vec::new();
+    for _ in 0..40 {
+        let bits = 300 + next(state) % 2300;
+        let limbs = random_bits(state, bits);
+        let prec = 1 + next(state) % 2600;
+        let negative = next(state) % 2 == 1;
+        let shift = (next(state) % 400) as i64 - 200 - bits as i64;
+        xs.push(build(&limbs, prec, shift, negative));
+    }
+    xs
+}
+
 fn mode(i: u64) -> RoundingMode {
     match i {
         0 => RoundingMode::Floor,
@@ -191,6 +206,22 @@ fn main() {
         }
     }
     println!("ops {} hash {:016x}", ops, hash);
+    // Every pair of wide floats, in five modes, at a random precision of up to 1400 bits.
+    let ws = wide(&mut state);
+    let mut wide_hash: u64 = 0;
+    let mut wide_ops: u64 = 0;
+    for i in 0..ws.len() {
+        for j in 0..ws.len() {
+            for m in 0..5 {
+                let prec = 1 + next(&mut state) % 1400;
+                let (s, o) = ws[i].mul_prec_round_ref_ref(&ws[j], prec, mode(m));
+                wide_hash = float_code(wide_hash, &s);
+                wide_hash = mix(wide_hash, order_code(o));
+                wide_ops += 1;
+            }
+        }
+    }
+    println!("wide ops {} hash {:016x}", wide_ops, wide_hash);
     // Timings, ns per product in Nearest, best of three, of floats of `n` limbs. `mul`: to the
     // operands' precision; `half`: to half of it; `word`: by a float of one limb.
     let lengths: Vec<usize> = vec![1, 2, 4, 8, 16, 32, 64, 256];

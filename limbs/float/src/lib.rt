@@ -15,6 +15,8 @@ ghost { from Rattle.limbs_value.specs.Value use value };
 ghost { from native.Bits use test_bit };
 ghost { from Rattle.base.specs.Rounding use round_div };
 ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
 
 /// Bit `index` of the number.
 #[total]
@@ -580,4 +582,38 @@ pub fn round_word(xs: &[u64], b: u128, p: u64, rm: RoundingMode) -> (u64, bool, 
     } else {
         (q << pad, false, Ordering::Less)
     }
+}
+
+/// **A short product** for rounding `x·y` to far fewer bits than it has: the product `t` of the
+/// top `k` limbs of each, which is `⌊x·y / 2^(64(a + b))⌋` to within `x_h + y_h + 1`, for `a` and
+/// `b` the numbers of limbs left out. If limb `k` of `t` is neither 0 nor within 2 of `2^64 - 1`,
+/// that error does not reach limb `k + 1`, and the bits left out are not all zero: the result is
+/// `true`, the limbs of `t` from `k + 2` up, and limb `k + 1` with its lowest bit set, which is
+/// `n = ⌊x·y / 2^(64(a + b + k + 1))⌋` made odd, as a sticky bit. Otherwise the result is `false`,
+/// and the caller forms the whole product.
+#[total]
+pub fn short_product_split(xs: &[u64], ys: &[u64], k: usize) -> (bool, Vec<u64>, u64)
+    requires two { 2 ≤ k }
+    requires k_x { k ≤ length xs.now }
+    requires k_y { k ≤ length ys.now }
+    ensures split {
+        result.0 ≡ true → (n : ℕ) × (lo : ℕ) × (0 < lo) × (lo < 2 ^ (64 * (length xs.now + length ys.now - k + 1)))
+            × (value xs.now * value ys.now ≡ n * 2 ^ (64 * (length xs.now + length ys.now - k + 1)) + lo)
+            × (value result.1 * 2 ^ 64 + result.2 ≡ n + cond (eqb (n % 2) 0) 1 0)
+            × (2 ^ (64 * length xs.now - 1) ≤ value xs.now → 2 ^ (64 * length ys.now - 1) ≤ value ys.now → 2 ^ (64 * (k - 1) - 2) ≤ n)
+    }
+{
+    let nx = xs.len();
+    let ny = ys.len();
+    let t = limbs_product::mul(&xs[nx - k..], &ys[ny - k..]);
+    let c = t[k];
+    if c == 0 || c >= u64::MAX - 1 {
+        return (false, Vec::new(), 0);
+    }
+    let mut guard = t[k + 1];
+    if guard & 1 == 0 {
+        guard += 1;
+    }
+    let top = t[k + 2..].to_vec();
+    (true, top, guard)
 }

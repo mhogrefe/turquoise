@@ -1,0 +1,185 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The short product (`short_product_split`): with `x = x_l + A·x_h` and `y = y_l + B·y_h`, the
+-- product `x_h·y_h` of the top limbs is `⌊x·y / (A·B)⌋` to within `x_h + y_h + 1`. Written as
+-- `n·K·W + c·K + low` for `K = 2^(64k)` above both top parts and `W = 2^64`, a limb `c` that is
+-- neither 0 nor within 2 of `W - 1` keeps that error below limb `k + 1`, so
+-- `x·y = n·(A·B·K·W) + lo` with `0 < lo < A·B·K·W`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Short ⦃this_target : ThisTarget⦄ where
+
+from Rattle.limbs_float.crate.needs use short_product_split-returns-clause-split-goal
+from Rattle.limbs_value.specs.Value use value, AreLimbs
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-drop-suc, value-lt, value-take-drop, value-take-lt
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use eqb
+from native.List use get_elem?-eq-get_or, get_or, length, drop, take, length-drop
+from native.Nat use pow-add, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌, subst
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+
+-- **The bracket**: the product of the top parts decides `⌊x·y / (A·B·K·W)⌋`, and the rest is not 0.
+pub short-bracket : (X Y xl xh yl yh A B K W N c low : ℕ) → X ≡ xl + A * xh → Y ≡ yl + B * yh → xl < A → yl < B → xh < K → yh < K
+    → xh * yh ≡ N * (K * W) + c * K + low → low < K → 1 ≤ c → c + 3 ≤ W
+    → (lo : ℕ) × (0 < lo) × (lo < A * B * (K * W)) × (X * Y ≡ N * (A * B * (K * W)) + lo)
+short-bracket X Y xl xh yl yh A B K W N c low eX eY hxl hyl hxh hyh eT hlow c1 c3 =
+    let M = A * B in
+    let lo = M * (c * K + low) + (xl * yl + xl * (B * yh) + (A * xh) * yl) in
+    let Bpos : 0 < B = omega hyl in
+    let Apos : 0 < A = omega hxl in
+    let Kpos : 0 < K = omega hlow in
+    let e0 : (A * xh) * (B * yh) ≡ M * (xh * yh) = omega in
+    let e1 : M * (xh * yh) ≡ M * (N * (K * W) + c * K + low) = ap (λ t. M * t) eT in
+    let eq : X * Y ≡ N * (A * B * (K * W)) + lo = rw (eX, eY) (omega (e0, e1)) in
+    let r1 : xl * yl ≤ xl * B = mul-le-mul_left xl (omega hyl) in
+    let r1' : xl * B < A * B = mul-lt-mul_of_pos_right {m = xl} {n = A} {k = B} hxl Bpos in
+    let r2 : xl * (B * yh) ≤ A * (B * yh) = mul-le-mul_right (B * yh) (omega hxl) in
+    let r3 : (A * xh) * yl ≤ (A * xh) * B = mul-le-mul_left (A * xh) (omega hyl) in
+    let cK : (c + 3) * K ≤ W * K = mul-le-mul_right K c3 in
+    let inner : c * K + low + 1 + yh + xh ≤ W * K = omega (cK, hlow, hxh, hyh) in
+    let scaled : M * (c * K + low + 1 + yh + xh) ≤ M * (W * K) = mul-le-mul_left M inner in
+    let hi : lo < A * B * (K * W) = omega (r1, r1', r2, r3, scaled) in
+    let Mpos : 0 < M = mul-pos {m = A} {n = B} Apos Bpos in
+    let cKpos : 0 < c * K = mul-pos {m = c} {n = K} (omega c1) Kpos in
+    let pos : 0 < M * (c * K) = mul-pos {m = M} {n = c * K} Mpos cKpos in
+    (lo, omega pos, hi, eq)
+
+-- A top part of an operand with its top bit set has its top bit set.
+top-part : (X xl xh A H : ℕ) → X ≡ xl + A * xh → xl < A → A * H ≤ X → H ≤ xh
+top-part X xl xh A H eX hxl hX =
+    let cases : (H ≤ xh) ⊎ (xh + 1 ≤ H) = omega in
+    elim cases [
+      inl h ↦ h
+    | inr h ↦ absurd (omega (eX, hxl, hX, mul-le-mul_left A h))
+    ]
+
+-- **The size of `n`**: operands with their top bits set (`H = K/2 ≤ x_h, y_h`) give `Z ≤ n`, for
+-- `Z = H / (2W)`.
+pub short-large : (xh yh H W Z N c low : ℕ) → H ≤ xh → H ≤ yh → H ≡ 2 * W * Z
+    → xh * yh ≡ N * ((2 * H) * W) + c * (2 * H) + low → low < 2 * H → c + 3 ≤ W → Z ≤ N
+short-large xh yh H W Z N c low hx hy hH eT hlow c3 =
+    let cases : (Z ≤ N) ⊎ (N + 1 ≤ Z) = omega in
+    elim cases [
+      inl h ↦ h
+    | inr h ↦
+        let big : H * H ≤ xh * yh = mul-le-mul {n₁ = H} {m₁ = H} {n₂ = xh} {m₂ = yh} hx hy in
+        let cK : (c + 3) * (2 * H) ≤ W * (2 * H) = mul-le-mul_right (2 * H) c3 in
+        let up : (N + 1) * ((2 * H) * W) ≤ Z * ((2 * H) * W) = mul-le-mul_right ((2 * H) * W) h in
+        let e0 : Z * ((2 * H) * W) ≡ H * (2 * W * Z) = omega in
+        let e1 : H * (2 * W * Z) ≡ H * H = ap (λ t. H * t) (sym hH) in
+        absurd (omega (big, cK, up, e0, e1, eT, hlow))
+    ]
+
+-- The guard limb with its lowest bit set is `n`'s lowest limb, made odd.
+pub sticky-guard : (g V guard : ℕ) → ((g % 2 ≡ 0) × (guard ≡ g + 1)) ⊎ ((g % 2 ≢ 0) × (guard ≡ g))
+    → V * 2 ^ 64 + guard ≡ (g + 2 ^ 64 * V) + cond (eqb ((g + 2 ^ 64 * V) % 2) 0) 1 0
+sticky-guard g V guard h = elim h [ inl w ↦ grind (w.0, w.1) | inr w ↦ grind (w.0, w.1) ]
+
+-- `2^(64k)` is twice `2^(64k - 1)`, which is `2·2^64` times `2^(64(k - 1) - 2)`.
+weights : (k : ℕ) → 2 ≤ k → (2 ^ (64 * k) ≡ 2 * 2 ^ (64 * k - 1)) × (2 ^ (64 * k - 1) ≡ 2 * 2 ^ 64 * 2 ^ (64 * (k - 1) - 2))
+weights k h =
+    let e1 : 2 ^ (64 * k) ≡ 2 ^ 1 * 2 ^ (64 * k - 1) = ap (λ e. 2 ^ e) (omega h) ∙ pow-add 2 1 (64 * k - 1) in
+    let e2 : 2 ^ (64 * k - 1) ≡ 2 ^ 65 * 2 ^ (64 * (k - 1) - 2) = ap (λ e. 2 ^ e) (omega h) ∙ pow-add 2 65 (64 * (k - 1) - 2) in
+    (omega e1, omega e2)
+
+pub short_product_split-returns-clause-split {𝓁} : short_product_split-returns-clause-split-goal {𝓁}
+short_product_split-returns-clause-split known _ =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let k = known.args.k in
+    let t = known.mul-t.result in
+    let a = known.len-nx.result - k in
+    let b = known.len-ny.result - k in
+    let nx-is : known.len-nx.result ≡ length xs = known.len-nx.ensures.value in
+    let ny-is : known.len-ny.result ≡ length ys = known.len-ny.ensures.value in
+    let kx : k ≤ length xs = known.requires.k_x in
+    let ky : k ≤ length ys = known.requires.k_y in
+    let k2 : 2 ≤ k = known.requires.two in
+    let q0 : suc k ≡ k + 1 = omega in
+    let q1 : 64 * (length xs + length ys - k + 1) ≡ 64 * a + 64 * b + (64 * k + 64) = omega (nx-is, ny-is, kx, ky) in
+    let q2 : k + 2 ≡ suc (suc k) = omega in
+    let q3 : 64 * length xs - 1 ≡ 64 * a + (64 * k - 1) = omega (nx-is, kx, k2) in
+    let q4 : 64 * length ys - 1 ≡ 64 * b + (64 * k - 1) = omega (ny-is, ky, k2) in
+    let A = 2 ^ (64 * a) in
+    let B = 2 ^ (64 * b) in
+    let K = 2 ^ (64 * k) in
+    let W = 2 ^ 64 in
+    let H = 2 ^ (64 * k - 1) in
+    let Z = 2 ^ (64 * (k - 1) - 2) in
+    let ws = weights k k2 in
+    let alX = limbs-of-items xs known.ranges.xs-items in
+    let alY = limbs-of-items ys known.ranges.ys-items in
+    let alXh = limbs-of-items known.index.result.now known.index.range-items in
+    let alYh = limbs-of-items known.index-2.result.now known.index-2.range-items in
+    let xh = value (drop a xs) in
+    let yh = value (drop b ys) in
+    let xl = value (take a xs) in
+    let yl = value (take b ys) in
+    let xh-is : value known.index.result.now ≡ xh = ap value known.index.ensures.value in
+    let yh-is : value known.index-2.result.now ≡ yh = ap value known.index-2.ensures.value in
+    let lxh : length known.index.result.now ≡ k = ap length known.index.ensures.value ∙ length-drop a xs ∙ omega (nx-is, kx) in
+    let lyh : length known.index-2.result.now ≡ k = ap length known.index-2.ensures.value ∙ length-drop b ys ∙ omega (ny-is, ky) in
+    let hxh : xh < K = rw (sym xh-is, sym lxh) (value-lt known.index.result.now alXh) in
+    let hyh : yh < K = rw (sym yh-is, sym lyh) (value-lt known.index-2.result.now alYh) in
+    let eX : value xs ≡ xl + A * xh = value-take-drop a xs in
+    let eY : value ys ≡ yl + B * yh = value-take-drop b ys in
+    let hxl : xl < A = value-take-lt a xs alX in
+    let hyl : yl < B = value-take-lt b ys alY in
+    -- the product's limbs
+    let alT : AreLimbs t = rw (sym known.deref-c.ensures.value) (limbs-of-items known.deref-c.result.now known.deref-c.range-items) in
+    let c = known.element-value.value in
+    let g = known.element-value-2.value in
+    let lt : length t ≡ k + k = known.mul-t.ensures.length ∙ omega (lxh, lyh) in
+    let dc = known.deref-c.result.now in
+    let dg = known.deref-guard.result.now in
+    let ldc : length dc ≡ k + k = ap length known.deref-c.ensures.value ∙ lt in
+    let ldg : length dg ≡ k + k = ap length known.deref-guard.ensures.value ∙ lt in
+    let c-dc : get_or dc k 0 ≡ c = cc (get_elem?-eq-get_or dc 0 {n = k} (omega (ldc, k2)), known.element-value.is) in
+    let g-dg : get_or dg (k + 1) 0 ≡ g = cc (get_elem?-eq-get_or dg 0 {n = k + 1} (omega (ldg, k2)), known.element-value-2.is) in
+    let c-is : get_or t k 0 ≡ c = ap (λ u. get_or u k 0) (sym known.deref-c.ensures.value) ∙ c-dc in
+    let g-is : get_or t (suc k) 0 ≡ g =
+        ap (λ i. get_or t i 0) q0 ∙ ap (λ u. get_or u (k + 1) 0) (sym known.deref-guard.ensures.value) ∙ g-dg in
+    let low = value (take k t) in
+    let V = value (drop (suc (suc k)) t) in
+    let N = g + W * V in
+    let hlow : low < K = value-take-lt k t alT in
+    let s0 : value t ≡ low + K * value (drop k t) = value-take-drop k t in
+    let s1 : value (drop k t) ≡ c + W * value (drop (suc k) t) = rw (sym c-is) (value-drop-suc k t) in
+    let s2 : value (drop (suc k) t) ≡ g + W * V = rw (sym g-is) (value-drop-suc (suc k) t) in
+    let s1' : K * value (drop k t) ≡ K * (c + W * (g + W * V)) = ap (λ v. K * v) (s1 ∙ ap (λ v. c + W * v) s2) in
+    let eT : xh * yh ≡ N * (K * W) + c * K + low =
+        let m : value t ≡ xh * yh = rw (sym xh-is, sym yh-is) known.mul-t.ensures.value in
+        omega (m, s0, s1') in
+    let c1 : 1 ≤ c = omega known.if-c-eq0.is in
+    let c3 : c + 3 ≤ W = omega known.if-c.is in
+    let br = short-bracket (value xs) (value ys) xl xh yl yh A B K W N c low eX eY hxl hyl hxh hyh eT hlow c1 c3 in
+    -- the weight `A·B·K·W`
+    let J : 2 ^ (64 * (length xs + length ys - k + 1)) ≡ A * B * (K * W) =
+        ap (λ e. 2 ^ e) (q1)
+          ∙ pow-add 2 (64 * a + 64 * b) (64 * k + 64)
+          ∙ ap (λ v. v * 2 ^ (64 * k + 64)) (pow-add 2 (64 * a) (64 * b)) ∙ ap (λ v. A * B * v) (pow-add 2 (64 * k) 64) in
+    -- the top and the guard
+    let top-is : known.to_vec-top.result ≡ drop (suc (suc k)) t =
+        equal_clones known.index-3.result.now known.to_vec-top.result known.to_vec-top.ensures.value
+          ∙ known.index-3.ensures.value ∙ ap (λ u. drop (k + 2) u) known.deref.ensures.value ∙ ap (λ i. drop i t) (q2) in
+    let par : bit_and g 1 ≡ g % 2 = bit_and-two-pow-sub-one 1 g in
+    let gd : V * 2 ^ 64 + known.if-guard-eq0.guard ≡ N + cond (eqb (N % 2) 0) 1 0 =
+        sticky-guard g V known.if-guard-eq0.guard (elim known.if-guard-eq0.branch [
+          inl w ↦ inl (sym par ∙ w.if-guard-eq0.is, w.guard-is ∙ w.guard.is)
+        | inr w ↦ inr (λ z. w.if-guard-eq0.is (par ∙ z), w.guard-is)
+        ]) in
+    ( N, br.0, br.1, rw J br.2, rw J br.3, rw top-is gd
+    , λ bx by.
+        let ex : A * H ≡ 2 ^ (64 * length xs - 1) =
+            sym (ap (λ e. 2 ^ e) (q3) ∙ pow-add 2 (64 * a) (64 * k - 1)) in
+        let ey : B * H ≡ 2 ^ (64 * length ys - 1) =
+            sym (ap (λ e. 2 ^ e) (q4) ∙ pow-add 2 (64 * b) (64 * k - 1)) in
+        let tx : H ≤ xh = top-part (value xs) xl xh A H eX hxl (rw ex bx) in
+        let ty : H ≤ yh = top-part (value ys) yl yh B H eY hyl (rw ey by) in
+        short-large xh yh H W Z N c low tx ty ws.1 (rw (sym ws.0) eT) (rw (sym ws.0) hlow) c3 )

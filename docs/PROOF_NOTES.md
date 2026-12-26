@@ -1930,6 +1930,32 @@ the Toom-3 notes:
   gives most of the rest.
 - **A harness is checked too.** `prec / 2` as a precision left `1 ≤ prec` open in the bench's
   `main`; a helper that panics on 0 before the call closes it, as `from_natural_round` does.
+- **A `proved = False` binary runs the modelled kernels: don't time multiplication with it.**
+  The scratch profiling target showed a 32-limb product at 1040 ns where the proved bench shows
+  625: `perf` had `limbs_asm::add_mul_1` in one and `limbs_asm::add_mul_1::asm-code` in the other.
+  A threshold was first set from the slow numbers. Tune inside a proved target (a temporary
+  `main` in the bench, with literal test cases so that its own goals stay easy).
+- **`omega` proves polynomial identities and combines products as atoms.** The short product's
+  bracket (`short-bracket`) is `(x_l + A·x_h)(y_l + B·y_h) = …` with eight variables: `omega`
+  multiplied out both sides, given `(A·x_h)·(B·y_h) ≡ A·B·(x_h·y_h)` (itself by `omega`) and the
+  hypothesis multiplied through by `ap (λ t. M * t)`. Inequalities between products come from
+  `mul-le-mul_left`/`_right` one factor at a time, and `omega` adds them up. All three lemmas
+  passed as first written.
+- **State a limb function's result as the caller will use it.** `short_product_split` promises
+  `x·y = n·2^J + lo` with `0 < lo < 2^J` and the sticky form of its output, the shape of
+  `integer_parts_sticky`'s hypothesis, and a size bound under "both top bits are set". The float
+  side then has no arithmetic beyond `2^(prec + 1) ≤ 2^(64(k − 1) − 2)`. The top-bit hypothesis
+  comes from `Aligned` and the `Natural`'s `trimmed` invariant (`known.invariant_of-mx.trimmed`,
+  `value-ge-top`), with `width p % 64 ≡ 0` by `omega (width-is p)`.
+- **A fast path gated by a threshold may never run in the tests.** The bench's mixed floats have
+  at most 5 limbs, below the short product's threshold, so its hash said nothing about it; a
+  second hash over wide floats was added. Check which branch the inputs reach.
+- **Generated names follow the code's text.** `if d * k >= 24` named a later step
+  `deref-then-d-ge24`, and adding `&& 8 * d >= k` renamed it `deref-then-d-k`; a planted bug in a
+  condition is then refused for a missing field, not for its arithmetic. To check such a plant,
+  rename the field in the proof and read the real refusal.
+- **A tactic's goal can't be given in braces.** `omega {a ≡ b}` and `grind {…}` are not syntax;
+  use `let e : a ≡ b = omega in`.
 - **How a word is built decides whether the carry stays in the flag.** With one limb a step, the
   `or` that joins `y_i >> s` and `y_{i+1} << (64 − s)` sits between two `adc`s and clobbers the
   flag, so the carry went through a register every limb. Building two words first and then doing
