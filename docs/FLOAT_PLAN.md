@@ -156,6 +156,14 @@ Done (2026-12-25):
   `[2^(e-1), 2^e)` over `ℚ`, so each exponent test of `fit` decides `clamp`'s comparisons, and
   shows Nearest's underflow test on the significand (`m` not a power of 2) to be `clamp`'s test
   against `2^(-2^30-1)`. The bounds are shut definitions named through `pow2`.
+  **The `Ordering` of `fit`** (2026-12-26, `fit-compares`, Azurite's `tag_fitRange_roundVal`):
+  for a correct rounding `(b, o)` of `x` (`RoundsNum`), the ordering `fit` returns compares its
+  float's value with `x`. One assumption Azurite doesn't need: `x` is `Located`, comparable with
+  every rational both ways (`located-rat`: every rational is). Where `fit` replaces `b` by a
+  boundary `c`, the claim is strict (`c < x`, say), and the contradiction from monotonicity
+  (`round-le`, `le-round`: Azurite's `round_le_of_le`) gives only `¬ (x ≤ c)`; for a constructive
+  real that is `c < x` only by Markov's principle. All of today's operations have rational exact
+  values; an irrational one (a square root) would need `x` apart from the few boundary values.
 
 - `limbs/float` (crate `limbs_float`), **the limb-level core**, begun: `round(xs, b, p, rm)`
   rounds a number of exactly `b ≥ p` bits to an aligned significand of `⌈p/64⌉` limbs, with a
@@ -178,10 +186,8 @@ Next, in order:
    a `u128`), so `Float` keeps an `i64` and calls `fit_range` only out of range. One limb to 53
    bits: 26 ns to 15 from a natural, 42 to 13 from a float. `BigExponentFloat`'s own conversions
    are now thin wrappers over the same functions. Rationals still go through the big float.
-2. **The `Ordering` of `fit`** (Azurite's `tag_fitRange_roundVal`): for a correct rounding of
-   `x`, the ordering that `fit` returns compares the clamped value with `x`. It needs rounding's
-   monotonicity against the boundary values (Azurite's `round_le_of_le`, `le_round_of_le`).
-3. **A word-exponent path for `from_rational_prec_round`**, like `magnitude_parts`.
+2. **A word-exponent path for `from_rational_prec_round`**, like `magnitude_parts`; then
+   comparison (step 3 above).
 
 ## Special functions
 

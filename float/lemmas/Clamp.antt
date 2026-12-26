@@ -30,8 +30,14 @@ from Rattle.float.specs.Range use
     underflows_away
 from Rattle.float.specs.Clamp use
     clamp, half_min_positive, max_finite_value, min_positive_value, overflow_bound, underflow_away_value
-from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
-from reals.Field.CompleteField use OrderedField, rat
+from Rattle.base.specs.RoundingTarget use Ext, Rounds, Target, bot, fin, top, ◌<ₑ◌, ◌≤ₑ◌
+from Rattle.base.specs.Lemmas.RoundingTarget use le-stable, le-trans, rounds-floor-or-ceiling
+from Rattle.big_exponent_float.specs.Value use BigFloat, finite as bfinite, infinity as binfinity, nan as bnan, zero as bzero
+from Rattle.big_exponent_float.specs.Lift use Compares, RoundsNum
+from Rattle.big_exponent_float.specs.Target use IsFloatValue, float_set
+from Rattle.float.specs.Range use tag_away
+from reals.Field.CompleteField use OrderedField, rat, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Field.FieldLaws use rat-lt, rat_mono, rat_reflects, ≤_refl
 from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
 from Rattle.core.specs.Traits.Cmp use Ordering
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -471,3 +477,164 @@ mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
       go true ha b hb = fit-over s p mode zs e q m o al ha
       go false ha true hb = fit-under s p mode zs e q m o hp al ha hb
       go false ha false hb = fit-in s p mode zs e q m o al ha hb
+
+-- ---- The `Ordering` of `fit` (Azurite's `tag_fitRange_roundVal`)
+--
+-- For a correct rounding `(r, o)` of `x`, the ordering that `fit` returns compares its value with
+-- `x`. Where `fit` replaces `r` by a boundary value `c` (the largest finite value, the smallest
+-- positive one, or 0), the claim is a strict comparison of `c` with `x`, shown by contradiction:
+-- had `x` been on the other side of `c`, a member of the target, so would `r`'s value. A
+-- contradiction gives only `¬ (x ≤ c)`, which is `c < x` only if `x` can be compared with `c`
+-- (Markov's principle, for a constructive real), so `x` is assumed `Located`: comparable with
+-- every rational, as every rational is (`located-rat`).
+
+pub max_finite-lt : (p : ℕ) → 1 ≤ p → max_finite_value p <ℚ overflow_bound
+unfolding max_finite_value
+max_finite-lt p h =
+    let z = pos max_exponent -ℤ pos p in
+    let one : 1 ≤ 2 ^ p = two-pow-pos p in
+    let a : nat (2 ^ p - 1) *ℚ pow2 z <ℚ nat (2 ^ p) *ℚ pow2 z = scale-lt _ _ z (omega (one)) in
+    let e : nat (2 ^ p) *ℚ pow2 z ≡ overflow_bound =
+        sym (pow2-split z p) ∙ ap pow2 (sym (exp-back (pos max_exponent) p)) ∙ sym ob-eq in
+    subst (λ t. nat (2 ^ p - 1) *ℚ pow2 z <ℚ t) e a
+
+pub one-mul : (y : ℚ) → nat 1 *ℚ y ≡ y
+one-mul y = Q.mul_comm (nat 1) y ∙ Q.mul-one y
+
+pub two-le : (p : ℕ) → 1 ≤ p → 2 ≤ 2 ^ p
+two-le zero h = absurd (omega (h))
+two-le (suc k) h = omega (two-pow-pos k, pow-suc 2 k)
+
+pub max_finite-member : (s : Bool) (p : ℕ) → 1 ≤ p → IsFloatValue p (signed s (max_finite_value p))
+unfolding max_finite_value
+max_finite-member s p h =
+    let two : 2 ≤ 2 ^ p = two-le p h in
+    inr (s, 2 ^ p - 1, pos max_exponent -ℤ pos p, omega (two), omega (two), refl)
+
+pub min_positive-member : (s : Bool) (p : ℕ) → 1 ≤ p → IsFloatValue p (signed s min_positive_value)
+min_positive-member s p h =
+    let two : 2 ≤ 2 ^ p = two-le p h in
+    inr (s, 1, negsuc max_exponent, omega, omega (two),
+      ap (signed s) (mp-eq ∙ sym (one-mul (pow2 (negsuc max_exponent)))))
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- `x` can be compared with every rational, both ways.
+  abbrev pub Located : R → Type 0
+  Located x = (c : ℚ) → ((rat c <ᵣ x) ⊎ (x ≤ᵣ rat c)) × ((x <ᵣ rat c) ⊎ (rat c ≤ᵣ x))
+
+  pub located-rat : (q : ℚ) → Located (rat {R = R} q)
+  located-rat q c =
+      (elim (Q.≤_dec q c) [ inl le ↦ inr (rat_mono R q c le) | inr lt ↦ inl ((rat-lt R c q).0 lt) ],
+       elim (Q.≤_dec c q) [ inl le ↦ inr (rat_mono R c q le) | inr lt ↦ inl ((rat-lt R q c).0 lt) ])
+
+  -- Rounding is monotone against a member (Azurite's `round_le_of_le`, `le_round_of_le`).
+  pub round-le : (T : Target R) (mode : rounding-RoundingMode) (x : R) (s c : Ext R) → Rounds T mode x s
+      → T.member c → fin x ≤ₑ c → s ≤ₑ c
+  round-le T mode x s c r mem h =
+      le-stable s c (λ n. rounds-floor-or-ceiling T mode x s r (λ fc. elim fc [
+        inl fl ↦ n (le-trans s (fin x) c fl.1 h)
+      | inr ce ↦ n (ce.2 c mem h)
+      ]))
+
+  pub le-round : (T : Target R) (mode : rounding-RoundingMode) (x : R) (s c : Ext R) → Rounds T mode x s
+      → T.member c → c ≤ₑ fin x → c ≤ₑ s
+  le-round T mode x s c r mem h =
+      le-stable c s (λ n. rounds-floor-or-ceiling T mode x s r (λ fc. elim fc [
+        inl fl ↦ n (fl.2 c mem h)
+      | inr ce ↦ n (le-trans c (fin x) s h ce.1)
+      ]))
+
+  -- A member `c` below a rounding's value `v` is below `x`, and one above it is above `x`.
+  pub above-strict : (p : ℕ) (mode : rounding-RoundingMode) (x : R) (s : Ext R) (c v : ℚ) → Located x
+      → Rounds (float_set p) mode x s → IsFloatValue p c → c <ℚ v → fin (rat v) ≡ s → rat c <ᵣ x
+  above-strict p mode x s c v loc r mem lt sv =
+      elim ((loc c).0) [
+        inl h ↦ h
+      | inr h ↦
+          let le : s ≤ₑ fin (rat c) = round-le (float_set p) mode x s (fin (rat c)) r (c, mem, (≤_refl _, ≤_refl _)) h in
+          let le' : fin (rat {R = R} v) ≤ₑ fin (rat c) = subst (λ t. t ≤ₑ fin (rat c)) (sym sv) le in
+          absurd (lt (rat_reflects R v c le'))
+      ]
+
+  pub below-strict : (p : ℕ) (mode : rounding-RoundingMode) (x : R) (s : Ext R) (c v : ℚ) → Located x
+      → Rounds (float_set p) mode x s → IsFloatValue p c → v <ℚ c → fin (rat v) ≡ s → x <ᵣ rat c
+  below-strict p mode x s c v loc r mem lt sv =
+      elim ((loc c).1) [
+        inl h ↦ h
+      | inr h ↦
+          let le : fin (rat c) ≤ₑ s = le-round (float_set p) mode x s (fin (rat c)) r (c, mem, (≤_refl _, ≤_refl _)) h in
+          let le' : fin (rat c) ≤ₑ fin (rat {R = R} v) = subst (λ t. fin (rat c) ≤ₑ t) (sym sv) le in
+          absurd (lt (rat_reflects R c v le'))
+      ]
+
+  pub some-inj : (a b : Ext R) → some a ≡ some b → a ≡ b
+  some-inj a b h = ap (λ t. elim t [ none ↦ a | some y ↦ y ]) h
+
+  pub over-tag : (sg c : Bool) (p : ℕ) (mode : rounding-RoundingMode) (x : R) (s : Ext R) (e : ℤ) (q m : ℕ)
+      → Located x → 1 ≤ p → Aligned q m → ltb_ℤ (pos max_exponent) e ≡ true → Rounds (float_set p) mode x s
+      → fin (rat (finite_value sg e q m)) ≡ s
+      → (w : Ext R)
+        × (to_val {R = R} (cond {A = FloatModel × Ordering} c (infinity sg, tag_away sg true) (max_finite sg p, tag_away sg false)).0 ≡ some w)
+        × Compares (cond {A = FloatModel × Ordering} c (infinity sg, tag_away sg true) (max_finite sg p, tag_away sg false)).1 w x
+  over-tag true true p mode x s e q m loc hp al ha rr sv = (top, refl, tt)
+  over-tag false true p mode x s e q m loc hp al ha rr sv = (bot, refl, tt)
+  over-tag true false p mode x s e q m loc hp al ha rr sv =
+      let obm : overflow_bound ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q)) =
+          Q.≤_trans _ _ _ (subst (λ t. t ≤ℚ pow2 (e -ℤ pos 1)) (sym ob-eq) (pow2-le _ _ (over-exp e ha)))
+            (binade-low e q m al) in
+      (fin (rat (max_finite_value p)), max_finite-value true p,
+        above-strict p mode x s _ _ loc rr (max_finite-member true p hp)
+          (Q.<_of_<_of_≤ _ _ _ (max_finite-lt p hp) obm) sv)
+  over-tag false false p mode x s e q m loc hp al ha rr sv =
+      let obm : overflow_bound ≤ℚ nat m *ℚ pow2 (e -ℤ pos (width q)) =
+          Q.≤_trans _ _ _ (subst (λ t. t ≤ℚ pow2 (e -ℤ pos 1)) (sym ob-eq) (pow2-le _ _ (over-exp e ha)))
+            (binade-low e q m al) in
+      (fin (rat (Q.neg (max_finite_value p))), max_finite-value false p,
+        below-strict p mode x s _ _ loc rr (max_finite-member false p hp)
+          (neg-lt _ _ (Q.<_of_<_of_≤ _ _ _ (max_finite-lt p hp) obm)) sv)
+
+  pub under-tag : (sg c : Bool) (p : ℕ) (mode : rounding-RoundingMode) (x : R) (s : Ext R) (e : ℤ) (q m : ℕ)
+      → Located x → 1 ≤ p → Aligned q m → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ true
+      → Rounds (float_set p) mode x s → fin (rat (finite_value sg e q m)) ≡ s
+      → (w : Ext R)
+        × (to_val {R = R} (cond {A = FloatModel × Ordering} c (min_positive sg p, tag_away sg true) (zero sg, tag_away sg false)).0 ≡ some w)
+        × Compares (cond {A = FloatModel × Ordering} c (min_positive sg p, tag_away sg true) (zero sg, tag_away sg false)).1 w x
+  under-tag true true p mode x s e q m loc hp al hb rr sv =
+      let mmp : nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ min_positive_value =
+          Q.<_of_<_of_≤ _ _ _ (binade-high e q m al)
+            (subst (λ t. pow2 e ≤ℚ t) (sym mp-eq) (pow2-le _ _ (under-exp e hb))) in
+      (fin (rat min_positive_value), min_positive-value true p hp,
+        below-strict p mode x s _ _ loc rr (min_positive-member true p hp) mmp sv)
+  under-tag false true p mode x s e q m loc hp al hb rr sv =
+      let mmp : nat m *ℚ pow2 (e -ℤ pos (width q)) <ℚ min_positive_value =
+          Q.<_of_<_of_≤ _ _ _ (binade-high e q m al)
+            (subst (λ t. pow2 e ≤ℚ t) (sym mp-eq) (pow2-le _ _ (under-exp e hb))) in
+      (fin (rat (Q.neg min_positive_value)), min_positive-value false p hp,
+        above-strict p mode x s _ _ loc rr (min_positive-member false p hp) (neg-lt _ _ mmp) sv)
+  under-tag true false p mode x s e q m loc hp al hb rr sv =
+      (fin (rat Q.𝟘), refl, above-strict p mode x s _ _ loc rr (inl refl) (mag-pos e q m al) sv)
+  under-tag false false p mode x s e q m loc hp al hb rr sv =
+      (fin (rat Q.𝟘), refl, below-strict p mode x s _ _ loc rr (inl refl) (neg-neg-lt _ (mag-pos e q m al)) sv)
+
+  -- **The `Ordering` of `fit` is correct** (Azurite's `tag_fitRange_roundVal`): for a correct
+  -- rounding `(b, o)` of a located `x` at precision `p`, the ordering `fit` returns compares the
+  -- value of its float with `x`.
+  pub fit-compares : (p : ℕ) (mode : rounding-RoundingMode) (zs : Bool) (x : R) (b : BigFloat) (o : Ordering)
+      → 1 ≤ p → Located x → Big.Valid b → RoundsNum {R = R} p mode x b o
+      → (w : Ext R) × (to_val {R = R} (fit b o p mode zs).0 ≡ some w) × Compares (fit b o p mode zs).1 w x
+  fit-compares p mode zs x bnan o hp loc v r =
+      absurd (subst (λ t. elim t [ none ↦ Unit {0} | some _ ↦ ⊥ ]) r.2 tt)
+  fit-compares p mode zs x (binfinity sg) o hp loc v r = (r.0, r.2, r.4)
+  fit-compares p mode zs x bzero o hp loc v r = (r.0, r.2, r.4)
+  fit-compares p mode zs x (bfinite sg e q m) o hp loc al r =
+      go (ltb_ℤ (pos max_exponent) e) refl (ltb_ℤ e (negsuc (max_exponent - 1))) refl
+    where
+      go : (a : Bool) → ltb_ℤ (pos max_exponent) e ≡ a → (b : Bool) → ltb_ℤ e (negsuc (max_exponent - 1)) ≡ b
+          → (w : Ext R) × (to_val {R = R} (fit (bfinite sg e q m) o p mode zs).0 ≡ some w)
+            × Compares (fit (bfinite sg e q m) o p mode zs).1 w x
+      go true ha b hb =
+          rw ha (over-tag sg (overflows_to_infinity sg mode) p mode x r.0 e q m loc hp al ha r.1 (some-inj _ _ r.2))
+      go false ha true hb =
+          rw (ha, hb)
+            (under-tag sg (underflow_away sg mode e q m o) p mode x r.0 e q m loc hp al hb r.1 (some-inj _ _ r.2))
+      go false ha false hb = rw (ha, hb) (r.0, r.2, r.4)

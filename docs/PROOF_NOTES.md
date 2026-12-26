@@ -1756,3 +1756,19 @@ the Toom-3 notes:
   equation into the goal, which searches what the goal computes to and so finds the test inside
   the `abbrev` `fit`. Facts like `pos max ≤ℤ e -ℤ pos 1` need clauses on `e` (`pos n`,
   `negsuc n`), since `-ℤ` doesn't reduce on a variable; then `record { by_parts = grind (h) }`.
+- **Strict comparisons by contradiction need a located value.** `fit-compares` (the `Ordering`
+  of `fit`) claims `c < x` for a boundary `c`, such as the largest finite value when a rounding
+  up overflowed. Rounding's monotonicity refutes `x ≤ c`, and in `OrderedField`, `x ≤ c` is
+  `¬ (c < x)`, so the refutation is `¬ ¬ (c < x)`: Markov's principle away from `c < x`, which
+  constructive reals lack. Azurite, classical, doesn't notice. The theorem takes `Located x`
+  (`x` comparable with every rational, both ways), which `located-rat` proves for `rat q` from
+  `Q.≤_dec`, `rat-lt` and `rat_mono`. Relating the two orders: `rat_mono R` and
+  `rat_reflects R` (explicit `R`) for `≤`, `rat-lt R` for `<`.
+- **Monotonicity of a relational rounding.** `round-le` and `le-round` (`float/lemmas/Clamp.antt`)
+  go through `rounds-floor-or-ceiling`, which gives the floor or the ceiling only under double
+  negation; the conclusion `s ≤ₑ c` is stable (`le-stable`), so that is enough.
+- **Planting a bug where the proof mirrors the spec.** The case lemmas of `fit-compares` state
+  `fit`'s tags in their own types, so a wrong tag planted in `fit` was refused at the call, by
+  the mismatch with the lemma's type, not by the lemma's proof. To test the proof, plant the same
+  change in both. Each was then refused inside the case, with the comparison pointing the wrong
+  way.
