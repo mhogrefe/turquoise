@@ -6,8 +6,9 @@
 //! `limbs_quotient::div_mod_classic` (divide and conquer above its threshold) and
 //! `limbs_quotient::div_mod` (Newton–Barrett above its own), with a check that the last two
 //! agree and a checksum that keeps the work from being optimized away. The operands come from the
-//! same xorshift seed as those of the Malachite and GMP harnesses. Pass `dc` to skip schoolbook, or
-//! a length to time only that one.
+//! same xorshift seed as those of the Malachite and GMP harnesses. Pass `dc` to skip schoolbook, a
+//! length to time only that one, or `shapes` for divisors of `n` limbs with quotients of `m`, in
+//! nanoseconds a division, which hashes the results too.
 
 #![dialect(Rust)]
 
@@ -78,7 +79,59 @@ fn run(xs: &[u64], ys: &[u64], rounds: usize, skip_schoolbook: bool) -> (f64, f6
     (school, dc, newton, checksum.wrapping_add(c1).wrapping_add(c2))
 }
 
+/// `hash` with the limbs of the quotient and remainder of `xs` by `ys` hashed in.
+fn hash_division(xs: &[u64], ys: &[u64], start: u64) -> u64 {
+    let m = ys.len();
+    if m < 2 || m > xs.len() || ys[m - 1] == 0 {
+        return start;
+    }
+    prove! { 0 < get_or ys.now (length ys.now - 1) 0 };
+    let (q, r) = limbs_quotient::div_mod(xs, ys);
+    let mut hash = start;
+    for part in [q, r] {
+        for &limb in part.iter() {
+            hash = (hash ^ limb).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// Times quotients of `m` limbs by divisors of `n`, for shapes far from two to one.
+fn shapes() {
+    let list: Vec<(usize, usize)> = vec![
+        (20, 8), (40, 8), (40, 20), (100, 8), (100, 30), (100, 60), (100, 90), (100, 300), (256, 64), (256, 128), (256, 192),
+        (1000, 30), (1000, 100), (1000, 300), (1000, 700), (1000, 3500), (3632, 1558), (8000, 1000), (8000, 3500), (8000, 5000),
+        (8000, 7000), (20000, 1000), (20000, 5000), (20000, 7000), (20000, 15000), (3500, 20000),
+    ];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut checksum: u64 = 0;
+    let mut hash: u64 = 0;
+    println!("{:>8} {:>8} {:>12} {:>12}", "n", "m", "dc", "ladder");
+    for &(n, m) in list.iter() {
+        let mut xs = Vec::with_capacity(n + m);
+        let mut ys = Vec::with_capacity(n);
+        for _ in 0..n + m {
+            xs.push(next(&mut state));
+        }
+        for _ in 0..n {
+            ys.push(next(&mut state));
+        }
+        let rounds = core::cmp::max(2, (1usize << 21) / (n * core::cmp::min(m, 100) / 16 + 64));
+        let (_, dc, ladder, c) = run(&xs, &ys, rounds, true);
+        checksum = checksum.wrapping_add(c);
+        println!("{:>8} {:>8} {:>12.0} {:>12.0}", n, m, dc, ladder);
+        hash = hash_division(&xs, &ys, hash);
+    }
+    println!("checksum {} hash {:016x}", checksum, hash);
+}
+
 fn main() {
+    if let Some(arg) = std::env::args().nth(1) {
+        if arg == "shapes" {
+            shapes();
+            return;
+        }
+    }
     let all: Vec<usize> = vec![64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
     // `dc` skips schoolbook; a number times that one length, without schoolbook.
     let (lengths, skip_schoolbook): (Vec<usize>, bool) = match std::env::args().nth(1) {

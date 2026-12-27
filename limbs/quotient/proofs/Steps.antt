@@ -1,0 +1,184 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The two ways from a division to smaller ones (MCA §1.4.3), on lists of limbs: by the divisor's
+-- top limbs (`short-parts` for the start, `finish-*` for `finish_low`), and by the quotient's two
+-- parts (`two-parts`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_quotient.crate.proofs.Halves use half-region, take-mod, drop-div, divmod-unique, top-bound, quotient-small, at-most-one'
+from Rattle.limbs_quotient.specs use dividend
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use value-append, value-lt, value-take-drop, value-take-lt
+from native.Bits use two-pow-pos
+use native.List
+from native.List use drop, drop-append, drop-append_of_le, drop_of_length-le, get_or, length, length-drop, length-take_of_le,
+    take, take-append, take-append_of_le, take_of_length-le
+from native.Nat use add-mul, div-add-mod, mod-lt, mul-add, mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm,
+    mul_left_comm, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `a1` is `A` with its limbs from `j` up divided in place by `b1`, the top limbs of `b`, as many as
+-- the quotient has. It stands for `A`, and what is left is below `β^j b₁`.
+pub short-parts : (A b b1 F T Tn a1 : List ℕ) (j top : ℕ) → AreLimbs A → j + length b1 ≡ length b
+    → length A ≡ length b1 + length b → 0 < value b1 → b1 ≡ drop j b → F ≡ take j A → T ≡ drop j A → length Tn ≡ length T
+    → value (take (length b1) Tn) ≡ value T % value b1
+    → value (drop (length b1) Tn) + 2 ^ (64 * (length T - length b1)) * top ≡ value T / value b1
+    → a1 ≡ F ++ Tn → length a1 ≡ length A
+    → (value (take (length b) a1) < 2 ^ (64 * (2 * length b - length a1)) * value (drop (2 * length b - length a1) b))
+      × (dividend a1 b top ≡ value A)
+short-parts A b b1 F T Tn a1 j top XA jn lA bp eb eF eT lT rem quo ea la =
+    let n = length b in
+    let W = 2 ^ (64 * j) in
+    let X = value A in
+    let B1 = value b1 in
+    let HR = half-region j n top A F T Tn (take n a1) (drop n a1) b1 XA jn (omega (lA, jn)) eF eT lT rem quo (ap (take n) ea) (ap (drop n) ea) in
+    let je : 2 * n - length a1 ≡ j = omega (la, lA, jn) in
+    let vb : value (drop (2 * n - length a1) b) ≡ B1 = ap (λ i. value (drop i b)) je ∙ ap value (sym eb) in
+    let we : 2 ^ (64 * (2 * n - length a1)) ≡ W = ap (λ i. 2 ^ (64 * i)) je in
+    let xl : X % W < W = mod-lt X (two-pow-pos (64 * j)) in
+    let yl : W * ((X / W) % B1 + 1) ≤ W * B1 = mul-le-mul_left W (omega (mod-lt (X / W) bp)) in
+    let below : value (take n a1) < W * B1 = omega (HR.0, xl, yl, mul-add W ((X / W) % B1) 1) in
+    let Qh = X / W / B1 in
+    let qe : value (drop n a1) + 2 ^ (64 * (length a1 - n)) * top ≡ Qh =
+        ap (λ i. value (drop n a1) + 2 ^ (64 * i) * top) (omega (la, HR.2)) ∙ HR.1 in
+    let dX : W * (X / W) + X % W ≡ X = div-add-mod X W in
+    let dY : B1 * Qh + (X / W) % B1 ≡ X / W = div-add-mod (X / W) B1 in
+    let e1 : W * (X / W) ≡ W * (B1 * Qh) + W * ((X / W) % B1) = ap (λ t. W * t) (sym dY) ∙ mul-add W (B1 * Qh) ((X / W) % B1) in
+    let whole : value (take n a1) + W * (B1 * Qh) ≡ X = omega (HR.0, e1, dX) in
+    ( subst (λ t. value (take n a1) < t * value (drop (2 * n - length a1) b)) (sym we)
+        (subst (λ t. value (take n a1) < W * t) (sym vb) below)
+    , ap (λ t. value (take n a1) + t * (value (drop (2 * n - length a1) b) * (value (drop n a1) + 2 ^ (64 * (length a1 - n)) * top))) we
+        ∙ ap (λ t. value (take n a1) + W * (t * (value (drop n a1) + 2 ^ (64 * (length a1 - n)) * top))) vb
+        ∙ ap (λ t. value (take n a1) + W * (B1 * t)) qe ∙ whole )
+
+-- The start of `finish_low`'s loop: `Q b₀` has been subtracted from the low limbs, with `d`
+-- borrows.
+pub finish-start : (V Q X B B0 B1 W N d : ℕ) → V + Q * B0 ≡ X + N * d → B ≡ B0 + W * B1 → X < W * B1
+    → (V + Q * B ≡ X + W * (B1 * Q) + N * d) × (X + W * (B1 * Q) < B * (Q + 1))
+finish-start V Q X B B0 B1 W N d e eB lt =
+    let e1 : Q * B ≡ Q * B0 + W * (B1 * Q) = ap (λ t. Q * t) eB ∙ grind (mul-add, mul_comm, mul_left_comm) in
+    let e2 : B * (Q + 1) ≡ Q * B + B = grind (mul-add, mul_comm) in
+    (omega (e1, e), omega (e1, e2, eB, lt))
+
+-- The borrow out of the top part, when the quotient's top limb is 1.
+pub finish-top : (V V2 H H2 q P B0 X M D N L c1 c2 : ℕ) → N ≡ M * D → V ≡ L + M * H → V2 ≡ L + M * H2
+    → H2 + B0 ≡ H + D * c2 → V + P ≡ X + N * c1 → P ≡ q * B0
+    → V2 + (q + M * 1) * B0 ≡ X + N * (c1 + c2)
+finish-top V V2 H H2 q P B0 X M D N L c1 c2 eN eV eV2 eH e eP =
+    let e1 : M * H2 + M * B0 ≡ M * H + N * c2 =
+        sym (mul-add M H2 B0) ∙ ap (λ t. M * t) eH ∙ mul-add M H (D * c2) ∙ ap (λ t. M * H + t) (sym (mul_assoc M D c2) ∙ ap (λ t. t * c2) (sym eN)) in
+    let e2 : (q + M * 1) * B0 ≡ q * B0 + M * B0 = ap (λ t. (q + t) * B0) omega ∙ add-mul q M B0 in
+    omega (e1, e2, eV, eV2, e, eP, mul-add N c1 c2)
+
+-- One pass: `b` is added, with carry `c` out of the low limbs, and one taken from the quotient
+-- `q + M t`, with borrow `s` out of `q`.
+pub finish-step : (V V2 q q2 M t t2 d d2 B X N : ℕ) (c s : Bool) → V < N → q2 < M → 0 < B → 0 < d
+    → V + (q + M * t) * B ≡ X + N * d → V2 + N * cond c 1 0 ≡ V + B → q2 + 1 ≡ q + M * cond s 1 0
+    → d2 + cond c 1 0 ≡ d → t2 + cond s 1 0 ≡ t
+    → (V2 + (q2 + M * t2) * B ≡ X + N * d2) × (X < B * (q2 + M * t2 + 1)) × (N * d2 - V2 < N * d - V)
+finish-step V V2 q q2 M t t2 d d2 B X N c s vl ql bp dp inv add dec ed et =
+    let c1 = cond c 1 0 in
+    let s1 = cond s 1 0 in
+    let nd : N * 1 ≤ N * d = mul-le-mul_left N dp in
+    let e1 : N * d ≡ N * d2 + N * c1 = ap (λ x. N * x) (sym ed) ∙ mul-add N d2 c1 in
+    let e2 : M * t ≡ M * t2 + M * s1 = ap (λ x. M * x) (sym et) ∙ mul-add M t2 s1 in
+    let e3 : q2 + M * t2 + 1 ≡ q + M * t = omega (e2, dec) in
+    let e4 : (q + M * t) * B ≡ (q2 + M * t2) * B + B = ap (λ x. x * B) (sym e3) ∙ add-mul (q2 + M * t2) 1 B ∙ omega in
+    let e5 : B * (q2 + M * t2 + 1) ≡ (q + M * t) * B = ap (λ x. B * x) e3 ∙ mul_comm B (q + M * t) in
+    (omega (e4, inv, add, e1), omega (e5, inv, vl, nd), omega (e1, add, vl, nd, bp))
+
+-- Such a pass finds a positive quotient, so a borrow out of `q` leaves its top limb positive.
+pub finish-room : (V q q2 M t d B X N : ℕ) (s : Bool) → V < N → q2 < M → 0 < d
+    → V + (q + M * t) * B ≡ X + N * d → q2 + 1 ≡ q + M * cond s 1 0 → s ≡ true → 1 ≤ t
+finish-room V q q2 M zero d B X N s vl ql dp inv dec st =
+    let nd : N * 1 ≤ N * d = mul-le-mul_left N dp in
+    let e : q2 + 1 ≡ q + M = dec ∙ ap (λ b. q + M * cond b 1 0) st ∙ omega in
+    let z : q ≡ 0 = omega (e, ql) in
+    let p : (q + M * 0) * B ≡ 0 = ap (λ x. (x + M * 0) * B) z ∙ omega in
+    absurd (omega (inv, p, nd, vl))
+finish-room V q q2 M (suc t) d B X N s vl ql dp inv dec st = omega
+
+-- The end: nothing is owed.
+pub finish-end : (V Q B X N d : ℕ) → d ≡ 0 → V + Q * B ≡ X + N * d → X < B * (Q + 1) → (V ≡ X % B) × (Q ≡ X / B)
+finish-end V Q B X N d dz inv lt =
+    let e : V + Q * B ≡ X = inv ∙ ap (λ x. X + N * x) dz ∙ omega in
+    let l : V < B = omega (e, lt, mul-add B Q 1, mul_comm B Q) in
+    let DM = divmod-unique X B Q V (omega (e, mul_comm B Q)) l in
+    (sym DM.1, sym DM.0)
+
+-- The top limb of a quotient by a divisor with its top bit set is at most 1.
+pub small-top : (A b : List ℕ) (V r : ℕ) → AreLimbs A → 1 ≤ length b → length b ≤ length A → 2 ^ 63 ≤ get_or b (length b - 1) 0
+    → V + 2 ^ (64 * (length A - length b)) * r ≡ value A / value b → r ≤ 1
+small-top A b V r XA one le t e =
+    let m = length A - length b in
+    let lA : value A < 2 ^ (64 * (length b + m)) = subst (λ j. value A < 2 ^ (64 * j)) (omega le) (value-lt A XA) in
+    let QS = quotient-small (value A) (value b) (length b) m one lA (top-bound b one t) in
+    at-most-one' (2 ^ (64 * m)) r (omega (e, QS))
+
+-- The quotient in two parts from the top: `H`, the limbs of `A` from `k` up, is divided, then `L0`,
+-- its remainder above the rest of `A`, whose top quotient limb `rt` is carried into the first part.
+pub two-parts : (A b lo0 H Hn a1 L0 Qp Ln Qn An : List ℕ) (k top rt c : ℕ) → AreLimbs A → 0 < value b
+    → length b + k ≤ length A → lo0 ≡ take k A → H ≡ drop k A → length Hn ≡ length H
+    → value (take (length b) Hn) ≡ value H % value b
+    → value (drop (length b) Hn) + 2 ^ (64 * (length H - length b)) * top ≡ value H / value b
+    → a1 ≡ lo0 ++ Hn → L0 ≡ take (length b + k) a1 → Qp ≡ drop (length b + k) a1 → length Ln ≡ length L0
+    → value (take (length b) Ln) ≡ value L0 % value b
+    → value (drop (length b) Ln) + 2 ^ (64 * (length L0 - length b)) * rt ≡ value L0 / value b
+    → value Qn + 2 ^ (64 * length Qp) * c ≡ value Qp + rt
+    → An ≡ Ln ++ Qn
+    → (value (take (length b) An) ≡ value A % value b)
+      × (value (drop (length b) An) + 2 ^ (64 * (length A - length b)) * (top + c) ≡ value A / value b)
+two-parts A b lo0 H Hn a1 L0 Qp Ln Qn An k top rt c XA B-pos room elo eH lHn rH qH ea eL0 eQp lLn rL qL aw eAn =
+    let n = length b in
+    let B = value b in
+    let h = length A - n - k in
+    let G = 2 ^ (64 * k) in
+    let N = 2 ^ (64 * h) in
+    let M = 2 ^ (64 * (length A - n)) in
+    let GN : M ≡ G * N = ap (λ j. 2 ^ j) (omega room) ∙ pow-add 2 (64 * k) (64 * h) in
+    let lH : length H ≡ n + h = ap length eH ∙ length-drop k A ∙ omega room in
+    let llo : length lo0 ≡ k = ap length elo ∙ length-take_of_le k A (omega room) in
+    let qH1 : value (drop n Hn) + N * top ≡ value H / B =
+        subst (λ e. value (drop n Hn) + 2 ^ (64 * e) * top ≡ value H / B) (omega lH) qH in
+    let vA : value A ≡ value lo0 + G * value H =
+        value-take-drop k A ∙ ap (λ l. value l + G * value (drop k A)) (sym elo) ∙ ap (λ l. value lo0 + G * value l) (sym eH) in
+    let L0-is : L0 ≡ lo0 ++ take n Hn =
+        eL0 ∙ ap (take (n + k)) ea ∙ take-append (n + k) lo0 Hn
+        ∙ ap (λ l. l ++ take (n + k - length lo0) Hn) (take_of_length-le lo0 (omega llo)) ∙ ap (λ j. lo0 ++ take j Hn) (omega llo) in
+    let Qp-is : Qp ≡ drop n Hn =
+        eQp ∙ ap (drop (n + k)) ea ∙ drop-append (n + k) lo0 Hn
+        ∙ ap (λ l. l ++ drop (n + k - length lo0) Hn) (drop_of_length-le lo0 (omega llo)) ∙ ap (λ j. drop j Hn) (omega llo) in
+    let lt : length (take n Hn) ≡ n = length-take_of_le n Hn (omega (lHn, lH)) in
+    let lL0 : length L0 ≡ n + k = ap length L0-is ∙ length-both lo0 (take n Hn) ∙ omega (llo, lt) in
+    let vL0 : value L0 ≡ value lo0 + G * (value H % B) =
+        ap value L0-is ∙ value-append lo0 (take n Hn) ∙ ap (λ j. value lo0 + 2 ^ (64 * j) * value (take n Hn)) llo ∙ ap (λ v. value lo0 + G * v) rH in
+    let lQp : length Qp ≡ h = ap length Qp-is ∙ length-drop n Hn ∙ omega (lHn, lH) in
+    let qL1 : value (drop n Ln) + G * rt ≡ value L0 / B =
+        subst (λ e. value (drop n Ln) + 2 ^ (64 * e) * rt ≡ value L0 / B) (omega lL0) qL in
+    let aw1 : value Qn + N * c ≡ value (drop n Hn) + rt =
+        subst (λ j. value Qn + 2 ^ (64 * j) * c ≡ value Qp + rt) lQp aw ∙ ap (λ l. value l + rt) Qp-is in
+    let dH : B * (value H / B) + value H % B ≡ value H = div-add-mod (value H) B in
+    let dL : B * (value L0 / B) + value L0 % B ≡ value L0 = div-add-mod (value L0) B in
+    let e1 : G * value H ≡ G * (B * (value H / B)) + G * (value H % B) = ap (λ t. G * t) (sym dH) ∙ mul-add G _ _ in
+    let e2 : B * (value L0 / B + G * (value H / B)) ≡ B * (value L0 / B) + G * (B * (value H / B)) =
+        mul-add B _ _ ∙ ap (λ t. B * (value L0 / B) + t) (mul_left_comm B G (value H / B)) in
+    let DM = divmod-unique (value A) B (value L0 / B + G * (value H / B)) (value L0 % B) (omega (vA, vL0, e1, e2, dL)) (mod-lt (value L0) B-pos) in
+    let tn : take n An ≡ take n Ln = ap (take n) eAn ∙ take-append_of_le n Ln Qn (omega (lLn, lL0)) in
+    let ldn : length (drop n Ln) ≡ k = length-drop n Ln ∙ omega (lLn, lL0) in
+    let dn : drop n An ≡ drop n Ln ++ Qn = ap (drop n) eAn ∙ drop-append_of_le n Ln Qn (omega (lLn, lL0)) in
+    let vd : value (drop n An) ≡ value (drop n Ln) + G * value Qn =
+        ap value dn ∙ value-append (drop n Ln) Qn ∙ ap (λ j. value (drop n Ln) + 2 ^ (64 * j) * value Qn) ldn in
+    let f1 : G * (value Qn + N * c) ≡ G * value Qn + M * c = mul-add G _ _ ∙ ap (λ t. G * value Qn + t) (sym (mul_assoc G N c) ∙ ap (λ t. t * c) (sym GN)) in
+    let f2 : G * (value (drop n Hn) + rt) ≡ G * value (drop n Hn) + G * rt = mul-add G _ _ in
+    let f3 : G * (value (drop n Hn) + N * top) ≡ G * value (drop n Hn) + M * top =
+        mul-add G _ _ ∙ ap (λ t. G * value (drop n Hn) + t) (sym (mul_assoc G N top) ∙ ap (λ t. t * top) (sym GN)) in
+    let g2 : G * (value Qn + N * c) ≡ G * (value (drop n Hn) + rt) = ap (λ t. G * t) aw1 in
+    let g3 : G * (value (drop n Hn) + N * top) ≡ G * (value H / B) = ap (λ t. G * t) qH1 in
+    let mt : M * (top + c) ≡ M * top + M * c = mul-add M top c in
+    (ap value tn ∙ rL ∙ sym DM.1, omega (vd, f1, f2, f3, g2, g3, mt, qL1, DM.0))
+  where
+    length-both : (xs ys : List ℕ) → length (xs ++ ys) ≡ length xs + length ys
+    length-both xs ys = grind (native.List.lengths)

@@ -1615,7 +1615,8 @@ the Toom-3 notes:
 - **A lane kernel's answers share one prefix.** `top4`'s six answers each need the same twenty
   lane equalities and unstored digits. A Python script wrote the prefix once and pasted it into
   each answer; all six proved on the first run.
-- **A constant in a test names the fact after its value.** `if m < DC_DIV_THRESHOLD` gives the
+- **A constant in a test names the fact after its value** (so `div_dc`'s tests are now functions,
+  `uses_schoolbook` and `uses_newton`, whose contracts say what a proof needs). `if m < DC_DIV_THRESHOLD` gives the
   fact `if-m-lt60`, so tuning the threshold breaks the answers that cite it. To tune, rewrite the
   name in `proofs/` with the constant (`sed s/lt60/lt45/`), and expect a planted bug there to be
   refused for the name alone.
@@ -2204,3 +2205,18 @@ the Toom-3 notes:
 - **A new spec module needs two lines in `specs/Lib.antt`**, `pub mod Decimal` and `pub use … as Decimal`.
 - **A planted bug that passes may be a loose constant.** `near_quotient` dropped 2 bits more than its bracket
   needs, and the proof said so: it went through with 0 in their place. They are gone.
+
+## Unbalanced division (2026-12-27)
+
+- **Look for one step in two halves.** Both halves of recursive division, and the case that was
+  missing, are "divide by the top of `b`, then take off `q` times the rest". As a function
+  (`finish_low`) with its own contract it is proved once: 500 lines of proof fewer, the code
+  faster, and every goal passed on the first run.
+- **State a middle step by the number it stands for.** `finish_low` cannot say "the dividend", which its
+  caller has overwritten. `dividend a b top` computes it from what `finish_low` is given; that this is the
+  caller's dividend is the caller's lemma (`short-parts`).
+- **Put list facts in a lemma over plain lists**, with every step's `ensures` as a premise (`two-parts`). The
+  three clauses of `div_dc` and of `div_barrett` were six proofs of a hundred lines; each is now one call.
+- **One goal's answer can serve another**: `small` follows from `quotient`, called with the same `known`.
+- **Time first, prove after**, in a scratch program in the Rust dialect with run-time checks in place of the
+  preconditions. It showed that the base case, not the recursion, needed tuning.
