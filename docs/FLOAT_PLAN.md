@@ -343,8 +343,10 @@ Next, in order:
 21. (done 2026-12-27) `is_integer` and Malachite's `round_to_integer_prec_round` family: a float rounded
    once to an integer that a precision holds. `benches/float_whole` agrees with Malachite 0.14 in value,
    precision, ordering and flag.
-22. **Next**: `Float` to `Integer` and `Natural`, rounded and exact; then
-   `round_to_integer_then_prec_round` (two roundings) and ties away from zero.
+22. (done 2026-12-27) `Float` to `Integer` and `Natural`: rounded (`to_integer_round`, `to_natural_round`, with
+   preconditions where Malachite's `rounding_from` panics) and exact (`to_integer`, `to_natural`, an
+   `Option`). `benches/float_integer` agrees with Malachite 0.14 in value and ordering.
+23. **Next**: `round_to_integer_then_prec_round` (two roundings) and ties away from zero.
 
 ## Against MPFR
 

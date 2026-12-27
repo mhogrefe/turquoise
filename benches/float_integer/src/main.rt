@@ -1,0 +1,279 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Converts `Float`s to `Integer` and `Natural`: hashes the results over every number of few bits and
+//! random ones, then times some of them on floats of `n` limbs.
+
+#![dialect(Rust)]
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use float::Float;
+use integer::Integer;
+use natural::Natural;
+use std::time::Instant;
+
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.base.specs.RoundingInteger use goes_up_to_zero };
+ghost { from std.Logic use ◌≢◌ };
+
+fn from_limbs(xs: Vec<u64>) -> Natural {
+    Natural::from_owned_limbs_asc(xs)
+}
+
+fn nan() -> Float { Float::nan() }
+fn infinity() -> Float { Float::infinity() }
+fn negative_infinity() -> Float { Float::negative_infinity() }
+fn zero() -> Float { Float::zero() }
+fn negative_zero() -> Float { Float::negative_zero() }
+
+// `±n / 2^k`, with `n` rounded to `prec` bits.
+fn build(n: Natural, prec: u64, k: u64, negative: bool) -> Float {
+    if prec == 0 {
+        panic!("precision 0");
+    }
+    let x = Float::from_natural_prec_round(n, prec, RoundingMode::Nearest).0 >> k;
+    if negative { -x } else { x }
+}
+
+// A mode other than `Exact`, for a finite float.
+fn int_ref(x: &Float, rm: RoundingMode) -> (Integer, Ordering)
+    requires { rm ≢ Exact }
+{
+    if !x.is_finite() {
+        panic!("not finite");
+    }
+    x.to_integer_round_ref(rm)
+}
+
+fn int_owned(x: Float, rm: RoundingMode) -> (Integer, Ordering)
+    requires { rm ≢ Exact }
+{
+    if !x.is_finite() {
+        panic!("not finite");
+    }
+    x.to_integer_round(rm)
+}
+
+// For a finite float that isn't negative.
+fn nat_ref(x: &Float, rm: RoundingMode) -> (Natural, Ordering)
+    requires { rm ≢ Exact }
+{
+    if !x.is_finite() || x.is_sign_negative() {
+        panic!("negative or not finite");
+    }
+    x.to_natural_round_ref(rm)
+}
+
+fn nat_owned(x: Float, rm: RoundingMode) -> (Natural, Ordering)
+    requires { rm ≢ Exact }
+{
+    if !x.is_finite() || x.is_sign_negative() {
+        panic!("negative or not finite");
+    }
+    x.to_natural_round(rm)
+}
+
+// For any finite float, in a mode that goes up to 0.
+fn nat_up_ref(x: &Float, rm: RoundingMode) -> (Natural, Ordering)
+    requires { goes_up_to_zero rm }
+{
+    if !x.is_finite() {
+        panic!("not finite");
+    }
+    x.to_natural_round_ref(rm)
+}
+
+fn try_int_ref(x: &Float) -> Option<Integer> { x.to_integer_ref() }
+fn try_int_owned(x: Float) -> Option<Integer> { x.to_integer() }
+fn try_nat_ref(x: &Float) -> Option<Natural> { x.to_natural_ref() }
+fn try_nat_owned(x: Float) -> Option<Natural> { x.to_natural() }
+fn finite(x: &Float) -> bool { x.is_finite() }
+fn negative(x: &Float) -> bool { x.is_sign_negative() }
+
+fn next(state: &mut u64) -> u64 {
+    // xorshift64
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn random_bits(state: &mut u64, bits: u64) -> Vec<u64> {
+    let n = ((bits + 63) / 64) as usize;
+    let mut xs = Vec::with_capacity(n);
+    for _ in 0..n {
+        xs.push(next(state));
+    }
+    let r = bits % 64;
+    if r != 0 {
+        xs[n - 1] &= (1u64 << r) - 1;
+    }
+    xs[n - 1] |= 1u64 << ((bits + 63) % 64);
+    if next(state) % 2 == 0 {
+        let zeros = (next(state) % bits) as usize;
+        for i in 0..zeros / 64 {
+            xs[i] = 0;
+        }
+        if zeros % 64 != 0 && zeros / 64 < n - 1 {
+            xs[zeros / 64] &= !((1u64 << (zeros % 64)) - 1);
+        }
+    }
+    xs
+}
+
+fn mix(hash: &mut u64, c: u64) {
+    *hash = hash.wrapping_mul(0x100000001b3).wrapping_add(c);
+}
+
+fn add(hash: &mut u64, s: &str, o: Ordering) {
+    for b in s.bytes() {
+        mix(hash, b as u64);
+    }
+    mix(hash, match o {
+        Ordering::Less => 1,
+        Ordering::Equal => 2,
+        Ordering::Greater => 3,
+    });
+}
+
+fn add_int(hash: &mut u64, z: Option<Integer>) {
+    match z {
+        Some(z) => add(hash, &z.to_string(), Ordering::Equal),
+        None => mix(hash, 7),
+    }
+}
+
+fn add_nat(hash: &mut u64, n: Option<Natural>) {
+    match n {
+        Some(n) => add(hash, &n.to_string(), Ordering::Equal),
+        None => mix(hash, 7),
+    }
+}
+
+fn main() {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut xs: Vec<Float> = vec![nan(), infinity(), negative_infinity(), zero(), negative_zero()];
+    // Every number of up to 5 bits over a power of 2 up to 2^7, with ties and neighbors of them.
+    for m in 1..32u64 {
+        for k in 0..8u64 {
+            for negative in [false, true] {
+                xs.push(build(Natural::from(m), 5 + 60 * (k % 3), k, negative));
+            }
+        }
+    }
+    for i in 0..6000u64 {
+        let bits = 1 + next(&mut state) % (if i % 3 == 0 { 300 } else { 130 });
+        let limbs = random_bits(&mut state, bits);
+        let k = next(&mut state) % (bits + 4);
+        let negative = next(&mut state) % 2 == 1;
+        let prec = if i % 2 == 0 { bits + next(&mut state) % 100 } else { 1 + next(&mut state) % bits };
+        let x = build(from_limbs(limbs), prec, k, negative);
+        // Some with their lowest bits far above the point, or all far below it.
+        xs.push(match i % 7 {
+            0 => x << (next(&mut state) % 300),
+            1 => x >> (next(&mut state) % 300),
+            _ => x,
+        });
+    }
+    let mut h = [0u64; 5];
+    let mut exact = [0u64; 2];
+    let mut found = 0u64;
+    for x in xs.iter() {
+        if finite(x) {
+            add(&mut h[0], &int_ref(x, RoundingMode::Floor).0.to_string(), int_ref(x, RoundingMode::Floor).1);
+            add(&mut h[0], &int_owned(x.clone(), RoundingMode::Floor).0.to_string(), int_owned(x.clone(), RoundingMode::Floor).1);
+            add(&mut h[1], &int_ref(x, RoundingMode::Ceiling).0.to_string(), int_ref(x, RoundingMode::Ceiling).1);
+            add(&mut h[1], &int_owned(x.clone(), RoundingMode::Ceiling).0.to_string(), int_owned(x.clone(), RoundingMode::Ceiling).1);
+            add(&mut h[2], &int_ref(x, RoundingMode::Down).0.to_string(), int_ref(x, RoundingMode::Down).1);
+            add(&mut h[2], &int_owned(x.clone(), RoundingMode::Down).0.to_string(), int_owned(x.clone(), RoundingMode::Down).1);
+            add(&mut h[3], &int_ref(x, RoundingMode::Up).0.to_string(), int_ref(x, RoundingMode::Up).1);
+            add(&mut h[3], &int_owned(x.clone(), RoundingMode::Up).0.to_string(), int_owned(x.clone(), RoundingMode::Up).1);
+            add(&mut h[4], &int_ref(x, RoundingMode::Nearest).0.to_string(), int_ref(x, RoundingMode::Nearest).1);
+            add(&mut h[4], &int_owned(x.clone(), RoundingMode::Nearest).0.to_string(), int_owned(x.clone(), RoundingMode::Nearest).1);
+            add(&mut h[1], &nat_up_ref(x, RoundingMode::Ceiling).0.to_string(), nat_up_ref(x, RoundingMode::Ceiling).1);
+            add(&mut h[2], &nat_up_ref(x, RoundingMode::Down).0.to_string(), nat_up_ref(x, RoundingMode::Down).1);
+            add(&mut h[4], &nat_up_ref(x, RoundingMode::Nearest).0.to_string(), nat_up_ref(x, RoundingMode::Nearest).1);
+            if !negative(x) {
+                add(&mut h[0], &nat_ref(x, RoundingMode::Floor).0.to_string(), nat_ref(x, RoundingMode::Floor).1);
+                add(&mut h[0], &nat_owned(x.clone(), RoundingMode::Floor).0.to_string(), nat_owned(x.clone(), RoundingMode::Floor).1);
+                add(&mut h[1], &nat_ref(x, RoundingMode::Ceiling).0.to_string(), nat_ref(x, RoundingMode::Ceiling).1);
+                add(&mut h[1], &nat_owned(x.clone(), RoundingMode::Ceiling).0.to_string(), nat_owned(x.clone(), RoundingMode::Ceiling).1);
+                add(&mut h[2], &nat_ref(x, RoundingMode::Down).0.to_string(), nat_ref(x, RoundingMode::Down).1);
+                add(&mut h[2], &nat_owned(x.clone(), RoundingMode::Down).0.to_string(), nat_owned(x.clone(), RoundingMode::Down).1);
+                add(&mut h[3], &nat_ref(x, RoundingMode::Up).0.to_string(), nat_ref(x, RoundingMode::Up).1);
+                add(&mut h[3], &nat_owned(x.clone(), RoundingMode::Up).0.to_string(), nat_owned(x.clone(), RoundingMode::Up).1);
+                add(&mut h[4], &nat_ref(x, RoundingMode::Nearest).0.to_string(), nat_ref(x, RoundingMode::Nearest).1);
+                add(&mut h[4], &nat_owned(x.clone(), RoundingMode::Nearest).0.to_string(), nat_owned(x.clone(), RoundingMode::Nearest).1);
+            }
+        }
+        let z = try_int_ref(x);
+        found += z.is_some() as u64;
+        add_int(&mut exact[0], z);
+        add_int(&mut exact[0], try_int_owned(x.clone()));
+        add_nat(&mut exact[1], try_nat_ref(x));
+        add_nat(&mut exact[1], try_nat_owned(x.clone()));
+    }
+    println!("numbers {} integers {}", xs.len(), found);
+    let names = ["floor", "ceiling", "down", "up", "nearest"];
+    for w in 0..5 {
+        println!("{:>8} hash {:016x}", names[w], h[w]);
+    }
+    println!("exact Integer {:016x} Natural {:016x}", exact[0], exact[1]);
+
+    println!("ns: Nearest, half the bits below the point; by value; below 1; bits above the point only; exact, an integer; not one; Natural, Nearest");
+    let mut checksum = 0u64;
+    for n in [1usize, 2, 4, 8, 16, 64, 256, 1024] {
+        let count = 64;
+        let bits = 64 * n as u64;
+        let mut a: Vec<Float> = Vec::with_capacity(count);
+        let mut small: Vec<Float> = Vec::with_capacity(count);
+        let mut high: Vec<Float> = Vec::with_capacity(count);
+        let mut whole: Vec<Float> = Vec::with_capacity(count);
+        for _ in 0..count {
+            let v = from_limbs(random_bits(&mut state, bits));
+            a.push(build(v.clone(), bits, bits / 2 - 3, false));
+            small.push(build(v.clone(), bits, bits, false));
+            high.push(build(v, bits, 0, false) << 77u64);
+            whole.push(build(from_limbs(random_bits(&mut state, bits / 2 + 3)), bits, 0, false));
+        }
+        let rounds = (1usize << 21) / (n + 7);
+        let mut best = [f64::MAX; 7];
+        for _ in 0..3 {
+            for which in 0..7 {
+                let done = if which == 1 { rounds.min(4096) } else { rounds };
+                let mut fresh: Vec<Float> = Vec::new();
+                if which == 1 {
+                    for r in 0..done {
+                        fresh.push(a[r % count].clone());
+                    }
+                }
+                let start = Instant::now();
+                for r in 0..done {
+                    let i = r % count;
+                    let c = match which {
+                        0 => (int_ref(&a[i], RoundingMode::Nearest).1 == Ordering::Less) as u64,
+                        1 => match fresh.pop() {
+                            Some(x) => (int_owned(x, RoundingMode::Nearest).1 == Ordering::Less) as u64,
+                            None => 0,
+                        },
+                        2 => (int_ref(&small[i], RoundingMode::Nearest).1 == Ordering::Less) as u64,
+                        3 => (int_ref(&high[i], RoundingMode::Nearest).1 == Ordering::Less) as u64,
+                        4 => try_int_ref(&whole[i]).is_some() as u64,
+                        5 => try_int_ref(&a[i]).is_some() as u64,
+                        _ => (nat_ref(&a[i], RoundingMode::Nearest).1 == Ordering::Less) as u64,
+                    };
+                    checksum = checksum.wrapping_add(c);
+                }
+                let t = start.elapsed().as_nanos() as f64 / done as f64;
+                if t < best[which] {
+                    best[which] = t;
+                }
+            }
+        }
+        println!("{:>6} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2}", n, best[0], best[1], best[2], best[3], best[4], best[5], best[6]);
+    }
+    println!("checksum {}", checksum);
+}

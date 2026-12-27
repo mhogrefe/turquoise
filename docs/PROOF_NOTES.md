@@ -2288,3 +2288,23 @@ the Toom-3 notes:
 - `ap (λ t. …) omega` needs both ends, `{x = …} {y = …}`. `omega` takes no braces inside parentheses: use a
   typed `let`. A `where` helper takes no `unfolding`.
 - `fill(0)` ensures `AreClones`: `all_equal` (`Rattle.core.specs.Traits.Clone`) makes it `≡ replicate …`.
+
+## Floats to `Integer` and `Natural` (2026-12-27)
+
+- **One formula at every exponent.** With `m·2^k = above m k / under k`, rounding is
+  `round_div rm (above m k) (under k)`, also below 1, so the proof has no case for small floats.
+- **A general ordered field has no floor.** A rounding target for the integers can't be shown to exist over an
+  ordered field that needn't be archimedean. Ties of negative numbers are proved from the quotient's parity
+  (`tie-parity`, `tie-int-neg`) instead.
+- **Only the left shift needs a bound.** `|k| < 2^64` is false for a tiny float whose precision is near `2^64`;
+  `positive_part k < 2^64` is true, and enough.
+- **Give users lemmas from tests to preconditions.** `finite-allows-int` and the others take `is_finite`,
+  `is_sign_negative` or `is_integer` and give `AllowsInt` or `AllowsNat`. The bench is their first user, and it
+  showed that one of them asked for a `Valid` that a caller has no way to name.
+- **A carry stops the vectorizer.** Making each limb of `limbs_shift::shl` from two input limbs, with no carry
+  from one to the next, was 1.6 times faster at 1024 limbs than a 64-bit carry, and 2.9 times faster than the
+  128-bit word. The invariant names the carry as `get_or xs (i - 1) 0 / 2 ^ (64 - b)`, and starts at `i = 1`.
+- **Plant several bugs at once.** Each function is checked against the others' contracts, not their bodies, so
+  one trial can hold one bug in each function: 12 in 3 seconds. Say which error belongs to which function, from
+  the theorem at the error's line.
+- `no` is a constructor, so it can't be a variable. A tuple can't be given to an argument written `_`.
