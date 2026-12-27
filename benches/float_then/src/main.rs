@@ -106,6 +106,32 @@ fn owned(x: Float, v: usize, prec: u64, w: usize) -> (Float, Ordering) {
     }
 }
 
+fn away(x: &Float, prec: u64, w: usize) -> (Float, Ordering) {
+    if prec == 0 {
+        panic!("precision 0");
+    }
+    match w {
+        0 => x.round_to_integer_ties_away_then_prec_round_ref(prec, RoundingMode::Floor),
+        1 => x.round_to_integer_ties_away_then_prec_round_ref(prec, RoundingMode::Ceiling),
+        2 => x.round_to_integer_ties_away_then_prec_round_ref(prec, RoundingMode::Down),
+        3 => x.round_to_integer_ties_away_then_prec_round_ref(prec, RoundingMode::Up),
+        _ => x.round_to_integer_ties_away_then_prec_round_ref(prec, RoundingMode::Nearest),
+    }
+}
+
+fn away_owned(x: Float, prec: u64, w: usize) -> (Float, Ordering) {
+    if prec == 0 {
+        panic!("precision 0");
+    }
+    match w {
+        0 => x.round_to_integer_ties_away_then_prec_round(prec, RoundingMode::Floor),
+        1 => x.round_to_integer_ties_away_then_prec_round(prec, RoundingMode::Ceiling),
+        2 => x.round_to_integer_ties_away_then_prec_round(prec, RoundingMode::Down),
+        3 => x.round_to_integer_ties_away_then_prec_round(prec, RoundingMode::Up),
+        _ => x.round_to_integer_ties_away_then_prec_round(prec, RoundingMode::Nearest),
+    }
+}
+
 fn next(state: &mut u64) -> u64 {
     // xorshift64
     let mut x = *state;
@@ -186,6 +212,13 @@ fn main() {
             _ => x,
         });
     }
+    // Halves, of up to 200 bits, and their neighbors: ties for the first rounding.
+    for i in 0..600u64 {
+        let bits = 2 + next(&mut state) % 199;
+        let mut limbs = random_bits(&mut state, bits);
+        limbs[0] = if i % 3 == 0 { limbs[0] | 1 } else if i % 3 == 1 { limbs[0] & !1 | 2 } else { limbs[0] | 3 };
+        xs.push(build(from_limbs(limbs), bits + i % 70, if i % 3 == 0 { 1 } else { 2 }, i % 2 == 0));
+    }
     // The largest exponent, where a carry overflows.
     for bits in 1..140u64 {
         xs.push(high(bits, bits % 2 == 0));
@@ -206,13 +239,23 @@ fn main() {
             }
         }
     }
+    let mut a = 0u64;
+    for (i, x) in xs.iter().enumerate() {
+        for w in 0..5 {
+            for prec in [1u64, 2, 5, 53, 64, 65, 130, 1 + (i as u64 * 7) % 260] {
+                add(&mut a, &away(x, prec, w));
+                add(&mut a, &away_owned(x.clone(), prec, w));
+            }
+        }
+    }
     println!("numbers {} inexact {}", xs.len(), shorter);
     let names = ["floor", "ceiling", "down", "up", "nearest"];
     for w in 0..5 {
         println!("{:>8} hash {:016x}", names[w], h[w]);
     }
+    println!("ties away hash {:016x}", a);
 
-    println!("ns, Nearest twice, half the bits below the point: to 53 bits; to a quarter of the bits; the same by value; to all of them; below 1; an integer to 53 bits; a run of ones to 53");
+    println!("ns, Nearest twice, half the bits below the point: to 53 bits; to a quarter of the bits; the same by value; to all of them; below 1; an integer to 53 bits; a run of ones to 53; ties away to 53; the same by value");
     let mut checksum = 0u64;
     for n in [1usize, 2, 4, 8, 16, 64, 256, 1024] {
         let count = 64;
@@ -234,12 +277,12 @@ fn main() {
         }
         let quarter = if n == 1 { 20 } else { bits / 4 };
         let rounds = (1usize << 21) / (n + 7);
-        let mut best = [f64::MAX; 7];
+        let mut best = [f64::MAX; 9];
         for _ in 0..5 {
-            for which in 0..7 {
-                let done = if which == 2 { rounds.min(4096) } else { rounds };
+            for which in 0..9 {
+                let done = if which == 2 || which == 8 || which == 8 { rounds.min(4096) } else { rounds };
                 let mut fresh: Vec<Float> = Vec::new();
-                if which == 2 {
+                if which == 2 || which == 8 {
                     for r in 0..done {
                         fresh.push(a[r % count].clone());
                     }
@@ -257,7 +300,12 @@ fn main() {
                         3 => (then(&a[i], 4, bits, 4).1 == Ordering::Less) as u64,
                         4 => (then(&small[i], 4, 53, 4).1 == Ordering::Less) as u64,
                         5 => (then(&whole[i], 4, 53, 4).1 == Ordering::Less) as u64,
-                        _ => (then(&run[i], 4, 53, 4).1 == Ordering::Less) as u64,
+                        6 => (then(&run[i], 4, 53, 4).1 == Ordering::Less) as u64,
+                        7 => (away(&a[i], 53, 4).1 == Ordering::Less) as u64,
+                        _ => match fresh.pop() {
+                            Some(x) => (away_owned(x, 53, 4).1 == Ordering::Less) as u64,
+                            None => 0,
+                        },
                     };
                     checksum = checksum.wrapping_add(c);
                 }
@@ -267,7 +315,7 @@ fn main() {
                 }
             }
         }
-        println!("{:>6} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2}", n, best[0], best[1], best[2], best[3], best[4], best[5], best[6]);
+        println!("{:>6} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2} {:>9.2}", n, best[0], best[1], best[2], best[3], best[4], best[5], best[6], best[7], best[8]);
     }
     println!("checksum {}", checksum);
 }

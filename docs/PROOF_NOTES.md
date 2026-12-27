@@ -2326,3 +2326,16 @@ the Toom-3 notes:
   `differs` (one that isn't settles it) answer all goals of both loops in `bits_alike`, at any `t`.
 - **A plant that changes a branch's shape is refused for its shape.** Dropping `top == up` from a condition
   removes a field that the proof names. Planting `top != up` shows that the value matters too.
+
+## Ties away from zero (2026-12-27)
+
+- **A new rule for ties is a new target, not a new mode.** `integers-away` has the members of `integers` and
+  the rule `0 ≤ a` on a tie between `a` and `b`. `Rounds integers-away Nearest` then says what is meant, and the
+  lemmas about any target (`rounds-unique`, `rounds-of-mem`) hold for it unchanged.
+- **Prove that an old mode serves, then call the old function.** `ServesAway first v` says that every rounding of
+  `v` by `first` is one with ties away from zero. `away_mode` ensures it, and the public functions are calls.
+- **The default tactic splits on a value by itself.** It got from `FitsThen` to `FitsAwayThen`, through the cases of
+  `to_val`, without an answer. Run the trial before writing such lemmas. When it proves more than expected,
+  plant a bug to see that the goals are there.
+- **A step's name holds the literals of its test.** Planting `<= 0` for `< 0` renames `if-exponent-lt0`, and the
+  refusal says nothing. Rename it in the proof as well, and the refusal is about the value.

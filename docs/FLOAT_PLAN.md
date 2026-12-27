@@ -349,8 +349,10 @@ Next, in order:
 23. (done 2026-12-27) `round_to_integer_then_prec_round`: to an integer, then to a precision, two roundings
    in one pass. `benches/float_then` agrees with Malachite 0.14 in value, precision and ordering, in all 25
    pairs of modes other than Exact.
-24. **Next**: `round_to_integer_ties_away_then_prec_round`, the first rounding to the nearest with ties away
-   from zero.
+24. (done 2026-12-27) `round_to_integer_ties_away_then_prec_round`: the first rounding to the nearest integer
+   with ties away from zero (`integers-away`, a target with that rule for ties). `benches/float_then` agrees
+   with Malachite 0.14 on it too.
+25. **Next**: the forms that round once, `round_to_integer_ties_away_prec` and `round_to_integer_ties_away`.
 
 ## Against MPFR
 
