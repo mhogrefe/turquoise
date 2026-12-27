@@ -2070,3 +2070,19 @@ the Toom-3 notes:
   several clauses. In a goal at level `1 ⊔ 𝓁`, call it as `helper {1 ⊔ 𝓁} known`.
 - **An `abbrev` that is a product isn't flattened** inside `A × B × C`: its parts are `.0.1`, not
   `.1`.
+- **Prove an iteration from its last residual.** A Newton step has formed `1 − x y²` anyway, and that
+  number bounds the new error whatever `y` was. So each step of `reciprocal_root_split` returns its own
+  bracket, the recursion has no accuracy in its invariant, and a bad first estimate makes the result
+  "undecided" and not wrong. The caller settles that case in integers, where the proof is easy.
+- **Model a derived bound in Python before proving it.** A few thousand random cases found a slip of
+  sign in the first derivation of the bracket (for operands that are cut), and that the first
+  limit on the residual failed 9% of the time, before any AnTT was written.
+- **Build an unproved copy and compare its hashes with the other library's before the proof.** The
+  `+∞` case returned `+∞` for `+0`. The proof would have refused it too, but only at the end.
+- **State a one-step lemma at plain numbers and hand the code's values to it.** `refined` has 21
+  variables and 18 hypotheses, one for each fact of the code; the proof of `refine` only
+  matches them, and it checked almost at once.
+- **A shift count is a `u128`, but the shift needs it below `2^64`**: for a precision near `2^64`,
+  `64 n` is not. Four shifts by `32 n` are.
+- **`1 / √v` is `√(1 / v)`** (`inv-root`), with `1 / v` a rational: all of the square root's cell
+  lemmas then apply unchanged to the reciprocal root.

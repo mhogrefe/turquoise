@@ -278,7 +278,14 @@ Next, in order:
    floor and a sticky bit can use. The same results as Malachite on 252,630 roots
    (`benches/float_sqrt`), and 1.1× to 2.1× faster than it but for one limb to 64 bits, where it is
    2.5× slower.
-13. **Next**: the reciprocal square root (the rest of step 7).
+13. **Done 2026-12-27**: the reciprocal square root (the rest of step 7),
+   `Float::reciprocal_sqrt_prec_round_ref` and its forms and the traits `ReciprocalSqrt` and
+   `ReciprocalSqrtAssign`. Newton's method on limbs (`limbs/sqrt/src/reciprocal.rt`) proves a
+   bracket for its own result from the last residual, and the rare result too near a boundary is
+   settled in integers. The same results as Malachite on 252,630 of them
+   (`benches/float_reciprocal_sqrt`), and faster than it at every length timed: 5.7× at one limb,
+   1.8× at 32, 1.03× at 4096.
+14. **Next**: text and primitive floats (step 8).
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
@@ -343,7 +350,23 @@ The square root (`benches/float_sqrt`, against `mpfr_sqrt`), in the same order:
 | 1024 | 226725 / 141182 / 141153 / 297963 | 78484 / 51305 / 51384 / 103686 | 625895 / 399638 / 400048 / 881364 |
 | 4096 | 1647991 / 1081326 / 1080146 / 2034632 | 626026 / 402161 / 402338 / 851146 | 4123859 / 2832223 / 2828698 / 4712382 |
 
-- **MPFR is faster than Turquoise nearly everywhere.** Into a preallocated result: 1.1× to 5.2×
+The reciprocal square root (`benches/float_reciprocal_sqrt`, against `mpfr_rec_sqrt`), in the same
+order:
+
+| limbs | reciprocal root | to half | to double |
+|---|---|---|---|
+| 1 | 45 / 128 / 158 / 260 | 45 / 97 / 133 / 201 | 99 / 170 / 207 / 361 |
+| 2 | 105 / 173 / 211 / 368 | 61 / 131 / 163 / 267 | 166 / 230 / 265 / 588 |
+| 4 | 183 / 244 / 275 / 608 | 109 / 179 / 215 / 377 | 289 / 338 / 368 / 811 |
+| 8 | 320 / 364 / 397 / 787 | 188 / 252 / 280 / 605 | 558 / 572 / 606 / 1126 |
+| 16 | 660 / 657 / 688 / 1233 | 328 / 375 / 404 / 708 | 1333 / 1309 / 1345 / 2734 |
+| 32 | 1648 / 1590 / 1624 / 2909 | 672 / 671 / 704 / 1402 | 3817 / 3759 / 3796 / 6346 |
+| 64 | 4717 / 4291 / 4322 / 7218 | 1661 / 1597 / 1632 / 2949 | 12100 / 10551 / 10610 / 17444 |
+| 256 | 42347 / 36628 / 36562 / 59008 | 14473 / 12455 / 12558 / 20172 | 107666 / 86552 / 86680 / 141427 |
+| 1024 | 319233 / 281450 / 280825 / 388036 | 126176 / 101089 / 101166 / 167926 | 646380 / 665502 / 665205 / 795018 |
+| 4096 | 1595900 / 1940142 / 1943972 / 1647559 | 724301 / 742044 / 741838 / 800195 | 3056351 / 4509888 / 4515343 / 3181343 |
+
+- **MPFR is faster than Turquoise nearly everywhere but in the reciprocal root.** Into a preallocated result: 1.1× to 5.2×
   for sums, 1.3× to 2.9× for products, 1.1× to 1.9× for quotients to the operands' precision.
 - **At 1 to 8 limbs much of that is allocation.** An `init2` and `clear` cost MPFR 20 to 30 ns a
   result. Counting them, Turquoise is ahead at one limb, 1.1× to 1.6× behind on sums and
@@ -355,6 +378,9 @@ The square root (`benches/float_sqrt`, against `mpfr_sqrt`), in the same order:
 - **A square root** is level with MPFR to 8 limbs with its allocation counted, and 1.2× to 1.8×
   behind from 32. Turquoise forms the whole remainder of the integer root to round it, and an
   approximate root with a few spare bits would nearly always do.
+- **A reciprocal square root** is faster than MPFR's to 8 limbs (2.8× at one), level at 16 and
+  32, 1.04× to 1.25× behind at 64 and 256, mixed at 1024 and ahead at 4096. A middle product in the
+  residual is the next step there (ALGORITHMS).
 - **From 32 limbs products and squares are 1.3× to 1.6× behind**, which allocation does not explain.
 - These times read only the exponent and one limb of each result. `benches/float_add`,
   `float_mul` and `float_div` hash every limb of it on the clock, through a new `Vec`, which hid

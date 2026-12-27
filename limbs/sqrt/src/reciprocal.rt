@@ -1,0 +1,261 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Reciprocal square roots `1 / √x` on limbs, by Newton's iteration (Brent and Zimmermann, MCA
+//! §3.5): from an estimate `y` of half the length, `y + y (1 − x y²) / 2`, down to the hardware's
+//! estimate for one limb. Each step also returns how far the root can be above its result, proved
+//! from the residual `1 − x y²` that it has just computed (`lemmas/Newton.antt`). So nothing is
+//! claimed, or needed, of the estimate it starts from: when that is too far off, the step says so.
+//!
+//! Throughout, `m` is the number of `xs`, of `l` limbs with its top bit set, `c` is 4 if `twice` and
+//! 2 otherwise, and the root is that of `1 / x` for `x = m c / β^l`, between 1 and 4.
+
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from Rattle.limbs_sqrt.specs.Lemmas.Newton use Bracket };
+ghost { from native.List use drop, get_or, length, take };
+ghost { from std.Bool use cond, true };
+
+/// About `β / √(x c / β)`, and nearly always a little below it: the hardware's root and quotient, less
+/// 4096, which is twice the spacing of the `f64`s there. Nothing is claimed.
+#[total]
+#[inline]
+fn estimate(x: u64, twice: bool) -> u64 {
+    let f: MaybeNan<f64> = FloatCast::cast(x);
+    let c: MaybeNan<f64> = MaybeNan::<f64>::new(if twice { 4.0 } else { 2.0 });
+    // `2^96`: `β / √(x c / β) = β^(3/2) / √(x c)`.
+    let unit: MaybeNan<f64> = MaybeNan::<f64>::new(79228162514264337593543950336.0);
+    let y: u64 = FloatCast::cast(unit / (f * c).sqrt());
+    y.saturating_sub(4096)
+}
+
+/// The first step: two limbs of root, the high one first, and the bracket, from the two limbs
+/// `x1`, `x0` at the top of `xs`. A bracket of 0 means that none was proved.
+#[total]
+#[inline]
+fn root_words(x1: u64, x0: u64, twice: bool) -> (u64, u64, u64)
+    ensures {
+        0 < result.2 → (G r : ℕ) → r < G
+          → Bracket (((x0 + 2 ^ 64 * x1) * G + r) * cond twice 4 2) (2 ^ 384 * G) (result.1 + 2 ^ 64 * result.0) result.2
+    }
+{
+    let y = estimate(x1, twice);
+    let w = y as u128 * y as u128;
+    let w1 = (w >> 64) as u64;
+    let w0 = (w & (u64::MAX as u128)) as u64;
+    // The two high limbs of `x·y²`.
+    let a = x1 as u128 * w0 as u128;
+    let b = x0 as u128 * w1 as u128;
+    let low = x0 as u128 * w0 as u128;
+    let mid = (low >> 64) + (a & (u64::MAX as u128)) + (b & (u64::MAX as u128));
+    let top = x1 as u128 * w1 as u128 + (a >> 64) + (b >> 64) + (mid >> 64);
+    let one: u128 = if twice { 1 << 126 } else { 1 << 127 };
+    if top > one - 2 {
+        return (0, 0, 0);
+    }
+    let e = one - 2 - top;
+    let e1 = (e >> 64) as u64;
+    if e1 > 1 << 28 {
+        return (0, 0, 0);
+    }
+    let f = if twice { 2 * e } else { e };
+    let up = y as u128 * (f >> 64) + ((y as u128 * (f & (u64::MAX as u128))) >> 64);
+    let start = (y as u128) << 64;
+    if up > u128::MAX - start {
+        return (0, 0, 0);
+    }
+    let t = start + up;
+    ((t >> 64) as u64, (t & (u64::MAX as u128)) as u64, 16 * ((e1 + 2) * (e1 + 2)) + 6)
+}
+
+/// `out = xs * ys`: schoolbook into `out`, or the multiplication ladder.
+#[total]
+fn product_into(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires { length out.old ≡ length xs.now + length ys.now }
+    ensures { value out.new ≡ value xs.now * value ys.now }
+{
+    if xs.len() < ys.len() {
+        if xs.len() < limbs_product::KARATSUBA_THRESHOLD {
+            limbs_mul::mul_into(out, ys, xs);
+            return;
+        }
+    } else if ys.len() < limbs_product::KARATSUBA_THRESHOLD {
+        limbs_mul::mul_into(out, xs, ys);
+        return;
+    }
+    let p = limbs_product::mul(xs, ys);
+    limbs_product::copy_into(out, &p);
+}
+
+/// `u·β^(n − 1) − 2 − e`, in place, for `n` limbs `e`; or `false` if that is negative or its top limb
+/// would be.
+#[total]
+fn complement(e: &mut [u64], u: u64) -> bool
+    requires some { 1 ≤ length e.old }
+    ensures value { result ≡ true → value e.new + value e.old + 2 ≡ u * 2 ^ (64 * (length e.old - 1)) }
+    ensures length { length e.new ≡ length e.old }
+{
+    let last = e.len() - 1;
+    let top = e[last];
+    if top >= u {
+        return false;
+    }
+    let mut i = 0;
+    while i < last {
+        e[i] = !e[i];
+        i += 1;
+    }
+    e[last] = u - 1 - top;
+    limbs_product::sub_carry(e, 0, 1) == 0
+}
+
+/// The residual `1 − x y²` from the top `n` limbs `e` of `m y²`: `E`, at most 2 units below it, on the
+/// scale where 1 is `β^n / c`. The low `j + 1` limbs receive `E`, twice if `twice`, and the second
+/// result is limb `j` of `E`. The first is `false` if `E` is negative, or not that short, or if its
+/// limb `j` passes `2^28`: then the estimate was too far off.
+#[total]
+fn residual(e: &mut [u64], j: usize, twice: bool) -> (bool, u64)
+    requires short { j + 2 ≤ length e.old }
+    ensures residual {
+        result.0 ≡ true → (E : ℕ) × (cond twice 4 2 * (E + value e.old + 2) ≡ 2 ^ (64 * length e.old))
+            × (value (take (j + 1) e.new) ≡ cond twice 2 1 * E) × (E < (result.1 + 1) * 2 ^ (64 * j)) × (result.1 ≤ 2 ^ 28)
+    }
+    ensures length { length e.new ≡ length e.old }
+{
+    if !complement(e, if twice { 1 << 62 } else { 1 << 63 }) {
+        return (false, 0);
+    }
+    let (f, rest) = e.split_at_mut(j + 1);
+    let top = f[j];
+    if top > 1 << 28 || !limbs_cmp::all_zero(rest) {
+        return (false, 0);
+    }
+    if twice {
+        (limbs_shift::shl_bits_in_place(f, 1) == 0, top)
+    } else {
+        (true, top)
+    }
+}
+
+/// One step: `t`, of `n` limbs, holds the estimate `Y` in all but its low `j` limbs, which are 0, and
+/// receives `Y β^j + Y·(c/2)·E / β^h`, for `h = n − j` and the residual `E`. The result is the
+/// bracket, or 0 if none was proved. Only the top `n` limbs of `xs` are read.
+#[total]
+fn refine(t: &mut [u64], j: usize, xs: &[u64], twice: bool, work: &mut [u64]) -> u64
+    requires some { 1 ≤ j }
+    requires short { j + 2 ≤ length t.old }
+    requires half { 2 * j ≤ length t.old }
+    requires low { value (take j t.old) ≡ 0 }
+    requires number { 1 ≤ length xs.now }
+    requires room { 6 * length t.old ≤ length work.old }
+    ensures bracket {
+        0 < result → Bracket (value xs.now * cond twice 4 2) (2 ^ (64 * (2 * length t.old + length xs.now))) (value t.new) result
+    }
+    ensures t_length { length t.new ≡ length t.old }
+    ensures work_length { length work.new ≡ length work.old }
+{
+    let n = t.len();
+    let h = n - j;
+    let l = xs.len();
+    let la = if l < n { l } else { n };
+    let a = &xs[l - la..];
+    let (w, rest) = work.split_at_mut(2 * h);
+    let (p, rest) = rest.split_at_mut(la + 2 * h);
+    let (c, _) = rest.split_at_mut(n + 1);
+    crate::square_into(w, &t[j..]);
+    product_into(p, w, a);
+    let (_, e) = p.split_at_mut(la + 2 * h - n);
+    let (ok, top) = residual(e, j, twice);
+    if !ok {
+        return 0;
+    }
+    product_into(c, &t[j..], &e[..j + 1]);
+    if limbs_quotient::add_whole(t, &c[h..]) {
+        return 0;
+    }
+    16 * ((top + 2) * (top + 2)) + 6
+}
+
+/// The reciprocal root to `n` limbs, from below, into `t`; and the bracket, or 0 if none was proved.
+/// If it is not the `last` step, the estimate has half a limb more than half the length, so that
+/// the errors of the steps do not add up.
+#[total]
+fn approximate(t: &mut [u64], xs: &[u64], twice: bool, last: bool, work: &mut [u64]) -> u64
+    requires two { 2 ≤ length t.old }
+    requires number { 1 ≤ length xs.now }
+    requires room { 6 * length t.old ≤ length work.old }
+    ensures bracket {
+        0 < result → Bracket (value xs.now * cond twice 4 2) (2 ^ (64 * (2 * length t.old + length xs.now))) (value t.new) result
+    }
+    ensures t_length { length t.new ≡ length t.old }
+    ensures work_length { length work.new ≡ length work.old }
+{
+    let n = t.len();
+    let l = xs.len();
+    if n == 2 {
+        let x0 = if l > 1 { xs[l - 2] } else { 0 };
+        let (t1, t0, d) = root_words(xs[l - 1], x0, twice);
+        t[0] = t0;
+        t[1] = t1;
+        return d;
+    }
+    let j = if last { n / 2 } else { (n - 1) / 2 };
+    {
+        let (low, high) = t.split_at_mut(j);
+        approximate(high, xs, twice, false, work);
+        limbs_product::zero_fill(low);
+    }
+    refine(t, j, xs, twice, work)
+}
+
+/// The bits of a bracketed root: whether its low 63 bits, with the bracket `d` added, stay within
+/// them, so that the bits above are the root's.
+#[total]
+#[inline]
+fn decided(low: u64, d: u64) -> bool
+    ensures { result ≡ true → (0 < d) × (low % 2 ^ 63 + d ≤ 2 ^ 63) }
+{
+    if d == 0 || d > 1 << 63 {
+        return false;
+    }
+    let rest = low & 0x7fff_ffff_ffff_ffff;
+    rest <= (1 << 63) - d
+}
+
+/// **The reciprocal root for rounding**: `k` limbs `q` and a bit `g`, so that `Q = 2 q + g` is below
+/// `2 β^k / √x` and `Q + 1` above it, for `x = xs·c / β^l`. The last result is whether that is
+/// proved. It is not in the rare case that the root is too near a multiple of `β^(−k) / 2` to tell.
+#[total]
+pub fn reciprocal_root_split(xs: &[u64], k: usize, twice: bool) -> (Vec<u64>, bool, bool)
+    requires number { 1 ≤ length xs.now }
+    requires limbs { 1 ≤ k }
+    requires small { k < 2 ^ 60 }
+    ensures root {
+        result.2 ≡ true → Bracket (value xs.now * cond twice 4 2) (4 * 2 ^ (64 * (2 * k + length xs.now))) (2 * value result.0 + cond result.1 1 0) 1
+    }
+    ensures length { length result.0 ≡ k }
+{
+    let n = k + 1;
+    let mut buffer: Vec<u64> = Vec::new();
+    buffer.resize_with_copies(7 * n, 0);
+    let (t, work) = buffer.as_mut_slice().split_at_mut(n);
+    let d = approximate(t, xs, twice, true, work);
+    let low = t[0];
+    buffer.truncate(n);
+    buffer.remove(0);
+    (buffer, low >> 63 == 1, decided(low, d))
+}
+
+/// `reciprocal_root_split` for a number of one word and a root of one, with nothing allocated.
+#[total]
+#[inline]
+pub fn reciprocal_root_word(x: u64, twice: bool) -> (u64, bool, bool)
+    ensures {
+        result.2 ≡ true → Bracket (x * cond twice 4 2) (4 * 2 ^ 192) (2 * result.0 + cond result.1 1 0) 1
+    }
+{
+    let (q, low, d) = root_words(x, 0, twice);
+    (q, low >> 63 == 1, decided(low, d))
+}
