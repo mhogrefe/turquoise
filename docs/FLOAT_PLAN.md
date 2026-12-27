@@ -316,8 +316,14 @@ Next, in order:
    and with the sign of a zero. The same results as Malachite on 40,050 bit patterns and 60,005
    floats in five modes, and as MPFR on the latter (`benches/float_prim`). Malachite's `try_from`
    is left out: the ordering says whether the conversion was exact.
-18. **Next**, the rest of step 8, in this order: decimal input (which brings in Azurite's bracket of
-   a power of ten), shortest decimal output.
+18. **Done 2026-12-27**: decimal input, for both float types. `from_decimal_string_prec_round` rounds
+   the number in a text once, to any precision and in any mode; `from_decimal_string` and `FromStr`
+   follow Malachite's rules for the precision (`0.1#53`, or by the number of digits). What a text
+   denotes is Rattle's own grammar of an `f64`'s text (`big_exponent_float/specs/Decimal.antt`), and
+   `None` means that it denotes nothing. The same results as Malachite on 60,000 texts and as MPFR
+   on 160,000 in five modes, ties and the ends of the range among them (`benches/float_dec`).
+   An exponent beyond an `i64` is read, where Malachite gives `None`.
+19. **Next**, the end of step 8: shortest decimal output.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 

@@ -1,0 +1,195 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The top bits of a power of 5 by repeated squaring, every step dropping bits: how far the floor
+-- that comes out can be below the power.
+--
+-- With `U = 2^(w-1)`, dropping the bits below a number of `w` bits divides it by less than
+-- `1 + 1/U`. The squaring that gives `5^(2h)` or `5^(2h+1)` doubles the number of those factors
+-- and adds one, so `5^h` is behind by at most `h - 1` of them (`Behind`), and Bernoulli's
+-- inequality turns `(1 + 1/U)^k` into a sum.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use div-add-mod, div-div-eq-div-mul, mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add, pow-suc
+from native.Bits use two-pow-pos
+from native.List use get_elem?
+from RattleGenerated.Prelude use None, Some
+from std.List use List, [], ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+
+pub pow-pos : (a k : ℕ) → 0 < a → 0 < a ^ k
+pow-pos a zero h = omega
+pow-pos a (suc k) h = rw pow-suc (omega (mul-lt-mul_of_pos_right (pow-pos a k h) h))
+
+-- `x` is at most `(1 + 1/U)^k` times `v`.
+abbrev pub Behind : (U k x v : ℕ) → Type 0
+Behind U k x v = x * U ^ k ≤ v * (U + 1) ^ k
+
+pub behind-more : (U k x v : ℕ) → Behind U k x v → Behind U (suc k) x v
+behind-more U k x v h =
+    let a : x * U ^ suc k ≡ x * U ^ k * U = rw pow-suc omega in
+    let b : v * (U + 1) ^ suc k ≡ v * (U + 1) ^ k * (U + 1) = rw pow-suc omega in
+    let c = mul-le-mul_right U h in
+    rw (a, b) (omega c)
+
+pub behind-widen : (U k l x v : ℕ) → k ≤ l → Behind U k x v → Behind U l x v
+behind-widen U k l x v le h = subst (λ i. Behind U i x v) (omega le) (go (l - k))
+  where
+    go : (i : ℕ) → Behind U (i + k) x v
+    go zero = subst (λ i. Behind U i x v) omega h
+    go (suc i) = subst (λ i. Behind U i x v) omega (behind-more U (i + k) x v (go i))
+
+-- ---- One step
+
+square-pow : (x k : ℕ) → x ^ (k + k) ≡ x ^ k * x ^ k
+square-pow x k = pow-add x k k
+
+-- Squaring, and multiplying by 5 or by 1.
+pub behind-square : (U k x v c : ℕ) → Behind U k x v → Behind U (k + k) (x * x * c) (v * v * c)
+behind-square U k x v c h =
+    let A = U ^ k in
+    let B = (U + 1) ^ k in
+    let s : x * A * (x * A) ≤ v * B * (v * B) = mul-le-mul h h in
+    let s' = mul-le-mul_right c s in
+    let a : x * x * c * U ^ (k + k) ≡ x * A * (x * A) * c = rw (square-pow U k) omega in
+    let b : v * v * c * (U + 1) ^ (k + k) ≡ v * B * (v * B) * c = rw (square-pow (U + 1) k) omega in
+    rw (a, b) s'
+
+-- Dropping the bits below `2^s`, when the rest is at least `U`.
+pub behind-drop : (U k x v s z : ℕ) → U ≤ v / 2 ^ s → Behind U k x (v * z) → Behind U (suc k) x (v / 2 ^ s * (z * 2 ^ s))
+behind-drop U k x v s z big h =
+    let D = 2 ^ s in
+    let q = v / D in
+    let B = (U + 1) ^ k in
+    let lt : v < (q + 1) * D = omega (div-add-mod v D, mod-lt v (two-pow-pos s)) in
+    -- v U ≤ (q + 1) D U ≤ q D (U + 1)
+    let a : D * U ≤ D * q = mul-le-mul_left D big in
+    let b : v * U ≤ (q + 1) * D * U = mul-le-mul_right U (omega lt) in
+    let c : v * U ≤ q * D * (U + 1) = omega (a, b) in
+    let d : v * U * (z * B) ≤ q * D * (U + 1) * (z * B) = mul-le-mul_right (z * B) c in
+    let e : x * U ^ k * U ≤ v * z * B * U = mul-le-mul_right U h in
+    let f : x * U ^ suc k ≡ x * U ^ k * U = rw pow-suc omega in
+    let g : q * (z * D) * (U + 1) ^ suc k ≡ q * D * (U + 1) * (z * B) = rw pow-suc omega in
+    rw (f, g) (omega (d, e))
+
+-- ---- The end
+
+-- Bernoulli's inequality, in whole numbers.
+bernoulli : (U k : ℕ) → (U + 1) ^ k * (U + 1 - k) ≤ U ^ k * (U + 1)
+bernoulli U zero = omega
+bernoulli U (suc k) =
+    let A = (U + 1) ^ k in
+    let ih = mul-le-mul_right U (bernoulli U k) in
+    -- (U + 1) (U + 1 - (k + 1)) ≤ (U + 1 - k) U
+    let c : (U + 1) * (U + 1 - suc k) ≤ (U + 1 - k) * U = step in
+    let d = mul-le-mul_left A c in
+    let e : (U + 1) ^ suc k * (U + 1 - suc k) ≡ A * ((U + 1) * (U + 1 - suc k)) = rw pow-suc omega in
+    let f : U ^ suc k * (U + 1) ≡ U ^ k * (U + 1) * U = rw pow-suc omega in
+    rw (e, f) (omega (d, ih))
+  where
+    step : (U + 1) * (U + 1 - suc k) ≤ (U + 1 - k) * U
+    step =
+        let cases : (U ≤ k) ⊎ ((r : ℕ) × (U ≡ k + 1 + r)) = split in
+        elim cases [
+          inl le ↦ rw (zero-of (U + 1) (suc k) (omega le)) omega
+        | inr w ↦
+            let a : U + 1 - suc k ≡ w.0 + 1 = omega w.1 in
+            let b : U + 1 - k ≡ w.0 + 2 = omega w.1 in
+            rw (a, b, w.1) omega
+        ]
+      where
+        zero-of : (a b : ℕ) → a ≤ b → a - b ≡ 0
+        zero-of a b h = omega h
+        split : (U ≤ k) ⊎ ((r : ℕ) × (U ≡ k + 1 + r))
+        split = let c : (U ≤ k) ⊎ (k + 1 ≤ U) = omega in elim c [ inl h ↦ inl h | inr h ↦ inr (U - (k + 1), omega h) ]
+
+-- **`x` is above `m · z` by at most `4 k` units `z`**, for an `m` of at most `w` bits.
+pub behind-bound : (U k x m z : ℕ) → 0 < U → 2 * k ≤ U → m ≤ 2 * U → Behind U k x (m * z) → x ≤ (m + 4 * k) * z
+behind-bound U k x m z up small top h =
+    let R = U + 1 - k in
+    let A = U ^ k in
+    let ap0 : 0 < A = pow-pos U k up in
+    let a = mul-le-mul_right R h in
+    let b = mul-le-mul_left (m * z) (bernoulli U k) in
+    -- x A R ≤ m z A (U + 1)
+    let c : x * R * A ≤ m * z * (U + 1) * A = omega (a, b) in
+    let d : x * R ≤ m * z * (U + 1) = cancel (x * R) (m * z * (U + 1)) A ap0 c in
+    let r : U + 1 ≡ R + k = omega small in
+    -- m k ≤ 2 U k ≤ 4 k R
+    let e : m * k ≤ 2 * U * k = mul-le-mul_right k top in
+    let f : 2 * k * U ≤ 2 * k * (2 * R) = mul-le-mul_left (2 * k) (omega small) in
+    let g : m * k * z ≤ 4 * k * R * z = mul-le-mul_right z (omega (e, f)) in
+    let i : m * z * (U + 1) ≡ m * z * R + m * k * z = ap (λ t. m * z * t) r ∙ omega in
+    let j : x * R ≤ (m + 4 * k) * z * R = omega (d, g, i) in
+    cancel x ((m + 4 * k) * z) R (omega small) j
+  where
+    cancel : (a b c : ℕ) → 0 < c → a * c ≤ b * c → a ≤ b
+    cancel a b c cp le =
+        let w : (a ≤ b) ⊎ (b < a) = omega in
+        elim w [ inl h ↦ h | inr h ↦ absurd (omega (mul-lt-mul_of_pos_right h cp, le)) ]
+
+-- ---- The loop
+
+-- The bits of `j` from `i` up are those from `i + 1` up and one more.
+pub halves : (j i : ℕ) → j / 2 ^ i ≡ 2 * (j / 2 ^ suc i) + j / 2 ^ i % 2
+halves j i =
+    let x = j / 2 ^ i in
+    let e : j / 2 ^ suc i ≡ x / 2 = ap (λ t. j / t) (pow-suc 2 i) ∙ sym (div-div-eq-div-mul j (2 ^ i) 2) in
+    let d = div-add-mod x 2 in
+    rw e (omega d)
+
+five-step : (h : ℕ) → 5 ^ (2 * h) ≡ 5 ^ h * 5 ^ h
+five-step h = ap (λ t. 5 ^ t) omega ∙ pow-add 5 h h
+
+-- One squaring, with the bits `b` read next, and no bits dropped.
+pub square-under : (h b m t : ℕ) → m * 2 ^ t ≤ 5 ^ h → m * m * 5 ^ b * 2 ^ (2 * t) ≤ 5 ^ (2 * h + b)
+square-under h b m t le =
+    let a : 5 ^ (2 * h + b) ≡ 5 ^ h * 5 ^ h * 5 ^ b = pow-add 5 (2 * h) b ∙ ap (λ z. z * 5 ^ b) (five-step h) in
+    let c : 2 ^ (2 * t) ≡ 2 ^ t * 2 ^ t = ap (λ z. 2 ^ z) omega ∙ pow-add 2 t t in
+    rw (a, c) (omega (mul-le-mul_right (5 ^ b) (mul-le-mul le le)))
+
+pub square-behind : (U h b m t : ℕ) → Behind U (h - 1) (5 ^ h) (m * 2 ^ t)
+    → Behind U (2 * h + b - 1) (5 ^ (2 * h + b)) (m * m * 5 ^ b * 2 ^ (2 * t))
+square-behind U h b m t beh =
+    let a : 5 ^ (2 * h + b) ≡ 5 ^ h * 5 ^ h * 5 ^ b = pow-add 5 (2 * h) b ∙ ap (λ z. z * 5 ^ b) (five-step h) in
+    let c : 2 ^ (2 * t) ≡ 2 ^ t * 2 ^ t = ap (λ z. 2 ^ z) omega ∙ pow-add 2 t t in
+    let k = h - 1 in
+    let s = behind-square U k (5 ^ h) (m * 2 ^ t) (5 ^ b) beh in
+    let v : m * 2 ^ t * (m * 2 ^ t) * 5 ^ b ≡ m * m * 5 ^ b * 2 ^ (2 * t) = rw c omega in
+    behind-widen U (k + k) (2 * h + b - 1) (5 ^ (2 * h + b)) (m * m * 5 ^ b * 2 ^ (2 * t)) omega
+      (subst (λ x. Behind U (k + k) x (m * m * 5 ^ b * 2 ^ (2 * t))) (sym a)
+        (subst (λ y. Behind U (k + k) (5 ^ h * 5 ^ h * 5 ^ b) y) v s))
+
+-- The same, dropping the low `s` bits of the product.
+pub drop-under : (M s t x : ℕ) → M * 2 ^ t ≤ x → M / 2 ^ s * 2 ^ (t + s) ≤ x
+drop-under M s t x le =
+    let d = div-add-mod M (2 ^ s) in
+    let a : M / 2 ^ s * 2 ^ s * 2 ^ t ≤ M * 2 ^ t = mul-le-mul_right (2 ^ t) (omega d) in
+    rw (pow-add 2 t s) (omega (a, le))
+
+pub square-drop-behind : (U h b m t s : ℕ) → 1 ≤ h → U ≤ m * m * 5 ^ b / 2 ^ s → Behind U (h - 1) (5 ^ h) (m * 2 ^ t)
+    → Behind U (2 * h + b - 1) (5 ^ (2 * h + b)) (m * m * 5 ^ b / 2 ^ s * 2 ^ (2 * t + s))
+square-drop-behind U h b m t s hp big beh =
+    let a : 5 ^ (2 * h + b) ≡ 5 ^ h * 5 ^ h * 5 ^ b = pow-add 5 (2 * h) b ∙ ap (λ z. z * 5 ^ b) (five-step h) in
+    let c : 2 ^ (2 * t) ≡ 2 ^ t * 2 ^ t = ap (λ z. 2 ^ z) omega ∙ pow-add 2 t t in
+    let k = h - 1 in
+    let M = m * m * 5 ^ b in
+    let sq = behind-square U k (5 ^ h) (m * 2 ^ t) (5 ^ b) beh in
+    let v : m * 2 ^ t * (m * 2 ^ t) * 5 ^ b ≡ M * 2 ^ (2 * t) = rw c omega in
+    let sq' = subst (λ x. Behind U (k + k) x (M * 2 ^ (2 * t))) (sym a)
+        (subst (λ y. Behind U (k + k) (5 ^ h * 5 ^ h * 5 ^ b) y) v sq) in
+    let dr = behind-drop U (k + k) (5 ^ (2 * h + b)) M s (2 ^ (2 * t)) big sq' in
+    behind-widen U (suc (k + k)) (2 * h + b - 1) _ _ (omega hp)
+      (subst (λ y. Behind U (suc (k + k)) (5 ^ (2 * h + b)) (M / 2 ^ s * y)) (sym (pow-add 2 (2 * t) s)) dr)
+
+-- ---- The table
+
+abbrev pub PowersFrom : ℕ → List ℕ → Type 0
+PowersFrom n [] = Unit {0}
+PowersFrom n (x ∷ xs) = (x ≡ 5 ^ n) × PowersFrom (suc n) xs
+
+pub powers-at : (n : ℕ) (xs : List ℕ) (i v : ℕ) → PowersFrom n xs → get_elem? xs i ≡ Some v → v ≡ 5 ^ (n + i)
+powers-at n [] i v h e = absurd (cc e)
+powers-at n (x ∷ xs) zero v h e = sym (ap (λ o. elim o [ None ↦ v | Some y ↦ y ]) e) ∙ h.0 ∙ ap (λ t. 5 ^ t) omega
+powers-at n (x ∷ xs) (suc i) v h e = powers-at (suc n) xs i v h.1 e ∙ ap (λ t. 5 ^ t) omega

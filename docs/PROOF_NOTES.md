@@ -2171,3 +2171,36 @@ the Toom-3 notes:
   half takes 7 in either case.
 - Give `two-pow-le-two-pow _ _ omega` its exponents, and `ap (λ t. 2 ^ t) omega` its equation by a typed
   `let`: a tactic never chooses them.
+
+## Decimal input (2026-12-27)
+
+- **Rattle's library already has the grammar.** `Rattle.core.specs.Numbers.FloatText.number` says which
+  texts are numbers and gives the digits and the powers of ten, so the spec of the reader is short,
+  and it is the one that Rattle's own `f64` parser is proved against.
+- **State a bracket with its unit left open.** `Near u g a b` says that `a / b` is within a few units
+  `2^g` of `u · 2^g`. The digits that were cut, the power's error and the division each add to it by a
+  lemma of their own, and one lemma turns it and `Settled` into a rounding.
+- **Prove a loop that widens by the width at which it can't fail.** The `ensures` for `None` says
+  `w < 2^70`, so the measure is `2^71 - w`, and nothing has to be said of how likely a second pass is.
+- **Two fractions bracket a logarithm only if they are on both sides of it.** The first pair chosen for
+  `log₂ 10` were both above it: every test would have passed. Neighbouring convergents alternate;
+  every second one doesn't. The checker compares `2^70777` with `10^21306` by `ltb … ≡ true` and
+  `refl`, at once.
+- **A lemma about `2 ^ 63` as a number may hit the step limit**, since the checker multiplies it out.
+  State it at a variable.
+- **A constructor in scope can't name a pattern's variable** (`top`, `yes`, `no`): it matches as the
+  constructor.
+- **`rw e` rewrites inside what it has just made**: with `U + 1 ≡ R + k` it can loop on `R`. Use
+  `ap (λ t. …) r ∙ omega`.
+- **`omega` doesn't multiply two unknowns.** Hand it each product as a fact (`mul-le-mul_right`,
+  `mul-lt-mul_of_pos_right`), and it does the rest.
+- `elim` needs a type to work towards: put it in a typed `let`. For an equation that depends on what is
+  split, use `elim [ true ↦ λ e. … | … ]`, or `elim x as (λ x. …) [ … ]`.
+- **An `ensures` with a name renames the goal**: `f-returns` becomes `f-returns-clause-NAME`.
+- **A trait's claim is in `Type 0`**, so `FromStr`'s is over the rationals, like `Add`'s. The value is
+  rational, and `rounds-num-down` carries the rounding over.
+- **A float inside a tuple brings no invariant.** `from_decimal_string_prec_round` says that its result is
+  `Valid`, which `fit_range`'s contract needs of the caller.
+- **A new spec module needs two lines in `specs/Lib.antt`**, `pub mod Decimal` and `pub use … as Decimal`.
+- **A planted bug that passes may be a loose constant.** `near_quotient` dropped 2 bits more than its bracket
+  needs, and the proof said so: it went through with 0 in their place. They are gone.

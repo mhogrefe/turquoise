@@ -1,0 +1,91 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `Float`s from decimal text, such as `-12.5e-3` or, with a precision, `0.1#53`: the
+//! `BigExponentFloat` that the text is read as (`big_exponent_float/src/decimal_text.rt`), fitted
+//! into the range. A zero after a `-` is `-0`.
+
+use core::cmp::Ordering;
+use std::str::FromStr;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+
+use crate::Float;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { use Rattle.big_exponent_float.specs.Decimal as BigDecimal };
+
+/// Whether `text` doesn't start with a `-`.
+#[total]
+fn unsigned(text: &str) -> bool
+    ensures { result ≡ specs.Decimal.unsigned text.now }
+{
+    let bytes = text.as_bytes();
+    bytes.len() == 0 || bytes[0] != 45
+}
+
+impl Float {
+    /// The number that `text` writes in decimal, such as `-12.5e-3`, rounded once to `prec` bits by
+    /// `rm`, fitted into the range, and how the result compares with it. The text may be any that
+    /// Rust reads as an `f64`, with an exponent of any size, but NaN and the infinities are only
+    /// `NaN`, `Infinity` and `-Infinity`. `None` for other text.
+    pub fn from_decimal_string_prec_round<level l>(text: &str, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { (v : _) → BigDecimal.Denotes text.now v → specs.Range.allows_exact prec rm v }
+        ensures some {
+            (r : _) → result ≡ Some r
+              → (v : _) × BigDecimal.Denotes text.now v × specs.Range.FitsVal {R = ℝ} prec rm (specs.Decimal.unsigned text.now) v r
+        }
+        ensures none { result ≡ None → (v : _) → BigDecimal.Denotes text.now v → ⊥ }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match BigExponentFloat::from_decimal_string_prec_round(text, prec, rm) {
+            Some(r) => Some(Float::fit_range(r, prec, rm, unsigned(text))),
+            None => None,
+        }
+    }
+
+    /// The number that `text` writes in decimal, rounded to the nearest float of the precision that
+    /// `text` gives after a `#`, as in `1.5e3#10`, and fitted into the range. With no `#`, the
+    /// precision is enough for any number of as many digits, or if that holds this one exactly, the
+    /// least that does: `100` has precision 5 and `0.1` precision 4. Malachite's `Float::from_str`,
+    /// but for exponents beyond an `i64`, which are read here.
+    #[total]
+    pub fn from_decimal_string(text: &str) -> Option<Float>
+        ensures some { (x : _) → result ≡ Some x → specs.Decimal.ReadsDecimal text.now x }
+        ensures none { result ≡ None → (x : _) → specs.Decimal.ReadsDecimal text.now x → ⊥ }
+    {
+        match BigExponentFloat::read_decimal(text) {
+            Some((x, o)) => {
+                let prec = match &x {
+                    BigExponentFloat::Finite { precision, .. } => *precision,
+                    _ => 1,
+                };
+                Some(Float::fit_range((x, o), prec, RoundingMode::Nearest, unsigned(text)).0)
+            }
+            None => None,
+        }
+    }
+}
+
+/// `from_decimal_string`. The error says nothing more.
+impl FromStr for Float {
+    type Err = ();
+
+    ghost from_str_gives = {
+        λ text result. ((x : _) → result ≡ Ok x → specs.Decimal.ReadsDecimal text x)
+          × ((e : _) → result ≡ Err e → (x : _) → specs.Decimal.ReadsDecimal text x → ⊥)
+    };
+
+    #[total]
+    fn from_str(text: &str) -> Result<Float, ()> {
+        match Float::from_decimal_string(text) {
+            Some(x) => Ok(x),
+            None => Err(()),
+        }
+    }
+}

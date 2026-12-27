@@ -1,0 +1,402 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Floats from decimal text (`specs/Decimal.antt`): `-12.5e-3`, in the form that Rust reads an `f64`
+//! from, and `NaN`, `Infinity` and `-Infinity`. Up to 19 digits are read into a word, and with a
+//! small exponent the whole conversion stays in words; `decimal.rt` rounds the rest.
+
+use core::cmp::Ordering;
+
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use integer::Integer;
+use natural::Natural;
+use std::str::FromStr;
+
+use crate::BigExponentFloat;
+use crate::decimal::{power_of_five, round_decimal, round_natural, round_word};
+use crate::hex::numeral_start;
+
+ghost { from native.List use drop, length };
+ghost { from std.List use List, ◌++◌ };
+ghost { from std.Option use none, some };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from RattleIntegers.Integer use pos, ◌-ℤ◌ };
+ghost { from Rattle.core.specs.Numbers.Decimal use AreDigits, value_after };
+ghost { from Rattle.core.specs.Numbers.FloatText use begins, digits_len, exponent, number, without_point, without_sign };
+
+// ---- The parts of a number
+
+/// How many digits `text` begins with.
+#[total]
+fn leading_digits(text: &[u8]) -> usize
+    ensures { result ≡ digits_len text.now }
+{
+    let mut i = 0;
+    while i < text.len() && text[i].is_ascii_digit() {
+        i += 1;
+    }
+    i
+}
+
+/// `text` without a `+` or `-` before it, and whether there is no `-`.
+#[total]
+fn take_sign(text: &[u8]) -> (bool, &[u8])
+    ensures sign { result.0 ≡ not (begins 45 text.now) }
+    ensures rest { result.1.now ≡ without_sign text.now }
+{
+    if text.len() == 0 {
+        return (true, text);
+    }
+    let c = text[0];
+    if c == 45 {
+        (false, text.split_at(1).1)
+    } else if c == 43 {
+        (true, text.split_at(1).1)
+    } else {
+        (true, text)
+    }
+}
+
+/// The power of ten that `text` writes, which is nothing, or `e` or `E` and an integer.
+#[total]
+fn read_power(text: &[u8]) -> Option<Integer>
+    ensures some { (e : ℤ) → result ≡ Some e → specs.Decimal.IsPower text.now e }
+    ensures none { result ≡ None → exponent text.now ≡ none }
+{
+    if text.len() == 0 {
+        return Some(Integer::from(0u64));
+    }
+    let mark = text[0];
+    if mark != 69 && mark != 101 {
+        return None;
+    }
+    let (sign, digits) = take_sign(text.split_at(1).1);
+    match Natural::from_numeral(digits) {
+        Some(k) => Some(if sign { Integer::from(k) } else { -Integer::from(k) }),
+        None => None,
+    }
+}
+
+/// The sign of a number, its digits before and after the point, and its power of ten.
+#[total]
+pub fn read_number(text: &[u8]) -> Option<(bool, &[u8], &[u8], Integer)>
+    ensures some {
+        (s : Bool) (w f : _) (e : ℤ) → result ≡ Some (s, w, f, e)
+            → specs.Decimal.IsNumberParts text.now s (w.now ++ f.now) (e -ℤ pos (length f.now))
+    }
+    ensures none { result ≡ None → number (without_sign text.now) ≡ none }
+{
+    let (sign, body) = take_sign(text);
+    let (whole, rest) = body.split_at(leading_digits(body));
+    let rest = if rest.len() > 0 && rest[0] == 46 { rest.split_at(1).1 } else { rest };
+    let (fraction, rest) = rest.split_at(leading_digits(rest));
+    if whole.len() == 0 && fraction.len() == 0 {
+        return None;
+    }
+    match read_power(rest) {
+        Some(e) => Some((sign, whole, fraction, e)),
+        None => None,
+    }
+}
+
+// ---- The rounding of its parts
+
+/// The number whose digits are those of `value` and then `digits`, or `None` if it may not fit.
+#[total]
+fn word_value(mut value: u64, digits: &[u8]) -> Option<u64>
+    requires digits { AreDigits digits.now }
+    ensures { (n : ℕ) → result ≡ Some n → n ≡ value_after value digits.now }
+{
+    let mut i = 0;
+    while i < digits.len() {
+        if value >= 1000000000000000000 {
+            return None;
+        }
+        value = value * 10 + (digits[i] - 48) as u64;
+        i += 1;
+    }
+    Some(value)
+}
+
+/// How many zeros `digits` begins with.
+#[total]
+fn leading_zeros(digits: &[u8]) -> usize
+    requires digits { AreDigits digits.now }
+    ensures bound { result ≤ length digits.now }
+    ensures same { value_after 0 (drop result digits.now) ≡ value_after 0 digits.now }
+    ensures nonzero { result < length digits.now → 0 < value_after 0 digits.now }
+    ensures large { result < length digits.now → 10 ^ (length digits.now - 1 - result) ≤ value_after 0 digits.now }
+{
+    let mut i = 0;
+    while i < digits.len() && digits[i] == 48 {
+        i += 1;
+    }
+    i
+}
+
+/// `±d · 10^place` rounded to `prec` bits by `rm`, for `d` the number that the digits show and
+/// `place = power - fraction.len()`, or `None` if `d` is 0.
+pub fn round_parts<level l>(sign: bool, whole: &[u8], fraction: &[u8], power: &Integer, prec: u64, rm: RoundingMode)
+    -> Option<(Integer, Natural, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires digits { AreDigits (whole.now ++ fraction.now) }
+    requires exact {
+        specs.Convert.allows_float prec rm (some (fin (rat
+          (specs.Decimal.ten_value sign (value_after 0 (whole.now ++ fraction.now)) (power.now -ℤ pos (length fraction.now))))))
+    }
+    ensures some {
+        (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (e, m, o)
+            → (0 < value_after 0 (whole.now ++ fraction.now))
+              × specs.Decimal.RoundsTen prec rm sign (value_after 0 (whole.now ++ fraction.now))
+                  (power.now -ℤ pos (length fraction.now)) e m o
+    }
+    ensures none { result ≡ None → value_after 0 (whole.now ++ fraction.now) ≡ 0 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let place = power - Integer::from(fraction.len());
+    let word = match word_value(0, whole) {
+        Some(v) => word_value(v, fraction),
+        None => None,
+    };
+    if let Some(d) = word {
+        if d == 0 {
+            return None;
+        }
+        if prec <= 64 {
+            if let Some(p) = i64::checked_from(&place) {
+                if p >= -26 && p <= 26 {
+                    let (e, m, o) = round_word(sign, d, p, prec, rm);
+                    return Some((Integer::from(e), Natural::from(m), o));
+                }
+            }
+        }
+        return Some(round_natural(sign, &Natural::from(d), &place, prec, rm));
+    }
+    let mut digits = Vec::with_capacity(whole.len() + fraction.len());
+    digits.extend_from_slice(whole);
+    digits.extend_from_slice(fraction);
+    let shown = digits.split_at(leading_zeros(&digits)).1;
+    if shown.len() == 0 {
+        return None;
+    }
+    Some(round_decimal(sign, shown, &place, prec, rm))
+}
+
+// ---- A precision that the text sets
+
+/// `body#p` as `body` and `p`.
+#[total]
+fn split_precision(text: &[u8]) -> Option<(&[u8], u64)>
+    ensures sound { (body : _) (p : ℕ) → result ≡ Some (body, p) → specs.Decimal.SaysPrecision text.now body.now p }
+    ensures complete {
+        (body : List ℕ) (p : ℕ) → specs.Decimal.SaysPrecision text.now body p
+            → (b : _) × (result ≡ Some (b, p)) × (b.now ≡ body)
+    }
+{
+    let start = numeral_start(text);
+    if start == 0 {
+        return None;
+    }
+    let mark = if text[start - 1] == 43 { start - 1 } else { start };
+    if mark == 0 || text[mark - 1] != 35 {
+        return None;
+    }
+    let (before, digits) = text.split_at(start);
+    match Natural::from_numeral(digits) {
+        Some(precision) => match u64::checked_from(&precision) {
+            Some(p) => {
+                if p == 0 {
+                    return None;
+                }
+                Some((before.split_at(mark - 1).0, p))
+            }
+            None => None,
+        },
+        None => None,
+    }
+}
+
+/// How many digits the number has that `whole` and then `fraction` show.
+#[total]
+fn count_digits(whole: &[u8], fraction: &[u8]) -> usize
+    requires digits { AreDigits (whole.now ++ fraction.now) }
+    ensures { specs.Decimal.HasDigits (value_after 0 (whole.now ++ fraction.now)) result }
+{
+    let i = leading_zeros(whole);
+    if i < whole.len() {
+        whole.len() - i + fraction.len()
+    } else {
+        fraction.len() - leading_zeros(fraction)
+    }
+}
+
+/// The bit length of `10^k`, `⌊k · log₂ 10⌋ + 1`. Two fractions around `log₂ 10` agree on it for
+/// any `k` below 21,306 and nearly any other; if they don't, the power is made.
+#[total]
+fn digits_precision(k: u64) -> u128
+    requires { 0 < k }
+    ensures { result ≡ specs.Decimal.digits_precision k }
+{
+    let low = k as u128 * 42039 / 12655;
+    let high = k as u128 * 70777 / 21306;
+    if low == high {
+        return low + 1;
+    }
+    let j = Natural::from(k);
+    let (five, _, _) = power_of_five(&j, j.significant_bits(), 1u128 << 71);
+    five.significant_bits() + k as u128
+}
+
+/// A significand of precision `prec` at the least precision that holds it.
+#[total]
+fn shorten(significand: Natural, prec: u64) -> (u64, Natural)
+    requires { specs.Value.Aligned prec significand }
+    ensures {
+        (s : Bool) (e : ℤ) → specs.Decimal.Shortest s e prec significand (specs.Value.finite s e result.0 result.1)
+    }
+{
+    let width = prec as u128 + ((64 - prec % 64) % 64) as u128;
+    let zeros = match significand.trailing_zeros() {
+        Some(z) => z,
+        None => 0,
+    };
+    let p = (width - zeros) as u64;
+    let pad = ((64 - p % 64) % 64) as u128;
+    (p, significand >> (zeros - pad))
+}
+
+/// The infinity or NaN that `text` spells.
+#[total]
+fn read_special(text: &str) -> Option<BigExponentFloat>
+    ensures nan { result ≡ Some specs.Value.nan ↔ text.now ≡ specs.Hex.nan_text }
+    ensures infinity {
+        (s : Bool) → result ≡ Some (specs.Value.infinity s) ↔ text.now ≡ specs.Hex.minus_unless s ++ specs.Hex.infinity_text
+    }
+    ensures only { (x : _) → result ≡ Some x → (x ≡ specs.Value.nan) ⊎ ((s : Bool) × (x ≡ specs.Value.infinity s)) }
+{
+    if text == "NaN" {
+        return Some(BigExponentFloat::NaN);
+    }
+    if text == "Infinity" {
+        return Some(BigExponentFloat::Infinity(true));
+    }
+    if text == "-Infinity" {
+        return Some(BigExponentFloat::Infinity(false));
+    }
+    None
+}
+
+impl BigExponentFloat {
+    /// The number that `text` writes in decimal, such as `-12.5e-3`, rounded once to `prec` bits by
+    /// `rm`, and how the result compares with it. The text may be any that Rust reads as an `f64`,
+    /// with an exponent of any size, but NaN and the infinities are only `NaN`, `Infinity` and
+    /// `-Infinity`. `None` for other text.
+    pub fn from_decimal_string_prec_round<level l>(text: &str, prec: u64, rm: RoundingMode) -> Option<(BigExponentFloat, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { (v : _) → specs.Decimal.Denotes text.now v → specs.Convert.allows_float prec rm v }
+        ensures some {
+            (r : _) → result ≡ Some r → (v : _) × specs.Decimal.Denotes text.now v × specs.Lift.RoundsVal {R = ℝ} prec rm v r
+        }
+        ensures valid { (r : _) → result ≡ Some r → specs.Value.Valid r.0 }
+        ensures none { result ≡ None → (v : _) → specs.Decimal.Denotes text.now v → ⊥ }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match read_number(text.as_bytes()) {
+            Some((sign, whole, fraction, power)) => match round_parts(sign, whole, fraction, &power, prec, rm) {
+                Some((exponent, significand, o)) => {
+                    Some((BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o))
+                }
+                None => Some((BigExponentFloat::Zero, Ordering::Equal)),
+            },
+            None => match read_special(text) {
+                Some(x) => Some((x, Ordering::Equal)),
+                None => None,
+            },
+        }
+    }
+
+    /// `from_decimal_string`, and how the result compares with the number in `text`.
+    #[total]
+    pub fn read_decimal(text: &str) -> Option<(BigExponentFloat, Ordering)>
+        ensures some { (x : _) (o : _) → result ≡ Some (x, o) → specs.Decimal.ReadsDecimal text.now x o }
+        ensures none { result ≡ None → (x : _) (o : _) → specs.Decimal.ReadsDecimal text.now x o → ⊥ }
+    {
+        let bytes = text.as_bytes();
+        if let Some((sign, whole, fraction, power)) = read_number(bytes) {
+            let k = count_digits(whole, fraction);
+            if k == 0 {
+                return Some((BigExponentFloat::Zero, Ordering::Equal));
+            }
+            let Some(prec) = u64::checked_from(digits_precision(k as u64)) else {
+                return None;
+            };
+            return match round_parts(sign, whole, fraction, &power, prec, RoundingMode::Nearest) {
+                Some((exponent, significand, Ordering::Equal)) => {
+                    let (precision, significand) = shorten(significand, prec);
+                    Some((BigExponentFloat::Finite { sign, exponent, precision, significand }, Ordering::Equal))
+                }
+                Some((exponent, significand, o)) => {
+                    Some((BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o))
+                }
+                None => None,
+            };
+        }
+        if let Some(x) = read_special(text) {
+            return Some((x, Ordering::Equal));
+        }
+        let Some((body, prec)) = split_precision(bytes) else {
+            return None;
+        };
+        let Some((sign, whole, fraction, power)) = read_number(body) else {
+            return None;
+        };
+        match round_parts(sign, whole, fraction, &power, prec, RoundingMode::Nearest) {
+            Some((exponent, significand, o)) => {
+                Some((BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o))
+            }
+            None => None,
+        }
+    }
+
+    /// The number that `text` writes in decimal, rounded to the nearest float of the precision that
+    /// `text` gives after a `#`, as in `1.5e3#10`. With no `#`, the precision is enough for any
+    /// number of as many digits, or if that holds this one exactly, the least that does: `100` has
+    /// precision 5 and `0.1` precision 4. Malachite's `Float::from_str`, but for exponents beyond
+    /// an `i64`, which are read here.
+    #[total]
+    pub fn from_decimal_string(text: &str) -> Option<BigExponentFloat>
+        ensures some { (x : _) → result ≡ Some x → (o : _) × specs.Decimal.ReadsDecimal text.now x o }
+        ensures none { result ≡ None → (x : _) (o : _) → specs.Decimal.ReadsDecimal text.now x o → ⊥ }
+    {
+        match BigExponentFloat::read_decimal(text) {
+            Some((x, _)) => Some(x),
+            None => None,
+        }
+    }
+}
+
+/// `from_decimal_string`. The error says nothing more.
+impl FromStr for BigExponentFloat {
+    type Err = ();
+
+    ghost from_str_gives = {
+        λ text result. ((x : _) → result ≡ Ok x → (o : _) × specs.Decimal.ReadsDecimal text x o)
+          × ((e : _) → result ≡ Err e → (x : _) (o : _) → specs.Decimal.ReadsDecimal text x o → ⊥)
+    };
+
+    #[total]
+    fn from_str(text: &str) -> Result<BigExponentFloat, ()> {
+        match BigExponentFloat::from_decimal_string(text) {
+            Some(x) => Ok(x),
+            None => Err(()),
+        }
+    }
+}

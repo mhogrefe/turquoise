@@ -1,0 +1,269 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `Float`s from decimal text: hashes what mixed random texts are read as (with and without a
+//! precision, long and short, with ties and their neighbours, the ends of the range, and text that
+//! is no number), then times numbers of several sizes.
+
+#![dialect(Rust)]
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use float::Float;
+use natural::Natural;
+use std::hint::black_box;
+use std::time::Instant;
+
+fn next(state: &mut u64) -> u64 {
+    // xorshift64
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+fn read_round(text: &str, prec: u64, mode: u64) -> Option<(Float, Ordering)> {
+    if prec == 0 {
+        panic!("precision 0");
+    }
+    match mode {
+        0 => Float::from_decimal_string_prec_round(text, prec, RoundingMode::Nearest),
+        1 => Float::from_decimal_string_prec_round(text, prec, RoundingMode::Up),
+        2 => Float::from_decimal_string_prec_round(text, prec, RoundingMode::Down),
+        3 => Float::from_decimal_string_prec_round(text, prec, RoundingMode::Floor),
+        _ => Float::from_decimal_string_prec_round(text, prec, RoundingMode::Ceiling),
+    }
+}
+
+fn hash_text(h: &mut u64, text: &str) {
+    for b in text.bytes() {
+        *h = (*h ^ b as u64).wrapping_mul(0x100000001b3);
+    }
+    *h = (*h ^ 255).wrapping_mul(0x100000001b3);
+}
+
+fn hash_read(h: &mut u64, r: Option<Float>) {
+    match r {
+        Some(x) => hash_text(h, &x.to_hex_string()),
+        None => hash_text(h, "none"),
+    }
+}
+
+fn hash_round(h: &mut u64, r: Option<(Float, Ordering)>) {
+    match r {
+        Some((x, o)) => {
+            hash_text(h, &x.to_hex_string());
+            hash_text(h, match o {
+                Ordering::Less => "<",
+                Ordering::Equal => "=",
+                Ordering::Greater => ">",
+            });
+        }
+        None => hash_text(h, "none"),
+    }
+}
+
+fn push_digits(t: &mut String, s: &mut u64, n: u64) {
+    let kind = next(s) % 8;
+    for _ in 0..n {
+        let d = match kind {
+            0 => 0,
+            1 => 9,
+            2 => if next(s) % 12 == 0 { next(s) % 10 } else { 0 },
+            _ => next(s) % 10,
+        };
+        t.push((48 + d as u8) as char);
+    }
+}
+
+// A number's text, with an exponent of up to about `reach`.
+fn random_text(s: &mut u64, longest: u64, reach: u64) -> String {
+    let mut t = String::new();
+    match next(s) % 4 {
+        0 => t.push('-'),
+        1 => if next(s) % 4 == 0 { t.push('+') },
+        _ => {}
+    }
+    let a = next(s) % longest;
+    let b = next(s) % longest;
+    let whole = match next(s) % 4 { 0 => 0, 1 => a % 4, _ => a };
+    let part = match next(s) % 4 { 0 => 0, 1 => b % 4, _ => b };
+    push_digits(&mut t, s, whole);
+    if part > 0 || next(s) % 4 == 0 {
+        t.push('.');
+    }
+    push_digits(&mut t, s, part);
+    if next(s) % 2 == 0 {
+        t.push(if next(s) % 2 == 0 { 'e' } else { 'E' });
+        match next(s) % 4 {
+            0 | 1 => t.push('-'),
+            2 => t.push('+'),
+            _ => {}
+        }
+        let e = next(s) % reach;
+        t.push_str(&e.to_string());
+    }
+    t
+}
+
+// Texts at a tie between two floats of precision `prec`, or just beside one.
+fn tie_text(s: &mut u64, prec: u64) -> String {
+    let mut m = next(s) as u128;
+    if prec > 60 {
+        m = (m << 64) | next(s) as u128;
+    }
+    let bits = prec as u32 + 1;
+    m = (m & ((1u128 << bits) - 1)) | (1u128 << (bits - 1));
+    if next(s) % 4 != 0 {
+        m |= 1;
+    }
+    let j = next(s) % 60;
+    let down = next(s) % 2 == 0;
+    let mut n = Natural::from(m);
+    let f = Natural::from(if down { 5u64 } else { 2u64 });
+    for _ in 0..j {
+        n = n * &f;
+    }
+    let side = next(s) % 3;
+    let mut t = String::new();
+    if next(s) % 2 == 0 {
+        t.push('-');
+    }
+    if side == 2 {
+        n = n - Natural::from(1u64);
+    }
+    t.push_str(&n.to_string());
+    let z = next(s) % 40;
+    if side != 0 {
+        t.push('.');
+        for _ in 0..z {
+            t.push(if side == 1 { '0' } else { '9' });
+        }
+        t.push(if side == 1 { '1' } else { '9' });
+    }
+    if down {
+        t.push_str("e-");
+        t.push_str(&j.to_string());
+    }
+    t
+}
+
+fn timed_text(k: u64, d: u64, e: i64) -> String {
+    let mut x = 88172645463325252u64.wrapping_add(k * 1234567891);
+    let mut t = String::new();
+    for i in 0..d {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let c = if i == 0 { 1 + (x % 9) as u8 } else { (x % 10) as u8 };
+        if i == 1 {
+            t.push('.');
+        }
+        t.push((48 + c) as char);
+    }
+    if e != 0 {
+        t.push('e');
+        t.push_str(&e.to_string());
+    }
+    t
+}
+
+fn measure(texts: &Vec<String>, prec: u64, n: usize) -> f64 {
+    let mut best = f64::MAX;
+    for _ in 0..3 {
+        let t = Instant::now();
+        for i in 0..n {
+            black_box(read_round(black_box(&texts[i % 16]), prec, 0));
+        }
+        let ns = t.elapsed().as_nanos() as f64 / n as f64;
+        if ns < best {
+            best = ns;
+        }
+    }
+    best
+}
+
+fn main() {
+    let mut s = 0x9e3779b97f4a7c15u64;
+    let mut h = 0xcbf29ce484222325u64;
+    for i in 0..60000u64 {
+        let long = i % 64 == 0;
+        let mut t = random_text(&mut s, if long { 1500 } else { 24 }, if i % 8 == 0 { 3000 } else { 40 });
+        if next(&mut s) % 3 == 0 {
+            t.push('#');
+            if next(&mut s) % 8 == 0 {
+                t.push('+');
+            }
+            let p = next(&mut s) % 200;
+            t.push_str(&p.to_string());
+        }
+        if next(&mut s) % 16 == 0 {
+            let junk = ["#", ".", "e", "-", "x", "NaN", "Infinity", " ", "+", "inf"];
+            t.push_str(junk[(next(&mut s) % 10) as usize]);
+        }
+        hash_read(&mut h, Float::from_decimal_string(&t));
+    }
+    println!("texts {:016x}", h);
+    h = 0xcbf29ce484222325u64;
+    for t in ["NaN", "Infinity", "-Infinity", "nan", "inf", "-NaN", "+Infinity", "", "0", "-0", "0.0", "-0.0", "#1", "0#3",
+        "1#0", "1#", "1##2", "1#2#3", "1#-2", "1#+02", "+-1", "1e", "1e+", ".", "e5", "1.2.3", "1#1e1", "NaN#3", "-0e5", "00.00e-7"] {
+        hash_read(&mut h, Float::from_decimal_string(t));
+    }
+    println!("special {:016x}", h);
+    h = 0xcbf29ce484222325u64;
+    for i in 0..60000u64 {
+        let prec = 1 + next(&mut s) % (if i % 16 == 0 { 1200 } else { 130 });
+        let mode = next(&mut s) % 5;
+        let long = i % 64 == 0;
+        let t = random_text(&mut s, if long { 1500 } else { 24 }, if i % 8 == 0 { 30000 } else { 60 });
+        hash_round(&mut h, read_round(&t, prec, mode));
+    }
+    println!("rounded {:016x}", h);
+    h = 0xcbf29ce484222325u64;
+    for _ in 0..100000u64 {
+        let prec = 1 + next(&mut s) % 120;
+        let mode = next(&mut s) % 5;
+        let t = tie_text(&mut s, prec);
+        hash_round(&mut h, read_round(&t, prec, mode));
+    }
+    println!("ties {:016x}", h);
+    h = 0xcbf29ce484222325u64;
+    for _ in 0..200u64 {
+        // The ends of the range are at about 10^±323228496.
+        let prec = 1 + next(&mut s) % 100;
+        let mode = next(&mut s) % 5;
+        let a = 1 + next(&mut s) % 9999;
+        let e = 323228490 + next(&mut s) % 8;
+        let mut t = String::new();
+        if next(&mut s) % 2 == 0 {
+            t.push('-');
+        }
+        t.push_str(&a.to_string());
+        t.push_str(if next(&mut s) % 2 == 0 { "e" } else { "e-" });
+        t.push_str(&e.to_string());
+        hash_round(&mut h, read_round(&t, prec, mode));
+    }
+    println!("range {:016x}", h);
+
+    println!("digits exp prec ns");
+    let cases: [(u64, i64, u64); 24] = [
+        (3, 0, 53), (6, 0, 53), (17, 0, 53), (17, -20, 53), (17, 100, 53), (17, -300, 53), (17, 5000, 53), (17, -5000, 53),
+        (17, 1000000, 53), (17, -1000000, 53), (17, 100000000, 53), (40, 0, 128), (40, -300, 128), (80, 0, 256), (310, 0, 1024),
+        (310, -1000, 1024), (310, 100000, 1024), (1235, 0, 4096), (10000, 0, 33216), (10000, 100000, 33216), (100000, 0, 332192),
+        (100, 0, 53), (1000, 0, 53), (100000, 0, 53),
+    ];
+    for (d, e, p) in cases {
+        let mut texts = Vec::new();
+        for k in 0..16u64 {
+            texts.push(timed_text(k, d, e));
+        }
+        let t = Instant::now();
+        black_box(read_round(&texts[0], p, 0));
+        let one = t.elapsed().as_nanos() as usize + 1;
+        let n = 15000000 / one;
+        let n = if n < 1 { 1 } else if n > 200000 { 200000 } else { n };
+        println!("{} {} {} {:.0}", d, e, p, measure(&texts, p, n));
+    }
+}

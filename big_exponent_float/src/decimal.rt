@@ -1,0 +1,366 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The rounding of a decimal number `±d · 10^e`, with `d` given by its digits and an `e` of any
+//! size. `10^e = 5^e · 2^e`, so only the power of 5 costs anything.
+//!
+//! A pass works with `w` bits, somewhat more than the precision: the digits that `w` bits can
+//! tell apart, and the top `w` bits of the power of 5, by repeated squaring that drops the bits
+//! below them. One product or quotient of the two then brackets the number, and nearly always the
+//! whole bracket rounds to the same float. If not, `w` is doubled. In the end all digits are taken
+//! and the power is exact, and then the result is too; since the bits of a number close to a
+//! boundary show that it isn't on one, that end is reached early or not at all. The bracket is
+//! Azurite's idea (`AzBigExpFloat/SciBracket.lean`); here one chain of floors stands for both
+//! ends, with a bound on its error (`lemmas/PowerOfFive.antt`).
+
+use core::cmp::Ordering;
+
+use base::arithmetic::Square;
+use base::rounding::RoundingMode;
+use integer::Integer;
+use natural::Natural;
+
+use crate::BigExponentFloat;
+
+ghost { from native.List use length };
+ghost { from RattleIntegers.Integer use negsuc, pos, ◌+ℤ◌, ◌≤ℤ◌, ◌<ℤ◌ };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.core.specs.Numbers.Decimal use AreDigits, value_after };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Option use some };
+
+/// `5^k` for `k < 16`.
+const FIVES: [u64; 16] = [
+    1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125, 9765625, 48828125, 244140625, 1220703125, 6103515625,
+    30517578125,
+];
+
+/// `m · 2^k` for a shift of any size: one shift takes less than `2^64` bits.
+#[total]
+fn shl_any(m: &Natural, mut k: u128) -> Natural
+    ensures { result ≡ m.now * 2 ^ k }
+{
+    if k < 1u128 << 64 {
+        return m << k;
+    }
+    let mut m = m << 0u64;
+    while k >= 1u128 << 64 {
+        m = m << (1u64 << 63);
+        k -= 1u128 << 63;
+    }
+    m << k
+}
+
+/// The top `w` bits `m` of `5^j`, or all of it, with the count `t` of the bits below them and
+/// whether bits were dropped. `b` is `j`'s bit length. Repeated squaring from the top of `j`; each
+/// step drops what is below `w` bits, so that `m` may be too small, by less than `4 j`.
+#[total]
+pub fn power_of_five(j: &Natural, b: u128, w: u128) -> (Natural, Integer, bool)
+    requires below { j.now < 2 ^ b }
+    requires needed { 0 < b → 2 ^ (b - 1) ≤ j.now }
+    requires room { b + 3 ≤ w }
+    ensures bracket {
+        (t : ℕ) × (result.1 ≡ pos t) × specs.Decimal.Under result.0 t (specs.Decimal.slack result.2 b) (5 ^ j.now)
+            × (result.2 ≡ false → t ≡ 0)
+    }
+    ensures sized { result.2 ≡ true → (2 ^ (w - 1) ≤ result.0) × (w < 2 ^ 70) }
+    ensures positive { 0 < result.0 }
+{
+    let mut i = if b > 4 { b - 4 } else { 0 };
+    let mut m = Natural::Small(FIVES[(j >> i).low_u128().0 as usize]);
+    let mut t = Integer::from(0u64);
+    let mut inexact = false;
+    while i > 0 {
+        i -= 1;
+        m = m.square();
+        if j.bit_at(i) {
+            m = m * Natural::Small(5);
+        }
+        t = t << 1u64;
+        let bits = m.significant_bits();
+        if bits > w {
+            m = m >> (bits - w);
+            t = t + Integer::from(bits - w);
+            inexact = true;
+        }
+    }
+    (m, t, inexact)
+}
+
+/// `top` and `g` with `top · 2^g` near `d · x / (z · 2^t)`, for `n` the leading digits of `d` and
+/// `m` the top bits of `x`.
+#[total]
+fn near_product(n: &Natural, tail: bool, m: &Natural, inexact: bool, b: u128) -> (Natural, u128)
+    requires short { b ≤ 2 ^ 71 }
+    ensures small { result.1 < 2 ^ 73 }
+    ensures near {
+        (d z x t : ℕ) → specs.Decimal.Leading n.now d z tail
+            → specs.Decimal.Under m.now t (specs.Decimal.slack inexact b) x
+            → specs.Decimal.Near result.0 result.1 (d * x) (z * 2 ^ t)
+    }
+{
+    let by_power = if inexact { n.significant_bits() + b + 2 } else { 0 };
+    let by_digits = if tail { if inexact { max(m.significant_bits(), b + 2) } else { m.significant_bits() } } else { 0 };
+    let g = max(by_power, by_digits + 1) + 1;
+    ((n * m) >> g, g)
+}
+
+/// `top`, `q` and `g` with `top · 2^g` near `d · 2^(q + t) / (z · x)`, for `n` the leading digits
+/// of `d` and `m` the top bits of `x`. The quotient has about `w` bits.
+#[total]
+fn near_quotient(n: &Natural, tail: bool, m: &Natural, inexact: bool, b: u128, w: u128) -> (Natural, u128, u128)
+    requires positive { 0 < m.now }
+    requires small { w ≤ 2 ^ 73 }
+    requires short { b ≤ 2 ^ 71 }
+    ensures small { result.2 < 2 ^ 75 }
+    ensures near {
+        (d z x t : ℕ) → specs.Decimal.Leading n.now d z tail
+            → specs.Decimal.Under m.now t (specs.Decimal.slack inexact b) x
+            → specs.Decimal.Near result.0 result.2 (d * 2 ^ (result.1 + t)) (z * x)
+    }
+{
+    let bm = m.significant_bits();
+    let bn = n.significant_bits();
+    let q = if bn < w + bm { w + bm - bn } else { 0 };
+    let quotient = &shl_any(n, q) / m;
+    let by_power = if inexact {
+        let bits = quotient.significant_bits() + b + 3;
+        if bits > bm { bits - bm } else { 0 }
+    } else {
+        0
+    };
+    let by_digits = if tail && q + 1 > bm { q + 1 - bm } else { 0 };
+    let g = max(by_power, by_digits);
+    (quotient >> g, q, g)
+}
+
+/// Whether the first `prec + 1` bits of `top` are those of every number near it. The bits after
+/// them are looked at 64 at most.
+#[total]
+fn settled(top: &Natural, bits: u128, prec: u64) -> bool
+    ensures { result ≡ true → specs.Decimal.Settled top.now bits prec }
+{
+    if bits <= prec as u128 + 2 {
+        return false;
+    }
+    let rest = bits - (prec as u128 + 1);
+    let ones = if rest < 64 { (1u128 << rest) - 1 } else { u64::MAX as u128 };
+    let low = top.low_u128().0 & ones;
+    low != 0 && low != ones
+}
+
+/// `±n / m` rounded, exactly divided: `n / m` is scaled into the binade above `2^(prec-1)` or the
+/// next one by a shift of either.
+fn exact_quotient<level l>(sign: bool, n: &Natural, m: &Natural, prec: u64, rm: RoundingMode) -> (i128, Natural, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires num { 0 < n.now }
+    requires den { 0 < m.now }
+    requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Convert.scaled_value sign n.now m.now (pos 0))))) }
+    ensures rounds {
+        specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign n.now m.now (pos 0)))
+            (specs.Value.finite sign result.0 prec result.1) result.2
+    }
+    ensures aligned { specs.Value.Aligned prec result.1 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let k = n.significant_bits() as i128 - m.significant_bits() as i128 - prec as i128;
+    if k >= 0 {
+        BigExponentFloat::round_scaled(sign, n, &shl_any(m, k as u128), k, prec, rm)
+    } else {
+        BigExponentFloat::round_scaled(sign, &shl_any(n, (-k) as u128), m, k, prec, rm)
+    }
+}
+
+/// `±d · 10^(place - k)` rounded, for `place ≥ 0` and `n` the digits of `d` but its last `k`, or `None`
+/// if `w` bits can't settle it.
+fn round_product<level l>(sign: bool, n: &Natural, tail: bool, place: &Integer, w: u128, prec: u64, rm: RoundingMode)
+    -> Option<(Integer, Natural, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires num { 0 < n.now }
+    requires sign { pos 0 ≤ℤ place.now }
+    requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Decimal.ten_value sign n.now place.now)))) }
+    requires exact_mode { rm ≡ Exact → (tail ≡ false) × (2 ^ 70 ≤ w) }
+    ensures rounds {
+        (x : ℤ) (m : ℕ) (o : _) (d k : ℕ) (e : ℤ) → result ≡ Some (x, m, o) → specs.Decimal.LeadingDigits n.now d k tail
+            → place.now ≡ e +ℤ pos k → specs.Decimal.RoundsTen prec rm sign d e x m o
+    }
+    ensures none { result ≡ None → (tail ≡ true) ⊎ (w < 2 ^ 70) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let j = place.unsigned_abs();
+    let b = j.significant_bits();
+    let (m, t, inexact) = power_of_five(&j, b, max(w, b + 3));
+    if !tail && !inexact {
+        let (bits, carry, significand, o) = BigExponentFloat::magnitude_parts(sign, n * &m, prec, rm);
+        let exponent = if carry { bits + 1 } else { bits };
+        return Some((Integer::from(exponent) + place, significand, o));
+    }
+    let (top, g) = near_product(n, tail, &m, inexact, b);
+    let bits = top.significant_bits();
+    if !settled(&top, bits, prec) {
+        return None;
+    }
+    let (x, significand, o) = BigExponentFloat::round_above(sign, &top, bits, 0, prec, rm);
+    Some((Integer::from(x) + (Integer::from(g + (bits - prec as u128)) + (t + place)), significand, o))
+}
+
+/// As `round_product`, for `place < 0`.
+fn round_quotient<level l>(sign: bool, n: &Natural, tail: bool, place: &Integer, w: u128, prec: u64, rm: RoundingMode)
+    -> Option<(Integer, Natural, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires num { 0 < n.now }
+    requires sign { place.now <ℤ pos 0 }
+    requires small { w ≤ 2 ^ 72 }
+    requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Decimal.ten_value sign n.now place.now)))) }
+    requires exact_mode { rm ≡ Exact → (tail ≡ false) × (2 ^ 70 ≤ w) }
+    ensures rounds {
+        (x : ℤ) (m : ℕ) (o : _) (d k : ℕ) (e : ℤ) → result ≡ Some (x, m, o) → specs.Decimal.LeadingDigits n.now d k tail
+            → place.now ≡ e +ℤ pos k → specs.Decimal.RoundsTen prec rm sign d e x m o
+    }
+    ensures none { result ≡ None → (tail ≡ true) ⊎ (w < 2 ^ 70) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let j = place.unsigned_abs();
+    let b = j.significant_bits();
+    let w = max(w, b + 3);
+    let (m, t, inexact) = power_of_five(&j, b, w);
+    if !tail && !inexact {
+        let (x, significand, o) = exact_quotient(sign, n, &m, prec, rm);
+        return Some((Integer::from(x) + place, significand, o));
+    }
+    let (top, q, g) = near_quotient(n, tail, &m, inexact, b, w);
+    let bits = top.significant_bits();
+    if !settled(&top, bits, prec) {
+        return None;
+    }
+    let (x, significand, o) = BigExponentFloat::round_above(sign, &top, bits, 0, prec, rm);
+    Some((Integer::from(x) + (Integer::from(g + (bits - prec as u128)) - (t + Integer::from(q)) + place), significand, o))
+}
+
+/// `±d · 10^e` rounded to `prec` bits by `rm`, for `d` the number that `digits` show: the exponent,
+/// the significand and the ordering.
+pub fn round_decimal<level l>(sign: bool, digits: &[u8], e: &Integer, prec: u64, rm: RoundingMode) -> (Integer, Natural, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires digits { AreDigits digits.now }
+    requires nonzero { 0 < value_after 0 digits.now }
+    requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Decimal.ten_value sign (value_after 0 digits.now) e.now)))) }
+    ensures { specs.Decimal.RoundsTen prec rm sign (value_after 0 digits.now) e.now result.0 result.1 result.2 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let len = digits.len() as u128;
+    let mut w = 1u128 << 71;
+    if let RoundingMode::Exact = rm {
+    } else {
+        // 12 bits to spare make a second pass rare, and whole limbs cost no more than parts.
+        w = (prec as u128 + e.unsigned_abs().significant_bits() + 75) / 64 * 64;
+    }
+    loop {
+        // One more digit than `w · log₁₀ 2` rounded up.
+        let count = w * 1233 / 4096 + 2;
+        let tail = count < len;
+        let kept = if tail { count as usize } else { digits.len() };
+        if let Some(n) = Natural::from_numeral(digits.split_at(kept).0) {
+            if n != Natural::Small(0) {
+                let place = e + Integer::from(digits.len() - kept);
+                let r = if place.sign() {
+                    round_product(sign, &n, tail, &place, w, prec, rm)
+                } else {
+                    round_quotient(sign, &n, tail, &place, w, prec, rm)
+                };
+                if let Some(r) = r {
+                    return r;
+                }
+            }
+        }
+        prove! { w < 2 ^ 70 };
+        w *= 2;
+    }
+}
+
+/// `±n · 10^place` rounded to `prec` bits by `rm`: `round_decimal` for a number that isn't text.
+pub fn round_natural<level l>(sign: bool, n: &Natural, place: &Integer, prec: u64, rm: RoundingMode) -> (Integer, Natural, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires nonzero { 0 < n.now }
+    requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Decimal.ten_value sign n.now place.now)))) }
+    ensures { specs.Decimal.RoundsTen prec rm sign n.now place.now result.0 result.1 result.2 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let mut w = 1u128 << 71;
+    if let RoundingMode::Exact = rm {
+    } else {
+        w = (prec as u128 + place.unsigned_abs().significant_bits() + 75) / 64 * 64;
+    }
+    'widen: loop {
+        let r = if place.sign() {
+            round_product(sign, n, false, place, w, prec, rm)
+        } else {
+            round_quotient(sign, n, false, place, w, prec, rm)
+        };
+        if let Some(r) = r {
+            return r;
+        }
+        prove! { w < 2 ^ 70 };
+        w *= 2;
+    }
+}
+
+/// `5^k` for `k ≤ 26`.
+const WORD_FIVES: [u64; 27] = [
+    1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125, 9765625, 48828125, 244140625, 1220703125,
+    6103515625, 30517578125, 152587890625, 762939453125, 3814697265625, 19073486328125, 95367431640625,
+    476837158203125, 2384185791015625, 11920928955078125, 59604644775390625, 298023223876953125,
+    1490116119384765625,
+];
+
+/// `±d · 10^place` rounded to at most 64 bits, in words: `d · 5^place` fits in two, and otherwise
+/// two words hold enough bits of `d / 5^(-place)`, with the lowest set if some are left out.
+pub fn round_word<level l>(sign: bool, d: u64, place: i64, prec: u64, rm: RoundingMode) -> (i64, u64, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires nonzero { 0 < d }
+    requires near { (negsuc 26 <ℤ place) × (place <ℤ pos 27) }
+    requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Decimal.ten_value sign d place)))) }
+    ensures { specs.Decimal.RoundsTen prec rm sign d place result.0 result.1 result.2 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if place >= 0 {
+        let s = d as u128 * WORD_FIVES[place as usize] as u128;
+        let (bits, m, carry, o) = BigExponentFloat::integer_parts_word(sign, s, prec, rm);
+        let x = place + bits as i64;
+        (if carry { x + 1 } else { x }, m, o)
+    } else {
+        let five = WORD_FIVES[(-place) as usize] as u128;
+        let shift = (d as u128).leading_zeros();
+        let n = (d as u128) << shift;
+        let q = n / five;
+        let s = if n - q * five != 0 && q % 2 == 0 { q + 1 } else { q };
+        let (bits, m, carry, o) = BigExponentFloat::integer_parts_word(sign, s, prec, rm);
+        let x = place - shift as i64 + bits as i64;
+        (if carry { x + 1 } else { x }, m, o)
+    }
+}
+
+/// The larger of two.
+#[total]
+#[inline]
+fn max(a: u128, b: u128) -> u128
+    ensures { (a ≤ result) × (b ≤ result) × ((result ≡ a) ⊎ (result ≡ b)) }
+{
+    if a < b { b } else { a }
+}
