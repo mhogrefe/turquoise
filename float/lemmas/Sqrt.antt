@@ -1,0 +1,284 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The root of a finite float (`src/sqrt.rt`). From `Q² D ≤ M < (Q + 1)² D` and `D v = M · 4^k`,
+-- the real root of `v` lies in `[Q · 2^k, (Q + 1) · 2^k)`, and is `Q · 2^k` only if `Q² D = M`. The
+-- code rounds the integer `S = Q · 2^t + i`, where `i` is 1 if the root is inexact: `S · 2^(k − t)`
+-- is the root, or lies in the same open cell, and so rounds alike (big_exponent_float's
+-- `lemmas/Cell.antt`).
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌/◌, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌<◌ as ◌<ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, negative_part, positive_part, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌
+use native.Nat as N
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt_nonneg, sqrt_unique
+from reals.Field.CompleteField use rat, whole, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_gap, mul-pos, rat-mul, rat-pos, rat_mono, ≤_of_<
+from reals.Field.Size use whole-add, whole-mul, whole_nonneg
+from reals.Field.Solve use algebra, decide, fold-rat, follows, lin, of_≡, over, reify, multiple, to_≡, var, ◌&◌
+from reals.Field.Strict use pos_of_mul-pos, whole-suc-pos
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.base.types use rounding-RoundingMode
+from Rattle.float.specs.Value use InRange
+from Rattle.big_exponent_float.specs.Value use BigFloat, finite_value, pow2, signed, width
+from Rattle.big_exponent_float.specs.Target use is-float, scaled
+from Rattle.big_exponent_float.specs.Lift use RoundsNum
+from Rattle.big_exponent_float.specs.Lemmas.Binade use scaled-is
+from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell, cell-not-float, cell-rounds
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-lt, pow2-add, pow2-pos
+from Rattle.core.specs.Traits.Cmp use Ordering
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Nonnegative numbers are ordered as their squares are.
+below-square : (s t d g : ℝ) → 𝟘 ≤ s → 𝟘 ≤ t → 𝟘 ≤ d → 𝟘 < g → d * (t * t) ≡ d * (s * s) + g → s < t
+below-square s t d g hs ht hd hg e =
+    let a : 𝟘 < d * ((t + s) * (t - s)) = subst (λ v. 𝟘 < v) (diff s t d g e) hg in
+    let b : 𝟘 < (t + s) * (t - s) = pos_of_mul-pos d _ hd a in
+    let c : 𝟘 < t - s = pos_of_mul-pos (t + s) _ (sum s t hs ht) b in
+    <_of_gap s t (t - s) c (back s t)
+  where
+    diff : (s t d g : ℝ) → d * (t * t) ≡ d * (s * s) + g → g ≡ d * ((t + s) * (t - s))
+    diff = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (of_≡ h) unfold follows in tt)
+    sum : (s t : ℝ) → 𝟘 ≤ s → 𝟘 ≤ t → 𝟘 ≤ t + s
+    sum = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    back : (s t : ℝ) → s + (t - s) ≤ t
+    back = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (decide unfold follows in tt)
+
+-- `v` as `M / D` on the scale `4^k`.
+pub record Radicand (D M : ℕ) (k : ℤ) (v : ℚ) : Type 0 where
+  pub some : 0 <ℕ D
+  pub nonneg : Q.◌≤◌ Q.𝟘 v
+  pub scale : nat D *ℚ v ≡ nat M *ℚ (pow2 k *ℚ pow2 k)
+
+mod _ (D M : ℕ) (k : ℤ) (v : ℚ) (S : Radicand D M k v) where
+  X : ℝ
+  X = sqrt (rat v)
+
+  U : ℝ
+  U = rat (pow2 k)
+
+  U-pos : 𝟘 < U
+  unfolding U
+  U-pos = rat-pos ℝ (pow2 k) (pow2-pos k)
+
+  square-is : whole D * (X * X) ≡ whole M * (U * U)
+  unfolding X U
+  square-is =
+      ap (λ t. whole D * t) (sqrt-mul-sqrt_of_nonneg (rat v) (rat_mono ℝ _ _ S.nonneg))
+        ∙ sym (rat-mul (nat D) v) ∙ ap rat S.scale ∙ rat-mul (nat M) (pow2 k *ℚ pow2 k)
+        ∙ ap (λ t. whole M * t) (rat-mul (pow2 k) (pow2 k))
+
+  -- The square of a multiple `q` of the scale.
+  times-square : (q : ℕ) → whole D * ((whole q * U) * (whole q * U)) ≡ whole (q *ℕ q *ℕ D) * (U * U)
+  times-square q =
+      go (whole D) (whole q) U ∙ ap (λ t. t * (U * U)) (ap (λ t. t * whole D) (sym (whole-mul q q)) ∙ sym (whole-mul (q *ℕ q) D))
+    where
+      go : (d q u : ℝ) → d * ((q * u) * (q * u)) ≡ q * q * d * (u * u)
+      go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (to_≡ (decide unfold follows in tt))
+
+  gap : (a b : ℕ) → a <ℕ b → whole b * (U * U) ≡ whole a * (U * U) + whole (suc (b -ℕ suc a)) * (U * U)
+  gap a b h =
+      let e : a +ℕ suc (b -ℕ suc a) ≡ b = omega h in
+      ap (λ t. whole t * (U * U)) (sym e) ∙ ap (λ t. t * (U * U)) (whole-add a (suc (b -ℕ suc a))) ∙ go _ _ _
+    where
+      go : (a b u : ℝ) → (a + b) * u ≡ a * u + b * u
+      go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (to_≡ (decide unfold follows in tt))
+
+  gap-pos : (n : ℕ) → 𝟘 < whole (suc n) * (U * U)
+  gap-pos n = mul-pos _ _ (whole-suc-pos ℝ n) (mul-pos _ _ U-pos U-pos)
+
+  multiple-nonneg : (q : ℕ) → 𝟘 ≤ whole q * U
+  unfolding U
+  multiple-nonneg q = subst (λ t. 𝟘 ≤ t) (rat-mul (nat q) (pow2 k))
+      (rat_mono ℝ _ _ (Q.mul_nonneg (nat q) (pow2 k) (Q.//_nonneg q 1) (Q.total (pow2 k) Q.𝟘 (pow2-pos k))))
+
+  root-above : (q : ℕ) → q *ℕ q *ℕ D <ℕ M → scaled {R = ℝ} q k < sqrt (rat v)
+  unfolding X U
+  root-above q h = rw (scaled-is q k)
+      (below-square (whole q * U) X (whole D) _ (multiple-nonneg q) (sqrt_nonneg _) (whole_nonneg ℝ D) (gap-pos _)
+        (square-is ∙ gap (q *ℕ q *ℕ D) M h ∙ ap (λ t. t + whole (suc (M -ℕ suc (q *ℕ q *ℕ D))) * (U * U)) (sym (times-square q))))
+
+  root-below : (q : ℕ) → M <ℕ q *ℕ q *ℕ D → sqrt (rat v) < scaled {R = ℝ} q k
+  unfolding X U
+  root-below q h = rw (scaled-is q k)
+      (below-square X (whole q * U) (whole D) _ (sqrt_nonneg _) (multiple-nonneg q) (whole_nonneg ℝ D) (gap-pos _)
+        (times-square q ∙ gap M (q *ℕ q *ℕ D) h ∙ ap (λ t. t + whole (suc (q *ℕ q *ℕ D -ℕ suc M)) * (U * U)) (sym square-is)))
+
+  root-equal : (q : ℕ) → q *ℕ q *ℕ D ≡ M → sqrt (rat v) ≡ scaled {R = ℝ} q k
+  root-equal q h =
+      let a : nat D *ℚ ((nat q *ℚ pow2 k) *ℚ (nat q *ℚ pow2 k)) ≡ nat D *ℚ v =
+          squares-out (nat D) (nat q) (pow2 k)
+            ∙ ap (λ t. t *ℚ (pow2 k *ℚ pow2 k)) (sym (Q.nat-mul (q *ℕ q) D ∙ ap (λ t. t *ℚ nat D) (Q.nat-mul q q)) ∙ ap nat h)
+            ∙ sym S.scale in
+      sqrt_unique (rat v) (scaled q k) (subst (λ t. 𝟘 ≤ t) (sym (scaled-is q k)) (nonneg-U q))
+        (sym (rat-mul _ _) ∙ ap rat (cancel D _ v S.some a))
+    where
+      nonneg-U : (q : ℕ) → ◌≤◌ {R = ℝ} 𝟘 (whole q * rat (pow2 k))
+      nonneg-U q = subst (λ t. 𝟘 ≤ t) (rat-mul (nat q) (pow2 k))
+          (rat_mono ℝ _ _ (Q.mul_nonneg (nat q) (pow2 k) (Q.//_nonneg q 1) (Q.total (pow2 k) Q.𝟘 (pow2-pos k))))
+      squares-out : (d q u : ℚ) → d *ℚ ((q *ℚ u) *ℚ (q *ℚ u)) ≡ ((q *ℚ q) *ℚ d) *ℚ (u *ℚ u)
+      squares-out d q u =
+          let e : (q *ℚ u) *ℚ (q *ℚ u) ≡ (q *ℚ q) *ℚ (u *ℚ u) =
+              Q.mul_assoc q u (q *ℚ u) ∙ ap (λ t. q *ℚ t) (sym (Q.mul_assoc u q u) ∙ ap (λ t. t *ℚ u) (Q.mul_comm u q) ∙ Q.mul_assoc q u u)
+                ∙ sym (Q.mul_assoc q q (u *ℚ u)) in
+          ap (λ t. d *ℚ t) e ∙ sym (Q.mul_assoc d (q *ℚ q) (u *ℚ u)) ∙ ap (λ t. t *ℚ (u *ℚ u)) (Q.mul_comm d (q *ℚ q))
+      cancel : (d : ℕ) (a b : ℚ) → 0 <ℕ d → nat d *ℚ a ≡ nat d *ℚ b → a ≡ b
+      cancel d a b h e =
+          let ne : nat d ≡ Q.𝟘 → ⊥ = λ z. Q.<_irrefl Q.𝟘 (subst (λ t. Q.◌<◌ Q.𝟘 t) z (frac-lt 0 1 d 1 omega omega (omega h))) in
+          let i = Q.inv (nat d) in
+          let g : (x : ℚ) → i *ℚ (nat d *ℚ x) ≡ x = λ x.
+              sym (Q.mul_assoc i (nat d) x) ∙ ap (λ t. t *ℚ x) (Q.mul_comm i (nat d) ∙ Q.mul-inv (nat d) ne) ∙ Q.mul_comm Q.𝟙 x ∙ Q.mul-one x in
+          sym (g a) ∙ ap (λ t. i *ℚ t) e ∙ g b
+
+  -- What the code rounds: `Q · 2^t + i` on the scale `2^(k - t)`.
+  mod _ (q t s : ℕ) (g : Bool) (w : ℤ) (big : 1 ≤ℕ t) (ke : k ≡ w +ℤ pos t)
+        (le : q *ℕ q *ℕ D ≤ℕ M) (lt : M <ℕ (q +ℕ 1) *ℕ (q +ℕ 1) *ℕ D) (ge : g ≡ not (eqb (q *ℕ q *ℕ D) M))
+        (se : s ≡ q *ℕ 2 ^ t +ℕ cond g 1 0) where
+
+    fine : (n : ℕ) → scaled {R = ℝ} (n *ℕ 2 ^ t) w ≡ scaled n k
+    fine n = ap rat (ap (λ x. x *ℚ pow2 w) (Q.nat-mul n (2 ^ t)) ∙ Q.mul_assoc (nat n) (nat (2 ^ t)) (pow2 w)
+        ∙ ap (λ x. nat n *ℚ x) (Q.mul_comm (nat (2 ^ t)) (pow2 w) ∙ sym (pow2-add w (pos t)) ∙ ap pow2 (sym ke)))
+
+    decided : ((g ≡ false) × (q *ℕ q *ℕ D ≡ M)) ⊎ ((g ≡ true) × (q *ℕ q *ℕ D <ℕ M))
+    decided =
+        let c : (q *ℕ q *ℕ D ≡ M) ⊎ (q *ℕ q *ℕ D <ℕ M) = omega le in
+        elim c [
+          inl h ↦ let z : not (eqb (q *ℕ q *ℕ D) M) ≡ false = grind only (h) in inl (ge ∙ z, h)
+        | inr h ↦ let z : not (eqb (q *ℕ q *ℕ D) M) ≡ true = grind only (h) in inr (ge ∙ z, h)
+        ]
+
+    root-in-cell : q *ℕ q *ℕ D <ℕ M → InCell {R = ℝ} q k (sqrt (rat v))
+    root-in-cell h = (root-above q h, root-below (suc q) (subst (λ n. M <ℕ n *ℕ n *ℕ D) (let o : q +ℕ 1 ≡ suc q = omega in o) lt))
+
+    scaled_strict : (a b : ℕ) (j : ℤ) → a <ℕ b → scaled {R = ℝ} a j < scaled b j
+    scaled_strict a b j h = rw (scaled-is a j, scaled-is b j)
+        (<_of_gap _ _ (whole (suc (b -ℕ suc a)) * rat (pow2 j)) (mul-pos _ _ (whole-suc-pos ℝ _) (rat-pos ℝ (pow2 j) (pow2-pos j)))
+          (go _ _ _ _ (ap whole (let e : b ≡ a +ℕ suc (b -ℕ suc a) = omega h in e) ∙ whole-add a (suc (b -ℕ suc a)))))
+      where
+        go : (a c b u : ℝ) → b ≡ a + c → a * u + c * u ≤ b * u
+        go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (multiple (var 3) (of_≡ h)) unfold follows in tt
+
+    odd-in-cell : g ≡ true → InCell {R = ℝ} q k (scaled s w)
+    odd-in-cell h =
+        let si : s ≡ q *ℕ 2 ^ t +ℕ 1 = se ∙ ap (λ b. q *ℕ 2 ^ t +ℕ cond b 1 0) h in
+        let two : 2 ≤ℕ 2 ^ t = two-pow-le-two-pow 1 t big in
+        ( subst (λ z. z < scaled s w) (fine q) (scaled_strict (q *ℕ 2 ^ t) s w (omega si))
+        , subst (λ z. scaled s w < z) (fine (suc q)) (scaled_strict s (suc q *ℕ 2 ^ t) w (omega (si, two, N.add-mul q 1 (2 ^ t)))) )
+
+    exact-same : g ≡ false → q *ℕ q *ℕ D ≡ M → scaled {R = ℝ} s w ≡ sqrt (rat v)
+    exact-same h e =
+        let si : s ≡ q *ℕ 2 ^ t = se ∙ ap (λ b. q *ℕ 2 ^ t +ℕ cond b 1 0) h ∙ omega in
+        ap (λ n. scaled n w) si ∙ fine q ∙ sym (root-equal q e)
+
+    -- **Rounding `S` rounds the root.**
+    pub root-rounds : (p : ℕ) (rm : rounding-RoundingMode) (b : BigFloat) (o : Ordering) → 1 ≤ℕ p → 2 ^ p ≤ℕ q
+        → RoundsNum {R = ℝ} p rm (scaled s w) b o → RoundsNum {R = ℝ} p rm (sqrt (rat v)) b o
+    root-rounds p rm b o one wide r = elim decided [
+          inl h ↦ subst (λ x. RoundsNum {R = ℝ} p rm x b o) (exact-same h.0 h.1) r
+        | inr h ↦ cell-rounds p q k (scaled s w) (sqrt (rat v)) rm b o one wide (odd-in-cell h.0) (root-in-cell h.1) r
+        ]
+
+    -- And if `S` is no float, neither is the root.
+    pub root-not-float : (p : ℕ) → 1 ≤ℕ p → 2 ^ p ≤ℕ q → (is-float {R = ℝ} p (fin (scaled s w)) → ⊥)
+        → is-float {R = ℝ} p (fin (sqrt (rat v))) → ⊥
+    root-not-float p one wide n f = elim decided [
+          inl h ↦ n (subst (λ x. is-float {R = ℝ} p (fin x)) (sym (exact-same h.0 h.1)) f)
+        | inr h ↦ cell-not-float p q k (sqrt (rat v)) one wide (root-in-cell h.1) f
+        ]
+
+-- The value of a significand `m` of `l` limbs as `4 m · 2^(128 n) / (2^(64 l) · c)`, for `c` 2 if
+-- the exponent is odd.
+pub radicand : (e : ℤ) (p m l n : ℕ) (odd : Bool) (k : ℤ) → width p ≡ 64 *ℕ l
+    → e +ℤ pos (cond odd 1 0) ≡ (k +ℤ k) +ℤ pos (2 +ℕ 64 *ℕ (2 *ℕ n))
+    → Radicand (2 ^ (64 *ℕ l) *ℕ cond odd 2 1) (4 *ℕ m *ℕ 2 ^ (64 *ℕ (2 *ℕ n))) k (finite_value true e p m)
+radicand e p m l n odd k we ee =
+    let r = cond odd 1 0 in
+    let W = 64 *ℕ l in
+    let a = 2 +ℕ 64 *ℕ (2 *ℕ n) in
+    let c : cond odd 2 1 ≡ 2 ^ r = two odd in
+    let De : 2 ^ W *ℕ cond odd 2 1 ≡ 2 ^ (W +ℕ r) = ap (λ x. 2 ^ W *ℕ x) c ∙ sym (N.pow-add 2 W r) in
+    let Me : 4 *ℕ m *ℕ 2 ^ (64 *ℕ (2 *ℕ n)) ≡ m *ℕ 2 ^ a =
+        ap (λ x. x *ℕ 2 ^ (64 *ℕ (2 *ℕ n))) (N.mul_comm 4 m) ∙ N.mul_assoc m 4 _ ∙ ap (λ x. m *ℕ x) (sym (N.pow-add 2 2 (64 *ℕ (2 *ℕ n)))) in
+    let up : (x : ℕ) (z : ℤ) → nat (2 ^ x) *ℚ (nat m *ℚ pow2 z) ≡ nat m *ℚ pow2 (z +ℤ pos x) = λ x z.
+        sym (Q.mul_assoc (nat (2 ^ x)) (nat m) (pow2 z)) ∙ ap (λ y. y *ℚ pow2 z) (Q.mul_comm (nat (2 ^ x)) (nat m))
+          ∙ Q.mul_assoc (nat m) (nat (2 ^ x)) (pow2 z) ∙ ap (λ y. nat m *ℚ y) (Q.mul_comm (nat (2 ^ x)) (pow2 z) ∙ sym (pow2-add z (pos x))) in
+    record {
+      some = omega (De, two-pow-pos (W +ℕ r));
+      nonneg = Q.mul_nonneg (nat m) (pow2 (e -ℤ pos (width p))) (Q.//_nonneg m 1) (Q.total (pow2 (e -ℤ pos (width p))) Q.𝟘 (pow2-pos (e -ℤ pos (width p))));
+      scale =
+        ap (λ x. nat x *ℚ (nat m *ℚ pow2 (e -ℤ pos (width p)))) De ∙ up (W +ℕ r) (e -ℤ pos (width p))
+          ∙ ap (λ x. nat m *ℚ pow2 x) (ap (λ x. (e -ℤ pos x) +ℤ pos (W +ℕ r)) we ∙ off e W r ∙ ee)
+          ∙ sym (ap (λ x. nat x *ℚ (pow2 k *ℚ pow2 k)) Me ∙ ap (λ x. x *ℚ (pow2 k *ℚ pow2 k)) (Q.nat-mul m (2 ^ a) ∙ Q.mul_comm (nat m) (nat (2 ^ a)))
+              ∙ Q.mul_assoc (nat (2 ^ a)) (nat m) (pow2 k *ℚ pow2 k) ∙ ap (λ x. nat (2 ^ a) *ℚ (nat m *ℚ x)) (sym (pow2-add k k)) ∙ up a (k +ℤ k));
+    }
+  where
+    two : (b : Bool) → cond b 2 1 ≡ 2 ^ (cond b 1 0)
+    two true = refl
+    two false = refl
+    off : (e : ℤ) (W r : ℕ) → (e -ℤ pos W) +ℤ pos (W +ℕ r) ≡ e +ℤ pos r
+    off e W r =
+        let n = neg_ℤ (pos W) in
+        eq_of_parts _ _ (omega
+          ( positive_part-add e n, negative_part-add e n, positive_part-neg (pos W), negative_part-neg (pos W)
+          , positive_part-add (e +ℤ n) (pos (W +ℕ r)), negative_part-add (e +ℤ n) (pos (W +ℕ r))
+          , positive_part-add e (pos r), negative_part-add e (pos r) ))
+
+-- `ex = 2 h - c - 2^30`, for `c` 1 if `ex` is odd: the scale of the root is what `radicand` needs.
+pub root-scale : (e u : ℤ) (t h n : ℕ) (odd : Bool) → InRange e → t ≡ positive_part (e +ℤ pos 1073741824) → odd ≡ eqb (t % 2) 1
+    → h ≡ t / 2 +ℕ t % 2 → u ≡ (pos h -ℤ pos 536870912) -ℤ pos (64 +ℕ 64 *ℕ n)
+    → e +ℤ pos (cond odd 1 0) ≡ ((u +ℤ pos 63) +ℤ (u +ℤ pos 63)) +ℤ pos (2 +ℕ 64 *ℕ (2 *ℕ n))
+root-scale e u t h n odd range te oe he ue =
+    let c = cond odd 1 0 in
+    let ce : c ≡ t % 2 = ap (λ b. cond b 1 0) oe ∙ bit (t % 2) (let z : t % 2 <ℕ 2 = omega in z) in
+    let a = pos h +ℤ neg_ℤ (pos 536870912) in
+    let b = 64 +ℕ 64 *ℕ n in
+    let k = u +ℤ pos 63 in
+    eq_of_parts _ _ (omega
+      ( range.0.by_parts, range.1.by_parts, te, he, ce
+      , ap positive_part ue, ap negative_part ue
+      , positive_part-add e (pos 1073741824), negative_part-add e (pos 1073741824)
+      , positive_part-add e (pos c), negative_part-add e (pos c)
+      , positive_part-add (pos h) (neg_ℤ (pos 536870912)), negative_part-add (pos h) (neg_ℤ (pos 536870912))
+      , positive_part-neg (pos 536870912), negative_part-neg (pos 536870912)
+      , positive_part-add a (neg_ℤ (pos b)), negative_part-add a (neg_ℤ (pos b)), positive_part-neg (pos b), negative_part-neg (pos b)
+      , positive_part-add u (pos 63), negative_part-add u (pos 63)
+      , positive_part-add k k, negative_part-add k k
+      , positive_part-add (k +ℤ k) (pos (2 +ℕ 64 *ℕ (2 *ℕ n))), negative_part-add (k +ℤ k) (pos (2 +ℕ 64 *ℕ (2 *ℕ n))) ))
+  where
+    bit : (r : ℕ) → r <ℕ 2 → cond (eqb r 1) 1 0 ≡ r
+    bit r h = grind
+
+-- A root's exponent is in range.
+pub root-in-range : (u : ℤ) (t h n b : ℕ) (e : ℤ) (c : Bool) → t ≤ℕ 2147483647 → h ≡ t / 2 +ℕ t % 2
+    → u ≡ (pos h -ℤ pos 536870912) -ℤ pos (64 +ℕ 64 *ℕ n) → b ≡ 64 +ℕ 64 *ℕ n
+    → e ≡ cond c ((u +ℤ pos b) +ℤ pos 1) (u +ℤ pos b) → InRange e
+root-in-range u t h n b e c tl he ue be ee =
+    let a = pos h +ℤ neg_ℤ (pos 536870912) in
+    let B = 64 +ℕ 64 *ℕ n in
+    let v = u +ℤ pos b in
+    elim (split c) [
+      inl k ↦
+        let e2 : e ≡ v +ℤ pos 1 = ee ∙ ap (λ c. cond c (v +ℤ pos 1) v) k in
+        ( record { by_parts = omega (tl, he, be, ap positive_part e2, ap negative_part e2
+            , positive_part-add (pos h) (neg_ℤ (pos 536870912)), negative_part-add (pos h) (neg_ℤ (pos 536870912)) , positive_part-neg (pos 536870912), negative_part-neg (pos 536870912) , positive_part-add a (neg_ℤ (pos B)), negative_part-add a (neg_ℤ (pos B)), positive_part-neg (pos B), negative_part-neg (pos B) , positive_part-add u (pos b), negative_part-add u (pos b) , positive_part-add v (pos 1), negative_part-add v (pos 1), ap positive_part ue, ap negative_part ue) }
+        , record { by_parts = omega (tl, he, be, ap positive_part e2, ap negative_part e2
+            , positive_part-add (pos h) (neg_ℤ (pos 536870912)), negative_part-add (pos h) (neg_ℤ (pos 536870912)) , positive_part-neg (pos 536870912), negative_part-neg (pos 536870912) , positive_part-add a (neg_ℤ (pos B)), negative_part-add a (neg_ℤ (pos B)), positive_part-neg (pos B), negative_part-neg (pos B) , positive_part-add u (pos b), negative_part-add u (pos b) , positive_part-add v (pos 1), negative_part-add v (pos 1), ap positive_part ue, ap negative_part ue) } )
+    | inr k ↦
+        let e2 : e ≡ v = ee ∙ ap (λ c. cond c (v +ℤ pos 1) v) k in
+        ( record { by_parts = omega (tl, he, be, ap positive_part e2, ap negative_part e2
+            , positive_part-add (pos h) (neg_ℤ (pos 536870912)), negative_part-add (pos h) (neg_ℤ (pos 536870912)) , positive_part-neg (pos 536870912), negative_part-neg (pos 536870912) , positive_part-add a (neg_ℤ (pos B)), negative_part-add a (neg_ℤ (pos B)), positive_part-neg (pos B), negative_part-neg (pos B) , positive_part-add u (pos b), negative_part-add u (pos b) , positive_part-add v (pos 1), negative_part-add v (pos 1), ap positive_part ue, ap negative_part ue) }
+        , record { by_parts = omega (tl, he, be, ap positive_part e2, ap negative_part e2
+            , positive_part-add (pos h) (neg_ℤ (pos 536870912)), negative_part-add (pos h) (neg_ℤ (pos 536870912)) , positive_part-neg (pos 536870912), negative_part-neg (pos 536870912) , positive_part-add a (neg_ℤ (pos B)), negative_part-add a (neg_ℤ (pos B)), positive_part-neg (pos B), negative_part-neg (pos B) , positive_part-add u (pos b), negative_part-add u (pos b) , positive_part-add v (pos 1), negative_part-add v (pos 1), ap positive_part ue, ap negative_part ue) } )
+    ]
+  where
+    split : (c : Bool) → (c ≡ true) ⊎ (c ≡ false)
+    split true = inl refl
+    split false = inr refl

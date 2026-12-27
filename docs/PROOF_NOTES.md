@@ -354,7 +354,7 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
   `N' β² + a₁ β + a₀` with any `N'` large enough that its root is at least `β / 2` (here `β`
   itself, since the split is at `⌊(L − 2) / 4⌋`), and the identity
   `s² + (u β + a₀) = N + q²` with `u β + a₀ < 2 s' β` and `q² ≤ s' β` shows at once that the
-  candidate is the root or one too large (`proofs/Sqrt.antt`: `sqrt-step`, `sqrt-finish`).
+  candidate is the root or one too large (`limbs/sqrt/lemmas/Step.antt`: `sqrt-step`, `sqrt-finish`).
 - **Join a long chain of code facts in one lemma that takes them in the code's own shape**
   (`sqrt-chain`: `mid ≡ N / 2 ^ b`, `a1 ≡ mid - top * 2 ^ b`, …) and `rw` them into the
   algebra lemma's variables. The answers then only pass `known` fields, and the same `let`
@@ -2054,3 +2054,19 @@ the Toom-3 notes:
 - **A special case can call the general helper with a literal.** The reciprocal is `div_finite` at
   1, and its proof is one equation of rationals, `2^63 // 1 · 1 // 2^63 ≡ 1`. `refl` does not
   prove that: ℚ's fractions are not reduced by computing. `frac-mul` and then `frac-eq` do.
+- **Round a cell, not a real.** If `Q ≥ 2^p`, every number strictly between `Q·2^k` and
+  `(Q + 1)·2^k` rounds to `p` bits alike, with the same `Ordering`. So a root is proved by two
+  integer inequalities on `Q` and a sticky bit, and ℝ enters only in one lemma (`root-rounds`).
+- **A trait whose ghost claim is in `Type 1`** (one that names ℝ) is
+  `trait Sqrt<level l> where l >= 1, logic l`; its impl is `impl<level l> Sqrt<l> for Float where
+  l >= 1`, with no `logic`. The other float traits avoid it by a claim over ℚ, which a root lacks.
+- **Claim nothing of a float estimate.** `half_root` takes the hardware's root as a guess and lets
+  two integer loops make it right. Their bodies took no samples in the profile, and the proof has no floats.
+- **`x as f64` is a goal that the cast is exact.** `FloatCast::cast` into a `MaybeNan<f64>` rounds.
+- **`carry as u64` is opaque to `omega`**; `if carry { 1 } else { 0 }` is not.
+- **`64 + 64 * n` overflowed `u64`** for a precision near `2^64`, and the goal found it. The sum is
+  in `u128` now.
+- **A goal's facts are a type**, `FUNCTION-at-GOAL {𝓁}` from `needs`: one lemma over it can answer
+  several clauses. In a goal at level `1 ⊔ 𝓁`, call it as `helper {1 ⊔ 𝓁} known`.
+- **An `abbrev` that is a product isn't flattened** inside `A × B × C`: its parts are `.0.1`, not
+  `.1`.

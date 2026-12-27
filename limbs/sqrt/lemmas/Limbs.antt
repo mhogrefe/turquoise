@@ -1,0 +1,185 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the square root's kernels do to lists of limbs: a one-limb division that rotates its
+-- remainder in, and a halving that adds a bit at the top.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limb-lt, value-append, value-drop-suc, value-ge-top, value-lt, value-set, value-take-drop, value-take-lt
+from Rattle.limbs_sqrt.specs.Lemmas.Step use divmod-unique
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.Bool use eqb
+from native.List use drop, drop-append_of_le, drop_of_length-le, elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length, length-drop, length-take_of_le, lengths, set, take, take_of_length-le
+from native.Nat use add-mul, div-lt_iff_lt-mul, mul-add, mul-le-mul_left, mul-le-mul_right, mul-zero, mul_assoc, mul_comm, mul_left_comm, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub read-limb : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → get_or l i 0 ≡ x
+read-limb l i x at =
+    let cases : (i < length l) ⊎ (length l ≤ i) = omega in
+    elim cases [
+      | inl inside ↦ cc (at, get_elem?-eq-get_or l 0 {n = i} inside)
+      | inr outside ↦ absurd (cc (at, get_elem?-eq-none l {n = i} outside))
+    ]
+
+-- A list of one limb is worth that limb.
+pub one-limb : (l : List ℕ) (x : ℕ) → length l ≡ 1 → get_or l 0 0 ≡ x → value l ≡ x
+one-limb [] x e g = absurd omega
+one-limb (y ∷ []) x e g = omega (g)
+one-limb (y ∷ z ∷ l) x e g = absurd omega
+
+pub one-set : (l : List ℕ) (x : ℕ) → length l ≡ 1 → value (set l 0 x) ≡ x
+one-set [] x e = absurd omega
+one-set (y ∷ []) x e = omega
+one-set (y ∷ z ∷ l) x e = absurd omega
+
+-- A list of `j + 1` limbs is its low `j` limbs and its top limb.
+pub split-top : (b : List ℕ) (j : ℕ) → AreLimbs b → length b ≡ j + 1
+    → (value b ≡ value (take j b) + 2 ^ (64 * j) * get_or b j 0) × (value (take j b) < 2 ^ (64 * j))
+split-top b j lb l =
+    let td : value b ≡ value (take j b) + 2 ^ (64 * j) * value (drop j b) = value-take-drop j b in
+    let ds : value (drop j b) ≡ get_or b j 0 + 2 ^ 64 * value (drop (suc j) b) = value-drop-suc j b in
+    let e : drop (suc j) b ≡ [] = drop_of_length-le b {i = suc j} (omega l) in
+    let z : value (drop (suc j) b) ≡ 0 = ap value e in
+    let ds2 : value (drop j b) ≡ get_or b j 0 = omega (ds, ap (λ t. 2 ^ 64 * t) z ∙ mul-zero (2 ^ 64)) in
+    (td ∙ ap (λ v. value (take j b) + 2 ^ (64 * j) * v) ds2, value-take-lt j b lb)
+
+-- The remainder written over the top quotient limb, which is 0, once that is rotated to the bottom.
+pub rotated : (Q : List ℕ) (j r : ℕ) → length Q ≡ j + 1 → value Q < 2 ^ (64 * j)
+    → (value (take 1 (set (drop j Q ++ take j Q) 0 r)) ≡ r) × (value (drop 1 (set (drop j Q ++ take j Q) 0 r)) ≡ value Q)
+rotated Q j r l lt =
+    let td : value Q ≡ value (take j Q) + 2 ^ (64 * j) * value (drop j Q) = value-take-drop j Q in
+    let cases : (value (drop j Q) ≡ 0) ⊎ (1 ≤ value (drop j Q)) = omega in
+    let low : value (take j Q) ≡ value Q =
+        elim cases [
+          inl z ↦ omega (td, ap (λ t. 2 ^ (64 * j) * t) z)
+        | inr p ↦ absurd (omega (td, lt, mul-le-mul_left (2 ^ (64 * j)) p))
+        ] in
+    go (drop j Q) (take j Q) (length-drop j Q ∙ omega l) low
+  where
+    go : (d t : List ℕ) → length d ≡ 1 → value t ≡ value Q
+        → (value (take 1 (set (d ++ t) 0 r)) ≡ r) × (value (drop 1 (set (d ++ t) 0 r)) ≡ value Q)
+    go [] t e v = absurd omega
+    go (x ∷ []) t e v = (omega, v)
+    go (x ∷ y ∷ d) t e v = absurd omega
+
+-- Division by one limb `d`, taken from the top limb `h` first if it goes: `A = T + W h`, and `A2`
+-- is what is left, below `W d`.
+pub one-limb-division : (A A2 T W h h2 d top : ℕ) → 2 ^ 63 ≤ d → h < 2 ^ 64 → T < W
+    → A ≡ T + W * h → A2 ≡ T + W * h2 → ((h2 + d ≡ h) × (top ≡ 1)) ⊎ ((h2 ≡ h) × (h < d) × (top ≡ 0))
+    → (A2 / d < W) × (A / d ≡ A2 / d + W * top) × (A % d ≡ A2 % d)
+one-limb-division A A2 T W h h2 d top big hlt Tlt e e2 way =
+    let lt : h2 < d = elim way [ inl w ↦ omega (w.0, hlt, big) | inr w ↦ omega (w.0, w.1) ] in
+    let dp : 0 < d = omega big in
+    let b1 : W * (h2 + 1) ≤ W * d = mul-le-mul_left W omega in
+    let b2 : A2 < W * d = omega (b1, mul-add W h2 1, e2, Tlt) in
+    let hh : h ≡ h2 + d * top = elim way [ inl w ↦ rw (w.1) (omega (w.0)) | inr w ↦ rw (w.2) (omega (w.0)) ] in
+    let wh : W * h ≡ W * h2 + d * (W * top) = ap (λ t. W * t) hh ∙ mul-add W h2 (d * top) ∙ ap (λ t. W * h2 + t) (mul_left_comm W d top) in
+    let dm : A2 ≡ d * (A2 / d) + A2 % d = omega in
+    let rl : A2 % d < d = omega dp in
+    let U = divmod-unique A d (A2 / d + W * top) (A2 % d) (omega (e, e2, wh, dm, mul-add d (A2 / d) (W * top))) rl in
+    ((div-lt_iff_lt-mul dp).1 (omega (b2, mul_comm W d)), U.0, U.1)
+
+-- The unit above `l` limbs is twice the top limb's top bit.
+pub half-unit : (l : ℕ) → 1 ≤ l → 2 ^ (64 * l) ≡ 2 * (2 ^ (64 * (l - 1)) * 2 ^ 63)
+half-unit l one = ap (λ j. 2 ^ j) (omega one) ∙ pow-add 2 (64 * (l - 1)) 64 ∙ omega
+
+-- A number halved has a clear top bit.
+pub halved-top : (xs : List ℕ) (l X : ℕ) → AreLimbs xs → length xs ≡ l → 1 ≤ l → X < 2 ^ (64 * l) → value xs ≡ X / 2
+    → get_or xs (l - 1) 0 < 2 ^ 63
+halved-top xs l X al e one lt h =
+    let W = 2 ^ (64 * (l - 1)) in
+    let g = get_or xs (l - 1) 0 in
+    let s = split-top xs (l - 1) al (omega (e, one)) in
+    let u = half-unit l one in
+    let cases : (g < 2 ^ 63) ⊎ (2 ^ 63 ≤ g) = omega in
+    elim cases [
+      inl a ↦ a
+    | inr a ↦ absurd (omega (s.0, h, u, lt, mul-le-mul_left W a))
+    ]
+
+-- Halving `X + E top`, for an even `E`.
+pub halved-sum : (X E H top V : ℕ) → E ≡ 2 * H → V ≡ X / 2 + H * top → V ≡ (X + E * top) / 2
+halved-sum X E H top V e v =
+    let m : E * top ≡ 2 * (H * top) = ap (λ t. t * top) e ∙ mul_assoc 2 H top in
+    omega (m, v)
+
+-- Shifting a nonzero limb left by its leading zeros sets its top bit, and nothing goes out.
+pub normalized : (d k : ℕ) → 0 < d → LeadingZeros 64 d k
+    → (2 ^ 63 ≤ d * 2 ^ k) × (k < 64) × ((d + 1) * 2 ^ k ≤ 2 ^ 64)
+normalized d k positive zeros =
+    let sum : log2 d + 1 + k ≡ 64 = zeros.above_one positive in
+    let low : 2 ^ log2 d * 2 ^ k ≤ d * 2 ^ k = mul-le-mul_right (2 ^ k) (log2_self-le d positive) in
+    let high : suc d * 2 ^ k ≤ 2 ^ suc (log2 d) * 2 ^ k = mul-le-mul_right (2 ^ k) (lt-log2_self d) in
+    let e63 : log2 d + k ≡ 63 = omega sum in
+    let e64 : suc (log2 d) + k ≡ 64 = omega sum in
+    let at-63 : 2 ^ log2 d * 2 ^ k ≡ 2 ^ 63 = sym (pow-add 2 (log2 d) k) ∙ ap (λ e. 2 ^ e) e63 in
+    let at-64 : 2 ^ suc (log2 d) * 2 ^ k ≡ 2 ^ 64 = sym (pow-add 2 (suc (log2 d)) k) ∙ ap (λ e. 2 ^ e) e64 in
+    (omega (low, at-63), omega sum, omega (high, at-64))
+
+-- A number of `l` limbs with top limb `x` of `z` leading zeros, shifted left by `2e` for
+-- `e = ⌊(z + 64 r) / 2⌋` with `l + r = 2n`, fills `2n` limbs but for at most one bit at the top.
+pub shifted-top : (xs : List ℕ) (l x z r n e : ℕ) → AreLimbs xs → length xs ≡ l → 1 ≤ l → get_or xs (l - 1) 0 ≡ x → 0 < x
+    → LeadingZeros 64 x z → l + r ≡ 2 * n → e ≡ (z + 64 * r) / 2
+    → (value xs * 2 ^ (2 * e) < 2 ^ (64 * (2 * n))) × (2 ^ (64 * (2 * n - 1)) * 2 ^ 62 ≤ value xs * 2 ^ (2 * e))
+shifted-top xs l x z r n e al ll l1 gx xpos zeros eq e-is =
+    let N = normalized x z xpos zeros in
+    let W = 2 ^ (64 * (l - 1)) in
+    let sp = split-top xs (l - 1) al (omega (ll, l1)) in
+    let k = z + 64 * r in
+    let p = k % 2 in
+    let V = value xs in
+    let lo : W * x ≤ V = omega (sp.0, ap (λ t. W * t) gx) in
+    let hi : V + 1 ≤ W * (x + 1) = omega (sp.0, ap (λ t. W * t) gx, sp.1, mul-add W x 1) in
+    let K : 2 ^ k ≡ 2 ^ z * 2 ^ (64 * r) = pow-add 2 z (64 * r) in
+    let T = 2 ^ (64 * (2 * n - 1)) in
+    let WR : W * 2 ^ (64 * r) ≡ T = 
+        let j : 64 * (l - 1) + 64 * r ≡ 64 * (2 * n - 1) = omega (eq, l1) in
+        sym (pow-add 2 (64 * (l - 1)) (64 * r)) ∙ ap (λ t. 2 ^ t) j in
+    let sh : (y : ℕ) → W * y * 2 ^ k ≡ T * (y * 2 ^ z) = λ y.
+        ap (λ t. W * y * t) K ∙ shuffle W y (2 ^ z) (2 ^ (64 * r)) ∙ ap (λ t. t * (y * 2 ^ z)) WR in
+    let lo2 : T * 2 ^ 63 ≤ V * 2 ^ k = omega (mul-le-mul_right (2 ^ k) lo, sh x, mul-le-mul_left T N.0) in
+    let hi2 : (V + 1) * 2 ^ k ≤ T * 2 ^ 64 = omega (mul-le-mul_right (2 ^ k) hi, sh (x + 1), mul-le-mul_left T N.2) in
+    let TT : 2 ^ (64 * (2 * n)) ≡ T * 2 ^ 64 =
+        let j : 64 * (2 * n) ≡ 64 * (2 * n - 1) + 64 = omega (eq, l1) in ap (λ t. 2 ^ t) j ∙ pow-add 2 (64 * (2 * n - 1)) 64 in
+    let A = V * 2 ^ (2 * e) in
+    let e2 : k ≡ 2 * e + p = omega e-is in
+    let kp : V * 2 ^ k ≡ A * 2 ^ p = ap (λ t. V * t) (ap (λ t. 2 ^ t) e2 ∙ pow-add 2 (2 * e) p) ∙ sym (mul_assoc V (2 ^ (2 * e)) (2 ^ p)) in
+    let kpos : 0 < 2 ^ k = two-pow-pos k in
+    let up : V * 2 ^ k < T * 2 ^ 64 = omega (hi2, add-mul V 1 (2 ^ k), kpos) in
+    let cases : (p ≡ 0) ⊎ (p ≡ 1) = omega in
+    elim cases [
+      inl h ↦ let a : A * 2 ^ p ≡ A = ap (λ t. A * 2 ^ t) h ∙ omega in (omega (up, kp, a, TT), omega (lo2, kp, a))
+    | inr h ↦ let a : A * 2 ^ p ≡ 2 * A = ap (λ t. A * 2 ^ t) h ∙ omega in (omega (up, kp, a, TT), omega (lo2, kp, a))
+    ]
+  where
+    shuffle : (a b c d : ℕ) → a * b * (c * d) ≡ a * d * (b * c)
+    shuffle a b c d = grind (mul_assoc, mul_comm, mul_left_comm)
+
+-- Cutting a list to `m` limbs that hold its value.
+pub cut : (a : List ℕ) (m : ℕ) → value a < 2 ^ (64 * m) → value (take m a) ≡ value a
+cut a m lt =
+    let td : value a ≡ value (take m a) + 2 ^ (64 * m) * value (drop m a) = value-take-drop m a in
+    let cases : (value (drop m a) ≡ 0) ⊎ (1 ≤ value (drop m a)) = omega in
+    elim cases [
+      inl z ↦ omega (td, ap (λ t. 2 ^ (64 * m) * t) z)
+    | inr p ↦ absurd (omega (td, lt, mul-le-mul_left (2 ^ (64 * m)) p))
+    ]
+
+-- The top limb of a number of `m` limbs that is at least `2^62` times its weight.
+pub top-limb : (a : List ℕ) (m : ℕ) → AreLimbs a → length a ≡ m → 1 ≤ m → 2 ^ (64 * (m - 1)) * 2 ^ 62 ≤ value a
+    → 2 ^ 62 ≤ get_or a (length a - 1) 0
+top-limb a m al e one big =
+    let W = 2 ^ (64 * (m - 1)) in
+    let g = get_or a (m - 1) 0 in
+    let sp = split-top a (m - 1) al (omega (e, one)) in
+    let cases : (2 ^ 62 ≤ g) ⊎ (g + 1 ≤ 2 ^ 62) = omega in
+    subst (λ i. 2 ^ 62 ≤ get_or a (i - 1) 0) (sym e) (elim cases [
+      inl h ↦ h
+    | inr h ↦ absurd (omega (big, sp.0, sp.1, mul-le-mul_left W h, mul-add W g 1))
+    ])

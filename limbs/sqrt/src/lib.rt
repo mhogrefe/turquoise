@@ -1,0 +1,484 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Square roots of numbers given as limb slices, with the remainder, in place: Zimmermann's
+//! divide-and-conquer square root ("Karatsuba Square Root", INRIA RR-3805, 1999; Brent and
+//! Zimmermann's MCA Algorithm 1.12). The root of the top half, then one division of its remainder
+//! by the root and one squaring, give the root of the whole, or one more than it. Splitting at
+//! limbs, with the top two bits of the number not both 0, nothing is shifted, and below the
+//! thresholds of division and squaring nothing is allocated.
+
+#![targets("x86_64-linux")]
+
+use core::cmp::Ordering;
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use drop, get_or, length, take };
+ghost { from std.Bool use cond, true };
+ghost { from native.Bool use eqb, leb };
+ghost { from std.Bool use not };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+
+/// `⌊√x⌋`. The estimate is the hardware's root of `x` rounded to an `f64`, off by at most 1; the
+/// loops make the result right whatever the estimate is, so nothing is claimed of the float.
+#[total]
+#[inline]
+fn half_root(x: u64) -> u64
+    ensures { (result * result ≤ x) × (x < (result + 1) * (result + 1)) }
+    ensures small { result < 2 ^ 32 }
+{
+    let near: MaybeNan<f64> = FloatCast::cast(x);
+    let guess: u32 = FloatCast::cast(near.sqrt());
+    let mut s = guess as u64;
+    'down: while s * s > x {
+        s -= 1;
+    }
+    'up: while x - s * s > 2 * s {
+        s += 1;
+    }
+    s
+}
+
+/// The square root of `hi·2^64 + lo`, its remainder, and whether that passes `2^64`: one step of
+/// Zimmermann's method, at 32 bits. With `s₁` the root of `hi` and `r₁` its remainder, the division
+/// by `2 s₁` is that of `⌊(r₁·2^32 + a₁) / 2⌋` by `s₁`, which fits a word.
+#[total]
+#[inline]
+fn word_sqrt_rem(hi: u64, lo: u64) -> (u64, u64, bool)
+    requires { 2 ^ 62 ≤ hi }
+    ensures root { result.0 * result.0 + (result.1 + 2 ^ 64 * cond result.2 1 0) ≡ hi * 2 ^ 64 + lo }
+    ensures rest { result.1 + 2 ^ 64 * cond result.2 1 0 ≤ 2 * result.0 }
+{
+    let s1 = half_root(hi);
+    let r1 = hi - s1 * s1;
+    let a1 = lo >> 32;
+    let a0 = lo & 0xffff_ffff;
+    let x = (r1 << 31) + (a1 >> 1);
+    let q = x / s1;
+    let u = 2 * (x - q * s1) + (a1 & 1);
+    let s = ((s1 as u128) << 32) + q as u128;
+    let have = ((u as u128) << 32) + a0 as u128;
+    let need = q as u128 * q as u128;
+    let (root, rest) = if need <= have {
+        (s, have - need)
+    } else {
+        (s - 1, have + 2 * s - 1 - need)
+    };
+    (root as u64, (rest & (u64::MAX as u128)) as u64, (rest >> 64) != 0)
+}
+
+/// `limbs_quotient::div_mod_in_place`, for a divisor of one limb too.
+#[total]
+fn divide(a: &mut [u64], b: &[u64]) -> u64
+    requires one { 1 ≤ length b.now }
+    requires longer { length b.now ≤ length a.old }
+    requires top { 2 ^ 63 ≤ get_or b.now (length b.now - 1) 0 }
+    ensures remainder { value (take (length b.now) a.new) ≡ value a.old % value b.now }
+    ensures quotient {
+        value (drop (length b.now) a.new) + 2 ^ (64 * (length a.old - length b.now)) * result ≡ value a.old / value b.now
+    }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { result ≤ 1 }
+{
+    if b.len() == 1 {
+        let (_, high) = a.split_at_mut(a.len() - 1);
+        let top = if high[0] >= b[0] {
+            high[0] -= b[0];
+            1
+        } else {
+            0
+        };
+        let r = limbs_div::div_mod_limb_in_place(a, b[0]);
+        a.rotate_right(1);
+        a[0] = r;
+        return top;
+    }
+    limbs_quotient::div_mod_in_place(a, b)
+}
+
+/// `out = ⌊(xs + β^l·top) / 2⌋` for `l` limbs `xs` and `top ≤ 2`, and whether that passes `β^l`.
+#[total]
+fn halve_into(out: &mut [u64], xs: &[u64], top: u64) -> bool
+    requires same { length xs.now ≡ length out.old }
+    requires nonempty { 1 ≤ length out.old }
+    requires small { top ≤ 2 }
+    ensures value {
+        value out.new + 2 ^ (64 * length out.old) * cond result 1 0 ≡ (value xs.now + 2 ^ (64 * length out.old) * top) / 2
+    }
+    ensures length { length out.new ≡ length out.old }
+{
+    let l = out.len();
+    limbs_product::copy_into(out, xs);
+    limbs_shift::shr_bits_in_place(out, 1);
+    if top == 1 {
+        out[l - 1] += 1 << 63;
+    }
+    top == 2
+}
+
+/// The division of Zimmermann's step. `x` holds `X = r₁·β^l + a₁`, less `β^(l+h)` if `carry`, for
+/// the remainder `r₁ ≤ 2·s₁` of the top half's root `s₁`, of `h` limbs with its top bit set:
+/// `X = Q·2s₁ + U` with `U < 2s₁`. `q` receives `Q`'s low `l` limbs, and `x`'s low `h` limbs `U`'s;
+/// returned are whether each has a bit above. `X` is divided by `s₁`, and an odd quotient leaves
+/// `s₁` to add to the remainder.
+#[total]
+fn root_quotient(x: &mut [u64], s1: &[u64], q: &mut [u64], carry: bool) -> (bool, bool)
+    requires one { 1 ≤ length s1.now }
+    requires some { 1 ≤ length q.old }
+    requires long { length x.old ≡ length q.old + length s1.now }
+    requires top { 2 ^ 63 ≤ get_or s1.now (length s1.now - 1) 0 }
+    requires rest { value (drop (length q.old) x.old) + 2 ^ (64 * length s1.now) * cond carry 1 0 ≤ 2 * value s1.now }
+    ensures step {
+        (value q.new + 2 ^ (64 * length q.old) * cond result.0 1 0) * (value s1.now * 2)
+            + (value (take (length s1.now) x.new) + 2 ^ (64 * length s1.now) * cond result.1 1 0)
+          ≡ value x.old + 2 ^ (64 * length x.old) * cond carry 1 0
+    }
+    ensures below { value (take (length s1.now) x.new) + 2 ^ (64 * length s1.now) * cond result.1 1 0 < value s1.now * 2 }
+    ensures q_length { length q.new ≡ length q.old }
+    ensures x_length { length x.new ≡ length x.old }
+{
+    let h = s1.len();
+    let l = q.len();
+    if carry {
+        let (_, high) = x.split_at_mut(l);
+        limbs_quotient::sub_whole(high, s1);
+    }
+    let d = divide(x, s1);
+    let top = if carry { d + 1 } else { d };
+    let (u, quotient) = x.split_at_mut(h);
+    let odd = quotient[0] & 1 == 1;
+    let q_top = halve_into(q, quotient, top);
+    let u_top = if odd { limbs_quotient::add_whole(u, s1) } else { false };
+    (q_top, u_top)
+}
+
+/// `out = xs²`: schoolbook into `out`, or the squaring ladder.
+#[total]
+fn square_into(out: &mut [u64], xs: &[u64])
+    requires { length out.old ≡ 2 * length xs.now }
+    ensures { value out.new ≡ value xs.now * value xs.now }
+{
+    if xs.len() < limbs_product::SQUARE_KARATSUBA_THRESHOLD {
+        limbs_mul::square_into(out, xs);
+    } else {
+        let sq = limbs_product::square(xs);
+        limbs_product::copy_into(out, &sq);
+    }
+}
+
+/// The end of Zimmermann's step: the candidate root `S = P + Q`, `n` limbs `s` whose low `l` are
+/// `Q`'s, with `β^l` more if `q_top`; and `R₀ = u·β^l + a₀`, the `n` limbs `w` with `β^n` more if
+/// `u_top`. With `S² + R₀ = N + Q²`, the remainder is `R₀ − Q²`, or if that is negative, `S − 1`
+/// is the root and `2(S − 1) + 1` is added. `t` is scratch space for `Q²`.
+#[total]
+fn finish(w: &mut [u64], s: &mut [u64], t: &mut [u64], l: usize, q_top: bool, u_top: bool) -> bool
+    requires same { length w.old ≡ length s.old }
+    requires some { 1 ≤ l }
+    requires half { 2 * l ≤ length s.old }
+    requires room { 2 * l ≤ length t.old }
+    ensures root {
+        (N P Q : ℕ) → Q ≡ value (take l s.old) + 2 ^ (64 * l) * cond q_top 1 0
+          → P + Q ≡ value s.old + 2 ^ (64 * l) * cond q_top 1 0
+          → (P + Q) * (P + Q) + (value w.old + 2 ^ (64 * length s.old) * cond u_top 1 0) ≡ N + Q * Q
+          → value w.old + 2 ^ (64 * length s.old) * cond u_top 1 0 < 2 * P
+          → Q * Q ≤ 2 * P
+          → (q_top ≡ true → (Q ≡ 2 ^ (64 * l)) × (N < (P + Q) * (P + Q)))
+          → (value s.new * value s.new + (value w.new + 2 ^ (64 * length s.old) * cond result 1 0) ≡ N)
+            × (value w.new + 2 ^ (64 * length s.old) * cond result 1 0 ≤ 2 * value s.new)
+    }
+    ensures w_length { length w.new ≡ length w.old }
+    ensures s_length { length s.new ≡ length s.old }
+    ensures t_length { length t.new ≡ length t.old }
+{
+    let one: [u64; 1] = [1];
+    let below = if q_top {
+        limbs_product::sub_carry(w, 2 * l, 1) == 1
+    } else {
+        let (q, _) = s.split_at_mut(l);
+        let (sq, _) = t.split_at_mut(2 * l);
+        square_into(sq, q);
+        limbs_quotient::sub_whole(w, sq)
+    };
+    if below && !u_top {
+        if q_top {
+            let (q, _) = s.split_at_mut(l);
+            limbs_quotient::sub_whole(q, &one);
+        } else {
+            limbs_quotient::sub_whole(s, &one);
+        }
+        let c1 = limbs_mul::add_mul_row(w, 0, s, 2);
+        let c2 = limbs_product::add_carry(w, 0, 1);
+        c1 as u128 + c2 as u128 == 2
+    } else {
+        u_top && !below
+    }
+}
+
+/// The square root of `a`, `2n` limbs whose top two bits are not both 0, and the remainder, in
+/// place: `s` receives the root, of `n` limbs with its top bit set, and `a`'s low `n` limbs the
+/// remainder, with `β^n` more if the result is true. `t` is scratch space of at least `n` limbs.
+#[total]
+pub fn sqrt_rem(s: &mut [u64], a: &mut [u64], t: &mut [u64]) -> bool
+    requires some { 1 ≤ length s.old }
+    requires twice { length a.old ≡ 2 * length s.old }
+    requires room { length s.old ≤ length t.old }
+    requires top { 2 ^ 62 ≤ get_or a.old (length a.old - 1) 0 }
+    ensures root {
+        value s.new * value s.new + (value (take (length s.old) a.new) + 2 ^ (64 * length s.old) * cond result 1 0) ≡ value a.old
+    }
+    ensures rest { value (take (length s.old) a.new) + 2 ^ (64 * length s.old) * cond result 1 0 ≤ 2 * value s.new }
+    ensures s_length { length s.new ≡ length s.old }
+    ensures a_length { length a.new ≡ length a.old }
+    ensures t_length { length t.new ≡ length t.old }
+{
+    let n = s.len();
+    if n == 1 {
+        let (q, r, c) = word_sqrt_rem(a[1], a[0]);
+        s[0] = q;
+        a[0] = r;
+        return c;
+    }
+    let l = n / 2;
+    let (q, s1) = s.split_at_mut(l);
+    let (_, high) = a.split_at_mut(2 * l);
+    let carry = sqrt_rem(s1, high, t);
+    let (_, from_l) = a.split_at_mut(l);
+    let (x, _) = from_l.split_at_mut(n);
+    let (q_top, u_top) = root_quotient(x, s1, q, carry);
+    let (w, _) = a.split_at_mut(n);
+    finish(w, s, t, l, q_top, u_top)
+}
+
+/// The root and remainder of `a`, `2n` limbs whose top two bits are not both 0, as `n` limbs and
+/// `n + 1`. The remainder takes over the buffer of `a`; the root and the scratch space are one more.
+#[total]
+pub fn sqrt_rem_owned(mut a: Vec<u64>, n: usize) -> (Vec<u64>, Vec<u64>)
+    requires some { 1 ≤ n }
+    requires twice { length a ≡ 2 * n }
+    requires top { 2 ^ 62 ≤ get_or a (length a - 1) 0 }
+    ensures root { value result.0 * value result.0 + value result.1 ≡ value a }
+    ensures rest { value result.1 ≤ 2 * value result.0 }
+    ensures s_length { length result.0 ≡ n }
+    ensures r_length { length result.1 ≡ n + 1 }
+{
+    let mut s: Vec<u64> = Vec::new();
+    s.resize_with_copies(2 * n, 0);
+    let (root, scratch) = s.as_mut_slice().split_at_mut(n);
+    let carry = sqrt_rem(root, &mut a, scratch);
+    s.truncate(n);
+    a.truncate(n);
+    let high: u64 = if carry { 1 } else { 0 };
+    a.push(high);
+    (s, a)
+}
+
+/// The root and remainder of `xs·4^e`, for the least shift `2e` that gives the number an even
+/// count of limbs and a bit among its top two. The result is the root, the remainder and `e`.
+#[total]
+fn sqrt_shifted(xs: &[u64]) -> (Vec<u64>, Vec<u64>, u64)
+    requires { 0 < get_or xs.now (length xs.now - 1) 0 }
+    ensures root { value result.0 * value result.0 + value result.1 ≡ value xs.now * (2 ^ result.2 * 2 ^ result.2) }
+    ensures rest { value result.1 ≤ 2 * value result.0 }
+    ensures small { result.2 < 64 }
+    ensures s_length { 1 ≤ length result.0 }
+    ensures r_length { length result.1 ≡ length result.0 + 1 }
+{
+    let l = xs.len();
+    let n = l / 2 + l % 2;
+    let e = (xs[l - 1].leading_zeros() as u64 + 64 * (l % 2) as u64) / 2;
+    let mut a = limbs_shift::shl(xs, 2 * e);
+    a.truncate(2 * n);
+    let (s, r) = sqrt_rem_owned(a, n);
+    (s, r, e)
+}
+
+/// `⌊√xs⌋`, and whether that is exact.
+#[total]
+pub fn floor_sqrt(xs: &[u64]) -> (Vec<u64>, bool)
+    requires { 0 < get_or xs.now (length xs.now - 1) 0 }
+    ensures below { value result.0 * value result.0 ≤ value xs.now }
+    ensures above { value xs.now < (value result.0 + 1) * (value result.0 + 1) }
+    ensures exact { result.1 ≡ eqb (value result.0 * value result.0) (value xs.now) }
+{
+    let (mut s, r, e) = sqrt_shifted(xs);
+    let low = s[0] & ((1 << e) - 1);
+    let exact = low == 0 && limbs_shift::divisible_by_power_of_two(&r, 64 * r.len() as u128);
+    limbs_shift::shr_in_place(&mut s, e as u128);
+    (s, exact)
+}
+
+/// `r + 2 b s − b²`, in place, where `r ≤ 2 s` has one limb more than `s`.
+#[total]
+fn restore(r: &mut [u64], s: &[u64], b: u64)
+    requires longer { length r.old ≡ length s.now + 1 }
+    requires some { 1 ≤ length s.now }
+    requires small { value r.old ≤ 2 * value s.now }
+    requires half { b < 2 ^ 63 }
+    requires below { b ≤ value s.now }
+    ensures { value r.new + b * b ≡ value r.old + 2 * (b * value s.now) }
+{
+    let c = limbs_mul::add_mul_row(r, 0, s, 2 * b);
+    limbs_product::add_carry(r, s.len(), c);
+    let sq = b as u128 * b as u128;
+    let square: [u64; 2] = [(sq & (u64::MAX as u128)) as u64, (sq >> 64) as u64];
+    limbs_quotient::sub_whole(r, &square);
+}
+
+/// `⌊√xs⌋` and the remainder. From the root `S = s·2^e + b` of `xs·4^e` and its remainder `R`,
+/// the root of `xs` is `s` and the remainder `(R + 2 b S − b²) / 4^e`.
+#[total]
+pub fn floor_sqrt_rem(xs: &[u64]) -> (Vec<u64>, Vec<u64>)
+    requires { 0 < get_or xs.now (length xs.now - 1) 0 }
+    ensures root { value result.0 * value result.0 + value result.1 ≡ value xs.now }
+    ensures rest { value result.1 ≤ 2 * value result.0 }
+{
+    let (mut s, mut r, e) = sqrt_shifted(xs);
+    if e > 0 {
+        let low = s[0] & ((1 << e) - 1);
+        restore(&mut r, &s, low);
+        limbs_shift::shr_in_place(&mut s, e as u128);
+        limbs_shift::shr_in_place(&mut r, 2 * e as u128);
+    }
+    (s, r)
+}
+
+/// How `4 F` compares with `C`, for `F = b·β^l + d` and `C = c·β^l`, where `d` is the number of the
+/// low `l` limbs of `xs`, and `c` is 2 if `odd` and 1 otherwise: whether it is at least `C`, and
+/// whether it is `C`.
+#[total]
+fn quarter(xs: &[u64], l: usize, b: bool, odd: bool) -> (bool, bool)
+    requires within { l ≤ length xs.now }
+    requires bit { b ≡ true → odd ≡ true }
+    ensures at_least {
+        result.0 ≡ leb (2 ^ (64 * l) * cond odd 2 1) (4 * (2 ^ (64 * l) * cond b 1 0 + value (take l xs.now)))
+    }
+    ensures equal {
+        result.1 ≡ eqb (4 * (2 ^ (64 * l) * cond b 1 0 + value (take l xs.now))) (2 ^ (64 * l) * cond odd 2 1)
+    }
+{
+    if b {
+        return (true, false);
+    }
+    if l == 0 {
+        return (false, false);
+    }
+    let h = xs[l - 1];
+    let t: u64 = if odd { 1 << 63 } else { 1 << 62 };
+    if h == t {
+        (true, limbs_cmp::all_zero(&xs[..l - 1]))
+    } else {
+        (h > t, false)
+    }
+}
+
+/// The `2k` limbs of `xs` from the top, over zeros if it has fewer.
+#[total]
+fn top_limbs(xs: &[u64], k: usize) -> Vec<u64>
+    requires some { 1 ≤ k }
+    requires small { k < 2 ^ 61 }
+    ensures long { 2 * k ≤ length xs.now → result ≡ drop (length xs.now - 2 * k) xs.now }
+    ensures short { length xs.now < 2 * k → value result ≡ 2 ^ (64 * (2 * k - length xs.now)) * value xs.now }
+    ensures length { length result ≡ 2 * k }
+    ensures top { 0 < length xs.now → get_or result (2 * k - 1) 0 ≡ get_or xs.now (length xs.now - 1) 0 }
+{
+    let m = 2 * k;
+    if m <= xs.len() {
+        return xs[xs.len() - m..].to_vec();
+    }
+    let mut a = Vec::with_capacity(m);
+    a.resize_with_copies(m - xs.len(), 0);
+    a.extend_from_slice(xs);
+    a
+}
+
+/// The order of `r`, which has one limb more than `q`, and `q`.
+#[total]
+fn cmp_with_carry(r: &[u64], q: &[u64]) -> Ordering
+    requires { length r.now ≡ length q.now + 1 }
+    ensures { result ≡ nat_cmp (value r.now) (value q.now) }
+{
+    let k = q.len();
+    if r[k] != 0 {
+        return Ordering::Greater;
+    }
+    limbs_cmp::cmp_same_length(&r[..k], q)
+}
+
+/// **The root for rounding**: of `4·M` for `M = xs·β^(2k) / (β^l·c)`, a fraction with `l` limbs in
+/// `xs` and `c` 2 if `odd` and 1 otherwise. The result is `k` limbs `q`, a bit `g` and whether the
+/// root `Q = 2 q + g` is inexact: `Q² ≤ 4 M < (Q + 1)²`. Only the top `2k` limbs of `xs` make the
+/// root `q` and its remainder `r`; `g` is whether `r` is above `q`. When they are equal, and when
+/// the remainder is 0, the bits left out of `M` decide.
+#[total]
+pub fn root_split(xs: &[u64], k: usize, odd: bool) -> (Vec<u64>, bool, bool)
+    requires some { 1 ≤ length xs.now }
+    requires top { 2 ^ 63 ≤ get_or xs.now (length xs.now - 1) 0 }
+    requires limbs { 1 ≤ k }
+    requires small { k < 2 ^ 61 }
+    ensures below {
+        (2 * value result.0 + cond result.1 1 0) * (2 * value result.0 + cond result.1 1 0) * (2 ^ (64 * length xs.now) * cond odd 2 1)
+          ≤ 4 * value xs.now * 2 ^ (64 * (2 * k))
+    }
+    ensures above {
+        4 * value xs.now * 2 ^ (64 * (2 * k))
+          < (2 * value result.0 + cond result.1 1 0 + 1) * (2 * value result.0 + cond result.1 1 0 + 1) * (2 ^ (64 * length xs.now) * cond odd 2 1)
+    }
+    ensures inexact {
+        result.2
+          ≡ not (eqb ((2 * value result.0 + cond result.1 1 0) * (2 * value result.0 + cond result.1 1 0) * (2 ^ (64 * length xs.now) * cond odd 2 1))
+              (4 * value xs.now * 2 ^ (64 * (2 * k))))
+    }
+    ensures size { 2 ^ (64 * k - 1) ≤ value result.0 }
+    ensures length { length result.0 ≡ k }
+{
+    let l = xs.len();
+    let dropped = if l > 2 * k { l - 2 * k } else { 0 };
+    let mut a = top_limbs(xs, k);
+    let bit = odd && a[0] & 1 == 1;
+    if odd {
+        limbs_shift::shr_bits_in_place(&mut a, 1);
+    }
+    let (q, r) = sqrt_rem_owned(a, k);
+    match cmp_with_carry(&r, &q) {
+        Ordering::Greater => (q, true, true),
+        Ordering::Equal => {
+            let (g, exact) = quarter(xs, dropped, bit, odd);
+            (q, g, !exact)
+        }
+        Ordering::Less => {
+            let exact = !bit && limbs_cmp::all_zero(&r) && limbs_cmp::all_zero(&xs[..dropped]);
+            (q, false, !exact)
+        }
+    }
+}
+
+/// `root_split` for a number of one word and a root of one, with nothing allocated: as there, the
+/// root `Q = 2 q + g` of `4·M` for `M = x·β² / (β·c)`. No limb is left out.
+#[total]
+#[inline]
+pub fn root_word(x: u64, odd: bool) -> (u64, bool, bool)
+    requires top { 2 ^ 63 ≤ x }
+    ensures below {
+        (2 * result.0 + cond result.1 1 0) * (2 * result.0 + cond result.1 1 0) * (2 ^ 64 * cond odd 2 1) ≤ 4 * x * 2 ^ 128
+    }
+    ensures above {
+        4 * x * 2 ^ 128
+          < (2 * result.0 + cond result.1 1 0 + 1) * (2 * result.0 + cond result.1 1 0 + 1) * (2 ^ 64 * cond odd 2 1)
+    }
+    ensures inexact {
+        result.2
+          ≡ not (eqb ((2 * result.0 + cond result.1 1 0) * (2 * result.0 + cond result.1 1 0) * (2 ^ 64 * cond odd 2 1)) (4 * x * 2 ^ 128))
+    }
+    ensures size { 2 ^ 63 ≤ result.0 }
+{
+    let (hi, lo) = if odd { (x >> 1, (x & 1) << 63) } else { (x, 0) };
+    prove! { (2 ^ 62 ≤ hi) × (cond odd 2 1 * (hi * 2 ^ 64 + lo) ≡ x * 2 ^ 64) };
+    let (q, r, carry) = word_sqrt_rem(hi, lo);
+    if carry || r > q {
+        (q, true, true)
+    } else {
+        (q, false, r != 0)
+    }
+}

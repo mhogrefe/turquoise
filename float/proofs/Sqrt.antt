@@ -1,0 +1,429 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Square roots of floats (`src/sqrt.rt`): the integer that is rounded lies in the root's cell
+-- (`lemmas/Sqrt.antt`), and the special values.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Sqrt ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleIntegers.Integer use pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use negative_part-add, positive_part-add
+from Rattle.float.crate.needs use
+    sqrt-impl-Float-root_parts-root_split-q-requires-clause-top-goal,
+    sqrt-impl-Float-root_parts-root_split-q-in-Large-requires-clause-top-goal,
+    sqrt-impl-Float-root_parts-returns-clause-below-goal,
+    sqrt-impl-Float-root_parts-returns-clause-above-goal,
+    sqrt-impl-Float-root_parts-returns-clause-inexact-goal,
+    sqrt-impl-Float-root_parts-returns-clause-fits-goal,
+    sqrt-impl-Float-root_parts-at-returns-clause-fits,
+    sqrt-impl-Float-sqrt_finite-root_word-q-requires-clause-top-goal,
+    sqrt-impl-Float-sqrt_finite-integer_parts_word-bits-allowed-goal,
+    sqrt-impl-Float-sqrt_finite-returns-in-Small-goal,
+    sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-requires-clause-above-goal,
+    sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-allowed-goal,
+    sqrt-impl-Float-sqrt_finite-from_rounded_parts-2-allowed-goal,
+    sqrt-impl-Float-sqrt_finite-returns-goal,
+    sqrt-impl-Float-sqrt_finite-at-returns,
+    sqrt-impl-Float-sqrt_prec_round_ref-returns-goal,
+    sqrt-impl-Sqrt-for-Float-sqrt-returns-goal,
+    sqrt-impl-Sqrt-for-a-Float-sqrt-returns-goal
+from Rattle.float.crate.proofs.Add use fits-finite, fits-inf, fits-nan, word-width
+from Rattle.float.crate.proofs.Mul use fits-zero, top-bit
+from Rattle.float.specs.Lemmas.Sqrt use radicand, root-in-range, root-not-float, root-rounds, root-scale
+from Rattle.float.specs.Range use FitsVal, fit, out_of_range
+from Rattle.float.specs.Sqrt use finite_root, root, sqrt_zero_sign
+from Rattle.float.specs.Value use FloatModel, InRange, finite, infinity, nan, zero
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-ge-top, value-lt
+from Rattle.limbs_sqrt.specs.Lemmas.Limbs use split-top
+from Rattle.big_exponent_float.specs.Lift use RoundsNum
+from Rattle.big_exponent_float.specs.Value use Aligned, finite_value, limbs_of, pow2, width
+from Rattle.big_exponent_float.specs.Target use is-float, scaled
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.base.types use rounding-RoundingMode, Exact
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.List use get_or, length
+from native.Nat use mul-add, mul-le-mul_left, pow-add
+from native.Rat use nat, ◌*◌ as ◌*ℚ◌
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What is rounded
+
+-- What the code has when it rounds: the root `Q = 2 q + h` for `n` limbs, whether it is inexact,
+-- the integer `s` of `q`, `h` and that, and its scale `u`.
+record Formed (e : ℤ) (p m n q : ℕ) (h i : Bool) (s t E : ℕ) (odd : Bool) (u : ℤ) : Type 0 where
+  below : (2 * q + cond h 1 0) * (2 * q + cond h 1 0) * (2 ^ width p * cond odd 2 1) ≤ 4 * m * 2 ^ (64 * (2 * n))
+  above : 4 * m * 2 ^ (64 * (2 * n)) < (2 * q + cond h 1 0 + 1) * (2 * q + cond h 1 0 + 1) * (2 ^ width p * cond odd 2 1)
+  inexact : i ≡ not (eqb ((2 * q + cond h 1 0) * (2 * q + cond h 1 0) * (2 ^ width p * cond odd 2 1)) (4 * m * 2 ^ (64 * (2 * n))))
+  size : 2 ^ (64 * n - 1) ≤ q
+  one : 1 ≤ n
+  s-is : s ≡ q * 2 ^ 64 + (cond h 1 0 * 2 ^ 63 + cond i 1 0)
+  range : InRange e
+  t-is : t ≡ positive_part (e +ℤ pos 1073741824)
+  odd-is : odd ≡ eqb (t % 2) 1
+  half-is : E ≡ t / 2 + t % 2
+  u-is : u ≡ (pos E -ℤ pos 536870912) -ℤ pos (64 + 64 * n)
+
+mod _ (e : ℤ) (p m n q : ℕ) (h i : Bool) (s t E : ℕ) (odd : Bool) (u : ℤ) (F : Formed e p m n q h i s t E odd u) where
+  s-form : s ≡ (2 * q + cond h 1 0) * 2 ^ 63 + cond i 1 0
+  s-form = F.s-is ∙ omega
+
+  wide : (prec : ℕ) → prec ≤ 64 * n → 2 ^ prec ≤ 2 * q + cond h 1 0
+  wide prec le = omega (two-pow-le-two-pow prec (64 * n) le, F.size, doubled (64 * n) (omega F.one))
+    where
+      doubled : (a : ℕ) → 1 ≤ a → 2 ^ a ≡ 2 * 2 ^ (a - 1)
+      doubled a one = let j : a ≡ 1 + (a - 1) = omega one in ap (λ x. 2 ^ x) j ∙ pow-add 2 1 (a - 1)
+
+  rounds-root : (prec : ℕ) (rm : rounding-RoundingMode) (b : Big.BigFloat) (o : Ordering) → 1 ≤ prec → prec ≤ 64 * n
+      → RoundsNum {R = ℝ} prec rm (scaled s u) b o → RoundsNum {R = ℝ} prec rm (sqrt (rat (finite_value true e p m))) b o
+  rounds-root prec rm b o one le r =
+      root-rounds _ _ (u +ℤ pos 63) (finite_value true e p m)
+        (radicand e p m (limbs_of p) n odd (u +ℤ pos 63) refl (root-scale e u t E n odd F.range F.t-is F.odd-is F.half-is F.u-is))
+        (2 * q + cond h 1 0) 63 s i u omega refl F.below F.above F.inexact s-form prec rm b o one (wide prec le) r
+
+  no-float-root : (prec : ℕ) → 1 ≤ prec → prec ≤ 64 * n → (is-float {R = ℝ} prec (fin (scaled s u)) → ⊥)
+      → is-float {R = ℝ} prec (fin (sqrt (rat (finite_value true e p m)))) → ⊥
+  no-float-root prec one le r =
+      root-not-float _ _ (u +ℤ pos 63) (finite_value true e p m)
+        (radicand e p m (limbs_of p) n odd (u +ℤ pos 63) refl (root-scale e u t E n odd F.range F.t-is F.odd-is F.half-is F.u-is))
+        (2 * q + cond h 1 0) 63 s i u omega refl F.below F.above F.inexact s-form prec one (wide prec le) r
+
+-- ---- `root_parts`
+
+pub sqrt-impl-Float-root_parts-root_split-q-requires-clause-top {𝓁} : sqrt-impl-Float-root_parts-root_split-q-requires-clause-top-goal {𝓁}
+sqrt-impl-Float-root_parts-root_split-q-requires-clause-top known =
+    let al = known.requires.aligned in
+    let e : known.args.mx.now ≡ known.in-Small.field-0 = known.in-Small.is in
+    let w = word-width known.args.px known.args.mx.now al (omega (e, known.ranges-x.x)) in
+    omega (al.1, e, ap (λ j. 2 ^ (j - 1)) w)
+
+-- The significand's limbs are as many as its precision takes.
+long-width : (p : ℕ) (xs : List ℕ) → Aligned p (value xs) → AreLimbs xs → 1 ≤ length xs → ¬ (get_or xs (length xs - 1) 0 ≡ 0)
+    → (width p ≡ 64 * length xs) × (2 ^ (64 * length xs - 1) ≤ value xs)
+long-width p xs al are one top =
+    let low = value-ge-top xs top in
+    let hi = value-lt xs are in
+    let tb = top-bit p (value xs) (length xs) al low one in
+    let c : (limbs_of p ≡ length xs) ⊎ (length xs + 1 ≤ limbs_of p) ⊎ (limbs_of p + 1 ≤ length xs) = omega in
+    elim c [
+      inl e ↦ (ap (λ j. 64 * j) e, tb)
+    | inr (inl g) ↦ absurd (omega (hi, al.1, two-pow-le-two-pow (64 * length xs) (width p - 1) (omega g)))
+    | inr (inr g) ↦ absurd (omega (low, al.2, two-pow-le-two-pow (width p) (64 * (length xs - 1)) (omega g)))
+    ]
+
+high-limb : (xs : List ℕ) (l : ℕ) → AreLimbs xs → length xs ≡ l → 1 ≤ l → 2 ^ (64 * l - 1) ≤ value xs → 2 ^ 63 ≤ get_or xs (length xs - 1) 0
+high-limb xs l are e one big =
+    let W = 2 ^ (64 * (l - 1)) in
+    let g = get_or xs (l - 1) 0 in
+    let sp = split-top xs (l - 1) are (omega (e, one)) in
+    let j : 64 * l - 1 ≡ 64 * (l - 1) + 63 = omega one in
+    let pw : 2 ^ (64 * l - 1) ≡ W * 2 ^ 63 = ap (λ t. 2 ^ t) j ∙ pow-add 2 (64 * (l - 1)) 63 in
+    let c : (2 ^ 63 ≤ g) ⊎ (g + 1 ≤ 2 ^ 63) = omega in
+    subst (λ i. 2 ^ 63 ≤ get_or xs (i - 1) 0) (sym e) (elim c [
+      inl h ↦ h
+    | inr h ↦ absurd (omega (big, pw, sp.0, sp.1, mul-le-mul_left W h, mul-add W g 1))
+    ])
+
+pub sqrt-impl-Float-root_parts-root_split-q-in-Large-requires-clause-top {𝓁} : sqrt-impl-Float-root_parts-root_split-q-in-Large-requires-clause-top-goal {𝓁}
+sqrt-impl-Float-root_parts-root_split-q-in-Large-requires-clause-top known =
+    let xs = known.deref.result.now in
+    let d : xs ≡ known.in-Large.limbs = known.deref.ensures.value in
+    let me : known.args.mx.now ≡ value xs = known.in-Large.is ∙ ap value (sym d) in
+    let are = limbs-of-items xs known.deref.range-items in
+    let one : 1 ≤ length xs = omega (known.invariant_of-mx.long, ap length d) in
+    let L = long-width known.args.px xs (subst (λ t. Aligned known.args.px t) me known.requires.aligned) are one (rw d known.invariant_of-mx.trimmed) in
+    high-limb xs (length xs) are refl one L.1
+
+one-limb : (x : ℕ) → value (x ∷ []) ≡ x
+one-limb x = omega
+
+root-parts {𝓁} : (known : sqrt-impl-Float-root_parts-at-returns-clause-fits {𝓁})
+    → let V = known.match-mx.value in
+      let Q = 2 * V.0 + cond V.1 1 0 in
+      let C = 2 ^ width known.args.px * cond known.args.odd 2 1 in
+      let Y = 4 * known.args.mx.now * 2 ^ (64 * (2 * known.args.n)) in
+      (Q * Q * C ≤ Y) × (Y < (Q + 1) * (Q + 1) * C) × (V.2 ≡ not (eqb (Q * Q * C) Y)) × (V.0 < 2 ^ (64 * known.args.n))
+root-parts known =
+    let n = known.args.n in
+    let px = known.args.px in
+    let m = known.args.mx.now in
+    let Goal : (V : ℕ × Bool × Bool) → Type 0 = λ V.
+        let Q = 2 * V.0 + cond V.1 1 0 in
+        let C = 2 ^ width px * cond known.args.odd 2 1 in
+        let Y = 4 * m * 2 ^ (64 * (2 * n)) in
+        (Q * Q * C ≤ Y) × (Y < (Q + 1) * (Q + 1) * C) × (V.2 ≡ not (eqb (Q * Q * C) Y)) × (V.0 < 2 ^ (64 * n)) in
+    elim known.match-mx.branch [
+      inl w ↦
+        let E = w.root_split-q.ensures in
+        let me : m ≡ value (w.in-Small.field-0 ∷ []) = w.in-Small.is ∙ sym (one-limb w.in-Small.field-0) in
+        let we : width px ≡ 64 * 1 = word-width px m known.requires.aligned (omega (w.in-Small.is, w.ranges-x.x)) in
+        let q = value w.root_split-q.result.0 in
+        let small : q < 2 ^ (64 * n) = omega (value-lt w.root_split-q.result.0 (limbs-of-items _ w.root_split-q.range-field-0-facts.1), ap (λ l. 2 ^ (64 * l)) E.length) in
+        let v : w.from_owned_limbs_asc.result ≡ q = w.from_owned_limbs_asc.ensures.value in
+        subst Goal (sym (w.value-is ∙ ap (λ t. (t, w.root_split-q.result.1, w.root_split-q.result.2)) v))
+          (rw (me, we) (E.below, E.above, E.inexact, small))
+    | inr w ↦
+        let E = w.root_split-q-in-Large.ensures in
+        let xs = w.deref.result.now in
+        let d : xs ≡ w.in-Large.limbs = w.deref.ensures.value in
+        let me : m ≡ value xs = w.in-Large.is ∙ ap value (sym d) in
+        let L = long-width px xs (subst (λ t. Aligned px t) me known.requires.aligned) (limbs-of-items xs w.deref.range-items)
+            (omega (w.invariant_of-mx.long, ap length d)) (rw d w.invariant_of-mx.trimmed) in
+        let q = value w.root_split-q-in-Large.result.0 in
+        let small : q < 2 ^ (64 * n) = omega (value-lt w.root_split-q-in-Large.result.0 (limbs-of-items _ w.root_split-q-in-Large.range-field-0-facts.1), ap (λ l. 2 ^ (64 * l)) E.length) in
+        let v : w.from_owned_limbs_asc-in-Large.result ≡ q = w.from_owned_limbs_asc-in-Large.ensures.value in
+        subst Goal (sym (w.value-is ∙ ap (λ t. (t, w.root_split-q-in-Large.result.1, w.root_split-q-in-Large.result.2)) v))
+          (rw (me, L.0) (E.below, E.above, E.inexact, small))
+    ]
+
+pub sqrt-impl-Float-root_parts-returns-clause-below {𝓁} : sqrt-impl-Float-root_parts-returns-clause-below-goal {𝓁}
+sqrt-impl-Float-root_parts-returns-clause-below known = (root-parts known).0
+
+pub sqrt-impl-Float-root_parts-returns-clause-above {𝓁} : sqrt-impl-Float-root_parts-returns-clause-above-goal {𝓁}
+sqrt-impl-Float-root_parts-returns-clause-above known = (root-parts known).1
+
+pub sqrt-impl-Float-root_parts-returns-clause-inexact {𝓁} : sqrt-impl-Float-root_parts-returns-clause-inexact-goal {𝓁}
+sqrt-impl-Float-root_parts-returns-clause-inexact known = (root-parts known).2
+
+pub sqrt-impl-Float-root_parts-returns-clause-fits {𝓁} : sqrt-impl-Float-root_parts-returns-clause-fits-goal {𝓁}
+sqrt-impl-Float-root_parts-returns-clause-fits known = (root-parts known).3
+
+-- ---- `sqrt_finite`: one-word significands
+
+pub sqrt-impl-Float-sqrt_finite-root_word-q-requires-clause-top {𝓁} : sqrt-impl-Float-sqrt_finite-root_word-q-requires-clause-top-goal {𝓁}
+sqrt-impl-Float-sqrt_finite-root_word-q-requires-clause-top known =
+    let al = known.requires.aligned in
+    let e : known.args.mx.now ≡ known.in-Small.field-0 = known.in-Small.is in
+    let w = word-width known.args.px known.args.mx.now al (omega (e, known.ranges-x.x)) in
+    omega (al.1, e, ap (λ j. 2 ^ (j - 1)) w)
+
+-- `root_word`'s result, for a significand of one word.
+word-formed : (e : ℤ) (p m x q : ℕ) (h i : Bool) (s g t E : ℕ) (odd : Bool) (u : ℤ) → m ≡ x → width p ≡ 64
+    → (2 * q + cond h 1 0) * (2 * q + cond h 1 0) * (2 ^ 64 * cond odd 2 1) ≤ 4 * x * 2 ^ 128
+    → 4 * x * 2 ^ 128 < (2 * q + cond h 1 0 + 1) * (2 * q + cond h 1 0 + 1) * (2 ^ 64 * cond odd 2 1)
+    → i ≡ not (eqb ((2 * q + cond h 1 0) * (2 * q + cond h 1 0) * (2 ^ 64 * cond odd 2 1)) (4 * x * 2 ^ 128))
+    → 2 ^ 63 ≤ q → q < 2 ^ 64 → s ≡ q * 2 ^ 64 % 2 ^ 128 + g → g ≡ cond h 1 0 * 2 ^ 63 + cond i 1 0
+    → InRange e → t ≡ positive_part (e +ℤ pos 1073741824) → odd ≡ eqb (t % 2) 1 → E ≡ t / 2 + t % 2
+    → u ≡ (pos E -ℤ pos 536870912) -ℤ pos 128 → Formed e p m 1 q h i s t E odd u
+word-formed e p m x q h i s g t E odd u me we lo hi ie size small se ge range te oe he ue = record {
+      below = rw (me, we) lo;
+      above = rw (me, we) hi;
+      inexact = rw (me, we) ie;
+      size = size;
+      one = omega;
+      s-is = omega (se, ge, small);
+      range = range;
+      t-is = te;
+      odd-is = oe;
+      half-is = he;
+      u-is = ue;
+    }
+
+pub sqrt-impl-Float-sqrt_finite-integer_parts_word-bits-allowed {𝓁} : sqrt-impl-Float-sqrt_finite-integer_parts_word-bits-allowed-goal {𝓁}
+sqrt-impl-Float-sqrt_finite-integer_parts_word-bits-allowed known h =
+    let a = known.args in
+    let r = known.root_word-q in
+    let E = r.ensures in
+    let me : a.mx.now ≡ known.in-Small.field-0 = known.in-Small.is in
+    let w = word-width a.px a.mx.now known.requires.aligned (omega (me, known.ranges-x.x)) in
+    let u = (pos known.h.result -ℤ pos 536870912) -ℤ pos 128 in
+    let F = word-formed a.ex a.px a.mx.now known.in-Small.field-0 r.result.0 r.result.1 r.result.2 known.s.result known.guard_limb-guard.result
+        known.t.result known.h.result known.odd.result u me w E.below E.above E.inexact E.size r.range-field-0 known.s.is known.guard_limb-guard.ensures.value
+        known.requires.range known.t.is known.odd.is known.h.is refl in
+    (h.0, no-float-root _ _ _ _ _ _ _ _ _ _ _ _ F a.prec known.requires.prec_pos known.if-prec-le64.is (h.1 u))
+
+pub sqrt-impl-Float-sqrt_finite-returns-in-Small {𝓁} : sqrt-impl-Float-sqrt_finite-returns-in-Small-goal {𝓁}
+sqrt-impl-Float-sqrt_finite-returns-in-Small known zs =
+    let a = known.args in
+    let r = known.root_word-q in
+    let E = r.ensures in
+    let b = known.integer_parts_word-bits.result in
+    let me : a.mx.now ≡ known.in-Small.field-0 = known.in-Small.is in
+    let w = word-width a.px a.mx.now known.requires.aligned (omega (me, known.ranges-x.x)) in
+    let F = word-formed a.ex a.px a.mx.now known.in-Small.field-0 r.result.0 r.result.1 r.result.2 known.s.result known.guard_limb-guard.result
+        known.t.result known.h.result known.odd.result known.u.result me w E.below E.above E.inexact E.size r.range-field-0 known.s.is known.guard_limb-guard.ensures.value
+        known.requires.range known.t.is known.odd.is known.h.is known.u.is in
+    let ee : known.if-carry.e ≡ cond b.2 ((known.u.result +ℤ pos b.0) +ℤ pos 1) (known.u.result +ℤ pos b.0) =
+        elim known.if-carry.branch [
+          inl w ↦ rw w.if-carry.is (w.e-is ∙ w.e.is)
+        | inr w ↦ rw w.if-carry.is (w.e-is ∙ w.e.is)
+        ] in
+    let R = rounds-root _ _ _ _ _ _ _ _ _ _ _ _ F a.prec a.rm (Big.finite true (cond b.2 ((known.u.result +ℤ pos b.0) +ℤ pos 1) (known.u.result +ℤ pos b.0)) a.prec b.1) b.3 known.requires.prec_pos known.if-prec-le64.is (known.integer_parts_word-bits.ensures.rounds known.u.result) in
+    fits-finite a.prec a.rm zs _ true known.if-carry.e b.1 b.3 _
+      (subst (λ e. RoundsNum {R = ℝ} a.prec a.rm (sqrt (rat (finite_value true a.ex a.px a.mx.now))) (Big.finite true e a.prec b.1) b.3) (sym ee) R)
+      known.from_rounded_parts.ensures.value
+
+-- ---- `sqrt_finite`: the general case
+
+above-is : (prec n : ℕ) → n ≡ prec / 64 + (prec % 64 + 63) / 64 → prec ≤ 64 * n
+above-is prec n e = omega
+
+general-formed {𝓁} : (known : sqrt-impl-Float-sqrt_finite-at-returns {𝓁})
+    → Formed known.args.ex known.args.px known.args.mx.now known.n.result known.root_parts-top.result.0 known.root_parts-top.result.1 known.root_parts-top.result.2
+        (known.root_parts-top.result.0 * 2 ^ 64 + known.guard_limb-guard-2.result) known.t.result known.h.result known.odd.result known.u.result
+general-formed known =
+    let E = known.root_parts-top.ensures in
+    record {
+      below = E.below;
+      above = E.above;
+      inexact = E.inexact;
+      size = E.size;
+      one = omega (known.n.is, known.requires.prec_pos);
+      s-is = ap (λ g. known.root_parts-top.result.0 * 2 ^ 64 + g) known.guard_limb-guard-2.ensures.value;
+      range = known.requires.range;
+      t-is = known.t.is;
+      odd-is = known.odd.is;
+      half-is = known.h.is;
+      u-is = known.u.is;
+    }
+
+-- The integer that is rounded has exactly `64 n + 64` bits.
+bits-are : (n q s b : ℕ) → 1 ≤ n → 2 ^ (64 * n - 1) ≤ q → q < 2 ^ (64 * n) → q * 2 ^ 64 ≤ s → s < (q + 1) * 2 ^ 64
+    → s < 2 ^ b → 2 ^ (b - 1) ≤ s → b ≡ 64 + 64 * n
+bits-are n q s b one lo hi sl sh bl bh =
+    let e1 : 2 ^ (64 * n - 1 + 64) ≡ 2 ^ (64 * n - 1) * 2 ^ 64 = pow-add 2 (64 * n - 1) 64 in
+    let e2 : 2 ^ (64 * n + 64) ≡ 2 ^ (64 * n) * 2 ^ 64 = pow-add 2 (64 * n) 64 in
+    let c : (b ≡ 64 + 64 * n) ⊎ (b ≤ 64 * n - 1 + 64) ⊎ (64 * n + 64 ≤ b - 1) = omega one in
+    elim c [
+      inl e ↦ e
+    | inr (inl g) ↦ absurd (omega (two-pow-le-two-pow b (64 * n - 1 + 64) g, e1, lo, sl, bl))
+    | inr (inr g) ↦ absurd (omega (two-pow-le-two-pow (64 * n + 64) (b - 1) g, e2, hi, sh, bh))
+    ]
+
+pub sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-requires-clause-above {𝓁} : sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-requires-clause-above-goal {𝓁}
+sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-requires-clause-above known =
+    let n = known.n.result in
+    let size = known.root_parts-top.ensures.size in
+    let le = above-is known.args.prec n known.n.is in
+    let one : 1 ≤ n = omega (known.n.is, known.requires.prec_pos) in
+    omega (size, pow-add 2 (64 * n - 1) 64, two-pow-le-two-pow (known.args.prec + 1) (64 * n - 1 + 64) (omega (le, one)))
+
+pub sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-allowed {𝓁} : sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-allowed-goal {𝓁}
+sqrt-impl-Float-sqrt_finite-integer_parts_sticky-bits-allowed known h =
+    let a = known.args in
+    let E = known.root_parts-top.ensures in
+    let n = known.n.result in
+    let s = known.root_parts-top.result.0 * 2 ^ 64 + known.guard_limb-guard-2.result in
+    let u = (pos known.h.result -ℤ pos 536870912) -ℤ pos (64 + 64 * n) in
+    let F : Formed a.ex a.px a.mx.now n known.root_parts-top.result.0 known.root_parts-top.result.1 known.root_parts-top.result.2 s known.t.result known.h.result known.odd.result u =
+        record {
+          below = E.below;
+          above = E.above;
+          inexact = E.inexact;
+          size = E.size;
+          one = omega (known.n.is, known.requires.prec_pos);
+          s-is = ap (λ g. known.root_parts-top.result.0 * 2 ^ 64 + g) known.guard_limb-guard-2.ensures.value;
+          range = known.requires.range;
+          t-is = known.t.is;
+          odd-is = known.odd.is;
+          half-is = known.h.is;
+          u-is = refl;
+        } in
+    let f0 : is-float {R = ℝ} a.prec (fin (rat (nat (s * 2 ^ 0 + 0) *ℚ pow2 u))) → ⊥ = h.1 s 0 0 u omega omega in
+    let z : s * 2 ^ 0 + 0 ≡ s = omega in
+    (h.0, no-float-root _ _ _ _ _ _ _ _ _ _ _ _ F a.prec known.requires.prec_pos (above-is a.prec n known.n.is)
+      (subst (λ x. is-float {R = ℝ} a.prec (fin (rat (nat x *ℚ pow2 u))) → ⊥) z f0))
+
+general-exponent {𝓁} : (known : sqrt-impl-Float-sqrt_finite-at-returns {𝓁})
+    → let b = known.integer_parts_sticky-bits.result in
+      known.if-carry-2.e ≡ cond b.2 ((known.u.result +ℤ pos b.0) +ℤ pos 1) (known.u.result +ℤ pos b.0)
+general-exponent known = elim known.if-carry-2.branch [
+      inl w ↦ rw w.if-carry-2.is (w.e-is ∙ w.e.is)
+    | inr w ↦ rw w.if-carry-2.is (w.e-is ∙ w.e.is)
+    ]
+
+small-shift : (e : ℤ) (t : ℕ) → InRange e → t ≡ positive_part (e +ℤ pos 1073741824) → t ≤ 2147483647
+small-shift e t r h = omega (h, r.0.by_parts, r.1.by_parts, positive_part-add e (pos 1073741824), negative_part-add e (pos 1073741824))
+
+in-range-kept : (e : ℤ) (p m : ℕ) → InRange e → out_of_range (Big.finite true e p m) ≡ false
+in-range-kept e p m r = grind_qf (r)
+
+pub sqrt-impl-Float-sqrt_finite-from_rounded_parts-2-allowed {𝓁} : sqrt-impl-Float-sqrt_finite-from_rounded_parts-2-allowed-goal {𝓁}
+sqrt-impl-Float-sqrt_finite-from_rounded_parts-2-allowed known h =
+    let a = known.args in
+    let n = known.n.result in
+    let b = known.integer_parts_sticky-bits.result in
+    let q = known.root_parts-top.result.0 in
+    let g = known.guard_limb-guard-2.result in
+    let B = known.integer_parts_sticky-bits.ensures.bits in
+    let one : 1 ≤ n = omega (known.n.is, known.requires.prec_pos) in
+    let be : b.0 ≡ 64 + 64 * n = bits-are n q (q * 2 ^ 64 + g) b.0 one known.root_parts-top.ensures.size known.root_parts-top.ensures.fits
+        omega (omega known.guard_limb-guard-2.range) B.0 B.1 in
+    let ee : known.if-carry-2.e ≡ cond b.2 ((known.u.result +ℤ pos b.0) +ℤ pos 1) (known.u.result +ℤ pos b.0) = elim known.if-carry-2.branch [
+          inl w ↦ rw w.if-carry-2.is (w.e-is ∙ w.e.is)
+        | inr w ↦ rw w.if-carry-2.is (w.e-is ∙ w.e.is)
+        ] in
+    let tl : known.t.result ≤ 2147483647 = small-shift a.ex known.t.result known.requires.range known.t.is in
+    let R = root-in-range known.u.result known.t.result known.h.result n b.0 known.if-carry-2.e b.2 tl known.h.is known.u.is be ee in
+    absurd (clash (sym h.1 ∙ in-range-kept known.if-carry-2.e a.prec b.1 R))
+  where
+    clash : true ≡ false → ⊥
+    clash e = grind only (e)
+
+pub sqrt-impl-Float-sqrt_finite-returns {𝓁} : sqrt-impl-Float-sqrt_finite-returns-goal {𝓁}
+sqrt-impl-Float-sqrt_finite-returns known zs =
+    let a = known.args in
+    let n = known.n.result in
+    let b = known.integer_parts_sticky-bits.result in
+    let u = known.u.result in
+    let s = known.root_parts-top.result.0 * 2 ^ 64 + known.guard_limb-guard-2.result in
+    let F = general-formed {1 ⊔ 𝓁} known in
+    let z : s * 2 ^ 0 + 0 ≡ s = omega in
+    let zb : 0 + b.0 ≡ b.0 = omega in
+    let e = cond b.2 ((u +ℤ pos b.0) +ℤ pos 1) (u +ℤ pos b.0) in
+    let r0 : RoundsNum {R = ℝ} a.prec a.rm (rat (nat (s * 2 ^ 0 + 0) *ℚ pow2 u))
+            (Big.finite true (cond b.2 ((u +ℤ pos (0 + b.0)) +ℤ pos 1) (u +ℤ pos (0 + b.0))) a.prec b.1) b.3 =
+        known.integer_parts_sticky-bits.ensures.rounds s 0 0 u omega omega in
+    let r1 = subst (λ x. RoundsNum {R = ℝ} a.prec a.rm (rat (nat x *ℚ pow2 u))
+            (Big.finite true (cond b.2 ((u +ℤ pos (0 + b.0)) +ℤ pos 1) (u +ℤ pos (0 + b.0))) a.prec b.1) b.3) z r0 in
+    let r2 = subst (λ x. RoundsNum {R = ℝ} a.prec a.rm (rat (nat s *ℚ pow2 u))
+            (Big.finite true (cond b.2 ((u +ℤ pos x) +ℤ pos 1) (u +ℤ pos x)) a.prec b.1) b.3) zb r1 in
+    let R = rounds-root _ _ _ _ _ _ _ _ _ _ _ _ F a.prec a.rm (Big.finite true e a.prec b.1) b.3 known.requires.prec_pos (above-is a.prec n known.n.is) r2 in
+    fits-finite a.prec a.rm zs _ true known.if-carry-2.e b.1 b.3 _
+      (subst (λ e. RoundsNum {R = ℝ} a.prec a.rm (sqrt (rat (finite_value true a.ex a.px a.mx.now))) (Big.finite true e a.prec b.1) b.3) (sym (general-exponent {1 ⊔ 𝓁} known)) R)
+      known.from_rounded_parts-2.ensures.value
+
+-- ---- `sqrt_prec_round_ref`: the special values
+
+fits-zero-root : (p : ℕ) (rm : rounding-RoundingMode) (s : Bool)
+    → FitsVal {R = ℝ} p rm (sqrt_zero_sign (zero s)) (root (zero s)) (zero s, Equal)
+fits-zero-root p rm true = fits-zero p rm true true
+fits-zero-root p rm false = fits-zero p rm true false
+
+pub sqrt-impl-Float-sqrt_prec_round_ref-returns {𝓁} : sqrt-impl-Float-sqrt_prec_round_ref-returns-goal {𝓁}
+sqrt-impl-Float-sqrt_prec_round_ref-returns known =
+    let p = known.args.prec in
+    let rm = known.args.rm in
+    elim known.match-self.branch [
+      inl w ↦ rw (w.value-is, w.in-NaN.is) (fits-nan p rm _)
+    | inr (inl w) ↦ rw (w.value-is, w.in-Infinity.is) (elim w.if-sign.branch [
+          inl v ↦ rw (v.value-is, v.if-sign.is) (fits-inf p rm _ true)
+        | inr v ↦ rw (v.value-is, v.if-sign.is) (fits-nan p rm _)
+        ])
+    | inr (inr (inl w)) ↦ rw (w.value-is, w.in-Zero.is) (fits-zero-root p rm w.in-Zero.field-0)
+    | inr (inr (inr w)) ↦ rw (w.value-is, w.in-Finite.is) (elim w.if-sign-in-Finite.branch [
+          inl v ↦ rw (v.value-is, v.if-sign-in-Finite.is) (v.sqrt_finite.ensures.value _)
+        | inr v ↦ rw (v.value-is, v.if-sign-in-Finite.is) (fits-nan p rm _)
+        ])
+    ]
+
+-- ---- The traits
+
+pub sqrt-impl-Sqrt-for-Float-sqrt-returns {𝓁} : sqrt-impl-Sqrt-for-Float-sqrt-returns-goal {𝓁}
+sqrt-impl-Sqrt-for-Float-sqrt-returns known = (known.sqrt_round_ref-result.result.1, known.sqrt_round_ref-result.ensures.value)
+
+pub sqrt-impl-Sqrt-for-a-Float-sqrt-returns {𝓁} : sqrt-impl-Sqrt-for-a-Float-sqrt-returns-goal {𝓁}
+sqrt-impl-Sqrt-for-a-Float-sqrt-returns known = (known.sqrt_round_ref-result.result.1, known.sqrt_round_ref-result.ensures.value)
