@@ -1,0 +1,291 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The digits of the shortest decimal that reads back as a float (`specs/Shortest.antt`).
+//!
+//! The decimals that round to the float `n · 2^k` are those of an interval around it. In units of
+//! a power of ten that is a little below the interval's width, it holds 1 to 41 integers, and the
+//! one wanted is among them: a multiple of 100 if there is one, else of 10 if there is one, and else
+//! any, the nearest to the float in each case. After that choice its zeros are dropped as text.
+//!
+//! The interval's ends and middle are `n` times one number, `2^k / 10^g`, and small multiples of
+//! it, so that all three come from one product. For a small `g` that number is an exact fraction.
+//! Otherwise its top bits are enough, unless an integer is very near one of the three; then more
+//! bits are taken, as in reading (`decimal.rt`).
+
+use base::arithmetic::{DivRem, SaturatingSub};
+use base::conversion::{CheckedFrom, WrappingFrom};
+use integer::Integer;
+use natural::Natural;
+
+use crate::decimal::{power_of_five, shl_any};
+
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌, magnitude, negative_part, positive_part };
+
+/// `m · 2^k` for a shift of any size.
+#[total]
+pub(crate) fn shl_big(m: Natural, k: &Natural) -> Natural
+    ensures { result ≡ m * 2 ^ k.now }
+{
+    if let Some(k) = u64::checked_from(k) {
+        return m << k;
+    }
+    let mut m = m;
+    let mut k = k.clone();
+    while k != Natural::Small(0) {
+        let part = match u64::checked_from(&k) {
+            Some(small) => small,
+            None => u64::MAX,
+        };
+        m = m << part;
+        k = (&k).saturating_sub(&Natural::Small(part));
+    }
+    m
+}
+
+/// Whether `10^g ≤ 2^k`, but for one bit: if not, `2^(k-1) ≤ 10^g`.
+#[total]
+fn ten_below(g: &Integer, k: &Integer) -> bool
+    ensures below { result ≡ true → specs.Shortest.TenBelow g.now k.now }
+    ensures above { result ≡ false → specs.Shortest.TenAbove g.now (k.now -ℤ pos 1) }
+{
+    let j = g.unsigned_abs();
+    let b = j.significant_bits();
+    let (m, t, _) = power_of_five(&j, b, b + 8);
+    // `2^(bits - 1) ≤ 10^j < 2^(bits + 1)`
+    let bits = Integer::from(m.significant_bits()) + (t + Integer::from(j));
+    if g.sign() {
+        bits < *k
+    } else {
+        -k < bits
+    }
+}
+
+/// The greatest `g` with `10^g ≤ 2^k`, or the one before it. Two fractions around `log₁₀ 2` agree on
+/// it unless `k` has more than 35 bits, and then halving finds it between what they say.
+#[total]
+pub(crate) fn ten_place(k: &Integer) -> Integer
+    ensures below { specs.Shortest.TenBelow result k.now }
+    ensures above { specs.Shortest.TenAbove (result +ℤ pos 1) (k.now -ℤ pos 1) }
+{
+    let size = k.unsigned_abs();
+    let less = &(&size * &Natural::Small(97879)) / &Natural::Small(325147);
+    let more = &(&size * &Natural::Small(76573)) / &Natural::Small(254370) + Natural::Small(1);
+    let (mut low, mut high) = if k.sign() {
+        (Integer::from(less), Integer::from(more))
+    } else {
+        (-Integer::from(more), -Integer::from(less))
+    };
+    while &high - &low > Integer::from(1u64) {
+        let middle = (&low + &high) >> 1u64;
+        if ten_below(&middle, k) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+/// `x` divided by `den`, which is `2^shift` if that is given.
+#[total]
+pub(crate) fn split(x: &Natural, den: &Natural, shift: Option<u64>) -> (Natural, Natural)
+    requires positive { 0 < den.now }
+    requires power { (f : ℕ) → shift ≡ Some f → den.now ≡ 2 ^ f }
+    ensures { (x.now ≡ result.0 * den.now + result.1) × (result.1 < den.now) }
+{
+    match shift {
+        Some(f) => {
+            let q = x >> f;
+            let r = x.saturating_sub(&(&q << f));
+            (q, r)
+        }
+        None => x.div_rem(den),
+    }
+}
+
+/// The window for a unit of exactly `den / num` quarters: its top, how many integers are below that
+/// one, and `2 top` less twice the float.
+#[total]
+fn exact_window(n: &Natural, narrow: bool, num: &Natural, den: &Natural, shift: Option<u64>) -> (Natural, u64, u64)
+    requires some { 0 < n.now }
+    requires positive { 0 < den.now }
+    requires power { (f : ℕ) → shift ≡ Some f → den.now ≡ 2 ^ f }
+    requires wide { den.now ≤ 2 * num.now }
+    requires few { num.now ≤ 10 * den.now }
+    ensures window { specs.Shortest.Window n.now narrow num.now den.now result.0 result.1 result.2 }
+    ensures short { (result.1 ≤ 41) × (result.2 ≤ 200) }
+{
+    let odd = n.bit_at(0);
+    let below = if narrow { num << 0u64 } else { num << 1u64 };
+    let (q, r) = split(&(&((n * num) << 2u64)).saturating_sub(&below), den, shift);
+    // From the first end: the middle, twice, and the other end.
+    let (h, _) = split(&((&r + &below) << 1u64), den, shift);
+    let (t, rest) = split(&(&(&r + &below) + &(num << 1u64)), den, shift);
+    let after = r != Natural::Small(0) || odd && !narrow;
+    let before = odd && rest == Natural::Small(0);
+    let top = u64::wrapping_from(&t) - before as u64;
+    let twice = u64::wrapping_from(&h);
+    prove! {
+        (cond after 1 0 ≤ top) × (twice ≤ 2 * top) × (top ≤ 41)
+          × specs.Shortest.Window n.now narrow num.now den.now (q + top) (top - cond after 1 0) (2 * top - twice)
+    };
+    (q + Natural::Small(top), top - after as u64, 2 * top - twice)
+}
+
+/// Whether `x / 2^f` and anything up to `2^s / 2^f` above it are in one gap between integers. No more
+/// than 64 bits are looked at.
+#[total]
+pub(crate) fn clear(x: &Natural, f: u128, s: u128) -> bool
+    ensures {
+        result ≡ true → (0 < x.now % 2 ^ f) × (x.now % 2 ^ f + 2 ^ s ≤ 2 ^ f)
+    }
+{
+    if f <= s {
+        return false;
+    }
+    prove! { s < f };
+    let rest = f - s;
+    let ones = if rest < 64 { (1u128 << rest) - 1 } else { u64::MAX as u128 };
+    let low = (x >> s).low_u128().0 & ones;
+    low != 0 && low != ones
+}
+
+/// The window for a unit of `num / den` quarters that is `u / 2^f` or up to `2^s / 2^f` more, or `None`
+/// if an integer is too near one of the three numbers.
+#[total]
+fn near_window(n: &Natural, narrow: bool, u: &Natural, f: u128, s: u128) -> Option<(Natural, u64, u64)>
+    requires some { 0 < n.now }
+    requires small { s < 2 ^ 100 }
+    ensures {
+        (top count y num den : ℕ) → result ≡ Some (top, count, y) → 0 < den
+          → den ≤ 2 * num → num ≤ 10 * den → specs.Shortest.Approximates u.now f s num den
+          → specs.Shortest.Window n.now narrow num den top count y × (count ≤ 41) × (y ≤ 200)
+    }
+{
+    // Eight times `n` and four more, times `2^s`.
+    let s = s + n.significant_bits() + 4;
+    let below = if narrow { u << 0u64 } else { u << 1u64 };
+    let low = (&((n * u) << 2u64)).saturating_sub(&below);
+    let middle = (&low + &below) << 1u64;
+    let high = &(&low + &below) + &(u << 1u64);
+    if !clear(&low, f, s) || !clear(&middle, f, s) || !clear(&high, f, s) {
+        return None;
+    }
+    let top = &high >> f;
+    let count = u64::wrapping_from(&(&top).saturating_sub(&(&low >> f)));
+    let y = u64::wrapping_from(&(&(&top << 1u64)).saturating_sub(&(&middle >> f)));
+    if count == 0 {
+        return None;
+    }
+    Some((top, count - 1, y))
+}
+
+/// The window with 5's power `m · 2^t`, or up to `2^(b + 2) · 2^t` more if `inexact`, for the unit
+/// `2^z / 5^±j`, with `5^j` below the line if `divide`.
+#[total]
+fn window(n: &Natural, narrow: bool, divide: bool, z: &Integer, m: Natural, t: Integer, inexact: bool, b: u128, w: u128)
+    -> Option<(Natural, u64, u64)>
+    requires some { 0 < n.now }
+    requires small { b ≤ 2 ^ 71 }
+    requires room { b + 3 ≤ w }
+    requires sized { inexact ≡ true → (2 ^ (w - 1) ≤ m) × (w < 2 ^ 70) }
+    requires positive { 0 < m }
+    requires wide {
+        inexact ≡ false → 2 ^ negative_part z.now * cond divide m 1 ≤ 2 * (2 ^ positive_part z.now * cond divide 1 m)
+    }
+    requires few {
+        inexact ≡ false → 2 ^ positive_part z.now * cond divide 1 m ≤ 10 * (2 ^ negative_part z.now * cond divide m 1)
+    }
+    ensures none { result ≡ None → inexact ≡ true }
+    ensures {
+        (top count y j num den k : ℕ) → result ≡ Some (top, count, y) → t ≡ pos k → (inexact ≡ false → k ≡ 0)
+          → specs.Decimal.Under m k (specs.Decimal.slack inexact b) (5 ^ j)
+          → num ≡ 2 ^ positive_part z.now * cond divide 1 (5 ^ j) → den ≡ 2 ^ negative_part z.now * cond divide (5 ^ j) 1
+          → den ≤ 2 * num → num ≤ 10 * den
+          → specs.Shortest.Window n.now narrow num den top count y × (count ≤ 41) × (y ≤ 200)
+    }
+{
+    if !inexact {
+        let size = z.unsigned_abs();
+        let (up, down) = if z.sign() { (size, Natural::Small(0)) } else { (Natural::Small(0), size) };
+        return Some(if divide {
+            let num = shl_big(Natural::Small(1), &up);
+            exact_window(n, narrow, &num, &shl_big(m, &down), None)
+        } else {
+            let den = shl_big(Natural::Small(1), &down);
+            exact_window(n, narrow, &shl_big(m, &up), &den, u64::checked_from(&down))
+        });
+    }
+    if divide {
+        let u = (&(&shl_any(&Natural::Small(1), 2 * w) / &m)).saturating_sub(&shl_any(&Natural::Small(1), b + 4));
+        match u128::checked_from(&(t - z + Integer::from(2 * w))) {
+            Some(f) => near_window(n, narrow, &u, f, b + 5),
+            None => None,
+        }
+    } else {
+        match u128::checked_from(&-(t + z)) {
+            Some(f) => near_window(n, narrow, &m, f, b + 3),
+            None => None,
+        }
+    }
+}
+
+/// How far below the top of a window the wanted integer is, for `r` the top's last two digits.
+#[total]
+fn choose(r: u64, count: u64, y: u64) -> u64
+    requires digits { r < 100 }
+    requires short { count ≤ 41 }
+    requires y { y ≤ 200 }
+    ensures hundred { r ≤ count → result ≡ r }
+    ensures ten { count < r → r % 10 ≤ count → specs.Shortest.Best 10 r count y result }
+    ensures one { count < r % 10 → specs.Shortest.Best 1 r count y result }
+{
+    if r <= count {
+        return r;
+    }
+    let step = if r % 10 <= count { 10 } else { 1 };
+    // The candidates are `least`, `least + step`, …; the nearest is the first `off` with `y ≤ 2 off + step`.
+    let mut off = r % step;
+    while off + step <= count && 2 * off + step < y {
+        off += step;
+    }
+    off
+}
+
+/// The digits of the shortest decimal for `n · 2^k`, with zeros after them perhaps, as an integer, and
+/// the place of its last.
+#[total]
+pub fn shortest_digits(n: &Natural, narrow: bool, prec: u64, k: &Integer) -> (Natural, Integer)
+    requires low { 2 ^ (prec - 1) ≤ n.now }
+    requires high { n.now < 2 ^ prec }
+    requires narrow { narrow ≡ true ↔ n.now ≡ 2 ^ (prec - 1) }
+    ensures {
+        specs.Shortest.Chosen n.now narrow k.now result.0 result.1
+    }
+{
+    let place = ten_place(&(k - &Integer::from(1u64)));
+    let j = place.unsigned_abs();
+    let b = j.significant_bits();
+    let z = &(k - &Integer::from(2u64)) - &place;
+    prove! {
+        (specs.Shortest.unit_den z place ≤ 2 * specs.Shortest.unit_num z place)
+          × (specs.Shortest.unit_num z place ≤ 10 * specs.Shortest.unit_den z place)
+    };
+    // Whole limbs, with 12 bits to spare at least.
+    let mut w = (prec as u128 + b + 75) / 64 * 64;
+    loop {
+        let wide = if w < b + 11 { b + 11 } else { w };
+        let (m, t, inexact) = power_of_five(&j, b, wide);
+        if let Some((top, count, y)) = window(n, narrow, place.sign(), &z, m, t, inexact, b, wide) {
+            prove! {
+                specs.Shortest.Window n.now narrow (specs.Shortest.unit_num z place) (specs.Shortest.unit_den z place) top count y
+                  × (count ≤ 41) × (y ≤ 200)
+            };
+            let r = u64::wrapping_from(&(&top % &Natural::Small(100)));
+            let off = choose(r, count, y);
+            return ((&top).saturating_sub(&Natural::Small(off)), place);
+        }
+        w *= 2;
+    }
+}

@@ -1,0 +1,613 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Which decimals read back as a float: `±c · 10^g` rounds to `±n · 2^k` just when `c` is `Inside`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, one_part_zero, positive_part-add, positive_part-neg
+from native.Bits use lt-two-pow_self, two-pow-pos
+from native.Bool use eqb
+from native.Nat use div-add-mod', mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, mul_assoc, mul_comm, pow-add, pow-suc, pow-zero
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌+◌ as ◌+ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌, ◌*◌ as ◌*ℚ◌, ◌//◌
+from Rattle.base.specs.Rounding use nearest_div, round_div
+from Rattle.base.specs.RoundingTarget use fin, negate
+from Rattle.base.types use Nearest
+from Rattle.big_exponent_float.specs.Convert use scaled_value
+from Rattle.big_exponent_float.specs.Decimal use ReadsTen, ten_value
+from Rattle.big_exponent_float.specs.Shortest use Chosen, Inside, IsShortest, Nearer, Preferred, ReadsBack, open_below, quarters_below, unit_den, unit_num
+from Rattle.big_exponent_float.specs.Value use Aligned, BigFloat, Valid, finite, finite_value, pow2, signed, width
+from Rattle.big_exponent_float.specs.Lift use RoundsNum
+from Rattle.big_exponent_float.specs.Lemmas.Bridge use of_rounded, pad
+from Rattle.big_exponent_float.specs.Lemmas.Convert use rounds-div
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-le, frac-lt, frac-mul, pow2-frac
+from Rattle.big_exponent_float.specs.Lemmas.PowerOfFive use pow-pos
+from Rattle.big_exponent_float.specs.Lemmas.Significand use aligned-shift, pad-width
+from Rattle.big_exponent_float.specs.Lemmas.Ten use ten-pow
+from Rattle.big_exponent_float.specs.Lemmas.Unique use rounds_val-unique
+from Rattle.core.specs.Traits.Cmp use Ordering, nat_cmp, reversed
+from reals.Field.CompleteField use rat
+from reals.Field.RatField use ℚ_field, rat_self
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The value in units
+
+-- Two fractions with powers of 2 are one if they cross-multiply to the same.
+same-scaled : (s : Bool) (n d n' d' : ℕ) (k k' : ℤ) → 0 < d → 0 < d'
+    → n * 2 ^ positive_part k * (d' * 2 ^ negative_part k') ≡ n' * 2 ^ positive_part k' * (d * 2 ^ negative_part k)
+    → scaled_value s n d k ≡ scaled_value s n' d' k'
+same-scaled s n d n' d' k k' dp dp' e =
+    ap (signed s) (times n d k ∙ frac-eq _ _ _ _ (mul-pos dp (two-pow-pos _)) (mul-pos dp' (two-pow-pos _)) e ∙ sym (times n' d' k'))
+  where
+    times : (a b : ℕ) (z : ℤ) → a // b *ℚ pow2 z ≡ (a * 2 ^ positive_part z) // (b * 2 ^ negative_part z)
+    times a b z = ap (λ t. a // b *ℚ t) (pow2-frac z) ∙ frac-mul a b (2 ^ positive_part z) (2 ^ negative_part z)
+
+pub unit-pos : (z g : ℤ) → (0 < unit_num z g) × (0 < unit_den z g)
+unit-pos z g = (mul-pos (two-pow-pos _) (pow-pos 5 _ omega), mul-pos (two-pow-pos _) (pow-pos 5 _ omega))
+
+three : (a b c d e f : ℕ) → a + b + c ≡ d + e + f → 2 ^ a * 2 ^ b * 2 ^ c ≡ 2 ^ d * 2 ^ e * 2 ^ f
+three a b c d e f h =
+    ap (λ t. t * 2 ^ c) (sym (pow-add 2 a b)) ∙ sym (pow-add 2 (a + b) c) ∙ ap (λ t. 2 ^ t) h ∙ pow-add 2 (d + e) f
+      ∙ ap (λ t. t * 2 ^ f) (pow-add 2 d e)
+
+-- `±c · 10^g = ±(c b / a) · 2^h`, for `z = h - g`.
+in-units : (s : Bool) (c : ℕ) (g h : ℤ) → ten_value s c g ≡ scaled_value s (c * unit_den (h -ℤ g) g) (unit_num (h -ℤ g) g) h
+in-units s c g h =
+    let z = h -ℤ g in
+    let gp = positive_part g in let gn = negative_part g in
+    let zp = positive_part z in let zn = negative_part z in
+    let hp = positive_part h in let hn = negative_part h in
+    let t = three gp zp hn zn hp gn (omega (positive_part-add h (neg_ℤ g), negative_part-add h (neg_ℤ g), positive_part-neg g, negative_part-neg g)) in
+    let F = 5 ^ gp in let G = 5 ^ gn in
+    let l : c * F * 2 ^ gp * (2 ^ zp * G * 2 ^ hn) ≡ c * F * G * (2 ^ gp * 2 ^ zp * 2 ^ hn) = omega in
+    let r : c * (2 ^ zn * F) * 2 ^ hp * (G * 2 ^ gn) ≡ c * F * G * (2 ^ zn * 2 ^ hp * 2 ^ gn) = omega in
+    same-scaled s (c * F) G _ _ g h (pow-pos 5 gn omega) (unit-pos z g).0 (l ∙ ap (λ u. c * F * G * u) t ∙ sym r)
+
+more-den : (s : Bool) (X a j : ℕ) (h : ℤ) → 0 < a → scaled_value s X a h ≡ scaled_value s X (a * 2 ^ j) (h +ℤ pos j)
+more-den s X a j h ap' =
+    let k = h +ℤ pos j in
+    let hp = positive_part h in let hn = negative_part h in
+    let kp = positive_part k in let kn = negative_part k in
+    let t = three hp j kn kp hn 0 (omega (positive_part-add h (pos j), negative_part-add h (pos j))) in
+    let l : X * 2 ^ hp * (a * 2 ^ j * 2 ^ kn) ≡ X * a * (2 ^ hp * 2 ^ j * 2 ^ kn) = omega in
+    let r : X * 2 ^ kp * (a * 2 ^ hn) ≡ X * a * (2 ^ kp * 2 ^ hn * 1) = omega in
+    same-scaled s X a X (a * 2 ^ j) h k ap' (mul-pos ap' (two-pow-pos j)) (l ∙ ap (λ u. X * a * u) t ∙ sym r)
+
+more-num : (s : Bool) (X a j : ℕ) (h : ℤ) → 0 < a → scaled_value s X a h ≡ scaled_value s (X * 2 ^ j) a (h -ℤ pos j)
+more-num s X a j h ap' =
+    let k = h -ℤ pos j in
+    let hp = positive_part h in let hn = negative_part h in
+    let kp = positive_part k in let kn = negative_part k in
+    let t = three hp kn 0 j kp hn (omega (positive_part-add h (neg_ℤ (pos j)), negative_part-add h (neg_ℤ (pos j)), positive_part-neg (pos j), negative_part-neg (pos j))) in
+    let l : X * 2 ^ hp * (a * 2 ^ kn) ≡ X * a * (2 ^ hp * 2 ^ kn * 1) = omega in
+    let r : X * 2 ^ j * 2 ^ kp * (a * 2 ^ hn) ≡ X * a * (2 ^ j * 2 ^ kp * 2 ^ hn) = omega in
+    same-scaled s X a (X * 2 ^ j) a h k ap' ap' (l ∙ ap (λ u. X * a * u) t ∙ sym r)
+
+-- ---- The binade of a fraction
+
+twice : (j : ℕ) → 2 ^ suc j ≡ 2 * 2 ^ j
+twice j = pow-suc 2 j ∙ omega
+
+go-up : (f j Q X : ℕ) → Q * 2 ^ j ≤ X → X < Q * 2 ^ (j + f) → (i : ℕ) × (Q * 2 ^ i ≤ X) × (X < 2 * (Q * 2 ^ i))
+go-up zero j Q X lo hi = absurd (omega (lo, subst (λ t. X < Q * 2 ^ t) {x = j + 0} {y = j} omega hi))
+go-up (suc f) j Q X lo hi =
+    let c : (X < 2 * (Q * 2 ^ j)) ⊎ (2 * (Q * 2 ^ j) ≤ X) = omega in
+    elim c [
+      inl lt ↦ (j, lo, lt)
+    | inr ge ↦ go-up f (suc j) Q X (rw (twice j) (omega ge)) (subst (λ t. X < Q * 2 ^ t) {x = j + suc f} {y = suc j + f} omega hi)
+    ]
+
+go-down : (f j Q X : ℕ) → X * 2 ^ j < 2 * Q → Q ≤ X * 2 ^ (j + f) → (i : ℕ) × (Q ≤ X * 2 ^ i) × (X * 2 ^ i < 2 * Q)
+go-down zero j Q X lo hi = (j, subst (λ t. Q ≤ X * 2 ^ t) {x = j + 0} {y = j} omega hi, lo)
+go-down (suc f) j Q X lo hi =
+    let c : (Q ≤ X * 2 ^ j) ⊎ (X * 2 ^ j < Q) = omega in
+    elim c [
+      inl le ↦ (j, le, lo)
+    | inr lt ↦ go-down f (suc j) Q X (rw (twice j) (omega lt)) (subst (λ t. Q ≤ X * 2 ^ t) {x = j + suc f} {y = suc j + f} omega hi)
+    ]
+
+binade : (Q X : ℕ) → 0 < Q → 0 < X
+    → ((i : ℕ) × (Q * 2 ^ i ≤ X) × (X < 2 * (Q * 2 ^ i))) ⊎ ((i : ℕ) × (Q ≤ X * 2 ^ i) × (X * 2 ^ i < 2 * Q))
+binade Q X qp xp =
+    let c : (Q ≤ X) ⊎ (X < Q) = omega in
+    elim c [
+      inl le ↦ inl (go-up X 0 Q X (rw (pow-zero 2) (omega le))
+          (subst (λ t. X < Q * 2 ^ t) {x = X} {y = 0 + X} omega (omega (lt-two-pow_self X, mul-le-mul_right {m = 1} {n = Q} (2 ^ X) qp))))
+    | inr lt ↦ inr (go-down Q 0 Q X (rw (pow-zero 2) (omega lt))
+          (subst (λ t. Q ≤ X * 2 ^ t) {x = Q} {y = 0 + Q} omega (omega (lt-two-pow_self Q, mul-le-mul_right {m = 1} {n = X} (2 ^ Q) xp))))
+    ]
+
+-- ---- The nearest integer
+
+nearest-cases : (N D r : ℕ) → r ≡ nearest_div N D
+    → ((2 * (N % D) < D) × (r ≡ N / D)) ⊎ ((D < 2 * (N % D)) × (r ≡ N / D + 1)) ⊎ ((2 * (N % D) ≡ D) × (r ≡ N / D + N / D % 2))
+nearest-cases N D r re = grind
+
+-- `r` is the nearest to `N / D`, with a tie to an even one, just when it is within half of it.
+pub nearest-near : (N D r : ℕ) → 0 < D → r ≡ nearest_div N D → (2 * (r * D) + r % 2 ≤ 2 * N + D) × (2 * N + r % 2 ≤ 2 * (r * D) + D)
+nearest-near N D r dp re =
+    let q = N / D in
+    let e = div-add-mod' N D in
+    let l = mod-lt N dp in
+    elim (nearest-cases N D r re) [
+      inl a ↦ let f : r * D ≡ q * D = ap (λ t. t * D) a.1 in (omega (a.0, f, e), omega (a.0, f, e))
+    | inr (inl a) ↦ let f : r * D ≡ q * D + D = ap (λ t. t * D) a.1 ∙ omega in (omega (a.0, f, e, l), omega (a.0, f, e, l))
+    | inr (inr a) ↦
+        let c : ((q % 2 ≡ 0) × (r ≡ q)) ⊎ ((q % 2 ≡ 1) × (r ≡ q + 1)) = omega (a.1) in
+        elim c [
+          inl b ↦ let f : r * D ≡ q * D = ap (λ t. t * D) b.1 in (omega (a.0, f, e, b), omega (a.0, f, e, b))
+        | inr b ↦ let f : r * D ≡ q * D + D = ap (λ t. t * D) b.1 ∙ omega in (omega (a.0, f, e, b), omega (a.0, f, e, b))
+        ]
+    ]
+
+not-less : (N D r t : ℕ) → 0 < D → r < t → 2 * N + r % 2 ≤ 2 * (r * D) + D → 2 * (t * D) + t % 2 ≤ 2 * N + D → ⊥
+not-less N D r t dp lt hi lo =
+    let c : (t ≡ r + 1) ⊎ (r + 2 ≤ t) = omega in
+    elim c [
+      inl e ↦ let f : t * D ≡ r * D + D = ap (λ x. x * D) e ∙ omega in absurd (omega (e, f, hi, lo))
+    | inr g ↦ absurd (omega (mul-le-mul_right {m = r + 2} {n = t} D g, hi, lo, dp))
+    ]
+
+pub near-nearest : (N D r : ℕ) → 0 < D → 2 * (r * D) + r % 2 ≤ 2 * N + D → 2 * N + r % 2 ≤ 2 * (r * D) + D → r ≡ nearest_div N D
+near-nearest N D r dp lo hi =
+    let t = nearest_div N D in
+    let u = nearest-near N D t dp refl in
+    let c : (r < t) ⊎ (r ≡ t) ⊎ (t < r) = omega in
+    elim c [
+      inl lt ↦ absurd (not-less N D r t dp lt hi u.0)
+    | inr (inl e) ↦ e
+    | inr (inr gt) ↦ absurd (not-less N D t r dp gt u.1 lo)
+    ]
+
+-- ---- Rounding a fraction in its binade
+
+mirror : (s : Bool) → Nearest ≡ cond s Nearest (negate Nearest)
+mirror true = refl
+mirror false = refl
+
+round-at : (s : Bool) (N D p : ℕ) (t : ℤ) → 1 ≤ p → 0 < D → 2 ^ (p - 1) * D ≤ N → N < 2 ^ p * D
+    → (o : Ordering) × RoundsNum p Nearest (scaled_value s N D t) (of_rounded s t p (nearest_div N D)) o
+        × Valid (of_rounded s t p (nearest_div N D)) × (nearest_div N D ≤ 2 ^ p)
+round-at s N D p t one dp lo hi =
+    let o = nat_cmp (nearest_div N D * D) N in
+    let r = rounds-div {R = ℚ} s N D p t Nearest Nearest (nearest_div N D) o one dp lo hi (mirror s) tt refl refl in
+    ( cond s o (reversed o)
+    , subst (λ q. RoundsNum p Nearest q (of_rounded s t p (nearest_div N D)) (cond s o (reversed o))) (rat_self (scaled_value s N D t)) r.0
+    , r.1, r.3 )
+
+of-low : (s : Bool) (t : ℤ) (p r : ℕ) → r < 2 ^ p → of_rounded s t p r ≡ finite s (t +ℤ pos p) p (r * 2 ^ pad p)
+of-low s t p r h = let e : eqb r (2 ^ p) ≡ false = grind in rw e refl
+
+of-top : (s : Bool) (t : ℤ) (p r : ℕ) → r ≡ 2 ^ p → of_rounded s t p r ≡ finite s (t +ℤ pos (suc p)) p (2 ^ (p - 1) * 2 ^ pad p)
+of-top s t p r h = let e : eqb r (2 ^ p) ≡ true = grind in rw e refl
+
+-- The exponent and the significand of a finite float.
+part_e : BigFloat → ℤ
+part_e (finite s e p m) = e
+part_e _ = pos 0
+
+part_m : BigFloat → ℕ
+part_m (finite s e p m) = m
+part_m _ = 0
+
+shift-cancel : (t k : ℤ) (a b : ℕ) → t +ℤ pos a ≡ k +ℤ pos b → positive_part t + negative_part k + a ≡ positive_part k + negative_part t + b
+shift-cancel t k a b e =
+    omega (ap positive_part e, ap negative_part e, positive_part-add t (pos a), negative_part-add t (pos a), positive_part-add k (pos b),
+      negative_part-add k (pos b))
+
+pub mul-cancel : (a b c : ℕ) → 0 < c → a * c ≡ b * c → a ≡ b
+mul-cancel a b c h e =
+    let d : (a < b) ⊎ (a ≡ b) ⊎ (b < a) = omega in
+    elim d [
+      inl l ↦ absurd (omega (mul-le-mul_right {m = a + 1} {n = b} c (omega l), e, h))
+    | inr (inl q) ↦ q
+    | inr (inr l) ↦ absurd (omega (mul-le-mul_right {m = b + 1} {n = a} c (omega l), e, h))
+    ]
+
+-- What a rounded integer says if the float is `±n · 2^k`.
+rounded-is : (s : Bool) (t k : ℤ) (p r n : ℕ) → 1 ≤ p → r ≤ 2 ^ p → of_rounded s t p r ≡ finite s (k +ℤ pos p) p (n * 2 ^ pad p)
+    → ((r ≡ n) × (positive_part t + negative_part k ≡ positive_part k + negative_part t))
+      ⊎ ((r ≡ 2 ^ p) × (n ≡ 2 ^ (p - 1)) × (positive_part t + negative_part k + 1 ≡ positive_part k + negative_part t))
+unfolding part_e part_m
+rounded-is s t k p r n one hi e =
+    let c : (r < 2 ^ p) ⊎ (r ≡ 2 ^ p) = omega in
+    elim c [
+      inl lt ↦ let f = sym (of-low s t p r lt) ∙ e in
+        inl (mul-cancel _ _ _ (two-pow-pos (pad p)) (ap part_m f), omega (shift-cancel t k p p (ap part_e f)))
+    | inr q ↦ let f = sym (of-top s t p r q) ∙ e in
+        inr (q, sym (mul-cancel _ _ _ (two-pow-pos (pad p)) (ap part_m f)), omega (shift-cancel t k (suc p) p (ap part_e f)))
+    ]
+
+two-back : (k : ℤ) → (k -ℤ pos 2) +ℤ pos 2 ≡ k
+two-back k =
+    eq_of_parts _ _ (omega (positive_part-add (k -ℤ pos 2) (pos 2), negative_part-add (k -ℤ pos 2) (pos 2), positive_part-add k (neg_ℤ (pos 2)),
+      negative_part-add k (neg_ℤ (pos 2)), one_part_zero k))
+
+-- ---- The two directions
+
+pub half : (p : ℕ) → 1 ≤ p → 2 ^ p ≡ 2 * 2 ^ (p - 1)
+half p h = ap (λ t. 2 ^ t) {x = p} {y = suc (p - 1)} omega ∙ twice (p - 1)
+
+abbrev IsNarrow : (narrow : Bool) (n p : ℕ) → Type 0
+IsNarrow narrow n p = (narrow ≡ true) ↔ (n ≡ 2 ^ (p - 1))
+
+low-half : (n a X : ℕ) (w : Bool) → 1 ≤ n → (4 * n - quarters_below w) * a + open_below n w ≤ X
+    → ((w ≡ true) × (4 * (n * a) ≤ X + a)) ⊎ ((w ≡ false) × (4 * (n * a) + n % 2 ≤ X + 2 * a))
+low-half n a X true one h = inl (refl, omega (h, ap (λ t. t * a) {x = 4 * n - 1 + 1} {y = 4 * n} omega))
+low-half n a X false one h = inr (refl, omega (h, ap (λ t. t * a) {x = 4 * n - 2 + 2} {y = 4 * n} omega))
+
+pub half-low : (n a X : ℕ) (w : Bool) → 1 ≤ n → ((w ≡ true) × (4 * (n * a) ≤ X + a)) ⊎ ((w ≡ false) × (4 * (n * a) + n % 2 ≤ X + 2 * a))
+    → (4 * n - quarters_below w) * a + open_below n w ≤ X
+half-low n a X true one (inl h) = omega (h.1, ap (λ t. t * a) {x = 4 * n - 1 + 1} {y = 4 * n} omega)
+half-low n a X true one (inr h) = absurd (cc (h.0))
+half-low n a X false one (inl h) = absurd (cc (h.0))
+half-low n a X false one (inr h) = omega (h.1, ap (λ t. t * a) {x = 4 * n - 2 + 2} {y = 4 * n} omega)
+
+up-exp : (h : ℤ) (p : ℕ) → (h +ℤ pos 1) +ℤ pos (suc p) ≡ (h +ℤ pos 2) +ℤ pos p
+up-exp h p =
+    eq_of_parts _ _ (omega (positive_part-add h (pos 1), negative_part-add h (pos 1), positive_part-add h (pos 2), negative_part-add h (pos 2),
+      positive_part-add (h +ℤ pos 1) (pos (suc p)), negative_part-add (h +ℤ pos 1) (pos (suc p)),
+      positive_part-add (h +ℤ pos 2) (pos p), negative_part-add (h +ℤ pos 2) (pos p)))
+
+inside-reads : (s : Bool) (n p a X : ℕ) (w : Bool) (h : ℤ) → 1 ≤ p → 2 ^ (p - 1) ≤ n → n < 2 ^ p → IsNarrow w n p → 0 < a
+    → (4 * n - quarters_below w) * a + open_below n w ≤ X → X + n % 2 ≤ (4 * n + 2) * a
+    → (o : Ordering) × RoundsNum p Nearest (scaled_value s X a h) (finite s ((h +ℤ pos 2) +ℤ pos p) p (n * 2 ^ pad p)) o
+inside-reads s n p a X w h one lo hi nw ap' l u =
+    let P = 2 ^ (p - 1) in
+    let P2 = half p one in
+    let pp : 0 < P = two-pow-pos (p - 1) in
+    let np : 1 ≤ n = omega (lo, pp) in
+    let hl = low-half n a X w np l in
+    let e2 : a * 2 ^ 2 ≡ 4 * a = omega in
+    let e1 : a * 2 ^ 1 ≡ 2 * a = omega in
+    let goal : ℕ → ℕ → ℤ → Type 0 =
+        λ N D t. (o : Ordering) × RoundsNum p Nearest (scaled_value s N D t) (finite s ((h +ℤ pos 2) +ℤ pos p) p (n * 2 ^ pad p)) o in
+    let c : (4 * (P * a) ≤ X) ⊎ (X < 4 * (P * a)) = omega in
+    elim c [
+      inl ge ↦
+        let D = a * 2 ^ 2 in
+        let nD : n * D ≡ 4 * (n * a) = omega in
+        let mD : 2 ^ p * D ≡ 4 * (2 ^ p * a) = omega in
+        let top : (n + 1) * a ≤ 2 ^ p * a = mul-le-mul_right {m = n + 1} {n = 2 ^ p} a (omega hi) in
+        let low : 2 * (n * D) + n % 2 ≤ 2 * X + D = elim hl [
+              inl q ↦ let f : n * a ≡ P * a = ap (λ t. t * a) (nw.0 q.0) in omega (nD, e2, f, ge, ap')
+            | inr q ↦ omega (nD, e2, q.1) ] in
+        let r = near-nearest X D n (omega (e2, ap')) low (omega (nD, e2, u)) in
+        let at = round-at s X D p (h +ℤ pos 2) one (omega (e2, ap')) (omega (ge)) (omega (mD, u, top, ap')) in
+        subst (λ q. (o : Ordering) × RoundsNum p Nearest q (finite s ((h +ℤ pos 2) +ℤ pos p) p (n * 2 ^ pad p)) o) (sym (more-den s X a 2 h ap'))
+          (at.0, subst (λ x. RoundsNum p Nearest (scaled_value s X D (h +ℤ pos 2)) x at.0)
+            (ap (of_rounded s (h +ℤ pos 2) p) (sym r) ∙ of-low s (h +ℤ pos 2) p n hi) at.1)
+    | inr lt ↦
+        let D = a * 2 ^ 1 in
+        let f : (n * a ≡ P * a) × (n ≡ P) × (4 * (n * a) ≤ X + a) = elim hl [
+              inl q ↦ (ap (λ t. t * a) (nw.0 q.0), nw.0 q.0, q.1)
+            | inr q ↦
+                let d : (n ≡ P) ⊎ (P + 1 ≤ n) = omega in
+                elim d [
+                  inl e ↦ absurd (cc (nw.1 e, q.0))
+                | inr g ↦ absurd (omega (mul-le-mul_right {m = P + 1} {n = n} a g, q.1, lt, ap'))
+                ] ] in
+        let M : 2 ^ p * D ≡ 4 * (P * a) = ap (λ t. t * D) P2 ∙ omega in
+        let ev : 2 ^ p % 2 ≡ 0 = omega P2 in
+        let r = near-nearest X D (2 ^ p) (omega (e1, ap')) (omega (M, ev, f.0, f.2, e1)) (omega (M, ev, lt)) in
+        let at = round-at s X D p (h +ℤ pos 1) one (omega (e1, ap')) (omega (f.0, f.2, mul-le-mul_right {m = 1} {n = P} a pp)) (omega (M, lt)) in
+        subst (λ q. (o : Ordering) × RoundsNum p Nearest q (finite s ((h +ℤ pos 2) +ℤ pos p) p (n * 2 ^ pad p)) o) (sym (more-den s X a 1 h ap'))
+          (at.0, subst (λ x. RoundsNum p Nearest (scaled_value s X D (h +ℤ pos 1)) x at.0)
+            (of-top s (h +ℤ pos 1) p _ (sym r) ∙ ap (λ m. finite s ((h +ℤ pos 1) +ℤ pos (suc p)) p (m * 2 ^ pad p)) (sym f.1)
+              ∙ ap (λ e. finite s e p (n * 2 ^ pad p)) (up-exp h p)) at.1)
+    ]
+
+pub one-float : (p : ℕ) (v : ℚ) (x y : BigFloat) (o o' : Ordering) → RoundsNum p Nearest v x o → RoundsNum p Nearest v y o' → Valid x → Valid y → x ≡ y
+one-float p v x y o o' a b vx vy = (rounds_val-unique p Nearest (some (fin v)) (x, o) (y, o') a b vx vy).0
+
+reads-inside : (s : Bool) (n p a X : ℕ) (w : Bool) (h : ℤ) (o : Ordering) → 1 ≤ p → 2 ^ (p - 1) ≤ n → n < 2 ^ p → IsNarrow w n p → 0 < a → 0 < X
+    → RoundsNum p Nearest (scaled_value s X a h) (finite s ((h +ℤ pos 2) +ℤ pos p) p (n * 2 ^ pad p)) o
+    → ((4 * n - quarters_below w) * a + open_below n w ≤ X) × (X + n % 2 ≤ (4 * n + 2) * a)
+reads-inside s n p a X w h o one lo hi nw ap' xp rd =
+    let P = 2 ^ (p - 1) in
+    let P2 = half p one in
+    let pp : 0 < P = two-pow-pos (p - 1) in
+    let np : 1 ≤ n = omega (lo, pp) in
+    let K = h +ℤ pos 2 in
+    let F = finite s (K +ℤ pos p) p (n * 2 ^ pad p) in
+    let vF : Valid F = aligned-shift n p one hi lo in
+    let k1 = positive_part-add h (pos 2) in
+    let k2 = negative_part-add h (pos 2) in
+    elim (binade (P * a) X (mul-pos pp ap') xp) [
+      inl (i, l, u) ↦
+        let D = a * 2 ^ i in
+        let t = h +ℤ pos i in
+        let PD : P * D ≡ P * a * 2 ^ i = sym (mul_assoc P a (2 ^ i)) in
+        let MD : 2 ^ p * D ≡ 2 * (P * D) = ap (λ z. z * D) P2 ∙ mul_assoc 2 P D in
+        let dp : 0 < D = mul-pos ap' (two-pow-pos i) in
+        let at = round-at s X D p t one dp (omega (PD, l)) (omega (MD, PD, u)) in
+        let same = one-float p _ _ F _ o at.1 (subst (λ q. RoundsNum p Nearest q F o) (more-den s X a i h ap') rd) at.2 vF in
+        let nn = nearest-near X D (nearest_div X D) dp refl in
+        let t1 = positive_part-add h (pos i) in
+        let t2 = negative_part-add h (pos i) in
+        elim (rounded-is s t K p (nearest_div X D) n one at.3 same) [
+          inl q ↦
+            let i2 : i ≡ 2 = omega (q.1, k1, k2, t1, t2) in
+            let De : D ≡ 4 * a = ap (λ z. a * 2 ^ z) i2 ∙ omega in
+            let nD : n * D ≡ 4 * (n * a) = ap (λ z. n * z) De ∙ omega in
+            let pD : P * D ≡ 4 * (P * a) = ap (λ z. P * z) De ∙ omega in
+            let nq = subst (λ r. (2 * (r * D) + r % 2 ≤ 2 * X + D) × (2 * X + r % 2 ≤ 2 * (r * D) + D)) q.0 nn in
+            let low : ((w ≡ true) × (4 * (n * a) ≤ X + a)) ⊎ ((w ≡ false) × (4 * (n * a) + n % 2 ≤ X + 2 * a)) =
+                elim (either w) [
+                  inl e ↦ inl (e, omega (ap (λ z. z * a) (nw.0 e), PD, pD, l))
+                | inr e ↦ inr (e, omega (nq.0, De, nD)) ] in
+            (half-low n a X w np low, omega (nq.1, De, nD))
+        | inr q ↦
+            let i1 : i ≡ 1 = omega (q.2, k1, k2, t1, t2) in
+            let De : D ≡ 2 * a = ap (λ z. a * 2 ^ z) i1 ∙ omega in
+            let pD : P * D ≡ 2 * (P * a) = ap (λ z. P * z) De ∙ omega in
+            let na : n * a ≡ P * a = ap (λ z. z * a) q.1 in
+            let nq = subst (λ r. (2 * (r * D) + r % 2 ≤ 2 * X + D) × (2 * X + r % 2 ≤ 2 * (r * D) + D)) q.0 nn in
+            (half-low n a X w np (inl (nw.1 q.1, omega (nq.0, De, MD, pD, na))), omega (u, PD, pD, na, ap'))
+        ]
+    | inr (i, l, u) ↦
+        let N = X * 2 ^ i in
+        let t = h -ℤ pos i in
+        let Ma : 2 ^ p * a ≡ 2 * (P * a) = ap (λ z. z * a) P2 ∙ mul_assoc 2 P a in
+        let at = round-at s N a p t one ap' l (omega (Ma, u)) in
+        let same = one-float p _ _ F _ o at.1 (subst (λ q. RoundsNum p Nearest q F o) (more-num s X a i h ap') rd) at.2 vF in
+        let t1 = positive_part-add h (neg_ℤ (pos i)) in
+        let t2 = negative_part-add h (neg_ℤ (pos i)) in
+        let n1 = positive_part-neg (pos i) in
+        let n2 = negative_part-neg (pos i) in
+        elim (rounded-is s t K p (nearest_div N a) n one at.3 same) [
+          inl q ↦ absurd (omega (q.1, k1, k2, t1, t2, n1, n2))
+        | inr q ↦ absurd (omega (q.2, k1, k2, t1, t2, n1, n2))
+        ]
+    ]
+  where
+    either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+    either true = inl refl
+    either false = inr refl
+
+-- **`±c · 10^g` rounds to `±n · 2^k` just when `c` is inside.**
+pub inside-back : (s : Bool) (n p c : ℕ) (w : Bool) (k g : ℤ) → 1 ≤ p → 2 ^ (p - 1) ≤ n → n < 2 ^ p → ((w ≡ true) ↔ (n ≡ 2 ^ (p - 1)))
+    → let z = (k -ℤ pos 2) -ℤ g in Inside n w (unit_num z g) (unit_den z g) c
+    → ReadsBack s (k +ℤ pos p) p (n * 2 ^ pad p) c g
+inside-back s n p c w k g one lo hi nw ins =
+    let h = k -ℤ pos 2 in
+    let z = h -ℤ g in
+    let u = unit-pos z g in
+    let r = inside-reads s n p (unit_num z g) (c * unit_den z g) w h one lo hi nw u.0 ins.0 ins.1 in
+    ( positive c ins.0, r.0
+    , (subst (λ q. RoundsNum p Nearest q (finite s (k +ℤ pos p) p (n * 2 ^ pad p)) r.0) (sym (in-units s c g h))
+        (subst (λ e. RoundsNum p Nearest (scaled_value s (c * unit_den z g) (unit_num z g) h) (finite s (e +ℤ pos p) p (n * 2 ^ pad p)) r.0)
+          (two-back k) r.1)
+    , aligned-shift n p one hi lo) )
+  where
+    less : (b : Bool) → 0 < 4 * n - quarters_below b
+    less true = omega (lo, two-pow-pos (p - 1))
+    less false = omega (lo, two-pow-pos (p - 1))
+    positive : (c : ℕ) → (4 * n - quarters_below w) * unit_num ((k -ℤ pos 2) -ℤ g) g + open_below n w ≤ c * unit_den ((k -ℤ pos 2) -ℤ g) g → 0 < c
+    positive zero h = absurd (omega (h, mul-pos (less w) (unit-pos ((k -ℤ pos 2) -ℤ g) g).0))
+    positive (suc c) h = omega
+
+pub back-inside : (s : Bool) (n p c : ℕ) (w : Bool) (k g : ℤ) → 1 ≤ p → 2 ^ (p - 1) ≤ n → n < 2 ^ p → ((w ≡ true) ↔ (n ≡ 2 ^ (p - 1)))
+    → ReadsBack s (k +ℤ pos p) p (n * 2 ^ pad p) c g
+    → let z = (k -ℤ pos 2) -ℤ g in Inside n w (unit_num z g) (unit_den z g) c
+back-inside s n p c w k g one lo hi nw (cp, o, rd) =
+    let h = k -ℤ pos 2 in
+    let z = h -ℤ g in
+    let u = unit-pos z g in
+    reads-inside s n p (unit_num z g) (c * unit_den z g) w h o one lo hi nw u.0 (mul-pos cp u.1)
+      (subst (λ e. RoundsNum p Nearest (scaled_value s (c * unit_den z g) (unit_num z g) h) (finite s (e +ℤ pos p) p (n * 2 ^ pad p)) o)
+        (sym (two-back k))
+        (subst (λ q. RoundsNum p Nearest q (finite s (k +ℤ pos p) p (n * 2 ^ pad p)) o) (in-units s c g h) rd.0))
+
+-- ---- Zeros at the end
+
+-- `d · 10^j` in units of `10^g` is `d` in units of `10^(g + j)`.
+pub zeros-value : (s : Bool) (d j : ℕ) (g : ℤ) → ten_value s (d * 10 ^ j) g ≡ ten_value s d (g +ℤ pos j)
+zeros-value s d j g =
+    let f = g +ℤ pos j in
+    let gp = positive_part g in let gn = negative_part g in
+    let fp = positive_part f in let fn = negative_part f in
+    let e : j + gp + fn ≡ 0 + fp + gn = omega (positive_part-add g (pos j), negative_part-add g (pos j)) in
+    let t : 10 ^ j * 10 ^ gp * 10 ^ fn ≡ 10 ^ 0 * 10 ^ fp * 10 ^ gn =
+        ap (λ x. x * 10 ^ fn) (sym (pow-add 10 j gp)) ∙ sym (pow-add 10 (j + gp) fn) ∙ ap (λ x. 10 ^ x) e
+          ∙ pow-add 10 (0 + fp) gn ∙ ap (λ x. x * 10 ^ gn) (pow-add 10 0 fp) in
+    let l : d * 10 ^ j * 5 ^ gp * 2 ^ gp * (5 ^ fn * 2 ^ fn) ≡ d * (10 ^ j * 10 ^ gp * 10 ^ fn) = rw (ten-pow gp, ten-pow fn) omega in
+    let r : d * 5 ^ fp * 2 ^ fp * (5 ^ gn * 2 ^ gn) ≡ d * (10 ^ 0 * 10 ^ fp * 10 ^ gn) = rw (ten-pow fp, ten-pow gn, pow-zero 10) omega in
+    same-scaled s _ _ _ _ g f (pow-pos 5 gn omega) (pow-pos 5 fn omega) (l ∙ ap (λ x. d * x) t ∙ sym r)
+
+pub zeros-back : (s : Bool) (e : ℤ) (p m d j : ℕ) (g : ℤ) → ReadsBack s e p m (d * 10 ^ j) g → ReadsBack s e p m d (g +ℤ pos j)
+zeros-back s e p m d j g (cp, o, rd) =
+    ( first d cp, o, (subst (λ q. RoundsNum p Nearest q (finite s e p m) o) (zeros-value s d j g) rd.0, rd.1) )
+  where
+    first : (d : ℕ) → 0 < d * 10 ^ j → 0 < d
+    first zero h = absurd (omega h)
+    first (suc d) h = omega
+
+back-zeros : (s : Bool) (e : ℤ) (p m d j : ℕ) (g : ℤ) → ReadsBack s e p m d (g +ℤ pos j) → ReadsBack s e p m (d * 10 ^ j) g
+back-zeros s e p m d j g (cp, o, rd) =
+    ( mul-pos cp (pow-pos 10 j omega), o, (subst (λ q. RoundsNum p Nearest q (finite s e p m) o) (sym (zeros-value s d j g)) rd.0, rd.1) )
+
+-- ---- The nearer
+
+float-value : (n p a : ℕ) (k : ℤ) → 1 ≤ p → 0 < a → finite_value true (k +ℤ pos p) p (n * 2 ^ pad p) ≡ scaled_value true (4 * (n * a)) a (k -ℤ pos 2)
+float-value n p a k one ap' =
+    let h = k -ℤ pos 2 in
+    let f = (k +ℤ pos p) -ℤ pos (width p) in
+    let hp = positive_part h in let hn = negative_part h in
+    let fp = positive_part f in let fn = negative_part f in
+    let q = pad p in
+    let t = three q fp hn 2 hp fn (omega (pad-width p, positive_part-add k (neg_ℤ (pos 2)), negative_part-add k (neg_ℤ (pos 2)),
+        positive_part-add k (pos p), negative_part-add k (pos p), positive_part-add (k +ℤ pos p) (neg_ℤ (pos (width p))),
+        negative_part-add (k +ℤ pos p) (neg_ℤ (pos (width p))), positive_part-neg (pos 2), negative_part-neg (pos 2),
+        positive_part-neg (pos (width p)), negative_part-neg (pos (width p)))) in
+    let l : n * 2 ^ q * 2 ^ fp * (a * 2 ^ hn) ≡ n * a * (2 ^ q * 2 ^ fp * 2 ^ hn) = omega in
+    let r : 4 * (n * a) * 2 ^ hp * (1 * 2 ^ fn) ≡ n * a * (2 ^ 2 * 2 ^ hp * 2 ^ fn) = omega in
+    same-scaled true (n * 2 ^ q) 1 (4 * (n * a)) a f h omega ap' (l ∙ ap (λ x. n * a * x) t ∙ sym r)
+
+-- Fractions of one unit add and compare as their numbers do.
+plus-scaled : (A B a : ℕ) (h : ℤ) → scaled_value true A a h +ℚ scaled_value true B a h ≡ scaled_value true (A + B) a h
+plus-scaled A B a h =
+    let U = pow2 h in
+    let I = 1 // a in
+    let one : (N : ℕ) → N // a ≡ nat N *ℚ I =
+        λ N. ap (λ x. x // a) {x = N} {y = N * 1} omega ∙ ap (λ x. (N * 1) // x) {x = a} {y = 1 * a} omega ∙ sym (frac-mul N 1 1 a) in
+    let split : (x y u : ℚ) → x *ℚ u +ℚ y *ℚ u ≡ (x +ℚ y) *ℚ u =
+        λ x y u. rw (Q.mul_comm x u, Q.mul_comm y u, Q.mul_comm (x +ℚ y) u) (sym (Q.mul-add u x y)) in
+    split (A // a) (B // a) U
+      ∙ ap (λ t. t *ℚ U) (rw (one A, one B, one (A + B)) (split (nat A) (nat B) I ∙ ap (λ t. t *ℚ I) (sym (Q.nat-add A B))))
+
+times-scaled : (A a : ℕ) (h : ℤ) → scaled_value true A a h ≡ (A * 2 ^ positive_part h) // (a * 2 ^ negative_part h)
+times-scaled A a h = ap (λ t. A // a *ℚ t) (pow2-frac h) ∙ frac-mul A a _ _
+
+scaled-le : (A B a : ℕ) (h : ℤ) → 0 < a → A ≤ B → scaled_value true A a h ≤ℚ scaled_value true B a h
+scaled-le A B a h ap' l =
+    let D = a * 2 ^ negative_part h in
+    let dp : 0 < D = mul-pos ap' (two-pow-pos _) in
+    rw (times-scaled A a h, times-scaled B a h)
+      (frac-le _ _ _ _ dp dp (mul-le-mul_right D (mul-le-mul_right (2 ^ positive_part h) l)))
+
+scaled-lt : (A B a : ℕ) (h : ℤ) → 0 < a → A < B → scaled_value true A a h <ℚ scaled_value true B a h
+scaled-lt A B a h ap' l =
+    let D = a * 2 ^ negative_part h in
+    let dp : 0 < D = mul-pos ap' (two-pow-pos _) in
+    rw (times-scaled A a h, times-scaled B a h)
+      (frac-lt _ _ _ _ dp dp (mul-lt-mul_of_pos_right (mul-lt-mul_of_pos_right l (two-pow-pos (positive_part h))) dp))
+
+nearer-preferred : (n p c c' : ℕ) (k g : ℤ) → 1 ≤ p
+    → let z = (k -ℤ pos 2) -ℤ g in Nearer n (unit_num z g) (unit_den z g) c c' → Preferred (finite_value true (k +ℤ pos p) p (n * 2 ^ pad p)) c c' g
+nearer-preferred n p c c' k g one h =
+    let y = k -ℤ pos 2 in
+    let z = y -ℤ g in
+    let a = unit_num z g in
+    let b = unit_den z g in
+    let ap' = (unit-pos z g).0 in
+    let X = 4 * (n * a) in
+    let xe : finite_value true (k +ℤ pos p) p (n * 2 ^ pad p) +ℚ finite_value true (k +ℤ pos p) p (n * 2 ^ pad p) ≡ scaled_value true (X + X) a y =
+        ap (λ t. t +ℚ t) (float-value n p a k one ap') ∙ plus-scaled X X a y in
+    let ce : ten_value true c g +ℚ ten_value true c' g ≡ scaled_value true (c * b + c' * b) a y =
+        rw (in-units true c g y, in-units true c' g y) (plus-scaled (c * b) (c' * b) a y) in
+    ( (λ l. rw (xe, ce) (scaled-le _ _ a y ap' (omega (h.0 l))))
+    , (λ l. rw (xe, ce) (scaled-lt _ _ a y ap' (omega (h.1 l)))) )
+
+preferred-zeros : (x : ℚ) (d d' j : ℕ) (g : ℤ) → Preferred x (d * 10 ^ j) (d' * 10 ^ j) g → Preferred x d d' (g +ℤ pos j)
+preferred-zeros x d d' j g h =
+    let e = zeros-value true d j g in
+    let e' = zeros-value true d' j g in
+    let tp = pow-pos 10 j omega in
+    let more : (a b : ℕ) → a < b → a * 10 ^ j < b * 10 ^ j = λ a b l. omega (mul-le-mul_right {m = a + 1} {n = b} (10 ^ j) (omega l), tp) in
+    ( (λ l. subst (λ q. q +ℚ ten_value true d' (g +ℤ pos j) ≤ℚ x +ℚ x) e (subst (λ q. ten_value true (d * 10 ^ j) g +ℚ q ≤ℚ x +ℚ x) e' (h.0 (more d' d l))))
+    , (λ l. subst (λ q. x +ℚ x <ℚ q +ℚ ten_value true d' (g +ℤ pos j)) e (subst (λ q. x +ℚ x <ℚ ten_value true (d * 10 ^ j) g +ℚ q) e' (h.1 (more d d' l)))) )
+
+-- ---- The shortest
+
+-- `d' · 10^i = d · 10^j` with no zero at the end of `d`.
+zeros-le : (d' d i j : ℕ) → d' * 10 ^ i ≡ d * 10 ^ j → d % 10 ≢ 0 → i ≤ j
+zeros-le d' d zero j e h = omega
+zeros-le d' d (suc i) zero e h = absurd (h (omega (e, pow-suc 10 i, pow-zero 10, ten-times d' (10 ^ i))))
+  where
+    ten-times : (x y : ℕ) → x * (10 * y) ≡ 10 * (x * y)
+    ten-times x y = omega
+zeros-le d' d (suc i) (suc j) e h =
+    let a : d' * 10 ^ suc i ≡ 10 * (d' * 10 ^ i) = ap (λ t. d' * t) (pow-suc 10 i) ∙ omega in
+    let b : d * 10 ^ suc j ≡ 10 * (d * 10 ^ j) = ap (λ t. d * t) (pow-suc 10 j) ∙ omega in
+    omega (zeros-le d' d i j (omega (a, b, e)) h)
+
+ℕ-apart : (a b : ℕ) → (a ≡ b) ⊎ (a ≢ b)
+ℕ-apart a b = let c : (a < b) ⊎ (a ≡ b) ⊎ (b < a) = omega in
+    elim c [ inl l ↦ inr (λ e. absurd (omega (l, e))) | inr (inl e) ↦ inl e | inr (inr l) ↦ inr (λ e. absurd (omega (l, e))) ]
+
+-- **Without its last zeros, the chosen decimal is the shortest.**
+pub chosen-shortest : (s : Bool) (n p c d j : ℕ) (w : Bool) (k g : ℤ) → 1 ≤ p → 2 ^ (p - 1) ≤ n → n < 2 ^ p → ((w ≡ true) ↔ (n ≡ 2 ^ (p - 1)))
+    → Chosen n w k c g → c ≡ d * 10 ^ j → d % 10 ≢ 0
+    → IsShortest s (k +ℤ pos p) p (n * 2 ^ pad p) d (g +ℤ pos j)
+chosen-shortest s n p c d j w k g one lo hi nw ch ce last =
+    let e = k +ℤ pos p in
+    let m = n * 2 ^ pad p in
+    ( zeros-back s e p m d j g (subst (λ q. ReadsBack s e p m q g) ce (inside-back s n p c w k g one lo hi nw ch.0))
+    , rest )
+  where
+    z : ℤ
+    z = (k -ℤ pos 2) -ℤ g
+    back : ReadsBack s (k +ℤ pos p) p (n * 2 ^ pad p) (d * 10 ^ j) g
+    back = subst (λ q. ReadsBack s (k +ℤ pos p) p (n * 2 ^ pad p) q g) ce (inside-back s n p c w k g one lo hi nw ch.0)
+    -- Another decimal whose last digit is `i` places above the chosen one's.
+    above : (d' i : ℕ) → ReadsBack s (k +ℤ pos p) p (n * 2 ^ pad p) d' (g +ℤ pos i)
+        → (i ≤ j) × (i ≡ j → Preferred (finite_value true (k +ℤ pos p) p (n * 2 ^ pad p)) d d' (g +ℤ pos j))
+    above d' i r =
+        let c' = d' * 10 ^ i in
+        let ins = back-inside s n p c' w k g one lo hi nw (back-zeros s _ p _ d' i g r) in
+        let eq : (c' ≡ c) ⊎ (c' ≢ c) = ℕ-apart c' c in
+        elim eq [
+          inl e ↦
+            let le = zeros-le d' d i j (e ∙ ce) last in
+            ( le
+            , λ ij. let de : d' ≡ d = mul-cancel d' d (10 ^ j) (pow-pos 10 j omega) (subst (λ t. d' * 10 ^ t ≡ d * 10 ^ j) ij (e ∙ ce)) in
+                ((λ l. absurd (omega (l, de))), (λ l. absurd (omega (l, de)))) )
+        | inr ne ↦ 
+            let q = ch.1 c' ins ne in
+            let i1 : i ≤ 1 = small i d' q.0 in
+            let le : i ≤ j = elim (ℕ-apart i 1) [
+                  inl u ↦ reach (elim (q.1 (tens i d' u)) [ inl h ↦ hundred-ten c h | inr h ↦ h.0 ]) u
+                | inr v ↦ omega (i1, v)
+                ] in
+            ( le
+            , λ ij. preferred-zeros _ d d' j g
+                (subst (λ t. Preferred (finite_value true (k +ℤ pos p) p (n * 2 ^ pad p)) t (d' * 10 ^ j) g) ce
+                  (nearer-preferred n p c (d' * 10 ^ j) k g one
+                    (subst (λ t. Nearer n (unit_num z g) (unit_den z g) c (d' * 10 ^ t)) ij (near i i1 ij q)))) )
+        ]
+      where
+        small : (i d' : ℕ) → (d' * 10 ^ i) % 100 ≢ 0 → i ≤ 1
+        small zero d' h = omega
+        small (suc zero) d' h = omega
+        small (suc (suc i)) d' h =
+            absurd (h (ap (λ t. d' * t % 100) (pow-suc 10 (suc i) ∙ ap (λ t. t * 10) (pow-suc 10 i)) ∙ hundreds d' (10 ^ i)))
+          where
+            hundreds : (x y : ℕ) → x * (y * 10 * 10) % 100 ≡ 0
+            hundreds x y = omega
+        tens : (i d' : ℕ) → i ≡ 1 → d' * 10 ^ i % 10 ≡ 0
+        tens i d' u = ap (λ t. d' * 10 ^ t % 10) u ∙ omega
+        hundred-ten : (c : ℕ) → c % 100 ≡ 0 → c % 10 ≡ 0
+        hundred-ten c h = omega
+        reach : c % 10 ≡ 0 → i ≡ 1 → i ≤ j
+        reach h u =
+            let cases : (j ≡ 0) ⊎ (1 ≤ j) = omega in
+            elim cases [
+              inl j0 ↦ let e : c ≡ d = ce ∙ ap (λ t. d * 10 ^ t) j0 ∙ omega in absurd (last (omega (h, e)))
+            | inr jp ↦ omega (jp, u)
+            ]
+        near : (i : ℕ) → i ≤ 1 → i ≡ j → (_ : ((d' * 10 ^ i) % 100 ≢ 0)
+              × ((d' * 10 ^ i) % 10 ≡ 0 → (c % 100 ≡ 0) ⊎ ((c % 10 ≡ 0) × Nearer n (unit_num z g) (unit_den z g) c (d' * 10 ^ i)))
+              × ((c % 10 ≡ 0) ⊎ Nearer n (unit_num z g) (unit_den z g) c (d' * 10 ^ i)))
+            → Nearer n (unit_num z g) (unit_den z g) c (d' * 10 ^ i)
+        near i i1 ij q = elim (ℕ-apart i 1) [
+              inl u ↦
+                let e : c ≡ d * 10 = ce ∙ ap (λ t. d * 10 ^ t) (sym ij ∙ u) ∙ omega in
+                elim (q.1 (tens i d' u)) [ inl h ↦ absurd (last (omega (h, e))) | inr h ↦ h.1 ]
+            | inr v ↦
+                let i0 : i ≡ 0 = omega (i1, v) in
+                let e : c ≡ d = ce ∙ ap (λ t. d * 10 ^ t) (sym ij ∙ i0) ∙ omega in
+                elim q.2 [ inl h ↦ absurd (last (omega (h, e))) | inr h ↦ h ]
+            ]
+    rest : (d' : ℕ) (g' : ℤ) → ReadsBack s (k +ℤ pos p) p (n * 2 ^ pad p) d' g'
+        → (g' ≤ℤ (g +ℤ pos j)) × (g' ≡ g +ℤ pos j → Preferred (finite_value true (k +ℤ pos p) p (n * 2 ^ pad p)) d d' (g +ℤ pos j))
+    rest d' g' r =
+        let cases : (positive_part g + negative_part g' ≤ positive_part g' + negative_part g)
+              ⊎ (positive_part g' + negative_part g < positive_part g + negative_part g') = omega in
+        let a1 = positive_part-add g (pos j) in
+        let a2 = negative_part-add g (pos j) in
+        elim cases [
+          inl up ↦
+            let i = positive_part g' + negative_part g - (positive_part g + negative_part g') in
+            let ge : g' ≡ g +ℤ pos i = eq_of_parts _ _ (omega (positive_part-add g (pos i), negative_part-add g (pos i), up)) in
+            let u = above d' i (subst (λ t. ReadsBack s (k +ℤ pos p) p (n * 2 ^ pad p) d' t) ge r) in
+            ( record { by_parts = omega (u.0, a1, a2, up) }
+            , λ e. u.1 (omega (ap positive_part e, ap negative_part e, a1, a2, up)) )
+        | inr down ↦
+            ( record { by_parts = omega (down, a1, a2) }
+            , λ e. absurd (omega (ap positive_part e, ap negative_part e, a1, a2, down)) )
+        ]

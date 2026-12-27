@@ -1,0 +1,158 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The digits of a float rounded to as many as its precision asks for (`specs/Rounded.antt`).
+//!
+//! The float `n · 2^k` is divided by a power of ten that leaves that many digits before the point, or
+//! one more. What is computed is the floor of twice the quotient, and whether that is exact: it rounds
+//! the quotient, and after a division by 10 also the quotient by the next power. As for the shortest
+//! digits (`shortest.rt`), `2^k / 10^t` is an exact fraction if it is short, and otherwise its top bits,
+//! with more of them taken if an integer is too near.
+
+use base::arithmetic::{DivRem, Pow, SaturatingSub};
+use base::conversion::CheckedFrom;
+use integer::Integer;
+use natural::Natural;
+
+use crate::decimal::{power_of_five, shl_any};
+use crate::shortest::{clear, shl_big, split, ten_place};
+
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌, negative_part, positive_part };
+ghost { from Rattle.base.specs.Rounding use nearest_div };
+
+/// `1 + ⌈prec log₁₀ 2⌉`. Two fractions around `log₁₀ 2` agree on it for most precisions; where they
+/// don't, powers of 5 decide.
+#[total]
+fn digit_count(prec: u64) -> u64
+    requires { 1 ≤ prec }
+    ensures { specs.Rounded.IsDigitCount prec result }
+{
+    let mut less = (prec as u128 * 97879 / 325147) as u64;
+    let more = (prec as u128 * 76573 / 254370) as u64;
+    while less < more {
+        // Whether `10^(less + 1)` is above `2^prec`.
+        if Natural::Small(5).pow(less + 1).significant_bits() > (prec - (less + 1)) as u128 {
+            return less + 2;
+        }
+        less += 1;
+    }
+    less + 2
+}
+
+/// The floor of `x · num / den`, and whether it is exact, if `num / den` is `u / 2^f` or up to `2^s / 2^f`
+/// more; or `None` if an integer is too near.
+#[total]
+fn near_floor(x: &Natural, u: &Natural, f: u128, s: u128) -> Option<(Natural, bool)>
+    requires some { 0 < x.now }
+    requires small { s < 2 ^ 100 }
+    ensures {
+        (h num den : ℕ) (exact : Bool) → result ≡ Some (h, exact) → 0 < den → specs.Shortest.Approximates u.now f s num den
+          → specs.Rounded.Floor (x.now * num) den h exact
+    }
+{
+    let product = x * u;
+    if !clear(&product, f, s + x.significant_bits()) {
+        return None;
+    }
+    Some((&product >> f, false))
+}
+
+/// The floor of `x · 2^z / 5^±j`, with `5^j` below the line if `divide`, and whether it is exact. 5's
+/// power is `m · 2^t`, or up to `2^(b + 2) · 2^t` more if `inexact`.
+#[total]
+fn unit_floor(x: &Natural, divide: bool, z: &Integer, m: Natural, t: Integer, inexact: bool, b: u128, w: u128)
+    -> Option<(Natural, bool)>
+    requires some { 0 < x.now }
+    requires small { b ≤ 2 ^ 71 }
+    requires room { b + 3 ≤ w }
+    requires sized { inexact ≡ true → (2 ^ (w - 1) ≤ m) × (w < 2 ^ 70) }
+    requires positive { 0 < m }
+    ensures none { result ≡ None → inexact ≡ true }
+    ensures {
+        (h j num den k : ℕ) (exact : Bool) → result ≡ Some (h, exact) → t ≡ pos k → (inexact ≡ false → k ≡ 0)
+          → specs.Decimal.Under m k (specs.Decimal.slack inexact b) (5 ^ j)
+          → num ≡ 2 ^ positive_part z.now * cond divide 1 (5 ^ j) → den ≡ 2 ^ negative_part z.now * cond divide (5 ^ j) 1
+          → specs.Rounded.Floor (x.now * num) den h exact
+    }
+{
+    if !inexact {
+        let size = z.unsigned_abs();
+        let (up, down) = if z.sign() { (size, Natural::Small(0)) } else { (Natural::Small(0), size) };
+        let (h, rest) = if divide {
+            split(&shl_big(x.clone(), &up), &shl_big(m, &down), None)
+        } else {
+            split(&shl_big(x * &m, &up), &shl_big(Natural::Small(1), &down), u64::checked_from(&down))
+        };
+        return Some((h, rest == Natural::Small(0)));
+    }
+    if divide {
+        let u = (&(&shl_any(&Natural::Small(1), 2 * w) / &m)).saturating_sub(&shl_any(&Natural::Small(1), b + 4));
+        match u128::checked_from(&(t - z + Integer::from(2 * w))) {
+            Some(f) => near_floor(x, &u, f, b + 5),
+            None => None,
+        }
+    } else {
+        match u128::checked_from(&-(t + z)) {
+            Some(f) => near_floor(x, &m, f, b + 3),
+            None => None,
+        }
+    }
+}
+
+/// `x / y` rounded to the nearest integer, a tie to the even one, from the floor of twice it and whether
+/// that is exact.
+#[total]
+fn round_half(h: &Natural, exact: bool) -> Natural
+    ensures { (x y : ℕ) → 0 < y → specs.Rounded.Floor (2 * x) y h.now exact → result ≡ nearest_div x y }
+{
+    let half = h >> 1u64;
+    if h.bit_at(0) && (!exact || half.bit_at(0)) {
+        half + Natural::Small(1)
+    } else {
+        half
+    }
+}
+
+/// The digits of `n · 2^k`, as an integer, and the place of the last.
+#[total]
+pub fn rounded_digits(n: &Natural, prec: u64, k: &Integer) -> (Natural, Integer)
+    requires some { 1 ≤ prec }
+    requires low { 2 ^ (prec - 1) ≤ n.now }
+    requires high { n.now < 2 ^ prec }
+    ensures { specs.Rounded.Digits prec n.now k.now result.0 result.1 }
+{
+    let count = digit_count(prec);
+    // The float is between `2^top` and `2^(top + 1)`, so between `10^place` and `4 · 10^(place + 1)`.
+    let place = &ten_place(&(k + &Integer::from(prec - 1))) - &Integer::from(count - 1);
+    let j = place.unsigned_abs();
+    let b = j.significant_bits();
+    let z = k - &place;
+    let x = n << 1u64;
+    let limit = Natural::Small(10).pow(count);
+    // Whole limbs, with 33 bits to spare at least.
+    let mut w = (prec as u128 + b + 96) / 64 * 64;
+    loop {
+        let wide = if w < b + 11 { b + 11 } else { w };
+        let (m, t, inexact) = power_of_five(&j, b, wide);
+        if let Some((h, exact)) = unit_floor(&x, place.sign(), &z, m, t, inexact, b, wide) {
+            prove! {
+                specs.Rounded.Floor (2 * n.now * specs.Shortest.unit_num z place) (specs.Shortest.unit_den z place) h exact
+            };
+            let (c, place) = if h < &limit << 1u64 {
+                (round_half(&h, exact), place)
+            } else {
+                let (h, last) = (&h).div_rem(&Natural::Small(10));
+                (round_half(&h, exact && last == Natural::Small(0)), place + Integer::from(1u64))
+            };
+            prove! {
+                (c ≢ 10 ^ count → specs.Rounded.Digits prec n.now k.now c place)
+                  × (c ≡ 10 ^ count → specs.Rounded.Digits prec n.now k.now (c / 10) (place +ℤ pos 1))
+            };
+            if c == limit {
+                return (&c / &Natural::Small(10), place + Integer::from(1u64));
+            }
+            return (c, place);
+        }
+        w *= 2;
+    }
+}

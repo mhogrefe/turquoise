@@ -1,0 +1,285 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The digits of a float rounded to as many as its precision asks for (`rounded.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Rounded ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, false, true, ℤ
+from Rattle.big_exponent_float.crate.needs use
+    rounded-digit_count-loop-less-init-goal, rounded-digit_count-returns-then-significant_bits-prec-goal, rounded-digit_count-loop-less-preserved-goal,
+    rounded-near_floor-returns-goal, rounded-unit_floor-returns-then-not-inexact-clause-unnamed-2-goal, rounded-unit_floor-returns-clause-unnamed-2-goal,
+    rounded-round_half-returns-goal, rounded-rounded_digits-prove-goal, rounded-rounded_digits-prove-in-Some-goal, rounded-rounded_digits-returns-then-eq-goal,
+    rounded-rounded_digits-returns-in-Some-goal
+from Rattle.big_exponent_float.specs.Decimal use Under, slack
+from Rattle.big_exponent_float.specs.Rounded use Digits, Floor
+from Rattle.big_exponent_float.specs.Shortest use Approximates, TenAbove, TenBelow, unit_den, unit_num
+from Rattle.big_exponent_float.specs.Lemmas.PowerOfFive use pow-pos
+from Rattle.big_exponent_float.specs.Lemmas.Rounded use digits-from, half-nearest
+from Rattle.big_exponent_float.specs.Lemmas.Ten use ten-pow
+from Rattle.big_exponent_float.specs.Lemmas.TenPlace use less-below, more-above, unit-product, unit-quotient
+from Rattle.big_exponent_float.specs.Lemmas.Window use pinned
+from Rattle.big_exponent_float.crate.proofs.Shortest use parity, product-place, quotient-place, scale-up, sign-parts, sign-powers
+from RattleIntegers.Integer use leb_ℤ, magnitude, neg_ℤ, negative_part, pos, positive_part, ◌+ℤ◌, ◌-ℤ◌
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod, mod-lt, mul-le-mul_left, mul-le-mul_right, mul-pos, mul_assoc, mul_comm, pow-add, pow-suc, pow-zero
+from std.Logic use inl, inr, ◌↔◌, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- digit_count
+
+pub rounded-digit_count-loop-less-init {𝓁} : rounded-digit_count-loop-less-init-goal {𝓁}
+rounded-digit_count-loop-less-init known =
+    let p = known.args.prec in
+    ( known.requires, omega (known.less.is, known.more.is), omega (known.more.is, known.requires)
+    , less-below p known.less.result known.less.is
+    , more-above p (known.more.result + 1) (omega (known.more.is)) )
+
+-- `5^j` against `2^(p - j)` is `10^j` against `2^p`.
+ten-split : (p j : ℕ) → j ≤ p → (10 ^ j ≡ 2 ^ j * 5 ^ j) × (2 ^ p ≡ 2 ^ j * 2 ^ (p - j))
+ten-split p j h = (ten-pow j ∙ omega, ap (λ t. 2 ^ t) {x = p} {y = j + (p - j)} (omega h) ∙ pow-add 2 j (p - j))
+
+pub rounded-digit_count-returns-then-significant_bits-prec {𝓁} : rounded-digit_count-returns-then-significant_bits-prec-goal {𝓁}
+rounded-digit_count-returns-then-significant_bits-prec known =
+    let p = known.args.prec in
+    let l = known.loop-less.less in
+    let (one, lm, mp, lo, hi) = known.loop-less.invariant in
+    let j = l + 1 in
+    let t = ten-split p j (omega (known.loop-less-test.is, mp)) in
+    let B = known.significant_bits.result in
+    let big : 2 ^ (p - j) ≤ 5 ^ j = omega (two-pow-le-two-pow (p - j) (B - 1) (omega known.if-significant_bits-prec.is),
+        known.significant_bits.ensures.needed (omega known.if-significant_bits-prec.is), known.pow.ensures.value) in
+    (omega, subst (λ i. 10 ^ i ≤ 2 ^ p) {x = l} {y = l + 2 - 2} omega lo
+      , subst (λ i. 2 ^ p ≤ 10 ^ i) {x = j} {y = l + 2 - 1} omega (omega (t, mul-le-mul_left (2 ^ j) big)))
+
+pub rounded-digit_count-loop-less-preserved {𝓁} : rounded-digit_count-loop-less-preserved-goal {𝓁}
+rounded-digit_count-loop-less-preserved known =
+    let p = known.args.prec in
+    let l = known.loop-less.less in
+    let (one, lm, mp, lo, hi) = known.loop-less.invariant in
+    let j = l + 1 in
+    let t = ten-split p j (omega (known.loop-less-test.is, mp)) in
+    let B = known.significant_bits.result in
+    let small : 5 ^ j ≤ 2 ^ (p - j) = omega (two-pow-le-two-pow B (p - j) (omega known.if-significant_bits-prec.is),
+        known.significant_bits.ensures.below, known.pow.ensures.value) in
+    let r : 10 ^ j ≤ 2 ^ p = omega (t, mul-le-mul_left (2 ^ j) small) in
+    (one, omega (known.less-2.is, known.loop-less-test.is), mp, subst (λ i. 10 ^ i ≤ 2 ^ p) (sym known.less-2.is) r, hi)
+
+-- ---- The floor
+
+floor-of : (x y h r : ℕ) (e : Bool) → 0 < y → x ≡ h * y + r → r < y → ((e ≡ true) ↔ (r ≡ 0)) → Floor x y h e
+floor-of x y h r e yp d l z =
+    let dm = div-add-mod x y in
+    let m = mod-lt x yp in
+    let q : h ≡ x / y = same h (x / y) (omega (d, dm, l, m, mul_comm y (x / y))) (omega (d, dm, l, m, mul_comm y (x / y))) in
+    let re : x % y ≡ r = omega (d, dm, mul_comm y (x / y), ap (λ t. t * y) q) in
+    (q, ((λ i. re ∙ z.0 i), (λ i. z.1 (sym re ∙ i))))
+  where
+    same : (a b : ℕ) → a * y < b * y + y → b * y < a * y + y → a ≡ b
+    same a b h k =
+        let c : (a < b) ⊎ (a ≡ b) ⊎ (b < a) = omega in
+        elim c [
+          inl t ↦ absurd (omega (k, mul-le-mul_right {m = a + 1} {n = b} y (omega t)))
+        | inr (inl t) ↦ t
+        | inr (inr t) ↦ absurd (omega (h, mul-le-mul_right {m = b + 1} {n = a} y (omega t)))
+        ]
+
+-- Strictly between two integers, it is not exact.
+floor-between : (x y h : ℕ) → 0 < y → h * y < x → x < (h + 1) * y → Floor x y h false
+floor-between x y h yp lo hi =
+    floor-of x y h (x - h * y) false yp (omega lo) (omega (lo, hi)) ((λ e. absurd (cc e)), (λ e. absurd (omega (e, lo))))
+
+pub rounded-near_floor-returns {𝓁} : rounded-near_floor-returns-goal {𝓁}
+rounded-near_floor-returns known h num den exact so dp appr =
+    let x = known.args.x.now in
+    let u = known.args.u.now in
+    let f = known.args.f in
+    let s = known.args.s in
+    let B = known.significant_bits.result in
+    let e : (known.shr.result ≡ h) × (false ≡ exact) = grind only so in
+    let c = known.clear.ensures.value known.if-not-clear.is in
+    let pe : known.mul-product.result ≡ x * u = known.mul-product.ensures.value in
+    let room : x * 2 ^ s ≤ 2 ^ (s + B) = omega (pow-add 2 s B, mul-le-mul_right {m = x} {n = 2 ^ B} (2 ^ s) (omega known.significant_bits.ensures.below)) in
+    let p = pinned x u (2 ^ s) (2 ^ (s + B)) f num den known.mul-product.result dp known.requires.some appr.0 appr.1 room pe c.0 c.1 in
+    let he : h ≡ known.mul-product.result / 2 ^ f = sym e.0 ∙ known.shr.ensures.value in
+    subst (λ i. Floor (x * num) den h i) e.1
+      (floor-between (x * num) den h dp (subst (λ i. i * den < x * num) (sym he) p.0) (subst (λ i. x * num < (i + 1) * den) (sym he) p.1))
+
+exact-power : (m j k b : ℕ) (i : Bool) → i ≡ false → k ≡ 0 → Under m k (slack i b) (5 ^ j) → m ≡ 5 ^ j
+exact-power m j t b i ie te u = omega (subst (λ x. Under m x 0 (5 ^ j)) te (subst (λ x. Under m t (slack x b) (5 ^ j)) ie u))
+
+pub rounded-unit_floor-returns-then-not-inexact-clause-unnamed-2 {𝓁} : rounded-unit_floor-returns-then-not-inexact-clause-unnamed-2-goal {𝓁}
+rounded-unit_floor-returns-then-not-inexact-clause-unnamed-2 known h j num den k exact so te small under ne de =
+    let x = known.args.x.now in
+    let z = known.args.z.now in
+    let m = known.args.m in
+    let ie = known.if-not-inexact.is in
+    let me = exact-power m j k known.args.b known.args.inexact ie (small ie) under in
+    let up = known.if-sign.value-field-0 in
+    let dn = known.if-sign.value-field-1 in
+    let sp : (up ≡ positive_part z) × (dn ≡ negative_part z) =
+        sign-parts z known.sign.result up dn known.unsigned_abs-size.result known.sign.ensures.value known.unsigned_abs-size.ensures.value
+          (elim known.if-sign.branch [
+            inl w ↦ inl (w.if-sign.is, w.value-field-0-is, w.value-field-1-is)
+          | inr w ↦ inr (w.if-sign.is, w.value-field-0-is, w.value-field-1-is) ]) in
+    let e : (known.if-divide.value-field-0 ≡ h) × (known.eq.result ≡ exact) = grind only so in
+    let r = known.if-divide.value-field-1 in
+    let core : (x * num ≡ known.if-divide.value-field-0 * den + r) × (r < den) = elim known.if-divide.branch [
+          inl w ↦
+            let v = w.split-h.ensures.value in
+            let a : w.shl_big.result ≡ x * num = w.shl_big.ensures.value ∙ ap (λ t. t * 2 ^ up) (grind (w.clone.ensures.value))
+                ∙ ap (λ t. x * 2 ^ t) sp.0 ∙ ap (λ t. x * t) (sym (ne ∙ ap (λ i. 2 ^ positive_part z * cond i 1 (5 ^ j)) w.if-divide.is ∙ omega)) in
+            let b : w.shl_big-then-divide.result ≡ den = w.shl_big-then-divide.ensures.value ∙ ap (λ t. m * 2 ^ t) sp.1 ∙ ap (λ t. t * 2 ^ negative_part z) me
+                ∙ mul_comm _ _ ∙ sym (de ∙ ap (λ i. 2 ^ negative_part z * cond i (5 ^ j) 1) w.if-divide.is) in
+            rw (w.value-field-0-is, w.value-field-1-is, sym a, sym b) v
+        | inr w ↦
+            let v = w.split-h-else-divide.ensures.value in
+            let a : w.shl_big-else-divide.result ≡ x * num = w.shl_big-else-divide.ensures.value ∙ ap (λ t. t * 2 ^ up) w.mul.ensures.value
+                ∙ ap (λ t. x * m * 2 ^ t) sp.0 ∙ ap (λ t. x * t * 2 ^ positive_part z) me ∙ mul_assoc x (5 ^ j) (2 ^ positive_part z) ∙ ap (λ t. x * t) (mul_comm _ _)
+                ∙ ap (λ t. x * t) (sym (ne ∙ ap (λ i. 2 ^ positive_part z * cond i 1 (5 ^ j)) w.if-divide.is)) in
+            let b : w.shl_big-else-divide-2.result ≡ den = w.shl_big-else-divide-2.ensures.value ∙ ap (λ t. 1 * 2 ^ t) sp.1 ∙ mul_comm _ _
+                ∙ sym (de ∙ ap (λ i. 2 ^ negative_part z * cond i (5 ^ j) 1) w.if-divide.is) in
+            rw (w.value-field-0-is, w.value-field-1-is, sym a, sym b) v
+        ] in
+    let ex : (known.eq.result ≡ true) ↔ (r ≡ 0) = ((λ i. grind only (i, known.eq.ensures.value)), (λ i. grind only (i, known.eq.ensures.value))) in
+    subst (λ i. Floor (x * num) den i exact) e.0 (subst (λ i. Floor (x * num) den known.if-divide.value-field-0 i) e.1
+      (floor-of (x * num) den known.if-divide.value-field-0 r known.eq.result (omega core.1) core.0 core.1 ex))
+
+pub rounded-unit_floor-returns-clause-unnamed-2 {𝓁} : rounded-unit_floor-returns-clause-unnamed-2-goal {𝓁}
+rounded-unit_floor-returns-clause-unnamed-2 known h j num den k exact so te small under ne de =
+    let z = known.args.z.now in
+    let m = known.args.m in
+    let b = known.args.b in
+    let ie = known.if-not-inexact.is in
+    let u5 : (m * 2 ^ k ≤ 5 ^ j) × (5 ^ j ≤ (m + 2 ^ (b + 2)) * 2 ^ k) =
+        subst (λ i. Under m k (slack i b) (5 ^ j)) ie under in
+    let dp : 0 < den = rw de (den-pos known.args.divide) in
+    elim known.if-divide-2.branch [
+      inl v ↦ elim v.match-checked_from.branch [
+          inl q ↦
+            let f = q.in-Some.field-0 in
+            let W = known.args.w in
+            let ue : v.saturating_sub-u.result ≡ 2 ^ (2 * W) / m - 2 ^ (b + 4) =
+                omega (v.saturating_sub-u.ensures.value, v.shl_any-then-divide.ensures.value, v.div.ensures.value.1
+                  ∙ ap (λ t. t / m) {y = 2 ^ (2 * W)} (omega v.shl_any.ensures.value)) in
+            let pl : f + positive_part z ≡ k + 2 * W + negative_part z = quotient-place z k (2 * W) f (grind_qf) in
+            let ne' : num ≡ 2 ^ positive_part z = ne ∙ ap (λ i. 2 ^ positive_part z * cond i 1 (5 ^ j)) v.if-divide-2.is ∙ omega in
+            let de' : den ≡ 2 ^ negative_part z * 5 ^ j = de ∙ ap (λ i. 2 ^ negative_part z * cond i (5 ^ j) 1) v.if-divide-2.is in
+            let uq = unit-quotient m k b W (5 ^ j) u5.0 u5.1 (known.requires.sized ie).0 (omega known.requires.room) in
+            let x : 2 ^ positive_part z * 2 ^ f ≡ 2 ^ negative_part z * 2 ^ (k + 2 * W) =
+                sym (pow-add 2 (positive_part z) f) ∙ ap (λ t. 2 ^ t) (omega pl) ∙ pow-add 2 (negative_part z) (k + 2 * W) in
+            let ap' = scale-up (2 ^ (2 * W) / m - 2 ^ (b + 4)) (2 ^ (k + 2 * W)) (2 ^ positive_part z) (2 ^ (b + 5)) (2 ^ f)
+                (2 ^ negative_part z) (5 ^ j) uq (two-pow-pos (negative_part z)) x in
+            q.near_floor.ensures.value h num den exact (sym q.value-is ∙ sym v.value-is ∙ so) dp (rw (ue, ne', de') ap')
+        | inr q ↦ absurd (grind only (q.value-is, v.value-is, so)) ]
+    | inr v ↦ elim v.match-checked_from-else-divide.branch [
+          inl q ↦
+            let f = q.in-Some-checked_from.field-0 in
+            let pl = product-place z k f (grind_qf) in
+            let ne' : num ≡ 5 ^ j =
+                ne ∙ ap (λ i. 2 ^ positive_part z * cond i 1 (5 ^ j)) v.if-divide-2.is ∙ ap (λ i. 2 ^ i * 5 ^ j) pl.0 ∙ omega in
+            let de' : den ≡ 2 ^ (k + f) = de ∙ ap (λ i. 2 ^ negative_part z * cond i (5 ^ j) 1) v.if-divide-2.is ∙ ap (λ i. 2 ^ i * 1) pl.1 ∙ omega in
+            q.near_floor-in-Some.ensures.value h num den exact (sym q.value-is ∙ sym v.value-is ∙ so) dp
+              (rw (ne', de') (unit-product m k f b (5 ^ j) u5.0 u5.1))
+        | inr q ↦ absurd (grind only (q.value-is, v.value-is, so)) ]
+    ]
+  where
+    den-pos : (i : Bool) → 0 < 2 ^ negative_part known.args.z.now * cond i (5 ^ j) 1
+    den-pos true = mul-pos (two-pow-pos (negative_part known.args.z.now)) (pow-pos 5 j omega)
+    den-pos false = omega (two-pow-pos (negative_part known.args.z.now))
+
+-- ---- round_half
+
+pub rounded-round_half-returns {𝓁} : rounded-round_half-returns-goal {𝓁}
+rounded-round_half-returns known x y yp fl =
+    let h = known.args.h.now in
+    let q : known.shr-half.result ≡ h / 2 = known.shr-half.ensures.value ∙ omega in
+    let p = parity h known.bit_at.result known.bit_at.ensures.value in
+    half-nearest x y h known.after-if-bit_at.value known.args.exact yp fl
+      (elim known.after-if-bit_at.branch [
+        inl w ↦
+          let r : known.after-if-bit_at.value ≡ h / 2 + 1 = w.value-is ∙ w.add.ensures.value ∙ ap (λ t. t + 1) q in
+          elim w.after-if-not-exact.branch [
+            inl v ↦ inr (inl (p.0 w.if-bit_at.is, v.if-not-exact.is, r))
+          | inr v ↦
+              let o = (parity known.shr-half.result v.bit_at-else-not-exact.result v.bit_at-else-not-exact.ensures.value).0 v.if-bit_at-else-not-exact.is in
+              inr (inr (p.0 w.if-bit_at.is, v.if-not-exact.is, omega (r, o, q))) ]
+      | inr w ↦
+          let r : known.after-if-bit_at.value ≡ h / 2 = w.value-is ∙ q in
+          elim w.not-then-bit_at.branch [
+            inl v ↦ inl (p.1 v.if-bit_at.is, r)
+          | inr v ↦
+              let o = (parity known.shr-half.result v.bit_at-else-not-exact.result v.bit_at-else-not-exact.ensures.value).1 v.if-bit_at-else-not-exact.is in
+              inr (inr (p.0 v.if-bit_at.is, v.if-not-exact.is, omega (r, o, q))) ]
+      ])
+
+-- ---- rounded_digits
+
+pub rounded-rounded_digits-prove {𝓁} : rounded-rounded_digits-prove-goal {𝓁}
+rounded-rounded_digits-prove known =
+    let g = known.sub-place.result in
+    let z = known.sub-z.result in
+    let br = known.power_of_five-m.ensures.bracket in
+    let q = sign-powers g known.sign.result known.unsigned_abs-j.result known.sign.ensures.value known.unsigned_abs-j.ensures.value in
+    let xe : known.shl-x.result ≡ 2 * known.args.n.now = grind_qf in
+    subst (λ x. Floor (x * unit_num z g) (unit_den z g) known.in-Some.field-0.0 known.in-Some.field-0.1) xe
+      (known.unit_floor.ensures.unnamed-2 _ known.unsigned_abs-j.result (unit_num z g) (unit_den z g) br.0 _ known.in-Some.is br.1 br.3 br.2
+        (ap (λ t. 2 ^ positive_part z * t) q.0) (ap (λ t. 2 ^ negative_part z * t) q.1))
+
+pub rounded-rounded_digits-prove-in-Some {𝓁} : rounded-rounded_digits-prove-in-Some-goal {𝓁}
+rounded-rounded_digits-prove-in-Some known =
+    let n = known.args.n.now in
+    let p = known.args.prec in
+    let k = known.args.k.now in
+    let N = known.digit_count-count.result in
+    let g = known.ten_place.result in
+    let h = known.in-Some.field-0.0 in
+    let ex = known.in-Some.field-0.1 in
+    let c = known.if.value-field-0 in
+    let ke : known.add.result ≡ k +ℤ pos (p - 1) = known.add.ensures.value ∙ ap (λ t. k +ℤ t) known.from.ensures.value in
+    let ge : known.sub-place.result ≡ g -ℤ pos (N - 1) = known.sub-place.ensures.value ∙ ap (λ t. g -ℤ t) known.from-2.ensures.value in
+    let ze : known.sub-z.result ≡ k -ℤ known.sub-place.result = known.sub-z.ensures.value in
+    let fl : Floor (2 * n * unit_num (k -ℤ (g -ℤ pos (N - 1))) (g -ℤ pos (N - 1))) (unit_den (k -ℤ (g -ℤ pos (N - 1))) (g -ℤ pos (N - 1))) h ex =
+        subst (λ t. Floor (2 * n * unit_num (k -ℤ t) t) (unit_den (k -ℤ t) t) h ex) ge
+          (subst (λ z. Floor (2 * n * unit_num z known.sub-place.result) (unit_den z known.sub-place.result) h ex) ze known.prove) in
+    let all = digits-from p N n k g h ex known.requires.some known.requires.low known.requires.high known.digit_count-count.ensures.value
+        (subst (λ K. TenBelow g K) ke known.ten_place.ensures.below) (subst (λ K. TenAbove (g +ℤ pos 1) (K -ℤ pos 1)) ke known.ten_place.ensures.above) fl in
+    let le : known.shl.result ≡ 2 * 10 ^ N = omega (known.shl.ensures.value, known.pow-limit.ensures.value) in
+    let Both : ℤ → Type 0 = λ t. (c ≢ 10 ^ N → Digits p n k c t) × (c ≡ 10 ^ N → Digits p n k (c / 10) (t +ℤ pos 1)) in
+    elim known.if.branch [
+      inl w ↦
+        let lt : h < known.shl.result = elim known.after-match-partial_cmp.branch [
+            inl v ↦ grind (known.partial_cmp.ensures.value, v.in-Some-partial_cmp.is, v.in-Less.is)
+          | inr v ↦ absurd (grind_qf (v.value-is, w.if.is)) ] in
+        subst Both (sym (w.value-field-1-is ∙ ge))
+          (all.0 (omega (lt, le)) c (λ x y yp f. w.value-field-0-is ∙ w.round_half.ensures.value x y yp f))
+    | inr w ↦
+        let ge2 : known.shl.result ≤ h = elim known.after-match-partial_cmp.branch [
+            inl v ↦ absurd (grind_qf (v.value-is, w.if.is))
+          | inr v ↦ grind (known.partial_cmp.ensures.value, v.not-in-Some-in-Some.branch) ] in
+        let dr : (w.div_rem-h.result.0 ≡ h / 10) × (w.div_rem-h.result.1 ≡ h % 10) = grind_qf in
+        let both : (w.after-if-exact.value ≡ true) ↔ ((ex ≡ true) × (h % 10 ≡ 0)) = elim w.after-if-exact.branch [
+            inl v ↦ ((λ _. (v.if-exact.is, sym dr.1 ∙ grind only (v.if-eq.is, v.eq.ensures.value))), (λ _. v.value-is))
+          | inr v ↦ ((λ e. absurd (cc (e, v.value-is))), (λ e. elim v.not-then-exact.branch [
+                inl u ↦ absurd (cc (e.0, u.if-exact.is))
+              | inr u ↦ absurd (grind only (dr.1 ∙ e.1, u.if-eq.is, u.eq.ensures.value)) ])) ] in
+        subst Both (sym (w.value-field-1-is ∙ w.add-else.ensures.value ∙ ap (λ t. known.sub-place.result +ℤ t) w.from-else.ensures.value ∙ ap (λ t. t +ℤ pos 1) ge))
+          (all.1 (omega (ge2, le)) c w.after-if-exact.value both
+            (λ x y yp f. w.value-field-0-is ∙ w.round_half-else.ensures.value x y yp
+              (subst (λ i. Floor (2 * x) y i w.after-if-exact.value) (sym dr.0) f)))
+    ]
+
+pub rounded-rounded_digits-returns-then-eq {𝓁} : rounded-rounded_digits-returns-then-eq-goal {𝓁}
+rounded-rounded_digits-returns-then-eq known =
+    let e : known.if.value-field-0 ≡ 10 ^ known.digit_count-count.result =
+        grind only (known.if-eq-in-Some.is, known.eq-in-Some.ensures.value) ∙ known.pow-limit.ensures.value in
+    let a : known.div.result ≡ known.if.value-field-0 / 10 = grind_qf in
+    let b : known.add-then-eq.result ≡ known.if.value-field-1 +ℤ pos 1 =
+        known.add-then-eq.ensures.value ∙ ap (λ t. known.if.value-field-1 +ℤ t) known.from-then-eq.ensures.value in
+    rw (a, b) (known.prove-in-Some.1 e)
+
+pub rounded-rounded_digits-returns-in-Some {𝓁} : rounded-rounded_digits-returns-in-Some-goal {𝓁}
+rounded-rounded_digits-returns-in-Some known =
+    known.prove-in-Some.0 (λ e. absurd (grind only (e ∙ sym known.pow-limit.ensures.value, known.if-eq-in-Some.is, known.eq-in-Some.ensures.value)))

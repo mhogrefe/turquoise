@@ -2220,3 +2220,44 @@ the Toom-3 notes:
 - **One goal's answer can serve another**: `small` follows from `quotient`, called with the same `known`.
 - **Time first, prove after**, in a scratch program in the Rust dialect with run-time checks in place of the
   preconditions. It showed that the base case, not the recursion, needed tuning.
+
+## Shortest decimal output (2026-12-27)
+
+- **State the definition over all decimals, and an integer form for the code.** `IsShortest` speaks of
+  every `d · 10^g` that rounds to the float; `Chosen` only of the integers in one window. One lemma
+  (`chosen-shortest`) joins them, and the code's proofs never see a rational.
+- **Count in quarters of the last place**: the ends of the interval, the middle and the narrower side
+  of a power of 2 are then all integers.
+- **A window needs three facts**: which integers are inside (both ways), and `⌊2x⌋`. The nearest
+  multiple, with its ties, follows from those by `omega`.
+- **Share the layout, not the proof of it.** `push_digits` returns whether an exponent must follow, and
+  the hexadecimal and the decimal text each prove their own exponent.
+- **`++` associates to the left in a chain** in clauses and AnTT: `A ++ B ++ C` is `(A ++ B) ++ C`,
+  except before `∷`. Write the claim so and use `append_assoc` once, at the end.
+- **Another crate's `proofs` can't be cited**, only its contracts, specs and lemmas: a fact that a caller
+  needs belongs in an `ensures` (`Natural::decimal_bytes`).
+- **`prove!`'s claim is `known.prove`**, the next `known.prove-2`, and in an arm `known.prove-in-Some`. A
+  `requires` of the function that was called isn't a fact for later goals: `prove!` it first.
+- **Omega proves no equation of `ℤ`**, but `eq_of_parts` with the laws of the two parts turns one into two
+  equations of `ℕ`.
+- **`mul-le-mul_right` takes its implicits as `{m = } {n = }`**; for a `<`, give it `suc`'s form by
+  `omega`.
+- **A proved contract says nothing of time.** `Natural`'s decimal text was right, and quadratic at
+  large sizes: each power was divided by once, so half the number could reach the base case.
+  Timing 3 million bits against Malachite showed it. Time a size ten times past the largest you care for.
+- **Test what a doc comment says.** One said that a `Float` from an `f64` writes Rust's digits. It
+  doesn't: `from_f64` keeps the bits that the value needs, so 2^-3 has one bit and writes `0.1`.
+
+## Decimal output with a fixed number of digits (2026-12-27)
+
+- **One floor serves two roundings.** `⌊2x⌋` and whether it is exact determine `x` rounded to the
+  nearest, ties to even, and `⌊2x / 10⌋` with its own flag determines `x / 10` rounded: `floor-ten` and
+  `half-nearest`. So a digit too many costs a division by 10, not another product, and nothing is
+  rounded twice.
+- **`10^(N-1) ≥ 2^p` is all that the round trip needs** (`digits-back`): half a unit of the last digit
+  is then less than half a unit of the float's last place, or a quarter for a power of 2. The proof of
+  reading takes `ReadsBack` alone, so it serves this text and the shortest.
+- **Turn a branch's facts into one `prove!` before the next branch.** `rounded_digits` states what holds
+  for `c ≢ 10^N` and for `c ≡ 10^N`; the two returns then take a line each.
+- **Test where the fast path gives up.** The two fractions around `log₁₀ 2` differ first at 254,370 bits,
+  which no random test of ordinary floats would reach.

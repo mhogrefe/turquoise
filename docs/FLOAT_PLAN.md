@@ -323,7 +323,19 @@ Next, in order:
    `None` means that it denotes nothing. The same results as Malachite on 60,000 texts and as MPFR
    on 160,000 in five modes, ties and the ends of the range among them (`benches/float_dec`).
    An exponent beyond an `i64` is read, where Malachite gives `None`.
-19. **Next**, the end of step 8: shortest decimal output.
+19. **Done 2026-12-27**, the end of step 8: decimal output, for both float types. `{}` and
+   `to_decimal_string` follow Malachite: `1 + ⌈p log₁₀ 2⌉` significant digits for the precision `p`,
+   correctly rounded, a tie to the even digit, zeros at the end kept (`0.10000000000000001`,
+   `1.0000000000000000`); `{:#}` and `to_decimal_string_with_precision` add the precision
+   (`0.10000000000000001#53`), as Malachite's `ComparableFloat` does. The text is Malachite's on
+   60,008 floats. The contract is `Digits` in `big_exponent_float/specs/Rounded.antt`.
+   `to_shortest_string` instead writes the shortest decimal that rounds to the float, the nearest of
+   several, and the greater on a tie (`IsShortest` in `specs/Shortest.antt`): Rust's digits for an
+   `f64` at 53 bits. Azurite's differs at ties, which go to even. `decimal-round-trip` and
+   `shortest-round-trip` prove that either text with the precision is read back as the same float,
+   the sign of a zero included. Unlike Malachite, `{}` obeys the formatter's width and `+`, as an
+   integer's text does; a precision (`{:.3}`) is ignored, as Malachite does.
+20. **Next**.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 

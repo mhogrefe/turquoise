@@ -1,0 +1,141 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `Float`s as decimal text. With `dump`, prints random floats of 53 bits as the bits of the `f64`
+//! and the text, and others as hexadecimal and decimal text, to be checked by another program.
+//! Otherwise checks that random floats are read back from their texts, and times floats of several sizes.
+
+#![dialect(Rust)]
+
+use base::rounding::RoundingMode;
+use float::Float;
+use natural::Natural;
+use std::hint::black_box;
+use std::time::Instant;
+
+fn next(state: &mut u64) -> u64 {
+    // xorshift64
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+// `prec` random bits with the top one set, times `2^e`.
+fn random_float(s: &mut u64, prec: u64, e: i64) -> Float {
+    let mut n = Natural::from(next(s) | (1u64 << 63));
+    let mut bits = 64;
+    while bits < prec {
+        n = (n << 64u64) + Natural::from(next(s));
+        bits += 64;
+    }
+    n = n >> (bits - prec);
+    if prec == 0 {
+        panic!("precision 0");
+    }
+    Float::from_natural_prec_round(n, prec, RoundingMode::Nearest).0 << e
+}
+
+// Floats whose texts are hard: random ones, powers of 2, and those beside round numbers.
+fn mixed_float(s: &mut u64, i: u64) -> Float {
+    let prec = 1 + next(s) % (if i % 16 == 0 { 1500 } else if i % 2 == 0 { 140 } else { 12 });
+    let reach = if i % 32 == 0 { 40000 } else if i % 3 == 0 { 20 } else { 400 };
+    let e = (next(s) % (2 * reach)) as i64 - reach as i64;
+    let x = if next(s) % 8 == 0 {
+        Float::from_natural_prec_round(Natural::from(1u64), prec, RoundingMode::Nearest).0 << e
+    } else if next(s) % 4 == 0 {
+        let mut n = Natural::from(1 + next(s) % 200);
+        for _ in 0..next(s) % 40 {
+            n = n * Natural::from(5u64);
+        }
+        Float::from_natural_prec_round(n, prec, RoundingMode::Nearest).0 << (e / 16)
+    } else {
+        random_float(s, prec, e)
+    };
+    if next(s) % 2 == 0 { -x } else { x }
+}
+
+fn measure(xs: &Vec<Float>, n: usize, shortest: bool) -> f64 {
+    let mut best = f64::MAX;
+    for _ in 0..3 {
+        let t = Instant::now();
+        for i in 0..n {
+            let x = black_box(&xs[i % 16]);
+            black_box(if shortest { x.to_shortest_string() } else { x.to_decimal_string() });
+        }
+        let ns = t.elapsed().as_nanos() as f64 / n as f64;
+        if ns < best {
+            best = ns;
+        }
+    }
+    best
+}
+
+fn main() {
+    let mut s = 0x9e3779b97f4a7c15u64;
+    if std::env::args().count() > 1 {
+        for i in 0..300000u64 {
+            let mut bits = next(&mut s);
+            match i % 8 {
+                0 => bits &= !((1u64 << 52) - 1),
+                1 => bits = ((next(&mut s) % 100000) as f64).to_bits(),
+                2 => bits = ((next(&mut s) % 100000) as f64 / 1000.0).to_bits(),
+                3 => bits = (bits & ((1u64 << 52) - 1)) | ((1023 + next(&mut s) % 70) << 52),
+                _ => {}
+            }
+            let exponent = bits >> 52 & 2047;
+            if exponent != 0 && exponent != 2047 {
+                println!("f {:016x} {}", bits, Float::from_f64_prec_round(f64::from_bits(bits), 53, RoundingMode::Nearest).0.to_shortest_string());
+            }
+        }
+        for i in 0..60000u64 {
+            let x = mixed_float(&mut s, i);
+            println!("x {} {:#} {}", x.to_hex_string(), x, x.to_shortest_string_with_precision());
+        }
+        // Precisions at which two fractions around the logarithm of 2 say different numbers of digits.
+        for prec in [254369u64, 254370, 254371, 508740] {
+            for e in [-(prec as i64), 100] {
+                let x = random_float(&mut s, prec, e);
+                println!("x {} {:#} {}", x.to_hex_string(), x, x.to_shortest_string_with_precision());
+            }
+        }
+        return;
+    }
+    let mut bad = 0u64;
+    for i in 0..60000u64 {
+        let x = mixed_float(&mut s, i);
+        for text in [x.to_decimal_string_with_precision(), x.to_shortest_string_with_precision()] {
+            let same = match Float::from_decimal_string(&text) {
+                Some(y) => y.to_hex_string() == x.to_hex_string(),
+                None => false,
+            };
+            if !same {
+                bad += 1;
+            }
+        }
+    }
+    println!("not read back: {}", bad);
+    println!("{} {} {:#} {:#} {:#}", Float::NaN, Float::Infinity(false), Float::Zero(false), Float::Zero(true), Float::from_f64(0.1));
+
+    println!("prec exp ns shortest");
+    let cases: [(u64, i64); 20] = [
+        (24, -24), (53, -53), (53, -20), (53, 100), (53, -1000), (53, 900), (53, 100000), (53, -100000), (53, 100000000),
+        (64, -64), (128, -128), (128, -1000), (256, -256), (1024, -1024), (1024, 100000), (4096, -4096), (33216, -33216),
+        (33216, 100000), (332192, -332192), (3321920, -3321920),
+    ];
+    for (p, e) in cases {
+        let mut x = 88172645463325252u64;
+        let mut xs = Vec::new();
+        for _ in 0..16u64 {
+            xs.push(random_float(&mut x, p, e));
+        }
+        let t = Instant::now();
+        black_box(xs[0].to_decimal_string());
+        let one = t.elapsed().as_nanos() as usize + 1;
+        let n = 15000000 / one;
+        let n = if n < 1 { 1 } else if n > 200000 { 200000 } else { n };
+        println!("{} {} {:.0} {:.0}", p, e, measure(&xs, n, false), measure(&xs, n, true));
+    }
+}
