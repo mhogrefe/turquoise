@@ -346,7 +346,11 @@ Next, in order:
 22. (done 2026-12-27) `Float` to `Integer` and `Natural`: rounded (`to_integer_round`, `to_natural_round`, with
    preconditions where Malachite's `rounding_from` panics) and exact (`to_integer`, `to_natural`, an
    `Option`). `benches/float_integer` agrees with Malachite 0.14 in value and ordering.
-23. **Next**: `round_to_integer_then_prec_round` (two roundings) and ties away from zero.
+23. (done 2026-12-27) `round_to_integer_then_prec_round`: to an integer, then to a precision, two roundings
+   in one pass. `benches/float_then` agrees with Malachite 0.14 in value, precision and ordering, in all 25
+   pairs of modes other than Exact.
+24. **Next**: `round_to_integer_ties_away_then_prec_round`, the first rounding to the nearest with ties away
+   from zero.
 
 ## Against MPFR
 

@@ -1,0 +1,684 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Two roundings in one step (`twice.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Twice ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Lemmas.Rounding use bit-is, ceiling-order, exact-order, floor-order, low-bits, nearest-above, nearest-below, round-exact
+from Rattle.base.specs.Rounding use ceiling_div, nearest_div, round_div
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, nat_cmp
+from Rattle.limbs_float.crate.needs use twice-bits_alike-limbs-init-goal, twice-bits_alike-limbs-preserved-goal, twice-bits_alike-returns-then-low_word-fill-2-goal,
+    twice-bits_alike-returns-then-xs-fill-goal, twice-bits_alike-overflow_sub-mask-2-goal, twice-bits_alike-returns-goal, twice-bits_alike-returns-then-low_word-fill-goal,
+    twice-bits_alike-scan-preserved-goal, twice-low_word-returns-goal, twice-round_up_after-returns-clause-exact-goal,
+    twice-round_up_after-returns-clause-up-goal, twice-round_up_after-returns-then-top-up-clause-exact-goal,
+    twice-round_up_after-returns-then-top-up-clause-up-goal, twice-round_up_twice-returns-clause-order-goal, twice-round_up_after-returns-clause-floor-goal,
+    twice-round_up_twice-returns-clause-inexact-goal, twice-round_up_twice-returns-clause-up-goal
+from Rattle.limbs_float.crate.proofs use small-pow, word-split
+from Rattle.limbs_value.specs.Lemmas.Value use limb-lt, limbs-of-items
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from native.Bits use bit_and-two-pow-sub-one, test_bit, test_bit-div-two-pow, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.List use drop, get_elem?-eq-get_or, get_or, get_or-eq_default, length
+from native.Nat use add-mul-div_left, add-mul-mod_self_left, div-add-mod, div-div-eq-div-mul, div-eq_of_lt, mod-eq_of_lt, mod-lt, mod-mod, mod-one,
+    mul-add, mul-le-mul_left, mul-lt-mul_of_pos_left, mul-lt-mul_of_pos_right, mul_assoc, mul_comm, pow-add, pow-suc
+from std.Bool use Bool, beq, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Runs of equal bits
+
+-- `k` bits, all 1 or all 0.
+abbrev fill : Bool → ℕ → ℕ
+fill ones k = cond ones (2 ^ k - 1) 0
+
+-- The low bits in two steps.
+mod-two : (Y A B : ℕ) → 0 < A → 0 < B → Y % (A * B) ≡ Y % A + A * (Y / A % B)
+mod-two Y A B ap' bp =
+    let r = Y % A in
+    let Q = Y / A in
+    let r2 = Q % B in
+    let s1 : A * Q ≡ A * (B * (Q / B) + r2) = ap (λ t. A * t) (sym (div-add-mod Q B)) in
+    let s2 : A * (B * (Q / B) + r2) ≡ A * B * (Q / B) + A * r2 = mul-add A (B * (Q / B)) r2 ∙ ap (λ t. t + A * r2) (sym (mul_assoc A B (Q / B))) in
+    let whole : Y ≡ r + A * r2 + A * B * (Q / B) = omega (div-add-mod Y A, s1, s2) in
+    let s3 : A * suc r2 ≤ A * B = mul-le-mul_left A (mod-lt Q {m = B} bp) in
+    let s4 : A * suc r2 ≡ A * r2 + A = ap (λ t. A * t) {x = suc r2} {y = r2 + 1} omega ∙ mul-add A r2 1 ∙ omega in
+    let small : r + A * r2 < A * B = omega (s3, s4, mod-lt Y {m = A} ap') in
+    ap (λ t. t % (A * B)) whole ∙ add-mul-mod_self_left (r + A * r2) (A * B) (Q / B) ∙ mod-eq_of_lt {n = r + A * r2} {m = A * B} small
+
+mod-pow : (Y a b : ℕ) → Y % 2 ^ (a + b) ≡ Y % 2 ^ a + 2 ^ a * (Y / 2 ^ a % 2 ^ b)
+mod-pow Y a b = ap (λ t. Y % t) (pow-add 2 a b) ∙ mod-two Y (2 ^ a) (2 ^ b) (two-pow-pos a) (two-pow-pos b)
+
+mod-mod-pow : (Y r c : ℕ) → c ≤ r → Y % 2 ^ r % 2 ^ c ≡ Y % 2 ^ c
+mod-mod-pow Y r c le =
+    let e = r - c in
+    ap (λ t. Y % 2 ^ t % 2 ^ c) {x = r} {y = c + e} (omega le) ∙ ap (λ t. t % 2 ^ c) (mod-pow Y c e)
+      ∙ add-mul-mod_self_left (Y % 2 ^ c) (2 ^ c) (Y / 2 ^ c % 2 ^ e) ∙ mod-mod Y (2 ^ c)
+
+fill-split : (ones : Bool) (a b : ℕ) → fill ones (a + b) ≡ fill ones a + 2 ^ a * fill ones b
+fill-split true a b =
+    let A = 2 ^ a in
+    let B = 2 ^ b in
+    let e : A * B ≡ A * (B - 1) + A = ap (λ t. A * t) {x = B} {y = B - 1 + 1} (omega (two-pow-pos b)) ∙ mul-add A (B - 1) 1 ∙ omega in
+    omega (pow-add 2 a b, e, two-pow-pos a)
+fill-split false a b = omega
+
+fill-small : (ones : Bool) (k : ℕ) → fill ones k < 2 ^ k
+fill-small true k = omega (two-pow-pos k)
+fill-small false k = two-pow-pos k
+
+fill-mod : (ones : Bool) (r c : ℕ) → c ≤ r → fill ones r % 2 ^ c ≡ fill ones c
+fill-mod ones r c le =
+    let e = r - c in
+    ap (λ t. fill ones t % 2 ^ c) {x = r} {y = c + e} (omega le) ∙ ap (λ t. t % 2 ^ c) (fill-split ones c e)
+      ∙ add-mul-mod_self_left (fill ones c) (2 ^ c) (fill ones e) ∙ mod-eq_of_lt {n = fill ones c} {m = 2 ^ c} (fill-small ones c)
+
+-- With the low `k` bits as asked, the rest decide.
+rest-decides : (ones : Bool) (Y k r : ℕ) → Y % 2 ^ k ≡ fill ones k
+    → eqb (Y / 2 ^ k % 2 ^ r) (fill ones r) ≡ eqb (Y % 2 ^ (k + r)) (fill ones (k + r))
+rest-decides ones Y k r low =
+    let x = Y / 2 ^ k % 2 ^ r in
+    let y = fill ones r in
+    let P = 2 ^ k in
+    let a : Y % 2 ^ (k + r) ≡ fill ones k + P * x = mod-pow Y k r ∙ ap (λ t. t + P * x) low in
+    let b : fill ones (k + r) ≡ fill ones k + P * y = fill-split ones k r in
+    let cases : (x ≡ y) ⊎ ((x < y) ⊎ (y < x)) = omega in
+    elim cases [
+      inl e ↦ (eqb-eq-true_iff x y).1 e ∙ sym ((eqb-eq-true_iff (Y % 2 ^ (k + r)) (fill ones (k + r))).1 (a ∙ ap (λ t. fill ones k + P * t) e ∙ sym b))
+    | inr d ↦
+        let apart : (u v : ℕ) → u < v → P * u < P * v =
+            λ u v l. let m = mul-le-mul_left P l in let s : P * suc u ≡ P * u + P = ap (λ t. P * t) {x = suc u} {y = u + 1} omega ∙ mul-add P u 1 ∙ omega in omega (m, s, two-pow-pos k) in
+        let n1 : x ≢ y = λ e. omega (e, d) in
+        let n2 : Y % 2 ^ (k + r) ≢ fill ones (k + r) = λ e. elim d [ inl l ↦ omega (e, a, b, apart x y l) | inr g ↦ omega (e, a, b, apart y x g) ] in
+        (eqb-eq-false_iff x y).1 n1 ∙ sym ((eqb-eq-false_iff (Y % 2 ^ (k + r)) (fill ones (k + r))).1 n2)
+    ]
+
+-- ---- The second rounding
+
+ceiling-exact : (n M : ℕ) → n % M ≡ 0 → ceiling_div n M ≡ n / M
+ceiling-exact n M e = grind only (e)
+
+ceiling-more : (n M : ℕ) → (n % M ≡ 0 → ⊥) → ceiling_div n M ≡ n / M + 1
+ceiling-more n M ne = grind ne
+
+mul-two-mid : (F r : ℕ) → F * (2 * r) ≡ 2 * (F * r)
+mul-two-mid F r = sym (mul_assoc F 2 r) ∙ ap (λ c. c * r) (mul_comm F 2) ∙ mul_assoc 2 F r
+
+-- `n = 2 H q + R`, with `0 < R < 2 H`: rounded to `q` or `q + 1`.
+again-is : (rm : rounding-RoundingMode) (n M : ℕ) → (n % M ≡ 0 → ⊥)
+    → (round_div Down n M ≡ n / M) × (round_div Floor n M ≡ n / M) × (round_div Up n M ≡ n / M + 1) × (round_div Ceiling n M ≡ n / M + 1)
+again-is rm n M ne =
+    let c : ceiling_div n M ≡ n / M + 1 = grind ne in
+    (refl, refl, c, c)
+
+tie-is : (n M : ℕ) → 2 * (n % M) ≡ M → nearest_div n M ≡ n / M + cond (test_bit (n / M) 0) 1 0
+tie-is n M e =
+    let q = n / M in
+    let b : cond (test_bit q 0) 1 0 ≡ q % 2 =
+        let one : q / 2 ^ 0 ≡ q = omega in
+        let cases : (q % 2 ≡ 0) ⊎ (q % 2 ≡ 1) = omega in
+        let t : test_bit q 0 ≡ eqb (q % 2) 1 = bit-is q 0 ∙ ap (λ x. eqb (x % 2) 1) one in
+        elim cases [
+          inl z ↦ ap (λ x. cond x 1 0) (t ∙ ap (λ x. eqb x 1) z) ∙ sym z
+        | inr z ↦ ap (λ x. cond x 1 0) (t ∙ ap (λ x. eqb x 1) z) ∙ sym z
+        ] in
+    let a : nearest_div n M ≡ q + q % 2 = grind only (e) in
+    a ∙ ap (λ x. q + x) (sym b)
+
+pub twice-low_word-returns {𝓁} : twice-low_word-returns-goal {𝓁}
+twice-low_word-returns known =
+    let xs = known.args.xs.now in
+    let t = known.args.t in
+    let i = known.i.result in
+    let s = t % 64 in
+    let fits = limbs-of-items xs known.ranges.xs-items in
+    let n-is : known.n.result ≡ length xs = known.n.is ∙ known.len.ensures.value in
+    let lo-is : known.if-i-n.lo ≡ get_or xs i 0 = elim known.if-i-n.branch [
+        inl w ↦ w.lo-is ∙ cc (get_elem?-eq-get_or xs 0 {n = i} (omega (w.if-i-n.is, n-is)), w.element-xs.is)
+      | inr w ↦ w.lo-is ∙ sym (get_or-eq_default xs 0 {n = i} (omega (w.if-i-n.is, n-is)))
+      ] in
+    let hi-is : known.if-i-n-2.hi ≡ get_or xs (suc i) 0 = elim known.if-i-n-2.branch [
+        inl w ↦
+          let at : i + 1 ≡ suc i = omega in
+          w.hi-is ∙ cc (get_elem?-eq-get_or xs 0 {n = suc i} (omega (w.if-i-n-2.is, n-is)), w.element-xs.is, at)
+      | inr w ↦ w.hi-is ∙ sym (get_or-eq_default xs 0 {n = suc i} (omega (w.if-i-n-2.is, n-is)))
+      ] in
+    let hi-small : known.if-i-n-2.hi * 2 ^ 64 < 2 ^ 128 =
+        let e : 2 ^ 128 ≡ 2 ^ 64 * 2 ^ 64 = refl in
+        omega (e, mul-lt-mul_of_pos_right {m = known.if-i-n-2.hi} {n = 2 ^ 64} {k = 2 ^ 64} known.ranges-if-i-n-2.hi (two-pow-pos 64)) in
+    let W = get_or xs i 0 + get_or xs (suc i) 0 * 2 ^ 64 in
+    let R = value (drop (suc (suc i)) xs) in
+    let w-is : known.w.result ≡ W =
+        known.w.is ∙ ap (λ c. known.if-i-n.lo + c) (mod-eq_of_lt {n = known.if-i-n-2.hi * 2 ^ 64} {m = 2 ^ 128} hi-small)
+        ∙ ap (λ c. c + known.if-i-n-2.hi * 2 ^ 64) lo-is ∙ ap (λ c. get_or xs i 0 + c * 2 ^ 64) hi-is in
+    let small : s < 64 = mod-lt t {m = 64} omega in
+    let t-is : t ≡ 64 * i + s = omega (div-add-mod t 64, known.i.is) in
+    let q : value xs / 2 ^ t ≡ W / 2 ^ s + 2 ^ (128 - s) * R = ap (λ c. value xs / 2 ^ c) t-is ∙ word-split xs i s fits small in
+    let far : 2 ^ (128 - s) * R ≡ 2 ^ 64 * (2 ^ (64 - s) * R) =
+        ap (λ c. c * R) (ap (λ c. 2 ^ c) {x = 128 - s} {y = 64 + (64 - s)} (omega small) ∙ pow-add 2 64 (64 - s)) ∙ mul_assoc (2 ^ 64) (2 ^ (64 - s)) R in
+    bit_and-two-pow-sub-one 64 (known.w.result / 2 ^ s) ∙ ap (λ c. c / 2 ^ s % 2 ^ 64) w-is
+      ∙ sym (ap (λ c. c % 2 ^ 64) (q ∙ ap (λ c. W / 2 ^ s + c) far) ∙ add-mul-mod_self_left (W / 2 ^ s) (2 ^ 64) (2 ^ (64 - s) * R))
+
+-- ---- `bits_alike`
+
+-- The bits from `t` up, of those from `lo` up.
+above-is : (N lo t : ℕ) → lo ≤ t → N / 2 ^ lo / 2 ^ (t - lo) ≡ N / 2 ^ t
+above-is N lo t le =
+    div-div-eq-div-mul N (2 ^ lo) (2 ^ (t - lo)) ∙ ap (λ c. N / c) (sym (pow-add 2 lo (t - lo)) ∙ ap (λ c. 2 ^ c) {x = lo + (t - lo)} {y = t} (omega le))
+
+fill-word : (ones : Bool) (w : ℕ) → (ones ≡ true → w ≡ 2 ^ 64 - 1) → (ones ≡ false → w ≡ 0) → w ≡ fill ones 64
+fill-word true w a b = a refl
+fill-word false w a b = b refl
+
+-- A word at `t` that isn't as asked settles it, given the bits below.
+differs : (ones : Bool) (N lo hi t w v : ℕ) → lo ≤ t → 64 ≤ hi - t → v ≡ fill ones 64 → N / 2 ^ lo % 2 ^ (t - lo) ≡ fill ones (t - lo)
+    → w ≡ N / 2 ^ t % 2 ^ 64 → w ≢ v → false ≡ eqb (N / 2 ^ lo % 2 ^ (hi - lo)) (fill ones (hi - lo))
+differs ones N lo hi t w v le room ve low we ne' =
+    let k = t - lo in
+    let r = hi - t in
+    let Y = N / 2 ^ lo in
+    let kr : k + r ≡ hi - lo = omega (le, room) in
+    let ne : Y / 2 ^ k % 2 ^ r ≢ fill ones r = λ e.
+        ne' (we ∙ ap (λ c. c % 2 ^ 64) (sym (above-is N lo t le)) ∙ sym (mod-mod-pow (Y / 2 ^ k) r 64 room)
+            ∙ ap (λ c. c % 2 ^ 64) e ∙ fill-mod ones r 64 room ∙ sym ve) in
+    sym ((eqb-eq-false_iff (Y / 2 ^ k % 2 ^ r) (fill ones r)).1 ne) ∙ rest-decides ones Y k r low ∙ ap (λ c. eqb (Y % 2 ^ c) (fill ones c)) kr
+
+-- One that is as asked extends the bits below, up to any place in the word.
+extends : (ones : Bool) (N lo t t' w v : ℕ) → lo ≤ t → t ≤ t' → t' ≤ t + 64 → v ≡ fill ones 64 → N / 2 ^ lo % 2 ^ (t - lo) ≡ fill ones (t - lo)
+    → w ≡ N / 2 ^ t % 2 ^ 64 → w ≡ v → N / 2 ^ lo % 2 ^ (t' - lo) ≡ fill ones (t' - lo)
+extends ones N lo t t' w v le a b ve low we e =
+    let k = t - lo in
+    let Y = N / 2 ^ lo in
+    let kj : k + 64 ≡ t + 64 - lo = omega le in
+    let x : Y / 2 ^ k % 2 ^ 64 ≡ fill ones 64 = ap (λ c. c % 2 ^ 64) (above-is N lo t le) ∙ sym we ∙ e ∙ ve in
+    let all : Y % 2 ^ (k + 64) ≡ fill ones (k + 64) =
+        mod-pow Y k 64 ∙ ap (λ c. c + 2 ^ k * (Y / 2 ^ k % 2 ^ 64)) low ∙ ap (λ c. fill ones k + 2 ^ k * c) x ∙ sym (fill-split ones k 64) in
+    let short : t' - lo ≤ k + 64 = omega (le, a, b) in
+    sym (mod-mod-pow Y (k + 64) (t' - lo) short) ∙ ap (λ c. c % 2 ^ (t' - lo)) all ∙ fill-mod ones (k + 64) (t' - lo) short
+
+none-yet : (ones : Bool) (N lo : ℕ) → N / 2 ^ lo % 2 ^ (lo - lo) ≡ fill ones (lo - lo)
+none-yet ones N lo =
+    let z : lo - lo ≡ 0 = omega in
+    ap (λ c. N / 2 ^ lo % 2 ^ c) z ∙ mod-one (N / 2 ^ lo) ∙ empty ones ∙ ap (λ c. fill ones c) (sym z)
+  where
+    empty : (ones : Bool) → 0 ≡ fill ones 0
+    empty true = refl
+    empty false = refl
+
+-- Limb `i`, as bits.
+limb-at : (xs : List ℕ) (i : ℕ) → AreLimbs xs → i < length xs → get_or xs i 0 ≡ value xs / 2 ^ (64 * i) % 2 ^ 64
+limb-at xs i fits lt =
+    let a = get_or xs i 0 in
+    let b = get_or xs (suc i) 0 in
+    let R = value (drop (suc (suc i)) xs) in
+    let big : 2 ^ 128 ≡ 2 ^ 64 * 2 ^ 64 = refl in
+    let q : value xs / 2 ^ (64 * i) ≡ a + 2 ^ 64 * (b + 2 ^ 64 * R) =
+        ap (λ c. value xs / 2 ^ c) {x = 64 * i} {y = 64 * i + 0} omega ∙ word-split xs i 0 fits omega
+          ∙ omega (mul-add (2 ^ 64) b (2 ^ 64 * R), sym (mul_assoc (2 ^ 64) (2 ^ 64) R), ap (λ c. c * R) big) in
+    let small : a < 2 ^ 64 = limb-lt xs i fits in
+    sym (ap (λ c. c % 2 ^ 64) q ∙ add-mul-mod_self_left a (2 ^ 64) (b + 2 ^ 64 * R) ∙ mod-eq_of_lt {n = a} {m = 2 ^ 64} small)
+
+pub twice-bits_alike-returns-then-low_word-fill {𝓁} : twice-bits_alike-returns-then-low_word-fill-goal {𝓁}
+twice-bits_alike-returns-then-low_word-fill known =
+    let g = known.args in
+    let N = value g.xs.now in
+    differs g.ones N g.lo g.hi g.lo known.low_word.result known.if-ones.fill omega known.if-hi-ge64.is (elim known.if-ones.branch [
+          inl w ↦ w.fill-is ∙ ap (λ c. fill c 64) (sym w.if-ones.is)
+        | inr w ↦ w.fill-is ∙ ap (λ c. fill c 64) (sym w.if-ones.is)
+        ]) (none-yet g.ones N g.lo)
+      known.low_word.ensures.value known.if-low_word-fill.is
+
+pub twice-bits_alike-limbs-init {𝓁} : twice-bits_alike-limbs-init-goal {𝓁}
+twice-bits_alike-limbs-init known =
+    let g = known.args in
+    let N = value g.xs.now in
+    let i-is = known.i.is in
+    let up : g.lo ≤ 64 * known.i.result = omega i-is in
+    let near : 64 * known.i.result ≤ g.lo + 64 = omega i-is in
+    let st = known.stop.is in
+    let mn = known.min.ensures.value in
+    ( up, omega (near, known.if-hi-ge64.is), elim known.if-ones.branch [
+          inl w ↦ w.fill-is ∙ ap (λ c. fill c 64) (sym w.if-ones.is)
+        | inr w ↦ w.fill-is ∙ ap (λ c. fill c 64) (sym w.if-ones.is)
+        ]
+    , extends g.ones N g.lo g.lo (64 * known.i.result) known.low_word.result known.if-ones.fill omega up near (elim known.if-ones.branch [
+          inl w ↦ w.fill-is ∙ ap (λ c. fill c 64) (sym w.if-ones.is)
+        | inr w ↦ w.fill-is ∙ ap (λ c. fill c 64) (sym w.if-ones.is)
+        ]) (none-yet g.ones N g.lo)
+        known.low_word.ensures.value known.if-low_word-fill.is
+    , omega (st, mn), omega (st, mn, known.len-then-lo-len.ensures.value) )
+
+pub twice-bits_alike-returns-then-xs-fill {𝓁} : twice-bits_alike-returns-then-xs-fill-goal {𝓁}
+twice-bits_alike-returns-then-xs-fill known =
+    let g = known.args in
+    let xs = g.xs.now in
+    let i = known.limbs.i in
+    let inv = known.limbs.invariant in
+    let lt : i < length xs = omega (known.limbs-test.is, inv.5) in
+    let e : known.element-xs.value ≡ get_or xs i 0 = grind_qf (get_elem?-eq-get_or xs 0 {n = i} lt, known.element-xs.is) in
+    differs g.ones (value xs) g.lo g.hi (64 * i) known.element-xs.value known.if-ones.fill inv.0 (omega (known.limbs-test.is, inv.4)) inv.2 inv.3
+      (e ∙ limb-at xs i (limbs-of-items xs known.ranges.xs-items) lt) known.if-xs-fill.is
+
+pub twice-bits_alike-limbs-preserved {𝓁} : twice-bits_alike-limbs-preserved-goal {𝓁}
+twice-bits_alike-limbs-preserved known =
+    let g = known.args in
+    let xs = g.xs.now in
+    let i = known.limbs.i in
+    let inv = known.limbs.invariant in
+    let i-is = known.i-2.is in
+    let t = known.limbs-test.is in
+    let lt : i < length xs = omega (t, inv.5) in
+    let e : known.element-xs.value ≡ get_or xs i 0 = grind_qf (get_elem?-eq-get_or xs 0 {n = i} lt, known.element-xs.is) in
+    ( omega (i-is, inv.0), omega (i-is, t, inv.4), inv.2
+    , extends g.ones (value xs) g.lo (64 * i) (64 * known.i-2.result) known.element-xs.value known.if-ones.fill inv.0 (omega i-is) (omega i-is) inv.2 inv.3
+        (e ∙ limb-at xs i (limbs-of-items xs known.ranges.xs-items) lt) known.if-xs-fill.is
+    , inv.4, inv.5 )
+
+pub twice-bits_alike-returns-then-low_word-fill-2 {𝓁} : twice-bits_alike-returns-then-low_word-fill-2-goal {𝓁}
+twice-bits_alike-returns-then-low_word-fill-2 known =
+    let g = known.args in
+    let inv = known.scan.invariant in
+    differs g.ones (value g.xs.now) g.lo g.hi known.scan.t known.low_word-2.result known.if-ones.fill inv.0 known.scan-test.is inv.2 inv.3
+      known.low_word-2.ensures.value known.if-low_word-fill-2.is
+
+pub twice-bits_alike-scan-preserved {𝓁} : twice-bits_alike-scan-preserved-goal {𝓁}
+twice-bits_alike-scan-preserved known =
+    let g = known.args in
+    let inv = known.scan.invariant in
+    let ti = known.t.is in
+    ( omega (ti, inv.0), omega (ti, inv.1, known.scan-test.is), inv.2
+    , extends g.ones (value g.xs.now) g.lo known.scan.t known.t.result known.low_word-2.result known.if-ones.fill inv.0 (omega ti) (omega ti) inv.2 inv.3
+        known.low_word-2.ensures.value known.if-low_word-fill-2.is )
+
+pub twice-bits_alike-overflow_sub-mask-2 {𝓁} : twice-bits_alike-overflow_sub-mask-2-goal {𝓁}
+twice-bits_alike-overflow_sub-mask-2 known =
+    let r = known.args.hi - known.scan.t in
+    omega (small-pow r known.scan-test.is, two-pow-pos r)
+
+pub twice-bits_alike-returns {𝓁} : twice-bits_alike-returns-goal {𝓁}
+twice-bits_alike-returns known =
+    let N = value known.args.xs.now in
+    let lo = known.args.lo in
+    let t = known.scan.t in
+    let inv = known.scan.invariant in
+    let ones = known.args.ones in
+    let k = t - lo in
+    let r = known.args.hi - t in
+    let Y = N / 2 ^ lo in
+    let r64 : r ≤ 64 = omega known.scan-test.is in
+    let kr : k + r ≡ known.args.hi - lo = omega (inv.0, inv.1) in
+    let m : known.mask.result ≡ 2 ^ r - 1 = known.mask.is ∙ ap (λ c. c - 1) (small-pow r known.scan-test.is) in
+    let a : bit_and known.low_word-3.result known.mask.result ≡ Y / 2 ^ k % 2 ^ r =
+        ap (λ c. bit_and known.low_word-3.result c) m ∙ bit_and-two-pow-sub-one r known.low_word-3.result
+          ∙ ap (λ c. c % 2 ^ r) (known.low_word-3.ensures.value ∙ ap (λ c. c % 2 ^ 64) (sym (above-is N lo t inv.0))) ∙ mod-mod-pow (Y / 2 ^ k) 64 r r64 in
+    let b : bit_and known.if-ones.fill known.mask.result ≡ fill ones r =
+        ap (λ c. bit_and known.if-ones.fill c) m ∙ bit_and-two-pow-sub-one r known.if-ones.fill
+          ∙ ap (λ c. c % 2 ^ r) inv.2 ∙ fill-mod ones 64 r r64 in
+    ap (λ c. eqb c (bit_and known.if-ones.fill known.mask.result)) a ∙ ap (λ c. eqb (Y / 2 ^ k % 2 ^ r) c) b
+      ∙ rest-decides ones Y k r inv.3 ∙ ap (λ c. eqb (Y % 2 ^ c) (fill ones c)) kr
+
+-- ---- `round_up_after`
+
+-- The bits of `Y` below `j`, the bit at `j`, and `n = Y + up`, over `M = 2^(j+1)`.
+-- All of the bits equal to `up`: `n` is a multiple of `M`.
+after-exact : (Y j : ℕ) (up : Bool) → Y % 2 ^ j ≡ fill up j → test_bit Y j ≡ up
+    → ((Y + cond up 1 0) % 2 ^ suc j ≡ 0) × ((Y + cond up 1 0) / 2 ^ suc j ≡ Y / 2 ^ suc j + cond up 1 0)
+after-exact Y j up low top =
+    let H = 2 ^ j in
+    let M = 2 ^ suc j in
+    let q = Y / M in
+    let mh : M ≡ H + H = pow-suc 2 j ∙ omega in
+    let hp = two-pow-pos j in
+    let r : Y % M ≡ H * (Y / H % 2) + Y % H = low-bits Y j ∙ omega in
+    let mp : 0 < M = two-pow-pos (suc j) in
+    let split : M * q + Y % M ≡ Y = div-add-mod Y M in
+    let b2 = mod-lt (Y / H) {m = 2} omega in
+    let n-is : Y + cond up 1 0 ≡ M * (q + cond up 1 0) = go up low top H M q (Y / H % 2) hp mh split r b2 (sym (bit-is Y j) ∙ top) in
+    let n0 : Y + cond up 1 0 ≡ 0 + M * (q + cond up 1 0) = n-is ∙ omega in
+    ( ap (λ c. c % M) n0 ∙ add-mul-mod_self_left 0 M (q + cond up 1 0) ∙ mod-eq_of_lt {n = 0} {m = M} mp
+    , ap (λ c. c / M) n0 ∙ add-mul-div_left 0 (q + cond up 1 0) {y = M} mp ∙ ap (λ c. c + (q + cond up 1 0)) (div-eq_of_lt {n = 0} {m = M} mp) ∙ omega )
+  where
+    go : (up : Bool) → Y % 2 ^ j ≡ fill up j → test_bit Y j ≡ up → (H M q b : ℕ) → 0 < 2 ^ j → M ≡ 2 ^ j + 2 ^ j → M * q + Y % 2 ^ suc j ≡ Y
+        → Y % 2 ^ suc j ≡ 2 ^ j * b + Y % 2 ^ j → b < 2 → eqb b 1 ≡ up → Y + cond up 1 0 ≡ M * (q + cond up 1 0)
+    go true low top H M q b hp mh split r b2 e =
+        let b1 : b ≡ 1 = (eqb-eq-true_iff b 1).0 e in
+        let hb : 2 ^ j * b ≡ 2 ^ j = ap (λ c. 2 ^ j * c) b1 ∙ omega in
+        omega (mul-add M q 1, mh, split, r, hb, low, hp)
+    go false low top H M q b hp mh split r b2 e =
+        let b0 : b ≡ 0 = omega ((eqb-eq-false_iff b 1).0 e, b2) in
+        let hb : 2 ^ j * b ≡ 0 = ap (λ c. 2 ^ j * c) b0 ∙ omega in
+        omega (split, r, hb, low)
+
+-- Otherwise `n` has the quotient of `Y`, and its remainder is `H` or on the side that the bit says.
+abbrev AfterRest : ℕ → ℕ → Bool → Bool → Type 0
+AfterRest Y j up alike =
+    ((Y + cond up 1 0) / 2 ^ suc j ≡ Y / 2 ^ suc j) × (0 < (Y + cond up 1 0) % 2 ^ suc j)
+    × (alike ≡ true → 2 * ((Y + cond up 1 0) % 2 ^ suc j) ≡ 2 ^ suc j)
+    × (alike ≡ false → test_bit Y j ≡ true → 2 ^ suc j < 2 * ((Y + cond up 1 0) % 2 ^ suc j))
+    × (alike ≡ false → test_bit Y j ≡ false → 2 * ((Y + cond up 1 0) % 2 ^ suc j) < 2 ^ suc j)
+
+after-rest : (Y j : ℕ) (up alike : Bool) → alike ≡ eqb (Y % 2 ^ j) (fill up j)
+    → (alike ≡ true → test_bit Y j ≢ up) → AfterRest Y j up alike
+after-rest Y j up alike ae ne =
+    let H = 2 ^ j in
+    let M = 2 ^ suc j in
+    let q = Y / M in
+    let low = Y % H in
+    let n = Y + cond up 1 0 in
+    let mh : M ≡ H + H = pow-suc 2 j ∙ omega in
+    let hp : 0 < H = two-pow-pos j in
+    let mp : 0 < M = two-pow-pos (suc j) in
+    let ll : low < H = mod-lt Y {m = H} hp in
+    let split : M * q + Y % M ≡ Y = div-add-mod Y M in
+    let b2 = mod-lt (Y / H) {m = 2} omega in
+    let r : Y % M ≡ cond (test_bit Y j) H 0 + low = low-bits Y j ∙ bit-part (Y / H % 2) b2 ∙ ap (λ c. cond c H 0 + low) (sym (bit-is Y j)) in
+    let yes : alike ≡ true → low ≡ fill up j = λ e. (eqb-eq-true_iff low (fill up j)).0 (sym ae ∙ e) in
+    let no : alike ≡ false → low ≢ fill up j = λ e. (eqb-eq-false_iff low (fill up j)).0 (sym ae ∙ e) in
+    let k = key (test_bit Y j) up alike low hp ll yes no ne in
+    let R = cond (test_bit Y j) H 0 + low + cond up 1 0 in
+    let small : R < M = omega (k.1, mh) in
+    let n0 : n ≡ R + M * q = omega (split, r) in
+    let d : n / M ≡ q = ap (λ c. c / M) n0 ∙ add-mul-div_left R q {y = M} mp ∙ ap (λ c. c + q) (div-eq_of_lt {n = R} {m = M} small) ∙ omega in
+    let m : n % M ≡ R = ap (λ c. c % M) n0 ∙ add-mul-mod_self_left R M q ∙ mod-eq_of_lt {n = R} {m = M} small in
+    ( d, omega (m, k.0), λ e. omega (m, k.2 e, mh), λ e t. omega (m, k.3 e t, mh), λ e t. omega (m, k.4 e t, mh) )
+  where
+    bit-part : (b : ℕ) → b < 2 → Y % 2 ^ j + 2 ^ j * b ≡ cond (eqb b 1) (2 ^ j) 0 + Y % 2 ^ j
+    bit-part zero _ = omega
+    bit-part (suc zero) _ = omega
+    bit-part (suc (suc b)) lt = absurd (omega lt)
+
+    key : (top up alike : Bool) (low : ℕ) → 0 < 2 ^ j → low < 2 ^ j → (alike ≡ true → low ≡ fill up j) → (alike ≡ false → low ≢ fill up j) → (alike ≡ true → top ≢ up)
+        → (0 < cond top (2 ^ j) 0 + low + cond up 1 0) × (cond top (2 ^ j) 0 + low + cond up 1 0 < 2 ^ j + 2 ^ j)
+          × (alike ≡ true → cond top (2 ^ j) 0 + low + cond up 1 0 ≡ 2 ^ j)
+          × (alike ≡ false → top ≡ true → 2 ^ j < cond top (2 ^ j) 0 + low + cond up 1 0)
+          × (alike ≡ false → top ≡ false → cond top (2 ^ j) 0 + low + cond up 1 0 < 2 ^ j)
+    key true true true low hp ll y n ne = absurd (ne refl refl)
+    key false false true low hp ll y n ne = absurd (ne refl refl)
+    key true false true low hp ll y n ne = let e = y refl in (omega e, omega e, λ _. omega e, λ h. absurd (cc h), λ h. absurd (cc h))
+    key false true true low hp ll y n ne = let e = y refl in (omega e, omega (e, hp), λ _. omega (e, hp), λ h. absurd (cc h), λ h. absurd (cc h))
+    key true true false low hp ll y n ne =
+        let h0 = 2 ^ j in let e : low ≢ h0 - 1 = n refl in
+        (omega, omega (ll, e), λ h. absurd (cc h), λ _ _. omega, λ _ h. absurd (cc h))
+    key false true false low hp ll y n ne =
+        let e : low ≢ 2 ^ j - 1 = n refl in
+        (omega, omega (ll, e), λ h. absurd (cc h), λ _ h. absurd (cc h), λ _ _. omega (ll, e))
+    key true false false low hp ll y n ne =
+        let e : low ≢ 0 = n refl in
+        (omega e, omega (ll, e), λ h. absurd (cc h), λ _ _. omega e, λ _ h. absurd (cc h))
+    key false false false low hp ll y n ne =
+        let e : low ≢ 0 = n refl in
+        (omega e, omega (ll, e), λ h. absurd (cc h), λ _ h. absurd (cc h), λ _ _. omega (ll, e))
+
+split-bool : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+split-bool true = inl refl
+split-bool false = inr refl
+
+beq-is : (a b : Bool) → beq a b ≡ true → a ≡ b
+beq-is true true _ = refl
+beq-is false false _ = refl
+beq-is true false h = absurd (cc h)
+beq-is false true h = absurd (cc h)
+
+beq-not : (a b : Bool) → beq a b ≡ false → a ≢ b
+beq-not true true h = absurd (cc h)
+beq-not false false h = absurd (cc h)
+beq-not true false h = λ e. absurd (cc e)
+beq-not false true h = λ e. absurd (cc e)
+
+far-div : (N f d : ℕ) → N / 2 ^ f / 2 ^ d ≡ N / 2 ^ (f + d)
+far-div N f d = div-div-eq-div-mul N (2 ^ f) (2 ^ d) ∙ ap (λ c. N / c) (sym (pow-add 2 f d))
+
+-- The facts at hand, for `d = j + 1`.
+top-is : (N f d : ℕ) (d0 : d ≡ 0 → ⊥) (t : Bool) → t ≡ test_bit N (f + d - 1) → test_bit (N / 2 ^ f) (d - 1) ≡ t
+top-is N f d d0 t e = test_bit-div-two-pow f N (d - 1) ∙ ap (λ i. test_bit N i) {x = f + (d - 1)} {y = f + d - 1} (omega d0) ∙ sym e
+
+alike-is : (N f d : ℕ) (up a : Bool) → a ≡ eqb (N / 2 ^ f % 2 ^ (f + d - 1 - f)) (fill up (f + d - 1 - f)) → a ≡ eqb (N / 2 ^ f % 2 ^ (d - 1)) (fill up (d - 1))
+alike-is N f d up a e = e ∙ ap (λ i. eqb (N / 2 ^ f % 2 ^ i) (fill up i)) {x = f + d - 1 - f} {y = d - 1} omega
+
+suc-pred : (d : ℕ) → (d ≡ 0 → ⊥) → suc (d - 1) ≡ d
+suc-pred d ne = omega ne
+
+exact-facts : (Y d : ℕ) (up alike top : Bool) → (d ≡ 0 → ⊥) → alike ≡ eqb (Y % 2 ^ (d - 1)) (fill up (d - 1)) → test_bit Y (d - 1) ≡ top → alike ≡ true → top ≡ up
+    → ((Y + cond up 1 0) % 2 ^ d ≡ 0) × ((Y + cond up 1 0) / 2 ^ d ≡ Y / 2 ^ d + cond up 1 0)
+exact-facts Y d up alike top d0 ae te a t =
+    subst (λ k. ((Y + cond up 1 0) % 2 ^ k ≡ 0) × ((Y + cond up 1 0) / 2 ^ k ≡ Y / 2 ^ k + cond up 1 0)) (suc-pred d d0)
+      (after-exact Y (d - 1) up ((eqb-eq-true_iff (Y % 2 ^ (d - 1)) (fill up (d - 1))).0 (sym ae ∙ a)) (te ∙ t))
+
+pub twice-round_up_after-returns-then-top-up-clause-exact {𝓁} : twice-round_up_after-returns-then-top-up-clause-exact-goal {𝓁}
+twice-round_up_after-returns-then-top-up-clause-exact known =
+    let g = known.args in
+    let N = value g.xs.now in
+    let e = exact-facts (N / 2 ^ g.f) g.d g.up _ _ known.if-d-eq0.is (alike-is N g.f g.d g.up _ known.bits_alike-alike.ensures.value)
+        (top-is N g.f g.d known.if-d-eq0.is _ known.bit_at-top.ensures.value) known.if-alike.is (beq-is _ _ known.if-top-up.is) in
+    sym ((eqb-eq-true_iff ((N / 2 ^ g.f + cond g.up 1 0) % 2 ^ g.d) 0).1 e.0)
+
+pub twice-round_up_after-returns-then-top-up-clause-up {𝓁} : twice-round_up_after-returns-then-top-up-clause-up-goal {𝓁}
+twice-round_up_after-returns-then-top-up-clause-up known =
+    let g = known.args in
+    let N = value g.xs.now in
+    let e = exact-facts (N / 2 ^ g.f) g.d g.up _ _ known.if-d-eq0.is (alike-is N g.f g.d g.up _ known.bits_alike-alike.ensures.value)
+        (top-is N g.f g.d known.if-d-eq0.is _ known.bit_at-top.ensures.value) known.if-alike.is (beq-is _ _ known.if-top-up.is) in
+    round-exact g.rm (N / 2 ^ g.f + cond g.up 1 0) (2 ^ g.d) e.0 ∙ e.1 ∙ ap (λ c. c + cond g.up 1 0) (far-div N g.f g.d)
+
+rest-facts : (Y d : ℕ) (up alike top : Bool) → (d ≡ 0 → ⊥) → alike ≡ eqb (Y % 2 ^ (d - 1)) (fill up (d - 1)) → test_bit Y (d - 1) ≡ top
+    → (alike ≡ true → top ≢ up)
+    → ((Y + cond up 1 0) / 2 ^ d ≡ Y / 2 ^ d) × (0 < (Y + cond up 1 0) % 2 ^ d)
+      × (alike ≡ true → 2 * ((Y + cond up 1 0) % 2 ^ d) ≡ 2 ^ d)
+      × (alike ≡ false → top ≡ true → 2 ^ d < 2 * ((Y + cond up 1 0) % 2 ^ d))
+      × (alike ≡ false → top ≡ false → 2 * ((Y + cond up 1 0) % 2 ^ d) < 2 ^ d)
+rest-facts Y d up alike top d0 ae te ne =
+    let a = after-rest Y (d - 1) up alike ae (λ h e. ne h (sym te ∙ e)) in
+    let b = subst (λ k. ((Y + cond up 1 0) / 2 ^ k ≡ Y / 2 ^ k) × (0 < (Y + cond up 1 0) % 2 ^ k)
+      × (alike ≡ true → 2 * ((Y + cond up 1 0) % 2 ^ k) ≡ 2 ^ k)
+      × (alike ≡ false → test_bit Y (d - 1) ≡ true → 2 ^ k < 2 * ((Y + cond up 1 0) % 2 ^ k))
+      × (alike ≡ false → test_bit Y (d - 1) ≡ false → 2 * ((Y + cond up 1 0) % 2 ^ k) < 2 ^ k)) (suc-pred d d0) a in
+    (b.0, b.1, b.2, λ h t. b.3 h (te ∙ t), λ h t. b.4 h (te ∙ t))
+
+pub twice-round_up_after-returns-clause-exact {𝓁} : twice-round_up_after-returns-clause-exact-goal {𝓁}
+twice-round_up_after-returns-clause-exact known =
+    let g = known.args in
+    let N = value g.xs.now in
+    let ne : known.bits_alike-alike.result ≡ true → known.bit_at-top.result ≢ g.up = λ h. elim known.not-then-alike.branch [
+        inl w ↦ absurd (cc (h, w.if-alike.is))
+      | inr w ↦ beq-not _ _ w.if-top-up.is
+      ] in
+    let e = rest-facts (N / 2 ^ g.f) g.d g.up _ _ known.if-d-eq0.is (alike-is N g.f g.d g.up _ known.bits_alike-alike.ensures.value)
+        (top-is N g.f g.d known.if-d-eq0.is _ known.bit_at-top.ensures.value) ne in
+    sym ((eqb-eq-false_iff ((N / 2 ^ g.f + cond g.up 1 0) % 2 ^ g.d) 0).1 (λ z. omega (z, e.1)))
+
+pub twice-round_up_after-returns-clause-floor {𝓁} : twice-round_up_after-returns-clause-floor-goal {𝓁}
+twice-round_up_after-returns-clause-floor known _ =
+    let g = known.args in
+    let N = value g.xs.now in
+    let ne : known.bits_alike-alike.result ≡ true → known.bit_at-top.result ≢ g.up = λ h. elim known.not-then-alike.branch [
+        inl w ↦ absurd (cc (h, w.if-alike.is))
+      | inr w ↦ beq-not _ _ w.if-top-up.is
+      ] in
+    (rest-facts (N / 2 ^ g.f) g.d g.up _ _ known.if-d-eq0.is (alike-is N g.f g.d g.up _ known.bits_alike-alike.ensures.value)
+        (top-is N g.f g.d known.if-d-eq0.is _ known.bit_at-top.ensures.value) ne).0 ∙ far-div N g.f g.d
+
+pub twice-round_up_after-returns-clause-up {𝓁} : twice-round_up_after-returns-clause-up-goal {𝓁}
+twice-round_up_after-returns-clause-up known =
+    let g = known.args in
+    let N = value g.xs.now in
+    let alike = known.bits_alike-alike.result in
+    let top = known.bit_at-top.result in
+    let ne : alike ≡ true → top ≢ g.up = λ h. elim known.not-then-alike.branch [
+        inl w ↦ absurd (cc (h, w.if-alike.is))
+      | inr w ↦ beq-not _ _ w.if-top-up.is
+      ] in
+    let n = N / 2 ^ g.f + cond g.up 1 0 in
+    let M = 2 ^ g.d in
+    let Q = N / 2 ^ (g.f + g.d) in
+    let e = rest-facts (N / 2 ^ g.f) g.d g.up alike top known.if-d-eq0.is (alike-is N g.f g.d g.up _ known.bits_alike-alike.ensures.value)
+        (top-is N g.f g.d known.if-d-eq0.is _ known.bit_at-top.ensures.value) ne in
+    let q : n / M ≡ Q = e.0 ∙ far-div N g.f g.d in
+    let ds = again-is g.rm n M (λ z. omega (z, e.1)) in
+    let floor : (rm : rounding-RoundingMode) → round_div rm n M ≡ n / M → known.match-rm.again ≡ false → round_div rm n M ≡ Q + cond known.match-rm.again 1 0 =
+        λ rm h a. h ∙ q ∙ omega ∙ ap (λ c. Q + cond c 1 0) (sym a) in
+    let ceil : (rm : rounding-RoundingMode) → round_div rm n M ≡ n / M + 1 → known.match-rm.again ≡ true → round_div rm n M ≡ Q + cond known.match-rm.again 1 0 =
+        λ rm h a. h ∙ ap (λ c. c + 1) q ∙ ap (λ c. Q + cond c 1 0) (sym a) in
+    let mode : (rm : rounding-RoundingMode) → g.rm ≡ rm → round_div rm n M ≡ Q + cond known.match-rm.again 1 0 → round_div g.rm n M ≡ Q + cond known.match-rm.again 1 0 =
+        λ rm m h. ap (λ r. round_div r n M) m ∙ h in
+    elim known.match-rm.branch [
+      inl w ↦ mode Down w.in-Down.is (floor Down ds.0 w.again-is)
+    | inr r1 ↦ elim r1 [
+        inl w ↦ mode Floor w.in-Floor.is (floor Floor ds.1 w.again-is)
+      | inr r2 ↦ elim r2 [
+          inl w ↦ mode Up w.in-Up.is (ceil Up ds.2 w.again-is)
+        | inr r3 ↦ elim r3 [
+            inl w ↦ mode Ceiling w.in-Ceiling.is (ceil Ceiling ds.3 w.again-is)
+          | inr r4 ↦ elim r4 [
+              inl w ↦ mode Nearest w.in-Nearest.is (elim w.if-alike-in-Nearest.branch [
+                  inl v ↦
+                    let one : g.f + g.d + 0 ≡ g.f + g.d = omega in
+                    let bit : test_bit (n / M) 0 ≡ known.match-rm.again =
+                        ap (λ c. test_bit c 0) q ∙ test_bit-div-two-pow (g.f + g.d) N 0 ∙ ap (λ i. test_bit N i) one
+                          ∙ sym (w.again-is ∙ v.again-is ∙ v.bit_at-again.ensures.value) in
+                    tie-is n M (e.2 v.if-alike-in-Nearest.is) ∙ ap (λ c. c + cond (test_bit (n / M) 0) 1 0) q ∙ ap (λ c. Q + cond c 1 0) bit
+                | inr v ↦
+                    let ag : known.match-rm.again ≡ top = w.again-is ∙ v.again-is in
+                    let cases : (top ≡ true) ⊎ (top ≡ false) = split-bool top in
+                    elim cases [
+                      inl t ↦ ceil Nearest (nearest-above n M (e.3 v.if-alike-in-Nearest.is t)) (ag ∙ t)
+                    | inr t ↦ floor Nearest (nearest-below n M (e.4 v.if-alike-in-Nearest.is t)) (ag ∙ t)
+                    ]
+                ])
+            | inr w ↦ mode Exact w.in-Exact.is (floor Exact refl w.again-is)
+            ]
+          ]
+        ]
+      ]
+    ]
+
+-- ---- `round_up_twice`
+
+-- A common factor of the number and the divisor changes no rounding.
+round-far : (rm : rounding-RoundingMode) (N F D : ℕ) → 0 < F → 0 < D → N % F ≡ 0 → round_div rm N (F * D) ≡ round_div rm (N / F) D
+round-far rm N F D fp dp z = go rm
+  where
+    q-is : N / (F * D) ≡ N / F / D
+    q-is = sym (div-div-eq-div-mul N F D)
+
+    r-is : N % (F * D) ≡ F * (N / F % D)
+    r-is = mod-two N F D fp dp ∙ ap (λ c. c + F * (N / F % D)) z ∙ omega
+
+    ceil : ceiling_div N (F * D) ≡ ceiling_div (N / F) D
+    ceil =
+        let r = N / F % D in
+        let cases : (r ≡ 0) ⊎ (0 < r) = omega in
+        elim cases [
+          inl e ↦ ceiling-exact N (F * D) (r-is ∙ ap (λ c. F * c) e ∙ omega) ∙ q-is ∙ sym (ceiling-exact (N / F) D e)
+        | inr p ↦
+            let big : 0 < F * r = omega (mul-lt-mul_of_pos_left {m = 0} {n = r} {k = F} p fp) in
+            ceiling-more N (F * D) (λ h. omega (h, r-is, big)) ∙ ap (λ c. c + 1) q-is ∙ sym (ceiling-more (N / F) D (λ h. omega (h, p)))
+        ]
+
+    near : nearest_div N (F * D) ≡ nearest_div (N / F) D
+    near =
+        let r = N / F % D in
+        let two : 2 * (N % (F * D)) ≡ F * (2 * r) = ap (λ c. 2 * c) r-is ∙ omega (mul-two-mid F r) in
+        let q = q-is in
+        let cases : (2 * r < D) ⊎ ((D < 2 * r) ⊎ (2 * r ≡ D)) = omega in
+        elim cases [
+          inl l ↦ nearest-below N (F * D) (omega (two, mul-lt-mul_of_pos_left {m = 2 * r} {n = D} {k = F} l fp)) ∙ q ∙ sym (nearest-below (N / F) D l)
+        | inr h ↦ elim h [
+            inl l ↦ nearest-above N (F * D) (omega (two, mul-lt-mul_of_pos_left {m = D} {n = 2 * r} {k = F} l fp)) ∙ ap (λ c. c + 1) q ∙ sym (nearest-above (N / F) D l)
+          | inr e ↦ tie-is N (F * D) (two ∙ ap (λ c. F * c) e) ∙ ap (λ c. c + cond (test_bit c 0) 1 0) q ∙ sym (tie-is (N / F) D e)
+          ]
+        ]
+
+    go : (rm : rounding-RoundingMode) → round_div rm N (F * D) ≡ round_div rm (N / F) D
+    go Down = q-is
+    go Floor = q-is
+    go Exact = q-is
+    go Up = ceil
+    go Ceiling = ceil
+    go Nearest = near
+
+pub twice-round_up_twice-returns-clause-up {𝓁} : twice-round_up_twice-returns-clause-up-goal {𝓁}
+twice-round_up_twice-returns-clause-up known =
+    let g = known.args in
+    let N = value g.xs.now in
+    let F = 2 ^ g.f in
+    let D = 2 ^ g.d in
+    let Q = N / 2 ^ (g.f + g.d) in
+    let u = known.round_up-whole.result.1 in
+    let w1 = known.round_up-whole.ensures in
+    let back : round_div g.rm (round_div g.first N F) D ≡ round_div g.rm (N / F + cond u 1 0) D = ap (λ c. round_div g.rm c D) w1.up in
+    elim known.if-whole.branch [
+      inl w ↦
+        let z : N % F ≡ 0 = (eqb-eq-true_iff (N % F) 0).0 (sym w1.exact ∙ w.if-whole.is) in
+        let n-is : N / F + cond u 1 0 ≡ N / F = ap (λ c. N / F + cond c 1 0) (w1.sides w.if-whole.is) ∙ omega in
+        let far : round_div g.rm (N / F) D ≡ round_div g.rm N (F * D) = sym (round-far g.rm N F D (two-pow-pos g.f) (two-pow-pos g.d) z) in
+        back ∙ ap (λ c. round_div g.rm c D) n-is ∙ far ∙ ap (λ c. round_div g.rm N c) (sym (pow-add 2 g.f g.d)) ∙ w.round_up-exact.ensures.up
+          ∙ ap (λ t. Q + cond t 1 0) (sym w.value-field-1-is)
+    | inr w ↦ back ∙ w.round_up_after-exact.ensures.up ∙ ap (λ t. Q + cond t 1 0) (sym w.value-field-1-is)
+    ]
+
+pub twice-round_up_twice-returns-clause-inexact {𝓁} : twice-round_up_twice-returns-clause-inexact-goal {𝓁}
+twice-round_up_twice-returns-clause-inexact known up z =
+    let g = known.args in
+    let N = value g.xs.now in
+    let w1 = known.round_up-whole.ensures in
+    elim known.if-whole.branch [
+      inl w ↦
+        let e : w.round_up-exact.result.0 ≡ true = w.round_up-exact.ensures.exact ∙ (eqb-eq-true_iff (N % 2 ^ (g.f + g.d)) 0).1 z in
+        absurd (cc (w.round_up-exact.ensures.sides e, w.value-field-1-is, up))
+    | inr w ↦
+        let low : N % 2 ^ g.f ≡ 0 =
+            sym (mod-mod-pow N (g.f + g.d) g.f omega) ∙ ap (λ c. c % 2 ^ g.f) z ∙ mod-eq_of_lt {n = 0} {m = 2 ^ g.f} (two-pow-pos g.f) in
+        absurd (cc (w1.exact, w.if-whole.is, (eqb-eq-true_iff (N % 2 ^ g.f) 0).1 low))
+    ]
+
+-- How the rounded number compares, from the two answers.
+order-of : (rm : rounding-RoundingMode) (n M Q : ℕ) (exact again : Bool) → 0 < M → exact ≡ eqb (n % M) 0 → (exact ≡ false → n / M ≡ Q)
+    → round_div rm n M ≡ Q + cond again 1 0 → cond exact Equal (cond again Greater Less) ≡ nat_cmp (round_div rm n M * M) n
+order-of rm n M Q true again mp e f r =
+    let z : n % M ≡ 0 = (eqb-eq-true_iff (n % M) 0).0 (sym e) in
+    sym (ap (λ t. nat_cmp (t * M) n) (round-exact rm n M z) ∙ exact-order n M z)
+order-of rm n M Q false true mp e f r =
+    let ne : n % M ≡ 0 → ⊥ = (eqb-eq-false_iff (n % M) 0).0 (sym e) in
+    sym (ap (λ t. nat_cmp (t * M) n) (r ∙ ap (λ t. t + 1) (sym (f refl))) ∙ ceiling-order n M mp ne)
+order-of rm n M Q false false mp e f r =
+    let ne : n % M ≡ 0 → ⊥ = (eqb-eq-false_iff (n % M) 0).0 (sym e) in
+    sym (ap (λ t. nat_cmp (t * M) n) (r ∙ omega ∙ sym (f refl)) ∙ floor-order n M mp ne)
+
+pub twice-round_up_twice-returns-clause-order {𝓁} : twice-round_up_twice-returns-clause-order-goal {𝓁}
+twice-round_up_twice-returns-clause-order known =
+    let g = known.args in
+    let N = value g.xs.now in
+    let F = 2 ^ g.f in
+    let D = 2 ^ g.d in
+    let Q = N / 2 ^ (g.f + g.d) in
+    let u = known.round_up-whole.result.1 in
+    let n = N / F + cond u 1 0 in
+    let w1 = known.round_up-whole.ensures in
+    let exact = known.if-whole.value-field-0 in
+    let again = known.if-whole.value-field-1 in
+    let facts : (exact ≡ eqb (n % D) 0) × (exact ≡ false → n / D ≡ Q) =
+        elim known.if-whole.branch [
+          inl w ↦
+            let z : N % F ≡ 0 = (eqb-eq-true_iff (N % F) 0).0 (sym w1.exact ∙ w.if-whole.is) in
+            let n-is : n ≡ N / F = ap (λ c. N / F + cond c 1 0) (w1.sides w.if-whole.is) ∙ omega in
+            let r : eqb (N / F % D) 0 ≡ eqb (N % 2 ^ (g.f + g.d)) 0 = rest-decides false N g.f g.d z in
+            ( w.value-field-0-is ∙ w.round_up-exact.ensures.exact ∙ sym r ∙ ap (λ c. eqb (c % D) 0) (sym n-is)
+            , λ _. ap (λ c. c / D) n-is ∙ far-div N g.f g.d )
+        | inr w ↦
+            ( w.value-field-0-is ∙ w.round_up_after-exact.ensures.exact
+            , λ e. w.round_up_after-exact.ensures.floor (sym w.value-field-0-is ∙ e) )
+        ] in
+    let o-is : known.if-exact.o ≡ cond exact Equal (cond again Greater Less) = elim known.if-exact.branch [
+        inl w ↦ w.o-is ∙ ap (λ c. cond c Equal (cond again Greater Less)) (sym w.if-exact.is)
+      | inr w ↦ elim w.if-again.branch [
+          inl v ↦ w.o-is ∙ v.o-is ∙ ap (λ c. cond c Greater Less) (sym v.if-again.is) ∙ ap (λ c. cond c Equal (cond again Greater Less)) (sym w.if-exact.is)
+        | inr v ↦ w.o-is ∙ v.o-is ∙ ap (λ c. cond c Greater Less) (sym v.if-again.is) ∙ ap (λ c. cond c Equal (cond again Greater Less)) (sym w.if-exact.is)
+        ]
+      ] in
+    let back : round_div g.first N F ≡ n = w1.up in
+    let up : round_div g.rm n D ≡ Q + cond again 1 0 = ap (λ c. round_div g.rm c D) (sym back) ∙ twice-round_up_twice-returns-clause-up known in
+    o-is ∙ order-of g.rm n D Q exact again (two-pow-pos g.d) facts.0 facts.1 up ∙ ap (λ c. nat_cmp (round_div g.rm c D * D) c) (sym back)

@@ -2308,3 +2308,21 @@ the Toom-3 notes:
   one trial can hold one bug in each function: 12 in 3 seconds. Say which error belongs to which function, from
   the theorem at the error's line.
 - `no` is a constructor, so it can't be a variable. A tuple can't be given to an argument written `_`.
+
+## Two roundings in one pass (2026-12-27)
+
+- **Decide the bit, then reuse the one-rounding code.** Two roundings give the floor plus 0 or 1. Once that
+  bit is known, the writing is a proved rounding in mode Down or Up, so nothing new had to be proved about it.
+- **One test for zero, a half and a carry.** For `r` the low `d` bits and `up` the first rounding, `r + up` is
+  0, a half or `2^d` just when the bits of `r` below its top one all equal `up` (`round_up_after`).
+- **A helper's `requires` can say too much.** `carried` asked for no carry at all in Exact. Here 3.9 rounds up
+  to 4 and carries, with an exact second rounding. What it needs is that the result isn't out of range; the
+  older callers proved that from what they had.
+- **Hash first, then time the shape that the algorithm fears.** All timings but one were ahead of Malachite in
+  the first version. The exception was a long run of ones between the roundings, 1792 ns against 1182 at 1024
+  limbs, because each step joined two limbs in a `u128`. After one word at `lo` whole limbs compare as they
+  are: 187 ns.
+- **Loops that share a fact should share its lemmas.** `extends` (a word as asked adds to the bits below) and
+  `differs` (one that isn't settles it) answer all goals of both loops in `bits_alike`, at any `t`.
+- **A plant that changes a branch's shape is refused for its shape.** Dropping `top == up` from a condition
+  removes a field that the proof names. Planting `top != up` shows that the value matters too.

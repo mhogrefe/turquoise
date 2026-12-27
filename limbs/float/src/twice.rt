@@ -1,0 +1,120 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Two roundings in one step: a number shifted right by `f` bits and rounded, and the result shifted
+//! by `d` more and rounded again. The answer is the number shifted by `f + d` bits, plus 0 or 1, so
+//! only that bit is worked out, and the number between the roundings is never written down.
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+
+use crate::{bit_at, round_up};
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+ghost { from std.Logic use ◌≢◌ };
+
+/// The 64 bits of a number from bit `t` up.
+#[total]
+#[inline(always)]
+pub fn low_word(xs: &[u64], t: u128) -> u64
+    ensures { result ≡ value xs.now / 2 ^ t % 2 ^ 64 }
+{
+    let i = t / 64;
+    let n = xs.len() as u128;
+    let lo = if i < n { xs[i as usize] } else { 0 };
+    let hi = if i + 1 < n { xs[(i + 1) as usize] } else { 0 };
+    let w = lo as u128 + ((hi as u128) << 64);
+    ((w >> (t % 64)) & (u64::MAX as u128)) as u64
+}
+
+/// Whether the bits from `lo` up to below `hi` are all 1 (`ones`), or all 0. It stops at the first
+/// word that isn't so.
+#[total]
+pub fn bits_alike(xs: &[u64], lo: u128, hi: u128, ones: bool) -> bool
+    requires { lo ≤ hi }
+    ensures { result ≡ eqb (value xs.now / 2 ^ lo % 2 ^ (hi - lo)) (cond ones (2 ^ (hi - lo) - 1) 0) }
+{
+    let fill = if ones { u64::MAX } else { 0 };
+    let mut t = lo;
+    if hi - lo >= 64 && lo / 64 < xs.len() as u128 {
+        if low_word(xs, lo) != fill {
+            return false;
+        }
+        // Then a limb at a time, from the first one that starts above `lo`.
+        let stop = (hi / 64).min(xs.len() as u128) as usize;
+        let mut i = (lo / 64 + 1) as usize;
+        'limbs: while i < stop {
+            if xs[i] != fill {
+                return false;
+            }
+            i += 1;
+        }
+        t = 64 * i as u128;
+    }
+    'scan: while hi - t >= 64 {
+        if low_word(xs, t) != fill {
+            return false;
+        }
+        t += 64;
+    }
+    let mask = (1u64 << ((hi - t) as u64)) - 1;
+    low_word(xs, t) & mask == fill & mask
+}
+
+/// With `n = ⌊value / 2^f⌋ + up` already rounded, whether `n / 2^d` is exact, and whether rounding it
+/// by `rm` gives `⌊value / 2^(f + d)⌋` plus one. For `r` the low `d` bits of `⌊value / 2^f⌋`, that
+/// takes `r + up` compared with 0, a half and `2^d`: it is one of them just when the bits of `r` below
+/// its top one are all equal to `up`. `Exact` takes the floor, unless `n / 2^d` is exact.
+#[total]
+pub fn round_up_after(xs: &[u64], f: u128, d: u128, up: bool, rm: RoundingMode) -> (bool, bool)
+    requires { f + d < 2 ^ 128 }
+    ensures exact { result.0 ≡ eqb ((value xs.now / 2 ^ f + cond up 1 0) % 2 ^ d) 0 }
+    ensures up { round_div rm (value xs.now / 2 ^ f + cond up 1 0) (2 ^ d) ≡ value xs.now / 2 ^ (f + d) + cond result.1 1 0 }
+    ensures floor { result.0 ≡ false → (value xs.now / 2 ^ f + cond up 1 0) / 2 ^ d ≡ value xs.now / 2 ^ (f + d) }
+{
+    if d == 0 {
+        return (true, up);
+    }
+    let top = bit_at(xs, f + d - 1);
+    let alike = bits_alike(xs, f, f + d - 1, up);
+    if alike && top == up {
+        return (true, up);
+    }
+    let again = match rm {
+        RoundingMode::Down => false,
+        RoundingMode::Floor => false,
+        RoundingMode::Up => true,
+        RoundingMode::Ceiling => true,
+        // `alike` here means a tie.
+        RoundingMode::Nearest => if alike { bit_at(xs, f + d) } else { top },
+        RoundingMode::Exact => false,
+    };
+    (false, again)
+}
+
+/// `value / 2^f` rounded by `first` to `n`, and `n / 2^d` rounded by `rm`: whether that is
+/// `⌊value / 2^(f + d)⌋` plus one, and how it compares with `n / 2^d`.
+#[total]
+pub fn round_up_twice(xs: &[u64], f: u128, d: u128, first: RoundingMode, rm: RoundingMode) -> (bool, Ordering)
+    requires { f + d < 2 ^ 128 }
+    ensures up { round_div rm (round_div first (value xs.now) (2 ^ f)) (2 ^ d) ≡ value xs.now / 2 ^ (f + d) + cond result.0 1 0 }
+    ensures inexact { result.0 ≡ true → value xs.now % 2 ^ (f + d) ≢ 0 }
+    ensures order {
+        result.1 ≡ nat_cmp (round_div rm (round_div first (value xs.now) (2 ^ f)) (2 ^ d) * 2 ^ d) (round_div first (value xs.now) (2 ^ f))
+    }
+{
+    let (whole, up) = round_up(xs, f, first);
+    let (exact, again) = if whole { round_up(xs, f + d, rm) } else { round_up_after(xs, f, d, up, rm) };
+    let o = if exact {
+        Ordering::Equal
+    } else if again {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (again, o)
+}
