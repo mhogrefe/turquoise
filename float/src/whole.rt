@@ -4,7 +4,8 @@
 //! Rounding to an integer, as Malachite's `Float::round_to_integer_prec_round` does by its
 //! documentation, and testing for one. The result is rounded once, to an integer that the precision
 //! holds (`specs/Whole.antt`): 10.5 at 2 bits is 12. `Floor`, `Ceiling` and `Down` are the floor, the
-//! ceiling and truncation, `Up` goes away from zero, and `Nearest` takes the even one on a tie.
+//! ceiling and truncation, `Up` goes away from zero, and `Nearest` takes the even one on a tie. The
+//! functions with `ties_away` take the one further from zero; one bit makes that `Up` or `Down`.
 
 use core::cmp::Ordering;
 
@@ -22,7 +23,7 @@ ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
 ghost { from Rattle.core.specs.Traits.Cmp use Greater, Less };
 ghost { from std.Logic use ◌↔◌ };
 ghost { from Rattle.base.types use Exact, Nearest };
-ghost { from Rattle.big_exponent_float.specs.Whole use IsWholeFloatVal, IsWholeVal, unit_up };
+ghost { from Rattle.big_exponent_float.specs.Whole use IsWholeFloatVal, IsWholeVal, ServesWholeAway, unit_up };
 ghost { use Rattle.big_exponent_float.specs.Value as Big };
 
 /// Whether a number of sign `s` between 0 and `±1` goes to `±1`, if `beyond` says whether it is
@@ -106,6 +107,37 @@ impl Float {
         Float::fit_range((BigExponentFloat::Finite { sign, exponent: e, precision: prec, significand: m }, o), prec, rm, sign)
     }
 
+    /// `self` rounded once by `rm` to an integer that `prec` bits hold, where `fit` says what an overflow
+    /// gives. It is `rm`, but for ties away from zero, which are rounded by `Up` or `Down` and overflow
+    /// as `Nearest`.
+    fn round_to_integer_fitted_ref<level l>(&self, prec: u64, rm: RoundingMode, fit: RoundingMode) -> (Float, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { rm ≡ Exact → IsWholeFloatVal {R = ℝ} prec (specs.Value.to_val self.now) }
+        requires fit_exact { fit ≡ Exact → rm ≡ Exact }
+        ensures rounds { specs.Whole.FitsWholeBy {R = ℝ} prec rm fit (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (specs.Value.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let whole = self.is_integer();
+        let (y, o) = match self {
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                if *exponent <= 0 {
+                    let beyond = *exponent == 0 && above_half(*precision, significand);
+                    Float::unit(*sign, prec, goes_to_one(*sign, rm, beyond))
+                } else {
+                    let (m, carry, o) = BigExponentFloat::whole_round_parts(*sign, *exponent as u64, *precision, significand, prec, rm);
+                    Float::carried(*sign, *exponent, prec, m, carry, o, fit)
+                }
+            }
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => (Float::Infinity(*s), Ordering::Equal),
+            Float::Zero(s) => (Float::Zero(*s), Ordering::Equal),
+        };
+        (y, o, whole)
+    }
+
     /// `self` rounded once by `rm` to an integer that `prec` bits hold, fitted into the range; how the
     /// result compares with `self`; and whether `self` was an integer. `NaN`, the infinities and the zeros
     /// are kept, and a zero result has the sign of `self`
@@ -121,20 +153,34 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
+        self.round_to_integer_fitted_ref(prec, rm, rm)
+    }
+
+    /// `round_to_integer_fitted_ref`, taking `self` by value.
+    fn round_to_integer_fitted<level l>(self, prec: u64, rm: RoundingMode, fit: RoundingMode) -> (Float, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { rm ≡ Exact → IsWholeFloatVal {R = ℝ} prec (specs.Value.to_val self) }
+        requires fit_exact { fit ≡ Exact → rm ≡ Exact }
+        ensures rounds { specs.Whole.FitsWholeBy {R = ℝ} prec rm fit (not (specs.Value.sign_negative self)) (specs.Value.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (specs.Value.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
         let whole = self.is_integer();
         let (y, o) = match self {
             Float::Finite { sign, exponent, precision, significand, .. } => {
-                if *exponent <= 0 {
-                    let beyond = *exponent == 0 && above_half(*precision, significand);
-                    Float::unit(*sign, prec, goes_to_one(*sign, rm, beyond))
+                if exponent <= 0 {
+                    let beyond = exponent == 0 && above_half(precision, &significand);
+                    Float::unit(sign, prec, goes_to_one(sign, rm, beyond))
                 } else {
-                    let (m, carry, o) = BigExponentFloat::whole_round_parts(*sign, *exponent as u64, *precision, significand, prec, rm);
-                    Float::carried(*sign, *exponent, prec, m, carry, o, rm)
+                    let (m, carry, o) = BigExponentFloat::whole_round_parts_owned(sign, exponent as u64, precision, significand, prec, rm);
+                    Float::carried(sign, exponent, prec, m, carry, o, fit)
                 }
             }
             Float::NaN => (Float::NaN, Ordering::Equal),
-            Float::Infinity(s) => (Float::Infinity(*s), Ordering::Equal),
-            Float::Zero(s) => (Float::Zero(*s), Ordering::Equal),
+            Float::Infinity(s) => (Float::Infinity(s), Ordering::Equal),
+            Float::Zero(s) => (Float::Zero(s), Ordering::Equal),
         };
         (y, o, whole)
     }
@@ -150,22 +196,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let whole = self.is_integer();
-        let (y, o) = match self {
-            Float::Finite { sign, exponent, precision, significand, .. } => {
-                if exponent <= 0 {
-                    let beyond = exponent == 0 && above_half(precision, &significand);
-                    Float::unit(sign, prec, goes_to_one(sign, rm, beyond))
-                } else {
-                    let (m, carry, o) = BigExponentFloat::whole_round_parts_owned(sign, exponent as u64, precision, significand, prec, rm);
-                    Float::carried(sign, exponent, prec, m, carry, o, rm)
-                }
-            }
-            Float::NaN => (Float::NaN, Ordering::Equal),
-            Float::Infinity(s) => (Float::Infinity(s), Ordering::Equal),
-            Float::Zero(s) => (Float::Zero(s), Ordering::Equal),
-        };
-        (y, o, whole)
+        self.round_to_integer_fitted(prec, rm, rm)
     }
 
     /// `self` rounded once to the nearest integer that `prec` bits hold, ties to even (Malachite's
@@ -244,5 +275,92 @@ impl Float {
         total_if { ⊤ }
     {
         self.round_to_integer_prec_round_ref(self.prec_or_one(), RoundingMode::Nearest)
+    }
+
+    /// The mode, away from zero or toward it, that rounds `self` to the nearest integer that `prec` bits
+    /// hold, with ties away from zero. The first bit that is dropped says which: it is set for a half or
+    /// more.
+    #[inline(always)]
+    fn whole_away_mode<level l>(&self, prec: u64) -> RoundingMode
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures inexact { result ≢ Exact }
+        ensures serves { ServesWholeAway {R = ℝ} prec result (specs.Value.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { exponent, precision, significand, .. } => {
+                if *exponent <= 0 {
+                    // Below 1, the top bit is worth a half if the exponent is 0, and less if not.
+                    return if *exponent == 0 { RoundingMode::Up } else { RoundingMode::Down };
+                }
+                let e = *exponent as u64;
+                let kept = if prec <= e { prec } else { e };
+                let width = *precision as u128 + ((64 - *precision % 64) % 64) as u128;
+                if kept as u128 >= width {
+                    return RoundingMode::Down;
+                }
+                if significand.bit_at(width - kept as u128 - 1) { RoundingMode::Up } else { RoundingMode::Down }
+            }
+            _ => RoundingMode::Down,
+        }
+    }
+
+    /// `self` rounded once to the nearest integer that `prec` bits hold, with ties away from zero, fitted
+    /// into the range; how the result compares with `self`; and whether `self` was an integer. The ties
+    /// are those of the integers that `prec` bits hold: 5 at 2 bits is 6, between 4 and 6, and 10 is 12.
+    /// `NaN`, the infinities and the zeros are kept, and a zero result has the sign of `self` (Malachite's
+    /// `Float::round_to_integer_ties_away_prec_ref`).
+    pub fn round_to_integer_ties_away_prec_ref<level l>(&self, prec: u64) -> (Float, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures rounds { specs.Whole.FitsWholeAway {R = ℝ} prec (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (specs.Value.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let rm = self.whole_away_mode(prec);
+        self.round_to_integer_fitted_ref(prec, rm, RoundingMode::Nearest)
+    }
+
+    /// `round_to_integer_ties_away_prec_ref`, taking `self` by value: its limbs are reused if the result
+    /// has as many (Malachite's `Float::round_to_integer_ties_away_prec`).
+    pub fn round_to_integer_ties_away_prec<level l>(self, prec: u64) -> (Float, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures rounds { specs.Whole.FitsWholeAway {R = ℝ} prec (not (specs.Value.sign_negative self)) (specs.Value.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (specs.Value.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let rm = self.whole_away_mode(prec);
+        self.round_to_integer_fitted(prec, rm, RoundingMode::Nearest)
+    }
+
+    /// `self` rounded once to the nearest integer that its own precision holds, with ties away from zero
+    /// (Malachite's `Float::round_to_integer_ties_away_ref`).
+    pub fn round_to_integer_ties_away_ref<level l>(&self) -> (Float, Ordering, bool)
+        where l >= 1, logic l
+        ensures rounds { specs.Whole.FitsWholeAway {R = ℝ} (specs.Add.prec_or_one self.now) (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (specs.Value.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.round_to_integer_ties_away_prec_ref(prec)
+    }
+
+    /// `round_to_integer_ties_away_ref`, taking `self` by value (Malachite's
+    /// `Float::round_to_integer_ties_away`).
+    pub fn round_to_integer_ties_away<level l>(self) -> (Float, Ordering, bool)
+        where l >= 1, logic l
+        ensures rounds { specs.Whole.FitsWholeAway {R = ℝ} (specs.Add.prec_or_one self) (not (specs.Value.sign_negative self)) (specs.Value.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (specs.Value.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.round_to_integer_ties_away_prec(prec)
     }
 }

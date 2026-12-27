@@ -2339,3 +2339,13 @@ the Toom-3 notes:
   plant a bug to see that the goals are there.
 - **A step's name holds the literals of its test.** Planting `<= 0` for `< 0` renames `if-exponent-lt0`, and the
   refusal says nothing. Rename it in the proof as well, and the refusal is about the value.
+
+## Ties away from zero, rounded once (2026-12-27)
+
+- **Change a target's rule for ties, whatever the target.** `away T` has `T`'s members. `away-between` proves its
+  rounding from a floor, a ceiling and the two distances, for both signs, and knows nothing of floats. At a
+  precision only the distances are new, and those are the integers' ones times a power of 2.
+- **Let the caller pass what the mode can't say.** `Up` or `Down` serves for the rounding, but an overflow has to go
+  as in Nearest. Proving that `Down` never overflows would have needed a bound on the result. A separate mode for
+  the overflow (`fit`) needed no new lemma, only `fit ≡ Exact → rm ≡ Exact`.
+- **Several plants in one run**, if each is in its own function: the errors name the function.

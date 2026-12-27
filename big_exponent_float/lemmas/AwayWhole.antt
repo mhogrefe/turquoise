@@ -1,0 +1,139 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A float rounded once to an integer that a precision holds, with ties away from zero: the bit below
+-- the ones that are kept says whether that is away from zero or toward it.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌/◌, ◌<◌ as ◌<ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from RattleIntegers.Integer use negative_part, pos, positive_part, ℤ, ◌-ℤ◌
+from Rattle.base.specs.Lemmas.RoundingAway use away-between, away-member, not-high, not-low, not-tie
+from Rattle.base.specs.Lemmas.RoundingNat use ceiling-natural, floor-natural
+from Rattle.base.specs.Rounding use ceiling_div
+from Rattle.base.specs.RoundingTarget use Ext, IsCeiling, IsFloor, Rounds, away, fin
+from Rattle.base.types use Down, Exact, Nearest, Up
+from Rattle.big_exponent_float.specs.Lemmas.Away use bit-half, bit-less
+from Rattle.big_exponent_float.specs.Lemmas.Binade use ceiling-binade, eq-cancel, floor-binade, scaled-is, scaled-pos, sub-mul, whole-pos, zero-le-scaled
+from Rattle.big_exponent_float.specs.Lemmas.Convert use div-binade
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-le, frac-lt, pow2-pos
+from Rattle.big_exponent_float.specs.Lemmas.Precision use aligned-binade, rounds_num-widen, value-shr
+from Rattle.big_exponent_float.specs.Lemmas.Whole use ceiling-large, ceiling-unit, floor-large, floor-unit, half-le, large-value, lt-R,
+    signed-R, small-frac, small-value, whole-has-neg, whole-of-rounds
+from Rattle.big_exponent_float.specs.Target use scaled
+from Rattle.big_exponent_float.specs.Value use Aligned, finite_value, pow2, width
+from Rattle.big_exponent_float.specs.Whole use ServesWholeAway, is-whole-float, whole_float_set
+from Rattle.core.specs.Traits.Cmp use Equal
+from native.Bits use test_bit, two-pow-le-two-pow, two-pow-pos
+from native.Nat use pow-add
+use native.Rat as Q
+from native.Rat use nat, ◌//◌, ◌*◌ as ◌*ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Field.CompleteField use OrderedField, neg, rat, whole, 𝟘, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use not-lt_of_≤, rat-mul, rat-pos, rat_mono, <_of_<_of_≤, ≤_antisymm, ≤_of_<, ≤_refl
+from reals.Field.Solve use algebra, fold-rat, follows, lin, of_≡, over, reify
+from reals.Field.Strict use lt_of_mul-lt-mul
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  -- For a number of sign `s`, from its magnitude.
+  from-signed : (p : ℕ) (s up : Bool) (E : ℤ) (q0 m : ℕ)
+      → ((z : Ext R) → Rounds (whole_float_set p) (cond up Up Down) (cond s (rat (nat m *ℚ pow2 (E -ℤ pos (width q0)))) (neg (rat (nat m *ℚ pow2 (E -ℤ pos (width q0)))))) z
+          → Rounds (away (whole_float_set p)) Nearest (cond s (rat (nat m *ℚ pow2 (E -ℤ pos (width q0)))) (neg (rat (nat m *ℚ pow2 (E -ℤ pos (width q0)))))) z)
+      → ServesWholeAway {R = R} p (cond up Up Down) (some (fin (rat (finite_value s E q0 m))))
+  from-signed p s up E q0 m h =
+      subst (λ t. ServesWholeAway {R = R} p (cond up Up Down) (some (fin t))) (sym (signed-R s (nat m *ℚ pow2 (E -ℤ pos (width q0))))) h
+
+  -- A member keeps its value, by any mode.
+  whole-member : (p : ℕ) (s up : Bool) (e q0 m : ℕ) → is-whole-float {R = R} p (fin (rat (finite_value s (pos e) q0 m)))
+      → ServesWholeAway {R = R} p (cond up Up Down) (some (fin (rat (finite_value s (pos e) q0 m))))
+  whole-member p s up e q0 m mem = away-member (whole_float_set p) (cond up Up Down) (rat (finite_value s (pos e) q0 m)) mem
+
+  -- **From 1 on, with bits that are dropped**: `q = min p e` are kept, and the next one decides.
+  pub away-large : (s up : Bool) (e q0 m q p : ℕ) → Aligned q0 m → 1 ≤ℕ q → 1 ≤ℕ e → q ≤ℕ p → q ≤ℕ e → (q ≡ p) ⊎ (q ≡ e)
+      → q <ℕ width q0 → up ≡ test_bit m (width q0 -ℕ q -ℕ 1)
+      → ServesWholeAway {R = R} p (cond up Up Down) (some (fin (rat (finite_value s (pos e) q0 m))))
+  away-large s up e q0 m q p al one oe qp qe least qw b =
+      let w = width q0 in
+      let j = w -ℕ q -ℕ 1 in
+      let D = 2 ^ (w -ℕ q) in
+      let De : D ≡ 2 ^ suc j = ap (λ t. 2 ^ t) {x = w -ℕ q} {y = suc j} (omega qw) in
+      let dp : 0 <ℕ D = two-pow-pos (w -ℕ q) in
+      let k = pos e -ℤ pos q in
+      let x = rat {R = R} (nat m *ℚ pow2 (pos e -ℤ pos w)) in
+      let y = rat {R = R} (m // D) in
+      let u = rat {R = R} (pow2 k) in
+      let upos : 𝟘 < u = rat-pos R (pow2 k) (pow2-pos k) in
+      let xe : x ≡ y * u = ap rat (sym (value-shr true (pos e) q0 q m (omega qw))) ∙ rat-mul _ _ in
+      let ab = aligned-binade q0 q m al one (omega qw) in
+      let bs = div-binade {R = R} m D q dp ab.0 ab.1 in
+      let yd = bs.0 in
+      let l = large-value {R = R} q p e q0 m al one oe qp qe least in
+      let f = m / D in
+      let c = ceiling_div m D in
+      let F = floor-large q p e x l (fin (scaled f k)) (floor-binade q k x y f one xe bs.1 bs.2 (floor-natural m D y dp yd)) in
+      let C = ceiling-large q p e x l (fin (scaled c k)) (ceiling-binade q k x y c one xe bs.1 bs.2 (ceiling-natural m D y dp yd)) in
+      let xp : 𝟘 < x = <_of_<_of_≤ _ _ _ (whole-pos (2 ^ (e -ℕ 1)) (two-pow-pos (e -ℕ 1))) l.lo in
+      let low : x - scaled f k ≡ (y - whole f) * u = ap (λ t. t - scaled f k) xe ∙ ap (λ t. y * u - t) (scaled-is f k) ∙ sym (sub-mul y (whole f) u) in
+      let high : scaled c k - x ≡ (whole c - y) * u = ap (λ t. scaled c k - t) xe ∙ ap (λ t. t - y * u) (scaled-is c k) ∙ sym (sub-mul (whole c) y u) in
+      let cases : (m % D ≡ 0) ⊎ (1 ≤ℕ m % D) = omega in
+      from-signed p s up (pos e) q0 m (elim cases [
+        inl none ↦
+          let cf : c ≡ f = grind none in
+          let same : scaled {R = R} c k ≡ scaled f k = ap (λ i. scaled {R = R} i k) cf in
+          let ax : scaled f k ≡ x = ≤_antisymm _ _ F.1 (subst (λ t. x ≤ t) same C.1) in
+          let mem : is-whole-float {R = R} p (fin x) = subst (λ t. is-whole-float {R = R} p (fin t)) ax F.0 in
+          away-member (whole_float_set p) (cond up Up Down) (cond s x (neg x)) (signed-member p s x mem)
+      | inr some' ↦
+          let cp : 0 <ℕ c = grind some' in
+          let hi : up ≡ true → D ≤ℕ 2 *ℕ (m % D) = λ t. subst (λ d. d ≤ℕ 2 *ℕ (m % d)) (sym De) (bit-half m j (sym b ∙ t)) in
+          let lo : up ≡ false → 2 *ℕ (m % D) <ℕ D = λ t. subst (λ d. 2 *ℕ (m % d) <ℕ d) (sym De) (bit-less m j (sym b ∙ t)) in
+          away-between (whole_float_set p) (whole-has-neg p) x (scaled f k) (scaled c k) xp (zero-le-scaled f k) (scaled-pos c k cp) F C up
+            (λ t l. not-low m D y dp yd some' (hi t) (lt_of_mul-lt-mul _ _ u upos (subst (λ v. (y - whole f) * u < v) high (subst (λ v. v < scaled c k - x) low l))))
+            (λ t. ( λ l. not-high m D y dp yd some' (lo t) (lt_of_mul-lt-mul _ _ u upos (subst (λ v. (whole c - y) * u < v) low (subst (λ v. v < x - scaled f k) high l)))
+                  , λ i. not-tie m D y dp yd some' (lo t) (eq-cancel _ _ u upos (sym low ∙ i ∙ high)) )) s
+      ])
+    where
+      signed-member : (p : ℕ) (s : Bool) (x : R) → is-whole-float {R = R} p (fin x) → is-whole-float {R = R} p (fin (cond s x (neg x)))
+      signed-member p true x m = m
+      signed-member p false x m = whole-has-neg p (fin x) m
+
+  -- With none dropped it is an integer that the precision holds.
+  pub away-kept : (s up : Bool) (e q0 m q p : ℕ) → Aligned q0 m → 1 ≤ℕ q → 1 ≤ℕ e → q ≤ℕ p → q ≤ℕ e → (q ≡ p) ⊎ (q ≡ e)
+      → width q0 ≤ℕ q → ServesWholeAway {R = R} p (cond up Up Down) (some (fin (rat (finite_value s (pos e) q0 m))))
+  away-kept s up e q0 m q p al one oe qp qe least wq =
+      let h = whole-of-rounds {R = R} s e q0 m q p Exact (pos e) (m *ℕ 2 ^ (width q -ℕ width q0)) Equal al one oe qp qe least
+            (rounds_num-widen {R = R} s (pos e) q0 q m Exact al (omega wq)) in
+      whole-member p s up e q0 m h.1.0
+
+  half-lt : (x : R) → rat (1 // 2) ≤ x → whole 1 - x ≤ x - 𝟘
+  half-lt = over (algebra R) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  half-tie : (x : R) → x - 𝟘 ≡ whole 1 - x → rat (1 // 2) ≤ x
+  half-tie = over (algebra R) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (of_≡ h) unfold follows in tt
+
+  -- **Below 1**: `±1` from a half on, and else 0.
+  pub away-small : (s up : Bool) (E : ℤ) (q0 m p : ℕ) → Aligned q0 m → 1 ≤ℕ p → positive_part E ≡ 0
+      → (up ≡ true → negative_part E ≡ 0) → (up ≡ false → 1 ≤ℕ negative_part E)
+      → ServesWholeAway {R = R} p (cond up Up Down) (some (fin (rat (finite_value s E q0 m))))
+  away-small s up E q0 m p al one z hi lo =
+      let w = width q0 in
+      let v = nat m *ℚ pow2 (E -ℤ pos w) in
+      let x = rat {R = R} v in
+      let b = small-value E q0 m al z in
+      let xp : 𝟘 < x = lt-R _ _ b.0 in
+      let x1 : x < whole 1 = lt-R _ _ b.1 in
+      let N = 2 ^ (w +ℕ negative_part E) in
+      let np : 0 <ℕ N = two-pow-pos (w +ℕ negative_part E) in
+      let half : up ≡ true → rat (1 // 2) ≤ x = λ t.
+          let e : N ≡ 2 *ℕ 2 ^ (w -ℕ 1) = ap (λ i. 2 ^ i) {x = w +ℕ negative_part E} {y = 1 +ℕ (w -ℕ 1)} (omega (hi t, al.0)) ∙ pow-add 2 1 (w -ℕ 1) in
+          rat_mono R _ _ (subst (λ q. 1 // 2 ≤ℚ q) (sym (small-frac E w m z)) (frac-le 1 2 m N omega np (omega (e, al.1)))) in
+      let less : up ≡ false → x < rat (1 // 2) = λ t.
+          let e : 2 ^ (w +ℕ 1) ≡ 2 ^ w *ℕ 2 ^ 1 = pow-add 2 w 1 in
+          lt-R _ _ (subst (λ q. q <ℚ 1 // 2) (sym (small-frac E w m z))
+            (frac-lt m N 1 2 np omega (omega (e, al.2, two-pow-le-two-pow (w +ℕ 1) (w +ℕ negative_part E) (omega (lo t)))))) in
+      from-signed p s up E q0 m
+        (away-between (whole_float_set p) (whole-has-neg p) x 𝟘 (whole 1) xp (≤_refl _) (whole-pos 1 omega) (floor-unit p x xp x1) (ceiling-unit p x one xp x1) up
+          (λ t l. not-lt_of_≤ _ _ (half-lt x (half t)) l)
+          (λ t. (λ l. not-lt_of_≤ _ _ (half-le x (≤_of_< _ _ (less t))) l, λ i. not-lt_of_≤ _ _ (half-tie x i) (less t))) s)

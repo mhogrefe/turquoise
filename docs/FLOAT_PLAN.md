@@ -352,7 +352,18 @@ Next, in order:
 24. (done 2026-12-27) `round_to_integer_ties_away_then_prec_round`: the first rounding to the nearest integer
    with ties away from zero (`integers-away`, a target with that rule for ties). `benches/float_then` agrees
    with Malachite 0.14 on it too.
-25. **Next**: the forms that round once, `round_to_integer_ties_away_prec` and `round_to_integer_ties_away`.
+25. (done 2026-12-27) `round_to_integer_ties_away_prec` and `round_to_integer_ties_away`: one rounding to the
+   nearest integer that a precision holds, with ties away from zero. `benches/float_whole` agrees with
+   Malachite 0.14 on them too, in value, precision, ordering and flag.
+26. **Next**: `fractional_part` and `integer_and_fractional_parts`.
+27. Fused operations, rounded once: `add_mul` and `sub_mul`, then `mul_add_mul` and `mul_sub_mul`.
+28. Small helpers: `ulp`, `increment`, `decrement`, `min`, `max`, `is_power_of_2` and the like.
+29. Elementary functions: `π` and `ln 2`, then `exp` and `ln`, in Azurite's order. Each works at some
+   precision, brackets the value, and tries again with more bits if the bracket doesn't decide the rounding.
+   That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
+   irrationality, by classical logic. AnTT's reals are constructive, so here the fact has to be apartness from
+   each rational (`x # rat q`, a positive distance), which gives a working precision that suffices.
+   `Analysis/Pi.antt` of AnTT's reals has it for `π`; for `exp q` and `ln q` it is still to be proved.
 
 ## Against MPFR
 
