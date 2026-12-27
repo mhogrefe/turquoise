@@ -2261,3 +2261,15 @@ the Toom-3 notes:
   for `c ≢ 10^N` and for `c ≡ 10^N`; the two returns then take a line each.
 - **Test where the fast path gives up.** The two fractions around `log₁₀ 2` differ first at 254,370 bits,
   which no random test of ordinary floats would reach.
+
+## Comparing floats with other numbers (2026-12-27)
+
+- **An integer is a float.** `n` of `B` bits is a float of exponent `B` whose significand is `n` shifted to
+  the top of its limbs (`whole-aligned`, `whole-value`), so the lemmas on two floats (`exp-lt`, `same-exp`)
+  prove its comparison, though the code builds no float.
+- **Give the shared arms one lemma on values.** `some-apart`, `some-alike`, `some-zero` and `some-inf` take the
+  float, `±v` and the arm's result; naturals and rationals differ only in `v`.
+- **`rw p at h` needs `h`'s type in full.** Where it is still being inferred, use `subst` with a motive.
+- **`unfolding` can't stand under a `where` helper.** It unfolds what its enclosing definition does.
+- **Time the shapes that a random test misses.** The first bench used numbers that fill their top limb, which
+  need no shift. There the loop that shifts lost to Malachite; 17 bits shorter, it won. Both now have their path.

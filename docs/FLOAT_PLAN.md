@@ -335,9 +335,12 @@ Next, in order:
    `shortest-round-trip` prove that either text with the precision is read back as the same float,
    the sign of a zero included. Unlike Malachite, `{}` obeys the formatter's width and `+`, as an
    integer's text does; a precision (`{:.3}`) is ignored, as Malachite does.
-20. **Next**.
-   `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
-   `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
+20. (done 2026-12-27) `partial_cmp_abs` and `eq_abs`; the total order `total_cmp` and `ComparableFloat`
+   (Malachite's); `Clone` for both float types; and exact comparisons by value with `Natural`, `Integer`,
+   `Rational`, `u64`, `i64`, `u128`, `i128`, `f64` and `f32`. Rattle's `PartialOrd` compares values of one
+   type only, so these are methods (`partial_cmp_natural`, …). `benches/float_cmp_numbers` agrees with
+   Malachite 0.14 on all of them. Absolute comparisons with other types aren't there yet.
+21. **Next**. To be chosen.
 
 ## Against MPFR
 

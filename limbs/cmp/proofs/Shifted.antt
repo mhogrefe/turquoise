@@ -1,0 +1,373 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `cmp_left_aligned_shifted`: the limbs of `X · 2^(64d)` and `Y · 2^s · 2^(64e)` from the top down.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Shifted ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, nat_cmp
+from Rattle.limbs_cmp.crate.needs use cmp_left_aligned_shifted-loop-j-init-goal, cmp_left_aligned_shifted-overflow_add-y-goal,
+    cmp_left_aligned_shifted-returns-then-x-y-goal, cmp_left_aligned_shifted-prove-goal, cmp_left_aligned_shifted-loop-j-preserved-goal, cmp_left_aligned_shifted-returns-goal
+from Rattle.limbs_value.specs.Lemmas.Value use limb-lt, limbs-of-items, value-drop-suc, value-lt, value-take-drop, value-take-lt, value-take-suc
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, length, take
+from native.Nat use add-mul-div_left, add_comm, div-add-mod, div-div-eq-div-mul, div-eq_of_lt, div-eq_of_lt-le, mod-lt, mul-div-mul_right, mul-div_left,
+    mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, mul-lt-mul_of_pos_right, pow-add
+from std.Bool use cond
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+W : ℕ → ℕ
+W k = 2 ^ (64 * k)
+
+W-pos : (k : ℕ) → 0 < W k
+unfolding W
+W-pos k = two-pow-pos (64 * k)
+
+W-add : (a b : ℕ) → W (a + b) ≡ W a * W b
+unfolding W
+W-add a b = ap (λ t. 2 ^ t) {x = 64 * (a + b)} {y = 64 * a + 64 * b} omega ∙ pow-add 2 (64 * a) (64 * b)
+
+W-suc : (k : ℕ) → W (k + 1) ≡ W k * 2 ^ 64
+unfolding W
+W-suc k = W-add k 1
+
+-- The limb `k` of a number, and what is above it.
+split-digit : (N k : ℕ) → N / W k ≡ N / W k % 2 ^ 64 + 2 ^ 64 * (N / W (k + 1))
+split-digit N k =
+    let a : N / W k / 2 ^ 64 ≡ N / W (k + 1) = div-div-eq-div-mul N (W k) (2 ^ 64) ∙ ap (λ t. N / t) (sym (W-suc k)) in
+    omega (a, div-add-mod (N / W k) (2 ^ 64))
+
+scaled : (V j d : ℕ) → V * W d / W (j + d) ≡ V / W j
+scaled V j d = ap (λ t. V * W d / t) (W-add j d) ∙ mul-div-mul_right V (W j) (W-pos d)
+
+drop-value : (xs : List ℕ) (k : ℕ) → AreLimbs xs → value xs / W k ≡ value (drop k xs)
+unfolding W
+drop-value xs k fits =
+    let e = value-take-drop k xs in
+    ap (λ t. t / W k) e ∙ add-mul-div_left (value (take k xs)) (value (drop k xs)) (W-pos k)
+      ∙ ap (λ t. t + value (drop k xs)) (div-eq_of_lt (value-take-lt k xs fits)) ∙ omega
+
+limb-at : (xs : List ℕ) (k : ℕ) → AreLimbs xs → value xs / W k % 2 ^ 64 ≡ get_or xs k 0
+limb-at xs k fits =
+    omega (drop-value xs k fits, value-drop-suc k xs, limb-lt xs k fits)
+
+-- The limb of the left-aligned number above `xs`'s own limbs is one of `xs`'s; below them it is 0.
+aligned-limb : (xs : List ℕ) (i d : ℕ) → AreLimbs xs → value xs * W d / W (i + d) % 2 ^ 64 ≡ get_or xs i 0
+aligned-limb xs i d fits = ap (λ t. t % 2 ^ 64) (scaled (value xs) i d) ∙ limb-at xs i fits
+
+below-limb : (X j d : ℕ) → j < d → X * W d / W j % 2 ^ 64 ≡ 0
+below-limb X j d h =
+    let c = d - j - 1 in
+    let e : W d ≡ W c * 2 ^ 64 * W j =
+        ap W {x = d} {y = c + 1 + j} (omega h) ∙ W-add (c + 1) j ∙ ap (λ t. t * W j) (W-suc c) in
+    let q : X * W d / W j ≡ X * W c * 2 ^ 64 =
+        div-exact (X * W d) (X * W c * 2 ^ 64) (W j) (W-pos j)
+          (ap (λ t. X * t) e ∙ sym (mul_assoc X (W c * 2 ^ 64) (W j)) ∙ ap (λ t. t * W j) (sym (mul_assoc X (W c) (2 ^ 64)))) in
+    omega q
+  where
+    div-exact : (n q k : ℕ) → 0 < k → n ≡ q * k → n / k ≡ q
+    div-exact n q k p e = div-eq_of_lt-le {k = q} k {m = n} (omega e) (omega (e, p, mul-suc q k))
+      where
+        mul-suc : (q k : ℕ) → (q + 1) * k ≡ q * k + k
+        mul-suc q k = grind
+
+-- Adding the bits from the limb below does not carry.
+join : (y c S T : ℕ) → S * T ≡ 2 ^ 64 → c < S
+    → (y * S % 2 ^ 64 + c < 2 ^ 64) × ((z : ℕ) → (c + (y + 2 ^ 64 * z) * S) % 2 ^ 64 ≡ y * S % 2 ^ 64 + c)
+join y c S T st cs =
+    let tp : 0 < T = positive S T st in
+    let q = y % T in
+    let k = y / T in
+    let ql = mod-lt y tp in
+    let b : q * S + S ≤ 2 ^ 64 = omega (mul-le-mul_right {m = q + 1} {n = T} S (omega ql), st, mul_comm S T, expand q S) in
+    let ys : y * S ≡ 2 ^ 64 * k + q * S =
+        ap (λ t. t * S) (sym (div-add-mod y T)) ∙ regroup T k q S ∙ ap (λ t. t * k + q * S) st in
+    let m : y * S % 2 ^ 64 ≡ q * S = omega (ys, b, cs) in
+    ( omega (m, b, cs)
+    , λ z.
+        let e : (y + 2 ^ 64 * z) * S ≡ y * S + 2 ^ 64 * (z * S) = spread y z S in
+        omega (e, ys, m, b, cs) )
+  where
+    positive : (S T : ℕ) → S * T ≡ 2 ^ 64 → 0 < T
+    positive S zero h = absurd (omega h)
+    positive S (suc T) h = omega
+    expand : (q S : ℕ) → (q + 1) * S ≡ q * S + S
+    expand q S = grind
+    regroup : (T k q S : ℕ) → (T * k + q) * S ≡ S * T * k + q * S
+    regroup T k q S = grind
+    spread : (y z S : ℕ) → (y + 2 ^ 64 * z) * S ≡ y * S + 2 ^ 64 * (z * S)
+    spread y z S = grind
+
+-- The limb below limb `j`, or 0 below the first.
+under : List ℕ → ℕ → ℕ
+under ys zero = 0
+under ys (suc j) = get_or ys j 0
+
+under-lt : (ys : List ℕ) (j : ℕ) → AreLimbs ys → under ys j < 2 ^ 64
+unfolding under
+under-lt ys zero _ = omega
+under-lt ys (suc j) fits = limb-lt ys j fits
+
+shift-parts : (s : ℕ) → s < 64 → 2 ^ s * 2 ^ (64 - s) ≡ 2 ^ 64
+shift-parts s h = sym (pow-add 2 s (64 - s)) ∙ ap (λ t. 2 ^ t) {x = s + (64 - s)} {y = 64} (omega h)
+
+carry-lt : (u s : ℕ) → s < 64 → u < 2 ^ 64 → u / 2 ^ (64 - s) < 2 ^ s
+carry-lt u s h l =
+    let e = shift-parts s h in
+    let T = 2 ^ (64 - s) in
+    let S = 2 ^ s in
+    let cases : (u / T < S) ⊎ (S ≤ u / T) = omega in
+    elim cases [
+      inl a ↦ a
+    | inr b ↦ absurd (omega (mul-le-mul_left T b, div-add-mod u T, e, mul_comm S T, l))
+    ]
+
+top-of-take : (ys : List ℕ) (j : ℕ) → AreLimbs ys → value (take (suc j) ys) / W j ≡ get_or ys j 0
+unfolding W
+top-of-take ys j fits =
+    ap (λ t. t / W j) (value-take-suc j ys ∙ omega)
+      ∙ add-mul-div_left (value (take j ys)) (get_or ys j 0) (W-pos j)
+      ∙ ap (λ t. t + get_or ys j 0) (div-eq_of_lt (value-take-lt j ys fits)) ∙ omega
+
+-- What a shift brings up into limb `j` from the limbs below it.
+from-below : (ys : List ℕ) (j s : ℕ) → AreLimbs ys → s < 64
+    → value (take j ys) * 2 ^ s / W j ≡ under ys j / 2 ^ (64 - s)
+unfolding under
+from-below ys zero s fits h = zero-both
+  where
+    zero-both : value (take 0 ys) * 2 ^ s / W 0 ≡ 0 / 2 ^ (64 - s)
+    zero-both =
+        let a : value (take 0 ys) * 2 ^ s ≡ 0 = omega in
+        ap (λ t. t / W 0) a ∙ div-eq_of_lt (W-pos 0) ∙ sym (div-eq_of_lt (two-pow-pos (64 - s)))
+from-below ys (suc j) s fits h =
+    let L = value (take (suc j) ys) in
+    let S = 2 ^ s in
+    let T = 2 ^ (64 - s) in
+    let w : W (suc j) ≡ W j * T * S =
+        ap W {x = suc j} {y = j + 1} omega ∙ W-suc j ∙ ap (λ t. W j * t) (sym (shift-parts s h) ∙ mul_comm S T) ∙ sym (mul_assoc (W j) T S) in
+    ap (λ t. L * S / t) w ∙ mul-div-mul_right L (W j * T) (two-pow-pos s) ∙ sym (div-div-eq-div-mul L (W j) T)
+      ∙ ap (λ t. t / T) (top-of-take ys j fits)
+
+-- **Limb `j` of `ys · 2^s`**, as the code makes it.
+shifted-limb : (ys : List ℕ) (j s : ℕ) → AreLimbs ys → s < 64
+    → value ys * 2 ^ s / W j % 2 ^ 64 ≡ get_or ys j 0 * 2 ^ s % 2 ^ 64 + under ys j / 2 ^ (64 - s)
+unfolding W
+shifted-limb ys j s fits h =
+    let S = 2 ^ s in
+    let L = value (take j ys) in
+    let H = value (drop j ys) in
+    let c = under ys j / 2 ^ (64 - s) in
+    let e : value ys * S ≡ L * S + W j * (H * S) = ap (λ t. t * S) (value-take-drop j ys) ∙ spread L (W j) H S in
+    let q : value ys * S / W j ≡ c + H * S =
+        ap (λ t. t / W j) e ∙ add-mul-div_left (L * S) (H * S) (W-pos j) ∙ ap (λ t. t + H * S) (from-below ys j s fits h) in
+    let hs : H ≡ get_or ys j 0 + 2 ^ 64 * value (drop (suc j) ys) = value-drop-suc j ys in
+    ap (λ t. t % 2 ^ 64) (q ∙ ap (λ t. c + t * S) hs)
+      ∙ (join (get_or ys j 0) c S (2 ^ (64 - s)) (shift-parts s h) (carry-lt (under ys j) s h (under-lt ys j fits))).1 (value (drop (suc j) ys))
+  where
+    spread : (L w H S : ℕ) → (L + w * H) * S ≡ L * S + w * (H * S)
+    spread L w H S = grind
+
+-- ---- What the limbs say of the numbers
+
+quotient-lt : (A B k : ℕ) → 0 < k → A / k < B / k → A < B
+quotient-lt A B k p h =
+    omega (div-add-mod A k, div-add-mod B k, mod-lt A p, kept (A / k + 1) (B / k) (omega h), expand k (A / k))
+  where
+    kept : (a b : ℕ) → a ≤ b → k * a ≤ k * b
+    kept a b h = mul-le-mul_left k h
+    expand : (k a : ℕ) → k * (a + 1) ≡ k * a + k
+    expand k a = grind
+
+less : (a b : ℕ) → a < b → nat_cmp a b ≡ Less
+less a b h = grind only (h)
+
+greater : (a b : ℕ) → b < a → nat_cmp a b ≡ Greater
+greater a b h = grind only (h)
+
+-- One step: the parts above are equal, and `x` and `y` are the next limbs.
+module-step : (A B k x y : ℕ) → A / W (k + 1) ≡ B / W (k + 1) → A / W k % 2 ^ 64 ≡ x → B / W k % 2 ^ 64 ≡ y
+    → (x ≡ y → A / W k ≡ B / W k) × (x < y → nat_cmp A B ≡ Less) × (y < x → nat_cmp A B ≡ Greater)
+module-step A B k x y above ex ey =
+    let a = split-digit A k in
+    let b = split-digit B k in
+    ( (λ e. omega (a, b, above, ex, ey, e))
+    , (λ l. less A B (quotient-lt A B (W k) (W-pos k) (omega (a, b, above, ex, ey, l))))
+    , (λ l. greater A B (quotient-lt B A (W k) (W-pos k) (omega (a, b, above, ex, ey, l)))) )
+
+-- ---- The code's facts
+
+item : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → i < length l → get_or l i 0 ≡ x
+item l i x h b = cc (get_elem?-eq-get_or l 0 {n = i} b, h)
+
+under-item : (ys : List ℕ) (j x : ℕ) → 0 < j → j < length ys → get_elem? ys (j - 1) ≡ some x → under ys j ≡ x
+unfolding under
+under-item ys zero x p _ _ = absurd (omega p)
+under-item ys (suc j) x _ b h = item ys j x (ap (λ t. get_elem? ys t) {x = j} {y = suc j - 1} omega ∙ h) (omega b)
+
+under-zero : (ys : List ℕ) (j : ℕ) → j ≤ 0 → under ys j ≡ 0
+unfolding under
+under-zero ys zero _ = refl
+under-zero ys (suc j) h = absurd (omega h)
+
+pub cmp_left_aligned_shifted-loop-j-init {𝓁} : cmp_left_aligned_shifted-loop-j-init-goal {𝓁}
+unfolding W
+cmp_left_aligned_shifted-loop-j-init known =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let lx = length xs in
+    let ly = length ys in
+    let xf = limbs-of-items xs known.ranges.xs-items in
+    let ei = known.len-i.ensures.value in
+    let ej = known.len-j.ensures.value in
+    let kk : 64 * (known.len-j.result + (lx - ly)) ≡ 64 * (lx + (ly - lx)) = omega ej in
+    ( known.requires.shift, omega ej, omega (ei, ej)
+    , λ fits.
+        let a : value xs * W (ly - lx) < W (lx + (ly - lx)) =
+            subst (λ t. value xs * W (ly - lx) < t) (sym (W-add lx (ly - lx)))
+              (mul-lt-mul_of_pos_right (value-lt xs xf) (W-pos (ly - lx))) in
+        let b : value ys * 2 ^ known.args.s * W (lx - ly) < W (lx + (ly - lx)) =
+            subst (λ t. value ys * 2 ^ known.args.s * W (lx - ly) < t) (sym (W-add ly (lx - ly)) ∙ ap W {x = ly + (lx - ly)} {y = lx + (ly - lx)} omega)
+              (mul-lt-mul_of_pos_right fits (W-pos (lx - ly))) in
+        ap (λ t. value xs * W (ly - lx) / 2 ^ t) kk ∙ div-eq_of_lt a
+          ∙ sym (ap (λ t. value ys * 2 ^ known.args.s * W (lx - ly) / 2 ^ t) kk ∙ div-eq_of_lt b) )
+
+pub cmp_left_aligned_shifted-overflow_add-y {𝓁} : cmp_left_aligned_shifted-overflow_add-y-goal {𝓁}
+cmp_left_aligned_shifted-overflow_add-y known =
+    let s = known.args.s in
+    let c = known.element-ys-2.value / 2 ^ (64 - s) in
+    omega (known.y.is, (join known.element-ys.value c (2 ^ s) (2 ^ (64 - s)) (shift-parts s known.requires.shift)
+      (carry-lt known.element-ys-2.value s known.requires.shift known.ranges-ys-2.value)).0)
+
+-- What the limbs of one step are, and so what they decide.
+step-facts : (xs ys : List ℕ) (s i j jo io x y : ℕ) → AreLimbs xs → AreLimbs ys → s < 64 → jo ≡ j + 1 → jo ≤ length ys → io ≡ jo + length xs - length ys
+    → ((0 < io) × (i ≡ io - 1) × (get_or xs i 0 ≡ x)) ⊎ ((io ≤ 0) × (x ≡ 0))
+    → y ≡ get_or ys j 0 * 2 ^ s % 2 ^ 64 + under ys j / 2 ^ (64 - s)
+    → (let A = value xs * W (length ys - length xs) in let B = value ys * 2 ^ s * W (length xs - length ys) in let k = j + (length xs - length ys) in
+       A / W (jo + (length xs - length ys)) ≡ B / W (jo + (length xs - length ys))
+       → (x ≡ y → A / W k ≡ B / W k) × (x < y → nat_cmp A B ≡ Less) × (y < x → nat_cmp A B ≡ Greater))
+step-facts xs ys s i j jo io x y xf yf sm je jl ie xc ye above =
+    let lx = length xs in
+    let ly = length ys in
+    let A = value xs * W (ly - lx) in
+    let B = value ys * 2 ^ s * W (lx - ly) in
+    let k = j + (lx - ly) in
+    let nx : jo + (lx - ly) ≡ k + 1 = omega je in
+    let ex : A / W k % 2 ^ 64 ≡ x = elim xc [
+        inl c ↦
+          let kk : k ≡ i + (ly - lx) = omega (c.0, c.1, ie, je, jl) in
+          ap (λ t. A / W t % 2 ^ 64) kk ∙ aligned-limb xs i (ly - lx) xf ∙ c.2
+      | inr c ↦
+          let kk : k ≡ j = omega (c.0, ie, je, jl) in
+          ap (λ t. A / W t % 2 ^ 64) kk ∙ below-limb (value xs) j (ly - lx) (omega (c.0, ie, je, jl)) ∙ sym c.1
+      ] in
+    let ey : B / W k % 2 ^ 64 ≡ y =
+        ap (λ t. t % 2 ^ 64) (scaled (value ys * 2 ^ s) j (lx - ly)) ∙ shifted-limb ys j s yf sm ∙ sym ye in
+    module-step A B k x y (subst (λ t. A / W t ≡ B / W t) nx above) ex ey
+
+pub cmp_left_aligned_shifted-prove {𝓁} : cmp_left_aligned_shifted-prove-goal {𝓁}
+unfolding W
+cmp_left_aligned_shifted-prove known fits =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let s = known.args.s in
+    let j = known.j.result in
+    let (sm, jl, ie, above) = known.loop-j.invariant in
+    let y = known.after-if-j-gt0.y in
+    let jj : known.loop-j.j ≡ j + 1 = omega (known.j.is, known.loop-j-test.is) in
+    let S = 2 ^ s in
+    let T = 2 ^ (64 - s) in
+    let t0 : 0 / T ≡ 0 = div-eq_of_lt (two-pow-pos (64 - s)) in
+    let ey : get_or ys j 0 ≡ known.element-ys.value = item ys j known.element-ys.value known.element-ys.is (omega (jj, jl)) in
+    let yv : known.y.result ≡ get_or ys j 0 * S % 2 ^ 64 = known.y.is ∙ ap (λ t. t * S % 2 ^ 64) (sym ey) in
+    let ye : y ≡ get_or ys j 0 * S % 2 ^ 64 + under ys j / T = elim known.after-if-j-gt0.branch [
+          inl v ↦
+            let u = under-item ys j v.element-ys-2.value v.if-j-gt0.is (omega (jj, jl)) v.element-ys-2.is in
+            v.y-is ∙ v.y-2.is ∙ ap (λ t. t + v.element-ys-2.value / T) yv ∙ ap (λ t. get_or ys j 0 * S % 2 ^ 64 + t / T) (sym u)
+        | inr v ↦
+            let z : under ys j / T ≡ 0 = elim v.not-then-j-gt0.branch [
+                  inl w ↦ ap (λ t. t / T) (under-zero ys j w.if-j-gt0.is) ∙ t0
+                | inr w ↦ div-eq_of_lt (subst (λ t. under ys j < 2 ^ t) {x = 64} {y = 64 - s} (omega (w.if-s-gt0.is))
+                    (under-lt ys j (limbs-of-items ys known.ranges.ys-items)))
+                ] in
+            v.y-is ∙ yv ∙ omega z
+        ] in
+    step-facts xs ys s known.if-i-gt0.i j known.loop-j.j known.loop-j.i known.if-i-gt0.x y (limbs-of-items xs known.ranges.xs-items)
+        (limbs-of-items ys known.ranges.ys-items) sm jj jl ie
+        (elim known.if-i-gt0.branch [
+          inl v ↦ inl (v.if-i-gt0.is, v.i-is ∙ v.i.is,
+              ap (λ t. get_or xs t 0) v.i-is ∙ item xs v.i.result v.element-xs.value v.element-xs.is (omega (v.i.is, v.if-i-gt0.is, ie, jl)) ∙ sym v.x-is)
+        | inr v ↦ inr (v.if-i-gt0.is, v.x-is) ])
+        ye (above fits)
+
+pub cmp_left_aligned_shifted-returns-then-x-y {𝓁} : cmp_left_aligned_shifted-returns-then-x-y-goal {𝓁}
+cmp_left_aligned_shifted-returns-then-x-y known fits =
+    let f = known.prove fits in
+    elim known.if-x-y-then-x-y.branch [
+      inl v ↦ v.value-is ∙ sym (f.1 v.if-x-y-then-x-y.is)
+    | inr v ↦ v.value-is ∙ sym (f.2 (omega (v.if-x-y-then-x-y.is, known.if-x-y.is)))
+    ]
+
+pub cmp_left_aligned_shifted-loop-j-preserved {𝓁} : cmp_left_aligned_shifted-loop-j-preserved-goal {𝓁}
+cmp_left_aligned_shifted-loop-j-preserved known =
+    let (sm, jl, ie, above) = known.loop-j.invariant in
+    let test = known.loop-j-test.is in
+    ( sm, omega (known.j.is, jl)
+    , elim known.if-i-gt0.branch [
+        inl v ↦ omega (v.i-is, v.i.is, known.j.is, test, ie, v.if-i-gt0.is)
+      | inr v ↦ omega (v.i-is, known.j.is, test, ie, v.if-i-gt0.is)
+      ]
+    , λ fits. (known.prove fits).0 known.if-x-y.is )
+
+-- All of `ys` is compared: what is left of `xs` decides.
+rest-decides : (L H : ℕ) (k : ℕ) → L < W k → nat_cmp (L + W k * H) (H * W k) ≡ cond (eqb L 0) Equal Greater
+rest-decides L H k l =
+    let c : W k * H ≡ H * W k = mul_comm _ _ in
+    let cases : (L ≡ 0) ⊎ (0 < L) = omega in
+    elim cases [ inl z ↦ grind only (c, z) | inr p ↦ grind only (c, p) ]
+
+pub cmp_left_aligned_shifted-returns {𝓁} : cmp_left_aligned_shifted-returns-goal {𝓁}
+unfolding W
+cmp_left_aligned_shifted-returns known fits =
+    let xs = known.args.xs.now in
+    let ys = known.args.ys.now in
+    let (sm, jl, ie, above) = known.loop-j.invariant in
+    let lx = length xs in
+    let ly = length ys in
+    let e = lx - ly in
+    let Y = value ys * 2 ^ known.args.s in
+    let xf = limbs-of-items xs known.ranges.xs-items in
+    let L = value (take e xs) in
+    let H = value (drop e xs) in
+    let i-is : known.loop-j.i ≡ e = omega (ie, known.loop-j-test.is) in
+    let k-is : known.loop-j.j + e ≡ e = omega known.loop-j-test.is in
+    let z : known.all_zero.result ≡ eqb L 0 = known.all_zero.ensures.value
+        ∙ ap (λ l. eqb (value l) 0) (known.index.ensures.value ∙ ap (λ n. take n xs) i-is) in
+    let code : known.if-all_zero.value ≡ cond (eqb L 0) Equal Greater = grind_qf (known.if-all_zero.branch, z) in
+    let q : value xs * W (ly - lx) / W e ≡ Y =
+        ap (λ t. value xs * W (ly - lx) / W t) (sym k-is) ∙ above fits ∙ ap (λ t. Y * W e / W t) k-is ∙ mul-div_left Y (W-pos e) in
+    let split = value-take-drop e xs in
+    let cases : (ly ≤ lx) ⊎ (lx < ly) = omega in
+    elim cases [
+      inl ge ↦
+        let o : value xs * W (ly - lx) ≡ value xs = ap (λ t. value xs * W t) {x = ly - lx} {y = 0} (omega ge) ∙ omega in
+        let h : H ≡ Y = sym (drop-value xs e xf) ∙ ap (λ t. t / W e) (sym o) ∙ q in
+        code ∙ sym (rest-decides L H e (value-take-lt e xs xf))
+          ∙ ap (λ t. nat_cmp t (H * W e)) (sym split ∙ sym o) ∙ ap (λ t. nat_cmp (value xs * W (ly - lx)) (t * W e)) h
+    | inr lt ↦
+        let e0 : e ≡ 0 = omega lt in
+        let l0 : L ≡ 0 = ap (λ t. value (take t xs)) e0 in
+        let w1 : W e ≡ 1 = ap W e0 in
+        let a : value xs * W (ly - lx) ≡ Y * W e =
+            sym (ap (λ t. value xs * W (ly - lx) / t) w1 ∙ omega) ∙ q ∙ omega (ap (λ t. Y * t) w1) in
+        code ∙ ap (λ t. cond (eqb t 0) Equal Greater) l0 ∙ sym (same (value xs * W (ly - lx)) (Y * W e) a)
+    ]
+  where
+    same : (a b : ℕ) → a ≡ b → nat_cmp a b ≡ Equal
+    same a b h = grind only (h)

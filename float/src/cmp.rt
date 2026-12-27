@@ -4,7 +4,7 @@
 //! Comparing `Float`s (`specs/Compare.antt`) by value, as Malachite does: `NaN` is comparable with
 //! nothing, the zeros are equal, and so are equal values of different precisions. Signs first, then
 //! the `i64` exponents (`2^(e - 1) ≤ |x| < 2^e`), then the significands, top limbs first, as
-//! fractions of their widths.
+//! fractions of their widths. `total_cmp` also orders floats that are equal or not comparable by value.
 
 use core::cmp::Ordering;
 
@@ -12,7 +12,7 @@ use natural::Natural;
 
 use crate::Float;
 
-ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from Rattle.core.specs.Traits.Cmp use is_eq, nat_cmp };
 ghost { use Rattle.big_exponent_float.specs.Value as Big };
 
 /// Compares two significands of precisions `pa` and `pb` as the fractions `a / 2^width(pa)` and
@@ -51,6 +51,23 @@ pub(crate) fn cmp_significands(a: &Natural, pa: u64, b: &Natural, pb: u64) -> Or
     }
 }
 
+/// Compares two finite nonzero magnitudes: the exponents (`2^(e - 1) ≤ |x| < 2^e`), then the
+/// significands.
+#[total]
+pub(crate) fn cmp_finite(e: i64, p: u64, m: &Natural, f: i64, q: u64, n: &Natural) -> Ordering
+    requires m_aligned { Big.Aligned p m.now }
+    requires n_aligned { Big.Aligned q n.now }
+    ensures { result ≡ specs.Compare.q_cmp (specs.Compare.finite_magnitude e p m.now) (specs.Compare.finite_magnitude f q n.now) }
+{
+    if e < f {
+        Ordering::Less
+    } else if e > f {
+        Ordering::Greater
+    } else {
+        cmp_significands(m, p, n, q)
+    }
+}
+
 impl PartialOrd for Float {
     ghost partial_cmp = { specs.Compare.value_cmp };
 
@@ -83,13 +100,7 @@ impl PartialOrd for Float {
                     if *sign != *t {
                         return Some(if *sign { Ordering::Greater } else { Ordering::Less });
                     }
-                    let o = if *exponent < *f {
-                        Ordering::Less
-                    } else if *exponent > *f {
-                        Ordering::Greater
-                    } else {
-                        cmp_significands(significand, *precision, n, *q)
-                    };
+                    let o = cmp_finite(*exponent, *precision, significand, *f, *q, n);
                     Some(if *sign { o } else { o.reverse() })
                 }
             },
@@ -106,5 +117,144 @@ impl PartialEq for Float {
             Some(Ordering::Equal) => true,
             _ => false,
         }
+    }
+}
+
+impl Float {
+    /// Compares the absolute values (Malachite's `partial_cmp_abs`): `NaN` is comparable with nothing.
+    #[total]
+    pub fn partial_cmp_abs(&self, other: &Float) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.value_cmp (specs.Value.absolute self.now) (specs.Value.absolute other.now) }
+    {
+        match self {
+            Float::NaN => None,
+            Float::Infinity(_) => match other {
+                Float::NaN => None,
+                Float::Infinity(_) => Some(Ordering::Equal),
+                _ => Some(Ordering::Greater),
+            },
+            Float::Zero(_) => match other {
+                Float::NaN => None,
+                Float::Zero(_) => Some(Ordering::Equal),
+                Float::Infinity(_) => Some(Ordering::Less),
+                Float::Finite { significand: _n, .. } => Some(Ordering::Less),
+            },
+            Float::Finite { exponent, precision, significand, .. } => match other {
+                Float::NaN => None,
+                Float::Infinity(_) => Some(Ordering::Less),
+                Float::Zero(_) => Some(Ordering::Greater),
+                Float::Finite { exponent: f, precision: q, significand: n, .. } => {
+                    Some(cmp_finite(*exponent, *precision, significand, *f, *q, n))
+                }
+            },
+        }
+    }
+
+    /// Whether the absolute values are equal; false if either is `NaN`.
+    #[total]
+    pub fn eq_abs(&self, other: &Float) -> bool
+        ensures { result ≡ specs.Compare.value_eq (specs.Value.absolute self.now) (specs.Value.absolute other.now) }
+    {
+        match self.partial_cmp_abs(other) {
+            Some(Ordering::Equal) => true,
+            _ => false,
+        }
+    }
+
+    /// The place of the float's kind in the total order.
+    #[total]
+    fn kind(&self) -> u64
+        ensures { result ≡ specs.Compare.kind self.now }
+    {
+        match self {
+            Float::Infinity(false) => 0,
+            Float::Finite { sign: false, .. } => 1,
+            Float::Zero(false) => 2,
+            Float::NaN => 3,
+            Float::Zero(true) => 4,
+            Float::Finite { sign: true, .. } => 5,
+            Float::Infinity(true) => 6,
+        }
+    }
+
+    /// A total order of all floats, that of Malachite's `ComparableFloat`: `-∞`, the negative floats,
+    /// `-0`, `NaN`, `+0`, the positive floats, `+∞`. Floats of one value are ordered by precision, the
+    /// more precise one further from zero. Only a float and itself are `Equal`.
+    #[total]
+    pub fn total_cmp(&self, other: &Float) -> Ordering
+        ensures { result ≡ specs.Compare.total_cmp self.now other.now }
+    {
+        let a = self.kind();
+        let b = other.kind();
+        if a < b {
+            return Ordering::Less;
+        }
+        if a > b {
+            return Ordering::Greater;
+        }
+        match self {
+            Float::Finite { sign, exponent, precision, significand, .. } => match other {
+                Float::Finite { exponent: f, precision: q, significand: n, .. } => {
+                    let o = cmp_finite(*exponent, *precision, significand, *f, *q, n).then(precision.cmp(q));
+                    if *sign { o } else { o.reverse() }
+                }
+                _ => Ordering::Equal,
+            },
+            _ => Ordering::Equal,
+        }
+    }
+}
+
+impl Clone for Float {
+    ghost is_clone = { λ original copy. copy ≡ original };
+
+    #[total]
+    fn clone(&self) -> Float {
+        match self {
+            Float::NaN => Float::NaN,
+            Float::Infinity(sign) => Float::Infinity(*sign),
+            Float::Zero(sign) => Float::Zero(*sign),
+            Float::Finite { sign, exponent, precision, significand, .. } => Float::Finite {
+                sign: *sign,
+                exponent: *exponent,
+                precision: *precision,
+                significand: significand.clone(),
+            },
+        }
+    }
+}
+
+/// A `Float` ordered by `Float::total_cmp`, as in Malachite, so that it can be a key or be sorted.
+/// Unlike a `Float`, it is equal to another only if that is the same float: `NaN` equals `NaN`, and
+/// neither `0.0` and `-0.0` nor `1.0#1` and `1.0#2` are equal.
+#[derive(Clone, Drop)]
+pub struct ComparableFloat(pub Float);
+
+impl PartialEq for ComparableFloat {
+    ghost eq = { λ x y. is_eq (specs.Compare.total_cmp x.field-0 y.field-0) };
+
+    #[total]
+    fn eq(&self, other: &ComparableFloat) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for ComparableFloat {}
+
+impl PartialOrd for ComparableFloat {
+    ghost partial_cmp = { λ x y. Some (specs.Compare.total_cmp x.field-0 y.field-0) };
+
+    #[total]
+    fn partial_cmp(&self, other: &ComparableFloat) -> Option<Ordering> {
+        Some(self.0.total_cmp(&other.0))
+    }
+}
+
+impl Ord for ComparableFloat {
+    ghost cmp = { λ x y. specs.Compare.total_cmp x.field-0 y.field-0 };
+
+    #[total]
+    fn cmp(&self, other: &ComparableFloat) -> Ordering {
+        self.0.total_cmp(&other.0)
     }
 }

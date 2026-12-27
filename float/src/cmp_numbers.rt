@@ -1,0 +1,230 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Comparing `Float`s with numbers of other types by value (`specs/Compare.antt`), as Malachite does
+//! and with nothing rounded. `PartialOrd` compares only values of one type in Rattle, so these are
+//! methods.
+//!
+//! An integer with a float's exponent has its bit length, `2^(e - 1) ≤ |x| < 2^e`, and is then compared
+//! limb by limb from the top, as if shifted to the top of its limbs; nothing is allocated. A fraction
+//! `a / b` is within a factor of 2 of a power of 2, known from the bit lengths, and only a float that
+//! close to it is multiplied by `b`.
+
+use core::cmp::Ordering;
+
+use big_exponent_float::decimal::shl_any;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
+ghost { from native.Rat use nat, ◌//◌ };
+ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+
+/// Compares a finite nonzero magnitude with a nonzero number given by its limbs.
+#[total]
+fn cmp_limbs(e: i64, p: u64, m: &Natural, ys: &[u64]) -> Ordering
+    requires aligned { Big.Aligned p m.now }
+    requires top { get_or ys.now (length ys.now - 1) 0 ≢ 0 }
+    ensures { result ≡ specs.Compare.q_cmp (specs.Compare.finite_magnitude e p m.now) (nat (value ys.now)) }
+{
+    if e <= 0 {
+        return Ordering::Less;
+    }
+    let n = ys.len();
+    let s = ys[n - 1].leading_zeros();
+    let bits = n as u128 * 64 - s as u128;
+    let e = e.unsigned_abs() as u128;
+    if e < bits {
+        return Ordering::Less;
+    }
+    if e > bits {
+        return Ordering::Greater;
+    }
+    match m {
+        Natural::Small(x) => {
+            if n == 1 {
+                return (*x).cmp(&(ys[0] << s));
+            }
+            let xs = [*x];
+            limbs_cmp::cmp_left_aligned_shifted(&xs, ys, s)
+        }
+        Natural::Large { limbs, .. } => limbs_cmp::cmp_left_aligned_shifted(limbs, ys, s),
+    }
+}
+
+/// Compares a finite nonzero magnitude with `a / b`.
+#[total]
+fn cmp_ratio(e: i64, p: u64, m: &Natural, a: &Natural, b: &Natural) -> Ordering
+    requires aligned { Big.Aligned p m.now }
+    requires den_pos { 0 < b.now }
+    ensures { result ≡ specs.Compare.q_cmp (specs.Compare.finite_magnitude e p m.now) (a.now // b.now) }
+{
+    let num = a.significant_bits() as i128;
+    if num == 0 {
+        return Ordering::Greater;
+    }
+    // `2^(d - 1) < a / b < 2^(d + 1)`
+    let d = num - b.significant_bits() as i128;
+    if (e as i128) < d {
+        return Ordering::Less;
+    }
+    if e as i128 > d + 1 {
+        return Ordering::Greater;
+    }
+    let k = e as i128 - ((p as i128 + 63) / 64 * 64);
+    let product = m * b;
+    if k >= 0 {
+        shl_any(&product, k.unsigned_abs()).cmp(a)
+    } else {
+        product.cmp(&shl_any(a, k.unsigned_abs()))
+    }
+}
+
+impl Float {
+    /// Compares with `±n`, for `n` given by its limbs with no zero at the top (none for 0).
+    #[total]
+    fn partial_cmp_limbs(&self, sign: bool, ys: &[u64]) -> Option<Ordering>
+        requires top { get_or ys.now (length ys.now - 1) 0 ≡ 0 → length ys.now ≡ 0 }
+        ensures { result ≡ specs.Compare.versus self.now (Big.signed sign (nat (value ys.now))) }
+    {
+        match self {
+            Float::NaN => None,
+            Float::Infinity(s) => Some(if *s { Ordering::Greater } else { Ordering::Less }),
+            Float::Zero(_) => Some(if ys.len() == 0 {
+                Ordering::Equal
+            } else if sign {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }),
+            Float::Finite { sign: s, exponent, precision, significand, .. } => {
+                if ys.len() == 0 || *s != sign {
+                    return Some(if *s { Ordering::Greater } else { Ordering::Less });
+                }
+                let o = cmp_limbs(*exponent, *precision, significand, ys);
+                Some(if sign { o } else { o.reverse() })
+            }
+        }
+    }
+
+    /// Compares with `±n`.
+    #[total]
+    fn partial_cmp_signed(&self, sign: bool, n: &Natural) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (Big.signed sign (nat n.now)) }
+    {
+        match n {
+            Natural::Small(0) => self.partial_cmp_limbs(sign, &[]),
+            Natural::Small(x) => {
+                let ys = [*x];
+                self.partial_cmp_limbs(sign, &ys)
+            }
+            Natural::Large { limbs, .. } => self.partial_cmp_limbs(sign, limbs),
+        }
+    }
+
+    /// Compares with `±(low + 2^64 · high)`.
+    #[total]
+    fn partial_cmp_words(&self, sign: bool, x: u128) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (Big.signed sign (nat x)) }
+    {
+        let high = (x >> 64) as u64;
+        if high == 0 {
+            return self.partial_cmp_signed(sign, &Natural::Small(x as u64));
+        }
+        let ys = [(x & (u64::MAX as u128)) as u64, high];
+        self.partial_cmp_limbs(sign, &ys)
+    }
+
+    /// Compares with a natural number.
+    #[total]
+    pub fn partial_cmp_natural(&self, other: &Natural) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (nat other.now) }
+    {
+        self.partial_cmp_signed(true, other)
+    }
+
+    /// Compares with an integer.
+    #[total]
+    pub fn partial_cmp_integer(&self, other: &Integer) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (BigConvert.int_value other.now) }
+    {
+        self.partial_cmp_signed(other.sign(), other.unsigned_abs_ref())
+    }
+
+    /// Compares with a rational number.
+    #[total]
+    pub fn partial_cmp_rational(&self, other: &Rational) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now other.now }
+    {
+        let (sign, a, b) = other.sign_and_parts_ref();
+        if *b == Natural::Small(1) {
+            return self.partial_cmp_signed(sign, a);
+        }
+        match self {
+            Float::NaN => None,
+            Float::Infinity(s) => Some(if *s { Ordering::Greater } else { Ordering::Less }),
+            // Zero is `0 / 1`, so this is not zero.
+            Float::Zero(_) => Some(if sign { Ordering::Less } else { Ordering::Greater }),
+            Float::Finite { sign: s, exponent, precision, significand, .. } => {
+                if *s != sign {
+                    return Some(if *s { Ordering::Greater } else { Ordering::Less });
+                }
+                let o = cmp_ratio(*exponent, *precision, significand, a, b);
+                Some(if sign { o } else { o.reverse() })
+            }
+        }
+    }
+
+    /// Compares with a `u64`, and so with any smaller unsigned type.
+    #[total]
+    pub fn partial_cmp_u64(&self, other: u64) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (nat other) }
+    {
+        self.partial_cmp_signed(true, &Natural::Small(other))
+    }
+
+    /// Compares with an `i64`, and so with any smaller signed type.
+    #[total]
+    pub fn partial_cmp_i64(&self, other: i64) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (BigConvert.int_value other) }
+    {
+        self.partial_cmp_signed(other >= 0, &Natural::Small(other.unsigned_abs()))
+    }
+
+    /// Compares with a `u128`.
+    #[total]
+    pub fn partial_cmp_u128(&self, other: u128) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (nat other) }
+    {
+        self.partial_cmp_words(true, other)
+    }
+
+    /// Compares with an `i128`.
+    #[total]
+    pub fn partial_cmp_i128(&self, other: i128) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (BigConvert.int_value other) }
+    {
+        self.partial_cmp_words(other >= 0, other.unsigned_abs())
+    }
+
+    /// Compares with an `f64`: `NaN` is comparable with nothing, and the zeros are equal.
+    #[total]
+    pub fn partial_cmp_f64(&self, other: f64) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.value_cmp self.now (specs.Ieee.of_ieee other) }
+    {
+        self.partial_cmp(&Float::from_f64(other))
+    }
+
+    /// Compares with an `f32`: `NaN` is comparable with nothing, and the zeros are equal.
+    #[total]
+    pub fn partial_cmp_f32(&self, other: f32) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.value_cmp self.now (specs.Ieee.of_ieee other) }
+    {
+        self.partial_cmp(&Float::from_f32(other))
+    }
+}
