@@ -561,7 +561,8 @@ Möller–Granlund's 3-by-2 step and Knuth's Algorithm D (`limbs/div`, `proofs/T
 
 - **Where it runs.** The machine code runs only in a proved binary that sets
   `processor = "x86-64-v3"`. An unproved build runs the reference, so time kernels from a proved
-  binary. A harness keeps its proof small by checking lengths at run time before each call.
+  binary. A harness keeps its proof small by checking lengths at run time before each call. (Later
+  found: a proved binary has the machine code whether or not it names the processor.)
 - **One lemma a limb.** State `one`: from any state that meets the loop's record, the code
   `limb off rest` runs, given a continuation for `rest` from any state that meets the record one
   limb on. A block of four is then four calls, and the code after the block is a pair of branches.
@@ -2104,3 +2105,19 @@ the Toom-3 notes:
   `64 n` is not. Four shifts by `32 n` are.
 - **`1 / √v` is `√(1 / v)`** (`inv-root`), with `1 / v` a rational: all of the square root's cell
   lemmas then apply unchanged to the reciprocal root.
+
+## Short products (2026-12-27)
+
+- **A proved bound can replace a computation.** The whole product `x y²` was formed partly to see that
+  its high limbs were those of 1. The bracket of the step before proves that already, so the next
+  step computes modulo a power of `β`, and `residual-whole` shows that only one multiple fits.
+- **State a cut product with its two leftovers.** `mul_from` ensures `x y ≡ low + β^s (out + β^m q)` for
+  some `low` below a bound and some `q`. A high product then shows `q ≡ 0` from the size of the
+  whole, a middle one uses it, and one contract serves both.
+- **One lemma for every row.** A row that is cut below, cut above, or skipped is the same step
+  (`from-row`) with other values: a skipped row has `Xr ≡ 0`. The loop's proof only names them.
+- **Count the terms before the time.** The count said 2.2× for the last step's schoolbook work, and
+  the clock 1.28× at 64 limbs: the whole products were by Karatsuba, and short rows pay for their
+  calls. Timing each product by itself showed it, and gave the threshold.
+- **Try a lower threshold before keeping it.** Turning the short products off below 10 limbs looked
+  right from the table of single products and made 16 to 64 limbs slower.

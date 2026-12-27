@@ -18,6 +18,10 @@ ghost { from Rattle.limbs_sqrt.specs.Lemmas.Newton use Bracket };
 ghost { from native.List use drop, get_or, length, take };
 ghost { from std.Bool use cond, true };
 
+/// Steps to fewer limbs than this form only the limbs of their products that they need, schoolbook.
+/// From here up the whole products, by the transform, are as fast.
+const SHORT_LIMIT: usize = 380;
+
 /// About `β / √(x c / β)`, and nearly always a little below it: the hardware's root and quotient, less
 /// 4096, which is twice the spacing of the `f64`s there. Nothing is claimed.
 #[total]
@@ -178,6 +182,84 @@ fn refine(t: &mut [u64], j: usize, xs: &[u64], twice: bool, work: &mut [u64]) ->
     16 * ((top + 2) * (top + 2)) + 6
 }
 
+/// The residual from its low limbs alone: `n` limbs `f` of `x y²` below the place of its top, rounded
+/// down, become `σ E` for `E = β^n − 3 − f`, where `σ` is 2 if `twice` and 1 otherwise. The second
+/// result is the top limb of `E`. The first is `false` if there is no such `E`, or if that limb passes
+/// `2^28`.
+#[total]
+fn residual_low(f: &mut [u64], twice: bool) -> (bool, u64)
+    requires some { 1 ≤ length f.old }
+    ensures residual {
+        result.0 ≡ true → (E : ℕ) × (E + value f.old + 3 ≡ 2 ^ (64 * length f.old)) × (value f.new ≡ cond twice 2 1 * E)
+            × (E < (result.1 + 1) * 2 ^ (64 * (length f.old - 1))) × (result.1 ≤ 2 ^ 28)
+    }
+    ensures length { length f.new ≡ length f.old }
+{
+    let n = f.len();
+    let mut i = 0;
+    while i < n {
+        f[i] = !f[i];
+        i += 1;
+    }
+    if limbs_product::sub_carry(f, 0, 2) != 0 {
+        return (false, 0);
+    }
+    let top = f[n - 1];
+    if top > 1 << 28 {
+        return (false, 0);
+    }
+    if twice {
+        (limbs_shift::shl_bits_in_place(f, 1) == 0, top)
+    } else {
+        (true, top)
+    }
+}
+
+/// `refine` with short products, for an estimate of which a bracket `d` is known. That bounds the
+/// residual: `1 − x y²` is below `3 d + 3` units of limb `j`, so its limbs above are 0 and need not be
+/// computed. Limbs `n − j` and up of the product `m y²` are wanted up to that place only, a middle
+/// product, and of the correction only the limbs that are added: each is `limbs_product::mul_from`
+/// with two more limbs below, which leaves an error of less than one unit.
+#[total]
+fn refine_short(t: &mut [u64], j: usize, xs: &[u64], twice: bool, d: u64, work: &mut [u64]) -> u64
+    requires some { 1 ≤ j }
+    requires short { j + 2 ≤ length t.old }
+    requires half { 2 * j ≤ length t.old }
+    requires low { value (take j t.old) ≡ 0 }
+    requires number { 2 ≤ length xs.now }
+    requires room { 6 * length t.old ≤ length work.old }
+    requires estimate {
+        Bracket (value xs.now * cond twice 4 2) (2 ^ (64 * (2 * (length t.old - j) + length xs.now))) (value (drop j t.old)) d
+    }
+    requires near { d ≤ 2 ^ 62 }
+    ensures bracket {
+        0 < result → Bracket (value xs.now * cond twice 4 2) (2 ^ (64 * (2 * length t.old + length xs.now))) (value t.new) result
+    }
+    ensures t_length { length t.new ≡ length t.old }
+    ensures work_length { length work.new ≡ length work.old }
+{
+    let n = t.len();
+    let h = n - j;
+    let l = xs.len();
+    let la = if l < n { l } else { n };
+    let a = &xs[l - la..];
+    let (w, rest) = work.split_at_mut(2 * h);
+    let (e, rest) = rest.split_at_mut(j + 3);
+    let (c, _) = rest.split_at_mut(j + 3);
+    crate::square_into(w, &t[j..]);
+    limbs_product::mul_from(e, w, a, la + 2 * h - n - 2);
+    let (_, f) = e.split_at_mut(2);
+    let (ok, top) = residual_low(f, twice);
+    if !ok {
+        return 0;
+    }
+    limbs_product::mul_from(c, &t[j..], f, h - 2);
+    if limbs_quotient::add_whole(t, &c[2..]) {
+        return 0;
+    }
+    16 * ((top + 3) * (top + 3)) + 9
+}
+
 /// The reciprocal root to `n` limbs, from below, into `t`; and the bracket, or 0 if none was proved.
 /// If it is not the `last` step, the estimate has half a limb more than half the length, so that
 /// the errors of the steps do not add up.
@@ -202,12 +284,20 @@ fn approximate(t: &mut [u64], xs: &[u64], twice: bool, last: bool, work: &mut [u
         return d;
     }
     let j = if last { n / 2 } else { (n - 1) / 2 };
+    let d;
     {
         let (low, high) = t.split_at_mut(j);
-        approximate(high, xs, twice, false, work);
+        d = approximate(high, xs, twice, false, work);
         limbs_product::zero_fill(low);
     }
-    refine(t, j, xs, twice, work)
+    if d == 0 || d > 1 << 62 {
+        return 0;
+    }
+    if l >= 2 && n < SHORT_LIMIT {
+        refine_short(t, j, xs, twice, d, work)
+    } else {
+        refine(t, j, xs, twice, work)
+    }
 }
 
 /// The bits of a bracketed root: whether its low 63 bits, with the bracket `d` added, stay within
