@@ -1,0 +1,161 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- That the contracts of the `Float` operations say what they should.
+--
+-- * `fits_val-unique`: `FitsVal` has at most one answer, so a contract stated with it is as strong
+--   as an equality.
+-- * `exact-of-float`: `allows_exact`, what an operation asks of a caller in `Exact`, holds if the
+--   operation's exact value is the value of some float of the precision. To round in `Exact`, a
+--   caller names that float.
+-- * `exact-if-equal`: it also holds if rounding in some mode, such as `Nearest`, gave `Equal`.
+-- * `exact-gives`: if the exact value is a finite float of the precision, the operation returns
+--   that float and `Equal`, in every mode.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, ℤ
+use native.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use OrderedField, rat
+from reals.Field.FieldLaws use ≤_refl
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from Rattle.base.types use Exact, rounding-RoundingMode
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.big_exponent_float.specs.Value use BigFloat, finite_value
+from Rattle.big_exponent_float.specs.Convert use IsFloatVal
+from Rattle.big_exponent_float.specs.Lift use AtPrec, Compares, RoundsVal
+from Rattle.big_exponent_float.specs.Lemmas.Precision use core-member
+from Rattle.big_exponent_float.specs.Lemmas.Unique use rounds_val-unique, to_val-unique
+from Rattle.base.specs.Lemmas.RoundingTarget use le-antisymm, rounds-of-mem
+from Rattle.big_exponent_float.specs.Target use float_set, is-float
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering
+from Rattle.float.specs.Range use FitsVal, allows_exact, fit, max_finite, min_positive, out_of_range,
+    overflows_to_infinity, tag_away, underflow_away
+from Rattle.float.specs.Value use FloatModel, InRange, Valid, finite, infinity, max_exponent, nan, to_big, to_val, zero
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- **`FitsVal` has at most one answer.**
+  pub fits_val-unique : (p : ℕ) (mode : rounding-RoundingMode) (zs : Bool) (v : Option (Ext R)) (a b : FloatModel × Ordering)
+      → FitsVal {R = R} p mode zs v a → FitsVal {R = R} p mode zs v b → a ≡ b
+  fits_val-unique p mode zs v a b ha hb =
+      let u = rounds_val-unique {R = R} p mode v ha.0 hb.0 ha.1 hb.1 ha.3 hb.3 in
+      ha.2 ∙ ap (λ x. fit x ha.0.1 p mode zs) u.0 ∙ ap (λ o. fit hb.0.0 o p mode zs) u.1 ∙ sym hb.2
+
+-- A valid `Float` is a valid big float in range.
+big-valid : (x : FloatModel) → Valid x → Big.Valid (to_big x)
+big-valid nan h = h
+big-valid (infinity _) h = h
+big-valid (zero _) h = h
+big-valid (finite _ _ _ _) h = h.1
+
+big-in-range : (x : FloatModel) → Valid x → out_of_range (to_big x) ≡ false
+big-in-range nan h = refl
+big-in-range (infinity _) h = refl
+big-in-range (zero _) h = refl
+big-in-range (finite s e p m) h =
+    let l1 : ltb_ℤ (pos max_exponent) e ≡ false = grind (h.0.1) in
+    let l2 : ltb_ℤ e (negsuc (max_exponent - 1)) ≡ false = grind (h.0.0) in
+    rw (l1, l2) refl
+
+-- The value of a valid big float is a float of its precision.
+is-float-val : (p : ℕ) (x : BigFloat) → Big.Valid x → AtPrec p x → IsFloatVal p (Big.to_val {R = ℝ} x)
+is-float-val p Big.nan h q = tt
+is-float-val p (Big.infinity true) h q = tt
+is-float-val p (Big.infinity false) h q = tt
+is-float-val p Big.zero h q = (Q.𝟘, inl refl, (≤_refl _, ≤_refl _))
+is-float-val p (Big.finite s e r m) h q =
+    (finite_value s e r m, core-member s e r p m h (omega q), (≤_refl _, ≤_refl _))
+
+-- A rounding in `Exact` keeps the value.
+exact-keeps : (p : ℕ) (v : Option (Ext ℝ)) (r : BigFloat × Ordering) → RoundsVal {R = ℝ} p Exact v r → Big.to_val {R = ℝ} r.0 ≡ v
+exact-keeps p none r h = ap (λ y. Big.to_val {R = ℝ} y) h.0
+exact-keeps p (some bot) r h = ap (λ y. Big.to_val {R = ℝ} y) h.0
+exact-keeps p (some top) r h = ap (λ y. Big.to_val {R = ℝ} y) h.0
+exact-keeps p (some (fin a)) r h = h.2 ∙ ap some h.1.1
+
+rounded-prec : (p : ℕ) (mode : rounding-RoundingMode) (v : Option (Ext ℝ)) (r : BigFloat × Ordering)
+    → RoundsVal {R = ℝ} p mode v r → AtPrec p r.0
+rounded-prec p mode none r h = subst (AtPrec p) (sym h.0) tt
+rounded-prec p mode (some bot) r h = subst (AtPrec p) (sym h.0) tt
+rounded-prec p mode (some top) r h = subst (AtPrec p) (sym h.0) tt
+rounded-prec p mode (some (fin a)) r h = h.3
+
+-- A value that a big float of the precision has, in range, may be rounded in `Exact`.
+exact-of-big : (p : ℕ) (mode : rounding-RoundingMode) (v : Option (Ext ℝ)) (x : BigFloat)
+    → Big.Valid x → AtPrec p x → out_of_range x ≡ false → v ≡ Big.to_val {R = ℝ} x → allows_exact p mode v
+exact-of-big p mode v x h q inside e me =
+    ( subst (λ w. IsFloatVal p w) (sym e) (is-float-val p x h q)
+    , λ r vr rv.
+        let rv' : RoundsVal {R = ℝ} p Exact v r = subst (λ k. RoundsVal {R = ℝ} p k v r) me rv in
+        let same : r.0 ≡ x = to_val-unique {R = ℝ} p r.0 x vr h (rounded-prec p Exact v r rv') q (exact-keeps p v r rv' ∙ e) in
+        ap (λ y. out_of_range y) same ∙ inside )
+
+-- **An exact value that some float of the precision has may be rounded in `Exact`.**
+pub exact-of-float : (p : ℕ) (mode : rounding-RoundingMode) (v : Option (Ext ℝ)) (x : FloatModel)
+    → Valid x → AtPrec p (to_big x) → v ≡ to_val {R = ℝ} x → allows_exact p mode v
+exact-of-float p mode v x h q e = exact-of-big p mode v (to_big x) (big-valid x h) q (big-in-range x h) e
+
+-- Overflow and underflow never give `Equal`.
+tag-unequal : (s up : Bool) → tag_away s up ≡ Equal → ⊥
+tag-unequal true true e = absurd (cc e)
+tag-unequal true false e = absurd (cc e)
+tag-unequal false true e = absurd (cc e)
+tag-unequal false false e = absurd (cc e)
+
+moved-unequal : (s c : Bool) (a b : FloatModel) → (cond {A = FloatModel × Ordering} c (a, tag_away s true) (b, tag_away s false)).1 ≡ Equal → ⊥
+moved-unequal s true a b e = tag-unequal s true e
+moved-unequal s false a b e = tag-unequal s false e
+
+equal-in-range : (b : BigFloat) (o : Ordering) (p : ℕ) (mode : rounding-RoundingMode) (zs : Bool)
+    → (fit b o p mode zs).1 ≡ Equal → (out_of_range b ≡ false) × (o ≡ Equal)
+equal-in-range Big.nan o p mode zs e = (refl, e)
+equal-in-range (Big.infinity _) o p mode zs e = (refl, e)
+equal-in-range Big.zero o p mode zs e = (refl, e)
+equal-in-range (Big.finite s e q m) o p mode zs h = go (ltb_ℤ (pos max_exponent) e) (ltb_ℤ e (negsuc (max_exponent - 1))) h
+  where
+    go : (c d : Bool)
+        → (cond {A = FloatModel × Ordering} c (cond (overflows_to_infinity s mode) (infinity s, tag_away s true) (max_finite s p, tag_away s false))
+            (cond d (cond (underflow_away s mode e q m o) (min_positive s p, tag_away s true) (zero s, tag_away s false))
+              (finite s e q m, o))).1 ≡ Equal
+        → ((c || d) ≡ false) × (o ≡ Equal)
+    go true d h = absurd (moved-unequal s (overflows_to_infinity s mode) _ _ h)
+    go false true h = absurd (moved-unequal s (underflow_away s mode e q m o) _ _ h)
+    go false false h = (refl, h)
+
+-- A rounding that is `Equal` keeps the value.
+equal-keeps : (p : ℕ) (mode : rounding-RoundingMode) (v : Option (Ext ℝ)) (r : BigFloat × Ordering)
+    → RoundsVal {R = ℝ} p mode v r → r.1 ≡ Equal → v ≡ Big.to_val {R = ℝ} r.0
+equal-keeps p mode none r h e = ap (λ y. Big.to_val {R = ℝ} y) (sym h.0)
+equal-keeps p mode (some bot) r h e = ap (λ y. Big.to_val {R = ℝ} y) (sym h.0)
+equal-keeps p mode (some top) r h e = ap (λ y. Big.to_val {R = ℝ} y) (sym h.0)
+equal-keeps p mode (some (fin a)) r h e =
+    let c = subst (λ o. Compares {R = ℝ} o h.0 a) e h.4 in
+    ap some (le-antisymm (fin a) h.0 c.1 c.0) ∙ sym h.2
+
+-- **If rounding in some mode gave `Equal`, the exact value may be rounded in `Exact`**: a program
+-- can test for exactness and prove nothing about its numbers.
+pub exact-if-equal : (p : ℕ) (mode rm : rounding-RoundingMode) (zs : Bool) (v : Option (Ext ℝ)) (res : FloatModel × Ordering)
+    → FitsVal {R = ℝ} p mode zs v res → res.1 ≡ Equal → allows_exact p rm v
+exact-if-equal p mode rm zs v res f e =
+    let k = equal-in-range f.0.0 f.0.1 p mode zs (ap (λ x. x.1) (sym f.2) ∙ e) in
+    exact-of-big p rm v f.0.0 f.3 (rounded-prec p mode v f.0 f.1) k.0 (equal-keeps p mode v f.0 f.1 k.1)
+
+-- **If the exact value is a finite float of the precision, that float is the result, in any mode.**
+pub exact-gives : (p : ℕ) (mode : rounding-RoundingMode) (zs : Bool) (v : Option (Ext ℝ)) (s : Bool) (e : ℤ) (m : ℕ)
+    (res : FloatModel × Ordering) → Valid (finite s e p m) → v ≡ to_val {R = ℝ} (finite s e p m)
+    → FitsVal {R = ℝ} p mode zs v res → res ≡ (finite s e p m, Equal)
+exact-gives p mode zs v s e m res h ev f =
+    let x = rat {R = ℝ} (finite_value s e p m) in
+    let mem : is-float {R = ℝ} p (fin x) = is-float-val p (Big.finite s e p m) h.1 refl in
+    let l1 : ltb_ℤ (pos max_exponent) e ≡ false = grind (h.0.1) in
+    let l2 : ltb_ℤ e (negsuc (max_exponent - 1)) ≡ false = grind (h.0.0) in
+    let kept : (finite s e p m, Equal) ≡ fit (Big.finite s e p m) Equal p mode zs = rw (l1, l2) refl in
+    let g : FitsVal {R = ℝ} p mode zs (to_val {R = ℝ} (finite s e p m)) (finite s e p m, Equal) =
+        ((Big.finite s e p m, Equal), (fin x, rounds-of-mem (float_set p) mode x mem, refl, refl, (≤_refl x, ≤_refl x)), kept, h.1) in
+    fits_val-unique {R = ℝ} p mode zs (to_val {R = ℝ} (finite s e p m)) res (finite s e p m, Equal)
+      (subst (λ w. FitsVal {R = ℝ} p mode zs w res) ev f) g

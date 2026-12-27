@@ -1,16 +1,21 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Reciprocal reciprocal square roots of `Float`s: hashes `reciprocal_sqrt_prec_round_ref` and `reciprocal_sqrt_round_ref` over
-//! mixed random floats (NaN, the infinities, the zeros, and values of many precisions and
-//! exponents), in five rounding modes at random precisions, over wide floats, and over powers of 4
-//! in `Exact`, then times reciprocal square roots of floats of `n` limbs.
+//! Divides `Float`s: hashes `div_prec_round_ref_ref` and `div_round_ref_ref` over every pair
+//! of a set of mixed random floats (NaN, the infinities, the zeros, and values of many precisions,
+//! near and far exponents, each with a close neighbour of the opposite sign), in five rounding
+//! modes at random precisions, and over pairs of wide floats, then times quotients of floats of
+//! `n` limbs.
+
+#![dialect(Rust)]
 
 use base::rounding::RoundingMode;
 use core::cmp::Ordering;
 use float::Float;
 use natural::Natural;
 use std::time::Instant;
+
+ghost { from Rattle.base.types use Exact };
 
 fn from_limbs(xs: Vec<u64>) -> Natural {
     Natural::from_owned_limbs_asc(xs)
@@ -120,11 +125,11 @@ fn mixed(state: &mut u64) -> Vec<Float> {
     xs.push(negative_infinity());
     xs.push(zero());
     xs.push(negative_zero());
-    for i in 0..20000 {
+    for i in 0..150 {
         let bits = 1 + next(state) % 300;
         let limbs = random_bits(state, bits);
         let prec = 1 + next(state) % 260;
-        let negative = next(state) % 8 == 1;
+        let negative = next(state) % 2 == 1;
         let shift = if i % 10 == 0 {
             (next(state) % 20000) as i64 - 10000
         } else {
@@ -133,26 +138,28 @@ fn mixed(state: &mut u64) -> Vec<Float> {
         xs.push(build(&limbs, prec, shift, negative));
         // A close neighbour: the same value at another precision, or rounded, for cancellation.
         let other = 1 + next(state) % 260;
-        xs.push(build(&limbs, other, shift, negative));
+        xs.push(build(&limbs, other, shift, !negative));
     }
     xs
 }
 
-// Wide values, of 300 to 2600 bits, for reciprocal square roots to a precision well below the operand's.
+// Wide values, of 300 to 2600 bits, for quotients to a precision well below the operands'.
 fn wide(state: &mut u64) -> Vec<Float> {
     let mut xs = Vec::new();
-    for _ in 0..2000 {
+    for _ in 0..40 {
         let bits = 300 + next(state) % 2300;
         let limbs = random_bits(state, bits);
         let prec = 1 + next(state) % 2600;
-        let negative = next(state) % 8 == 1;
+        let negative = next(state) % 2 == 1;
         let shift = (next(state) % 400) as i64 - 200 - bits as i64;
         xs.push(build(&limbs, prec, shift, negative));
     }
     xs
 }
 
-fn mode(i: u64) -> RoundingMode {
+fn mode(i: u64) -> RoundingMode
+    ensures { result ≢ Exact }
+{
     match i {
         0 => RoundingMode::Floor,
         1 => RoundingMode::Ceiling,
@@ -174,105 +181,88 @@ fn mix(h: u64, x: u64) -> u64 {
     h.wrapping_mul(0x100000001b3).wrapping_add(x)
 }
 
-// The reciprocal square root to the nearest float of precision `prec`.
-fn nearest(x: &Float, prec: u64) -> (Float, Ordering) {
+// The quotient to the nearest float of precision `prec`.
+fn div_nearest(x: &Float, y: &Float, prec: u64) -> (Float, Ordering) {
     if prec == 0 {
         panic!("precision 0");
     }
-    x.reciprocal_sqrt_prec_round_ref(prec, RoundingMode::Nearest)
-}
-
-// The exponent, which the timings read.
-fn touch(x: &Float) -> u64 {
-    match x {
-        Float::Finite { exponent, .. } => *exponent as u64,
-        _ => 0,
-    }
+    x.div_prec_round_ref_ref(y, prec, RoundingMode::Nearest)
 }
 
 fn main() {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-    // Mixed floats, in five modes, each at a random precision, and once to their own.
+    // Every pair of mixed floats, in five modes, at a random precision, and once to the larger
+    // precision: a hash of the quotients and their orderings.
     let xs = mixed(&mut state);
     let mut hash: u64 = 0;
     let mut ops: u64 = 0;
     for i in 0..xs.len() {
-        for m in 0..5 {
-            let prec = 1 + next(&mut state) % 300;
-            let (s, o) = xs[i].reciprocal_sqrt_prec_round_ref(prec, mode(m));
+        for j in 0..xs.len() {
+            for m in 0..5 {
+                let prec = 1 + next(&mut state) % 300;
+                let (s, o) = xs[i].div_prec_round_ref_ref(&xs[j], prec, mode(m));
+                hash = float_code(hash, &s);
+                hash = mix(hash, order_code(o));
+                ops += 1;
+            }
+            let (s, o) = xs[i].div_round_ref_ref(&xs[j], RoundingMode::Nearest);
             hash = float_code(hash, &s);
             hash = mix(hash, order_code(o));
             ops += 1;
         }
-        let (s, o) = xs[i].reciprocal_sqrt_round_ref(RoundingMode::Nearest);
-        hash = float_code(hash, &s);
-        hash = mix(hash, order_code(o));
-        ops += 1;
     }
     println!("ops {} hash {:016x}", ops, hash);
-    // Wide floats, in five modes, at a random precision of up to 1400 bits.
+    // Every pair of wide floats, in five modes, at a random precision of up to 1400 bits.
     let ws = wide(&mut state);
     let mut wide_hash: u64 = 0;
     let mut wide_ops: u64 = 0;
     for i in 0..ws.len() {
-        for m in 0..5 {
-            let prec = 1 + next(&mut state) % 1400;
-            let (s, o) = ws[i].reciprocal_sqrt_prec_round_ref(prec, mode(m));
-            wide_hash = float_code(wide_hash, &s);
-            wide_hash = mix(wide_hash, order_code(o));
-            wide_ops += 1;
+        for j in 0..ws.len() {
+            for m in 0..5 {
+                let prec = 1 + next(&mut state) % 1400;
+                let (s, o) = ws[i].div_prec_round_ref_ref(&ws[j], prec, mode(m));
+                wide_hash = float_code(wide_hash, &s);
+                wide_hash = mix(wide_hash, order_code(o));
+                wide_ops += 1;
+            }
         }
     }
     println!("wide ops {} hash {:016x}", wide_ops, wide_hash);
-    // Powers of 4, whose reciprocal roots are exact in every mode.
-    let mut power_hash: u64 = 0;
-    for i in 0..600 {
-        let x = build(&vec![1], 1 + next(&mut state) % 700, 2 * (i as i64 - 300), false);
-        let (s, o) = x.reciprocal_sqrt_prec_round_ref(1 + next(&mut state) % 700, RoundingMode::Exact);
-        power_hash = float_code(power_hash, &s);
-        power_hash = mix(power_hash, order_code(o));
-    }
-    println!("powers hash {:016x}", power_hash);
-    // The ends of the exponent range, whose reciprocal square roots are well inside it.
-    let mut edge_hash: u64 = 0;
-    for i in 0..400 {
-        let shift = if i % 2 == 0 { 1073741823 - i / 40 } else { i / 40 - 1073741824 };
-        let limbs: Vec<u64> = vec![if i % 3 == 0 { 1 } else { 1 + next(&mut state) % 4 }];
-        let x = build(&limbs, 1 + next(&mut state) % 100, shift as i64, i % 8 == 7);
-        for m in 0..5 {
-            let (s, o) = x.reciprocal_sqrt_prec_round_ref(1 + next(&mut state) % 100, mode(m));
-            edge_hash = float_code(edge_hash, &s);
-            edge_hash = mix(edge_hash, order_code(o));
-        }
-    }
-    println!("edge hash {:016x}", edge_hash);
-    // Timings, ns per reciprocal square root in Nearest, best of three, of floats of `n` limbs, reading the
-    // exponent of each. `rsqrt`: to the operand's precision; `half`: to half of it; `double`: to
-    // twice it.
-    let lengths: Vec<usize> = vec![1, 2, 4, 8, 16, 32, 64, 256, 1024, 4096];
+    // Timings, ns per quotient in Nearest, best of three, of floats of `n` limbs. `div`: to the
+    // operands' precision; `half`: to half of it; `word`: by a float of one limb; `under`: a float
+    // of one limb by one of `n`; `double`: to twice the operands' precision.
+    let lengths: Vec<usize> = vec![1, 2, 4, 8, 16, 32, 64, 256];
     let mut checksum: u64 = 0;
-    println!("{:>6} {:>12} {:>12} {:>12}", "limbs", "rsqrt", "half", "double");
+    println!("{:>6} {:>10} {:>10} {:>10} {:>10} {:>10}", "limbs", "div", "half", "word", "under", "double");
     for &n in lengths.iter() {
         let count = 64;
         let prec = 64 * n as u64;
         let mut a: Vec<Float> = Vec::with_capacity(count);
-        for i in 0..count {
+        let mut b: Vec<Float> = Vec::with_capacity(count);
+        let mut w: Vec<Float> = Vec::with_capacity(count);
+        for _ in 0..count {
             let x = random_limbs(&mut state, n);
-            a.push(build(&x, prec, (i % 2) as i64, false));
+            let y = random_limbs(&mut state, n);
+            let z = random_limbs(&mut state, 1);
+            a.push(build(&x, prec, 0, false));
+            b.push(build(&y, prec, 0, false));
+            w.push(build(&z, 64, 0, false));
         }
-        let rounds = core::cmp::max(16, (1usize << 23) / (n * n / 2 + 16));
-        let mut best = [f64::MAX; 3];
+        let rounds = core::cmp::max(2048, (1usize << 24) / (n * n + 16));
+        let mut best = [f64::MAX; 5];
         for _ in 0..3 {
-            for which in 0..3 {
+            for which in 0..5 {
                 let start = Instant::now();
                 for round in 0..rounds {
                     let i = round % count;
                     let (r, _) = match which {
-                        0 => nearest(&a[i], prec),
-                        1 => nearest(&a[i], prec / 2),
-                        _ => nearest(&a[i], 2 * prec),
+                        0 => div_nearest(&a[i], &b[i], prec),
+                        1 => div_nearest(&a[i], &b[i], prec / 2),
+                        2 => div_nearest(&a[i], &w[i], prec),
+                        3 => div_nearest(&w[i], &a[i], prec),
+                        _ => div_nearest(&a[i], &b[i], 2 * prec),
                     };
-                    checksum = checksum.wrapping_add(touch(&r));
+                    checksum = float_code(checksum, &r);
                 }
                 let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
                 if ns < best[which] {
@@ -280,7 +270,7 @@ fn main() {
                 }
             }
         }
-        println!("{:>6} {:>12.1} {:>12.1} {:>12.1}", n, best[0], best[1], best[2]);
+        println!("{:>6} {:>10.2} {:>10.2} {:>10.2} {:>10.2} {:>10.2}", n, best[0], best[1], best[2], best[3], best[4]);
     }
     println!("checksum {:016x}", checksum);
 }

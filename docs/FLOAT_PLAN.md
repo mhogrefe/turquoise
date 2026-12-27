@@ -108,16 +108,16 @@ Done (2026-12-25):
 
 - `src/conversion.rt`, **from `Rational` at a precision and mode** (Azurite's `ofAzRatRound`),
   `from_rational_prec_round`. Its contract is `RoundsVal {R = ℝ} p rm (some (fin (rat q)))`, over
-  the Dedekind reals, so the function is level-polymorphic (`<level l> … where l >= 1`). It panics
-  only on Exact for a value that is no float, or when `p` or a bit length of `q` reaches `2^62`
-  (`specs/Convert.antt`, `from_rational_panics`). Two private steps: `round_scaled` brings
+  the Dedekind reals, so the function is level-polymorphic (`<level l> … where l >= 1`). In
+  Exact the caller proves that `q` is a float of precision `p` (`allows_float`). It panics only
+  when `p` or a bit length of `q` reaches `2^62` (`specs/Convert.antt`, `from_rational_panics`). Two private steps: `round_scaled` brings
   `N/D` into one binade, and `round_in_binade` divides once and builds the float, proved by
   `lemmas/Convert.antt`'s `rounds-div` (base's `rounds-natural`, then the bridge) and
   `member-divides` (a float in the binade has `D | N`: it is its own floor, `⌊N/D⌋ · 2^k`).
 
 - `src/precision.rt`, **`from_float_prec_round` and `set_prec_round`** (Azurite's `setPrecRound`),
-  with contract `LiftsE (λ v. v) x p rm`; they panic only on Exact for a value that is no float of
-  precision `p` (`set_prec_panics`). To fewer bits, the significand `m` of width `w` gives
+  with contract `LiftsE (λ v. v) x p rm`; in Exact the caller proves that the value is a float
+  of precision `p` (`allows_float`). To fewer bits, the significand `m` of width `w` gives
   `N = m`, `D = 2^(w − p)` to `rounds-div` (`lemmas/Precision.antt`'s `value-shr`,
   `aligned-binade`), so a rounded shift replaces the division; to more, `rounds_num-widen`.
 
@@ -129,9 +129,8 @@ Done (2026-12-25):
   `to_val-shift_by` for the value, `x · 2^k`.
 
 - `float/src/range.rt`, **`fit_range`** (Azurite's `fitRange`, `specs/Range.antt`), proved equal to
-  its spec by the tactic. One change from Azurite, which has no Exact mode: Exact out of range
-  panics, as Malachite documents, and its callers state that as `ExactOutOfRange` (Exact, and the
-  correct rounding out of range).
+  its spec by the tactic. One change from Azurite, which has no Exact mode: in Exact the
+  caller proves that the result is in range, where Malachite panics.
 - `float/src/conversion.rt`: `Float`'s `from_rational_prec_round`, `from_natural_prec_round`,
   `from_integer_prec_round`, `from_float_prec_round` and `set_prec_round`, with contracts
   `FitsVal` and `LiftsEF`: the big float's correct rounding `r`, and `result ≡ fit_range r p mode zs`
@@ -140,7 +139,8 @@ Done (2026-12-25):
   `shr_round` and their `_assign` forms in a mode, `<<`, `>>`, `<<=`, `>>=` in Nearest, for every
   primitive integer amount, a negative one shifting the other way. `shift_round x k mode` is
   `fit (Big.finite s (e + k) p m) Equal p mode s` for a finite `x`, and keeps NaN, `±∞` and a
-  signed zero with `Equal`; Exact panics only out of range. In range, only the `i64` exponent
+  signed zero with `Equal`; in Exact the caller proves that the result is in range
+  (`allows_shift`). In range, only the `i64` exponent
   changes (in place for the `_assign` forms); otherwise the exponent is made as an `Integer` and
   `fit_range` applies the range rules. Every contract went through the default tactic. Probed
   against Malachite's public API at the edges (overflow and underflow in all five modes, a
@@ -285,7 +285,16 @@ Next, in order:
    settled in integers. The same results as Malachite on 252,630 of them
    (`benches/float_reciprocal_sqrt`), and faster than it at every length timed: 5.7× at one limb,
    1.8× at 32, 1.03× at 4096.
-14. **Next**: text and primitive floats (step 8).
+14. **Done 2026-12-27**: `Exact` is a precondition in both float crates, as the plan's table says
+   (they had panicked instead). `allows_exact p mode v` asks, in `Exact`, that `v` is a float of
+   precision `p` and in range. `lemmas/Exact.antt` shows how to meet it: name a float with that
+   value (`exact-of-float`), or see an `Equal` from another mode (`exact-if-equal`); `tests/exact`
+   does both from another crate. Writing it showed that `FitsVal`, every `Float` operation's
+   contract, had not said that the big float it fits is valid, so a significand that is not
+   aligned, with an exponent as far out of range as one likes, met it too. It says so now, and
+   `fits_val-unique` proves that it has at most one answer. Sums no longer panic for precisions
+   of `2^62` or more (`shl_wide`).
+15. **Next**: text and primitive floats (step 8).
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 

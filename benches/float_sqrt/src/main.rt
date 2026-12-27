@@ -1,16 +1,20 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Reciprocals of `Float`s: hashes `reciprocal_prec_round_ref` and `reciprocal_round_ref` over
+//! Square roots of `Float`s: hashes `sqrt_prec_round_ref` and `sqrt_round_ref` over
 //! mixed random floats (NaN, the infinities, the zeros, and values of many precisions and
-//! exponents), in five rounding modes at random precisions, over wide floats, and over powers of
-//! two in `Exact`, then times reciprocals of floats of `n` limbs.
+//! exponents), in five rounding modes at random precisions, over wide floats, and over squares
+//! in `Exact`, then times square roots of floats of `n` limbs.
+
+#![dialect(Rust)]
 
 use base::rounding::RoundingMode;
 use core::cmp::Ordering;
 use float::Float;
 use natural::Natural;
 use std::time::Instant;
+
+ghost { from Rattle.base.types use Exact };
 
 fn from_limbs(xs: Vec<u64>) -> Natural {
     Natural::from_owned_limbs_asc(xs)
@@ -124,7 +128,7 @@ fn mixed(state: &mut u64) -> Vec<Float> {
         let bits = 1 + next(state) % 300;
         let limbs = random_bits(state, bits);
         let prec = 1 + next(state) % 260;
-        let negative = next(state) % 2 == 1;
+        let negative = next(state) % 8 == 1;
         let shift = if i % 10 == 0 {
             (next(state) % 20000) as i64 - 10000
         } else {
@@ -133,32 +137,44 @@ fn mixed(state: &mut u64) -> Vec<Float> {
         xs.push(build(&limbs, prec, shift, negative));
         // A close neighbour: the same value at another precision, or rounded, for cancellation.
         let other = 1 + next(state) % 260;
-        xs.push(build(&limbs, other, shift, !negative));
+        xs.push(build(&limbs, other, shift, negative));
     }
     xs
 }
 
-// Wide values, of 300 to 2600 bits, for reciprocals to a precision well below the operand's.
+// Wide values, of 300 to 2600 bits, for square roots to a precision well below the operand's.
 fn wide(state: &mut u64) -> Vec<Float> {
     let mut xs = Vec::new();
     for _ in 0..2000 {
         let bits = 300 + next(state) % 2300;
         let limbs = random_bits(state, bits);
         let prec = 1 + next(state) % 2600;
-        let negative = next(state) % 2 == 1;
+        let negative = next(state) % 8 == 1;
         let shift = (next(state) % 400) as i64 - 200 - bits as i64;
         xs.push(build(&limbs, prec, shift, negative));
     }
     xs
 }
 
-fn mode(i: u64) -> RoundingMode {
+fn mode(i: u64) -> RoundingMode
+    ensures { result ≢ Exact }
+{
     match i {
         0 => RoundingMode::Floor,
         1 => RoundingMode::Ceiling,
         2 => RoundingMode::Down,
         3 => RoundingMode::Up,
         _ => RoundingMode::Nearest,
+    }
+}
+
+// Rounds in `Exact`, which has to be allowed: that rounding down is `Equal` shows it.
+fn in_exact(x: &Float, prec: u64) -> (Float, Ordering)
+    requires { 1 ≤ prec }
+{
+    match x.sqrt_prec_round_ref(prec, RoundingMode::Down).1 {
+        Ordering::Equal => x.sqrt_prec_round_ref(prec, RoundingMode::Exact),
+        _ => panic!("a result that is not exact"),
     }
 }
 
@@ -174,12 +190,12 @@ fn mix(h: u64, x: u64) -> u64 {
     h.wrapping_mul(0x100000001b3).wrapping_add(x)
 }
 
-// The reciprocal to the nearest float of precision `prec`.
+// The square root to the nearest float of precision `prec`.
 fn nearest(x: &Float, prec: u64) -> (Float, Ordering) {
     if prec == 0 {
         panic!("precision 0");
     }
-    x.reciprocal_prec_round_ref(prec, RoundingMode::Nearest)
+    x.sqrt_prec_round_ref(prec, RoundingMode::Nearest)
 }
 
 // The exponent, which the timings read.
@@ -199,12 +215,12 @@ fn main() {
     for i in 0..xs.len() {
         for m in 0..5 {
             let prec = 1 + next(&mut state) % 300;
-            let (s, o) = xs[i].reciprocal_prec_round_ref(prec, mode(m));
+            let (s, o) = xs[i].sqrt_prec_round_ref(prec, mode(m));
             hash = float_code(hash, &s);
             hash = mix(hash, order_code(o));
             ops += 1;
         }
-        let (s, o) = xs[i].reciprocal_round_ref(RoundingMode::Nearest);
+        let (s, o) = xs[i].sqrt_round_ref(RoundingMode::Nearest);
         hash = float_code(hash, &s);
         hash = mix(hash, order_code(o));
         ops += 1;
@@ -217,49 +233,54 @@ fn main() {
     for i in 0..ws.len() {
         for m in 0..5 {
             let prec = 1 + next(&mut state) % 1400;
-            let (s, o) = ws[i].reciprocal_prec_round_ref(prec, mode(m));
+            let (s, o) = ws[i].sqrt_prec_round_ref(prec, mode(m));
             wide_hash = float_code(wide_hash, &s);
             wide_hash = mix(wide_hash, order_code(o));
             wide_ops += 1;
         }
     }
     println!("wide ops {} hash {:016x}", wide_ops, wide_hash);
-    // Powers of two, whose reciprocals are exact in every mode.
-    let mut two_hash: u64 = 0;
+    // Squares, whose roots are exact in every mode.
+    let mut square_hash: u64 = 0;
     for i in 0..600 {
-        let one: Vec<u64> = vec![1];
-        let x = build(&one, 1 + next(&mut state) % 700, i as i64 - 300, i % 2 == 1);
-        let (s, o) = x.reciprocal_prec_round_ref(1 + next(&mut state) % 700, RoundingMode::Exact);
-        two_hash = float_code(two_hash, &s);
-        two_hash = mix(two_hash, order_code(o));
+        let k = next(&mut state) >> (i % 64);
+        let square = (k as u128) * (k as u128);
+        let mut limbs: Vec<u64> = vec![square as u64];
+        if (square >> 64) != 0 {
+            limbs.push((square >> 64) as u64);
+        }
+        let x = build(&limbs, 128 + next(&mut state) % 700, 2 * (i as i64 - 300), false);
+        let (s, o) = in_exact(&x, 64 + next(&mut state) % 700);
+        square_hash = float_code(square_hash, &s);
+        square_hash = mix(square_hash, order_code(o));
     }
-    println!("powers of two hash {:016x}", two_hash);
-    // The ends of the exponent range, where a reciprocal overflows or underflows.
+    println!("squares hash {:016x}", square_hash);
+    // The ends of the exponent range, whose square roots are well inside it.
     let mut edge_hash: u64 = 0;
     for i in 0..400 {
         let shift = if i % 2 == 0 { 1073741823 - i / 40 } else { i / 40 - 1073741824 };
         let limbs: Vec<u64> = vec![if i % 3 == 0 { 1 } else { 1 + next(&mut state) % 4 }];
-        let x = build(&limbs, 1 + next(&mut state) % 100, shift as i64, i % 4 < 2);
+        let x = build(&limbs, 1 + next(&mut state) % 100, shift as i64, i % 8 == 7);
         for m in 0..5 {
-            let (s, o) = x.reciprocal_prec_round_ref(1 + next(&mut state) % 100, mode(m));
+            let (s, o) = x.sqrt_prec_round_ref(1 + next(&mut state) % 100, mode(m));
             edge_hash = float_code(edge_hash, &s);
             edge_hash = mix(edge_hash, order_code(o));
         }
     }
     println!("edge hash {:016x}", edge_hash);
-    // Timings, ns per reciprocal in Nearest, best of three, of floats of `n` limbs, reading the
-    // exponent of each. `recip`: to the operand's precision; `half`: to half of it; `double`: to
+    // Timings, ns per square root in Nearest, best of three, of floats of `n` limbs, reading the
+    // exponent of each. `sqrt`: to the operand's precision; `half`: to half of it; `double`: to
     // twice it.
     let lengths: Vec<usize> = vec![1, 2, 4, 8, 16, 32, 64, 256, 1024, 4096];
     let mut checksum: u64 = 0;
-    println!("{:>6} {:>12} {:>12} {:>12}", "limbs", "recip", "half", "double");
+    println!("{:>6} {:>12} {:>12} {:>12}", "limbs", "sqrt", "half", "double");
     for &n in lengths.iter() {
         let count = 64;
         let prec = 64 * n as u64;
         let mut a: Vec<Float> = Vec::with_capacity(count);
-        for _ in 0..count {
+        for i in 0..count {
             let x = random_limbs(&mut state, n);
-            a.push(build(&x, prec, 0, false));
+            a.push(build(&x, prec, (i % 2) as i64, false));
         }
         let rounds = core::cmp::max(16, (1usize << 23) / (n * n / 2 + 16));
         let mut best = [f64::MAX; 3];

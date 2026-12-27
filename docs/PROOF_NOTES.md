@@ -118,6 +118,24 @@ found here.
 - **Proved examples catch contracts that callers can't use.** `tests/conversions` pins concrete
   answers (`u8::wrapping_from(300u16)` is 44); it found the missing `#[total]`.
 
+- **Prove that a new precondition can be met, before proving anything with it.** `allows_exact` first
+  spoke of every rounding `r` of the value, valid or not. Each caller inside the library had such an
+  `r` at hand, so everything proved; but one with a significand that isn't aligned can have any
+  exponent, so for a nonzero value nobody could meet it. Writing the lemma that a client
+  would use (`exact-of-float`) showed that `Valid r.0` was missing.
+- **The same `∃ r` in an `ensures` is a hole, not an error.** `FitsVal` had the same omission, where it
+  made the contract weaker and so no proof failed. A uniqueness lemma for each contract
+  (`fits_val-unique`) is the check: without `Valid` it isn't true.
+- **State a precondition positively.** "The value is a float" does not follow constructively from "not
+  not a float", so a panic clause of `value is no float` can't be turned into it. A proof that a
+  panic is allowed (from "the part is no float" to "the whole is no float") becomes its
+  contrapositive (from "the whole is a float" to "the part is a float"), mostly by the same
+  transport in the other direction.
+- **A `.rs` file can't have a contract**, so a harness that has to promise something (that `mode` never
+  returns `Exact`) is a `.rt` file with `#![dialect(Rust)]`; nothing else in it changes.
+- **An impl's method can be marked `#[total]`** even if its trait gives no `panics_only_if`, as
+  `Display`, `FromStr` and `PartialOrd` don't. The mark is all that a caller has to go by.
+
 ## Constructive rounding
 
 - **State a rounding as a relation, and each case as an implication.** Over constructive reals no
@@ -1483,7 +1501,7 @@ the Toom-3 notes:
 - **Code that mirrors a `cond` spec proves itself.** `fit_range`'s spec is a chain of `cond`s on
   `ltb_ℤ` and mode tests, and the code tests the same things in the same order (the exponent as
   sign and magnitude); the default tactic proved it, and the callers' existential contracts
-  (`FitsVal`, `ExactOutOfRange`, witnessed by the big result), with no answer by hand. Planted
+  (`FitsVal`, witnessed by the big result), with no answer by hand. Planted
   bugs in each branch were refused, which is the check that matters when nothing was written.
 - **A callee with no `panics_only_if` may panic, as far as callers know.** `fit_range` first had
   none, and every caller had a `fit_range-allowed` goal it could not meet.
@@ -1818,15 +1836,15 @@ the Toom-3 notes:
   has `value-ge-top` and `value-lt`, so a value in `[2^(64k−1), 2^(64k))` has exactly `k` limbs
   (`limbs-count` in `float/proofs/Compare.antt`); a `Small` one has `k = 1`. That turns a limb
   routine's contract, written in `length`, into one in a precision.
-- **A `prove!` before a panic is a fact for the panic's goal.** In `add_magnitudes` the far case's
-  Exact panic needs the bracket (`FarCase`) to show that the sum is no float; with the panic above
-  the `prove!`, its goal could not see it. Put the claim first.
+- **A `prove!` is a fact only for the goals below it.** In `add_magnitudes` the far case needs the
+  bracket (`FarCase`) to show that the sum is no float, and so that the mode is not `Exact`. Put
+  the claim first.
 - **A `Σ` in a `prove!` comes back flat.** `FarCase`'s `(r s1 s2) × Far … × … × …` is read with
   `F.0` to `F.5`; a typed `let F : FarCase … = known.prove in` makes the fields reachable.
-- **A precondition you can't drop becomes a panic clause.** `add_magnitudes` shifts by up to a
-  width, which panics past `2^64`; dropping the bound `p < 2^62` left that shift's goal open. The
-  public functions test it and panic, and `AddPanics` says so (`huge`), rather than strengthening
-  a `requires` that callers would have to meet.
+- **Before you make a limit a panic clause, see whether two steps avoid it.** `add_magnitudes`
+  shifts by a gap plus a width, which can pass the `2^64` that one shift takes, and its public
+  functions at first panicked for a precision of `2^62` or more. `shl_wide` shifts twice when it
+  has to, and 49 panic clauses became `⊥`.
 - **Carry a rounding between two descriptions of one value with `subst` on the value.** A zero
   operand gives `round_finite`'s `FitsVal` at `some (fin v)`, and the goal wants it at
   `sum x y = some (fin (rat 0 + v))`: `subst (λ t. FitsVal p rm zs t result) e`, with `e` from
