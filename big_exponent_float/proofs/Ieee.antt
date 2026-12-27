@@ -1,0 +1,675 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Conversions from and to `f64` and `f32` (`ieee.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ieee ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.big_exponent_float.crate.needs use
+    ieee-magnitude_bits-returns-then-e-emax-goal, ieee-magnitude_bits-returns-then-e-low-goal,
+    ieee-magnitude_bits-overflow_add-bits-goal, ieee-magnitude_bits-overflow_add-bits-2-goal, ieee-magnitude_bits-returns-goal, ieee-f64_fields-returns-goal, ieee-f32_fields-returns-goal,
+    ieee-impl-BigExponentFloat-ieee_parts-overflow_sub-result-4-goal, ieee-impl-BigExponentFloat-ieee_parts-returns-goal,
+    ieee-impl-BigExponentFloat-ieee_parts-returns-clause-aligned-goal,
+    ieee-impl-BigExponentFloat-from_f64_prec_round-from_float_prec_round-requires-clause-exact-goal,
+    ieee-impl-BigExponentFloat-from_f64_prec_round-returns-goal,
+    ieee-impl-BigExponentFloat-from_f32_prec_round-from_float_prec_round-requires-clause-exact-goal,
+    ieee-impl-BigExponentFloat-from_f32_prec_round-returns-goal,
+    ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-rounds-goal, ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-bits-goal,
+    ieee-impl-BigExponentFloat-to_f64_round-returns-goal, ieee-impl-BigExponentFloat-to_f32_round-returns-goal
+from RattleIeee.Bits use to_bits
+use RattleIeee.Float as Ieee
+from RattleIeee.Round use odd
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleTriples.Tests use T
+from Rattle.base.specs.RoundingTarget use Ext, fin, negate
+from Rattle.big_exponent_float.specs.Convert use allows_float
+from Rattle.big_exponent_float.specs.Ieee use RoundsIeee, RoundsIeeeNum, allows_ieee, ieee_bound, ieee_val, of_ieee
+from Rattle.big_exponent_float.specs.Lemmas.IeeeResult use bits-infinity, magnitude-rounds, rounded-lead, small-step, val-member
+from Rattle.big_exponent_float.specs.Lemmas.IeeeValue use ieee-itself, of_ieee-parts, of_ieee-value
+from Rattle.big_exponent_float.specs.Lemmas.Significand use pad-width
+from Rattle.big_exponent_float.specs.Lift use LiftsE, RoundsVal
+from Rattle.big_exponent_float.specs.Value use Aligned, BigFloat, finite, finite_value, infinity, nan, to_val, width, zero as fzero
+from native.Bits use log2_self-le, lt-log2_self
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Option use Option, some
+from RattleIeee.Bits use hid, of_bits, of_fields, ones, top
+from RattleIeee.Float use Float, Format, binary32, binary64, emax, low, prec
+from RattleIntegers.Integer use neg_ℤ, negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.base.specs.Rounding use round_div
+from Rattle.big_exponent_float.specs.Ieee use format_of, overflows_to_infinity
+from Rattle.big_exponent_float.specs.IeeeBits use Clamps, MagnitudeBits
+from Rattle.big_exponent_float.specs.Lemmas.Convert use lt-cancel
+from Rattle.big_exponent_float.specs.Lemmas.IeeeBits use bits-high, bits-low, bits-mid, lifts, one-part
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, reversed
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-ge-top, value-lt
+from native.List use get_or, length
+from std.List use List
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, leb
+from native.Nat use div-add-mod', mod-eq_of_lt, mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_right, pow-add
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- magnitude_bits
+
+-- An exponent's place relative to a bound inside `Clamps`' range is that of what stands for it.
+stays-above : (x e : ℤ) (K : ℕ) → Clamps x e → K + negative_part e ≤ positive_part e → K ≤ 2000 → K + negative_part x ≤ positive_part x
+stays-above x e K (inl q) h k = subst (λ y. K + negative_part y ≤ positive_part y) q h
+stays-above x e K (inr (inl c)) h k = omega (c.0.by_parts, c.1.by_parts, h, k)
+stays-above x e K (inr (inr c)) h k =
+    absurd (omega (c.0.by_parts, h, positive_part-neg (pos 2000), negative_part-neg (pos 2000)))
+
+stays-below : (x e : ℤ) (K : ℕ) → Clamps x e → positive_part e + K < negative_part e → K ≤ 1999 → positive_part x + K < negative_part x
+stays-below x e K (inl q) h k = subst (λ y. positive_part y + K < negative_part y) q h
+stays-below x e K (inr (inl c)) h k = absurd (omega (c.0.by_parts, h))
+stays-below x e K (inr (inr c)) h k =
+    omega (c.0.by_parts, c.1.by_parts, h, k, positive_part-neg (pos 2000), negative_part-neg (pos 2000))
+
+itself : (x e : ℤ) → Clamps x e → negative_part e ≤ positive_part e + 1999 → positive_part e ≤ 1999 + negative_part e → e ≡ x
+itself x e (inl q) lo hi = q
+itself x e (inr (inl c)) lo hi = absurd (omega (c.0.by_parts, hi))
+itself x e (inr (inr c)) lo hi = absurd (omega (c.0.by_parts, lo, positive_part-neg (pos 2000), negative_part-neg (pos 2000)))
+
+-- What the code computes from the format.
+constants : (d : Bool) (E P L : ℕ) (r : ℕ × ℕ) → r ≡ (prec (format_of d), emax (format_of d)) → L ≡ r.1 + r.0 - 2
+    → (r.0 ≡ prec (format_of d)) × (r.1 ≡ emax (format_of d)) × (L ≡ low (format_of d))
+constants d E P L r e l = (ap (λ x. x.0) e, ap (λ x. x.1) e, l ∙ ap (λ x. x.1 + x.0 - 2) e)
+
+bounds : (d : Bool) → (emax (format_of d) ≤ 1023) × (24 ≤ prec (format_of d)) × (prec (format_of d) ≤ 53)
+    × (low (format_of d) + 2 ≡ emax (format_of d) + prec (format_of d)) × (ones (format_of d) ≡ 2 * emax (format_of d) + 1)
+bounds true = (omega, omega, omega, refl, refl)
+bounds false = (omega, omega, omega, refl, refl)
+
+infinity-is : (d : Bool) → ((2 * emax (format_of d) + 1) * 2 ^ (prec (format_of d) - 1)) % 2 ^ 64 ≡ ones (format_of d) * hid (format_of d)
+infinity-is true = refl
+infinity-is false = refl
+
+pub ieee-magnitude_bits-returns-then-e-emax {𝓁} : ieee-magnitude_bits-returns-then-e-emax-goal {𝓁}
+ieee-magnitude_bits-returns-then-e-emax known x c =
+    let d = known.args.double in
+    let f = format_of d in
+    let e = known.args.e in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let b = bounds d in
+    let h = known.if-e-emax.is.by_parts in
+    let far : emax f + 2 + negative_part x ≤ positive_part x = stays-above x e (emax f + 2) c (omega (h, positive_part-add (pos known.format-prec.result.1) (pos 1), negative_part-add (pos known.format-prec.result.1) (pos 1), k.1)) (omega b.0) in
+    let inf : known.infinity.result ≡ ones f * hid f =
+        known.infinity.is ∙ ap (λ r. ((2 * r.1 + 1) * 2 ^ (r.0 - 1)) % 2 ^ 64) known.format-prec.ensures.value ∙ infinity-is d in
+    let H = bits-high f known.args.rm known.args.m.now known.args.width x known.requires.wide known.requires.low known.requires.high far in
+    let v : known.match-rm.value ≡ (cond (overflows_to_infinity true known.args.rm) (ones f * hid f) (ones f * hid f - 1),
+            cond (overflows_to_infinity true known.args.rm) Greater Less) =
+        elim known.match-rm.branch [
+          inl w ↦ w.value-is ∙ rw (w.in-Up.is, inf) refl
+        | inr r ↦ elim r [
+            inl w ↦ w.value-is ∙ rw (w.in-Ceiling.is, inf) refl
+          | inr r ↦ elim r [
+              inl w ↦ w.value-is ∙ rw (w.in-Nearest.is, inf) refl
+            | inr w ↦ elim w.in_default.is [
+                inl z ↦ w.value-is ∙ rw (z.is, inf) refl
+              | inr z ↦ elim z [ inl z ↦ w.value-is ∙ rw (z.is, inf) refl | inr z ↦ w.value-is ∙ rw (z.is, inf) refl ]
+              ]
+            ]
+          ]
+        ] in
+    subst (λ r. MagnitudeBits f known.args.rm known.args.m.now known.args.width x r.0 r.1) (sym v) H
+
+pub ieee-magnitude_bits-returns-then-e-low {𝓁} : ieee-magnitude_bits-returns-then-e-low-goal {𝓁}
+ieee-magnitude_bits-returns-then-e-low known x c =
+    let d = known.args.double in
+    let f = format_of d in
+    let e = known.args.e in
+    let rm = known.args.rm in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let b = bounds d in
+    let far = stays-below x e (low f) c
+        (omega (known.if-e-low.is.by_parts, k.2, positive_part-neg (pos known.low.result), negative_part-neg (pos known.low.result))) (omega b) in
+    let H = bits-low f rm known.args.m.now known.args.width x known.requires.wide known.requires.low known.requires.high far in
+    let v : known.match-rm-then-e-low.value ≡ (cond (lifts rm) 1 0, cond (lifts rm) Greater Less) =
+        elim known.match-rm-then-e-low.branch [
+          inl w ↦ w.value-is ∙ rw w.in-Up-rm.is refl
+        | inr r ↦ elim r [
+            inl w ↦ w.value-is ∙ rw w.in-Ceiling-rm.is refl
+          | inr w ↦ elim w.in_default-rm.is [
+              inl z ↦ w.value-is ∙ rw z.is refl
+            | inr z ↦ elim z [
+                inl z ↦ w.value-is ∙ rw z.is refl
+              | inr z ↦ elim z [ inl z ↦ w.value-is ∙ rw z.is refl | inr z ↦ w.value-is ∙ rw z.is refl ]
+              ]
+            ]
+          ]
+        ] in
+    subst (λ r. MagnitudeBits f rm known.args.m.now known.args.width x r.0 r.1) (sym v) H
+
+-- The word that is read has at most `kept` bits, and the sum of the fields fits in a word with
+-- room for a carry.
+word-fits : (m w kept t : ℕ) → m < 2 ^ w → t ≡ w - kept → kept ≤ 53 → 64 ≤ w → m / 2 ^ t < 2 ^ kept
+word-fits m w kept t h te k wide =
+    let D = 2 ^ t in
+    let e : 2 ^ kept * D ≡ 2 ^ w = sym (pow-add 2 kept t) ∙ ap (λ n. 2 ^ n) omega in
+    let dm : m / D * D + m % D ≡ m = div-add-mod' m D in
+    lt-cancel (m / D) (2 ^ kept) D (omega (dm, h, e))
+
+fields-fit : (d : Bool) (a kept j q : ℕ) → a ≤ low (format_of d) + emax (format_of d) + 1
+    → ((prec (format_of d) < a) × (kept ≡ prec (format_of d))) ⊎ ((a ≤ prec (format_of d)) × (kept ≡ a)) → j ≡ a - kept
+    → q < 2 ^ kept → (kept ≤ prec (format_of d)) × (j * hid (format_of d) + q + 1 < 2 ^ 64)
+fields-fit d a kept j q small ks je h =
+    let kp : kept ≤ prec (format_of d) = elim ks [ inl c ↦ omega c.1 | inr c ↦ omega (c.0, c.1) ] in
+    let jl : j ≤ 2 * emax (format_of d) = elim ks [ inl c ↦ omega (c.1, je, small, bounds d) | inr c ↦ omega (c.1, je) ] in
+    (kp, sized d (omega jl) (omega (h, two-pow-le-two-pow _ _ kp)))
+  where
+    sized : (d : Bool) → j ≤ 2 * emax (format_of d) → q < 2 ^ prec (format_of d) → j * hid (format_of d) + q + 1 < 2 ^ 64
+    sized true a b = omega
+    sized false a b = omega
+
+-- What the code knows before it reads the bits.
+between : (d : Bool) (e : ℤ) (E P L a kept : ℕ) → (P ≡ prec (format_of d)) × (E ≡ emax (format_of d)) × (L ≡ low (format_of d))
+    → e ≤ℤ pos E +ℤ pos 1 → neg_ℤ (pos L) ≤ℤ e → a ≡ positive_part (e +ℤ pos L)
+    → (positive_part e + low (format_of d) ≡ a + negative_part e) × (a ≤ low (format_of d) + emax (format_of d) + 1)
+between d e E P L a kept k hi lo ae =
+    let p1 = positive_part-add e (pos L) in
+    let n1 = negative_part-add e (pos L) in
+    let z = one-part (e +ℤ pos L) in
+    let h1 = hi.by_parts in
+    let h2 = lo.by_parts in
+    let p2 = positive_part-add (pos E) (pos 1) in
+    let n2 = negative_part-add (pos E) (pos 1) in
+    let p3 = positive_part-neg (pos L) in
+    let n3 = negative_part-neg (pos L) in
+    let place : positive_part e + L ≡ a + negative_part e = elim z [
+        inl z ↦ omega (z, ae, p1, n1, h2, p3, n3)
+      | inr z ↦ omega (z, ae, p1, n1)
+      ] in
+    (omega (place, k.2), omega (place, h1, p2, n2, k))
+
+kept-cases : (d : Bool) (P a kept : ℕ) → P ≡ prec (format_of d) → ((P < a) × (kept ≡ P)) ⊎ ((a ≤ P) × (kept ≡ a))
+    → ((prec (format_of d) < a) × (kept ≡ prec (format_of d))) ⊎ ((a ≤ prec (format_of d)) × (kept ≡ a))
+kept-cases d P a kept e h = elim h [ inl c ↦ inl (omega (c.0, e), omega (c.1, e)) | inr c ↦ inr (omega (c.0, e), c.1) ]
+
+kept-small : (d : Bool) (a kept : ℕ) → ((prec (format_of d) < a) × (kept ≡ prec (format_of d))) ⊎ ((a ≤ prec (format_of d)) × (kept ≡ a))
+    → kept ≤ 53
+kept-small d a kept ks = elim ks [ inl c ↦ omega (c.1, bounds d) | inr c ↦ omega (c.0, c.1, bounds d) ]
+
+-- What reading the bits above `t`, and rounding there, gives: the word, whether nothing is below
+-- it, and whether the mode adds 1.
+abbrev Read : ℕ → ℕ → rounding-RoundingMode → ℕ → Bool → Bool → Type 0
+Read m t rm q exact up =
+    (q ≡ m / 2 ^ t) × (exact ≡ eqb (m % 2 ^ t) 0) × (round_div rm m (2 ^ t) ≡ m / 2 ^ t + cond up 1 0) × (exact ≡ true → up ≡ false)
+
+-- The sum of the fields in the code: no wrap, and room for a carry.
+field-sum : (d : Bool) (P a kept j q : ℕ) → P ≡ prec (format_of d) → a ≤ low (format_of d) + emax (format_of d) + 1
+    → ((prec (format_of d) < a) × (kept ≡ prec (format_of d))) ⊎ ((a ≤ prec (format_of d)) × (kept ≡ a)) → j ≡ a - kept
+    → q < 2 ^ kept → (j * 2 ^ (P - 1) % 2 ^ 64 + q ≡ (a - kept) * hid (format_of d) + q) × ((a - kept) * hid (format_of d) + q + 1 < 2 ^ 64)
+field-sum d P a kept j q pe small ks je h =
+    let F = fields-fit d a kept j q small ks je h in
+    let e : j * 2 ^ (P - 1) ≡ (a - kept) * hid (format_of d) = ap (λ p. j * 2 ^ (p - 1)) pe ∙ ap (λ i. i * hid (format_of d)) je in
+    let e' : j * hid (format_of d) ≡ (a - kept) * hid (format_of d) = ap (λ i. i * hid (format_of d)) je in
+    let w : j * 2 ^ (P - 1) % 2 ^ 64 ≡ j * 2 ^ (P - 1) = mod-eq_of_lt (omega (F.1, e, e')) in
+    (omega (w, e), omega (F.1, e'))
+
+-- `top` is the top limb of `m`, a number of `w` bits for a multiple `w` of 64, and `sticky` says
+-- whether the bits below it are nonzero.
+abbrev IsTop : ℕ → ℕ → ℕ → Bool → Type 0
+IsTop m w top sticky = (low : ℕ) × (low < 2 ^ (w - 64)) × (m ≡ top * 2 ^ (w - 64) + low) × (sticky ≡ not (eqb low 0))
+
+pow-below : (a b : ℕ) → 2 ^ a < 2 ^ b → a < b
+pow-below a b h =
+    let c : (a < b) ⊎ (b ≤ a) = omega in
+    elim c [ inl lt ↦ lt | inr ge ↦ absurd (omega (h, two-pow-le-two-pow b a ge)) ]
+
+top-small : (m w top : ℕ) (sticky : Bool) → 64 ≤ w → 2 ^ (w - 1) ≤ m → m < 2 ^ 64 → top ≡ m → sticky ≡ false → IsTop m w top sticky
+top-small m w top sticky wide lo h te se =
+    let u = pow-below (w - 1) 64 (omega (lo, h)) in
+    let z : w - 64 ≡ 0 = omega u in
+    let one : 2 ^ (w - 64) ≡ 1 = ap (λ t. 2 ^ t) z in
+    (0, omega one, omega (te, ap (λ t. top * t) one), se)
+
+top-large : (xs : List ℕ) (m w top : ℕ) (sticky : Bool) → value xs ≡ m → AreLimbs xs → 2 ≤ length xs → get_or xs (length xs - 1) 0 ≢ 0
+    → w % 64 ≡ 0 → 2 ^ (w - 1) ≤ m → m < 2 ^ w → top ≡ value xs / 2 ^ (64 * (length xs - 1))
+    → sticky ≡ not (eqb (value xs % 2 ^ (64 * (length xs - 1))) 0) → IsTop m w top sticky
+top-large xs m w top sticky vm limbs long trimmed whole lo hi te se =
+    let n = length xs in
+    let u1 = pow-below (w - 1) (64 * n) (omega (lo, vm, value-lt xs limbs)) in
+    let u2 = pow-below (64 * (n - 1)) w (omega (hi, vm, value-ge-top xs trimmed)) in
+    let e : 64 * (n - 1) ≡ w - 64 = omega (u1, u2, whole, long) in
+    let B = 2 ^ (64 * (n - 1)) in
+    let b : B ≡ 2 ^ (w - 64) = ap (λ t. 2 ^ t) e in
+    let dm : value xs / B * B + value xs % B ≡ value xs = div-add-mod' (value xs) B in
+    ( value xs % B
+    , omega (mod-lt (value xs) {m = B} (two-pow-pos (64 * (n - 1))), b)
+    , omega (vm, dm, ap (λ t. t * B) te, ap (λ t. top * t) b), se )
+
+bit-is : (b : Bool) → cond b 1 0 ≤ 1
+bit-is true = omega
+bit-is false = omega
+
+-- What `round_top` says of `top`, of `m`.
+read-top : (m w kept top : ℕ) (sticky : Bool) (rm : rounding-RoundingMode) (r : ℕ × Bool × Bool) → 64 ≤ w → kept ≤ 53 → IsTop m w top sticky
+    → ((B low : ℕ) → low < B → sticky ≡ not (eqb low 0) → r.0 ≡ (top * B + low) / (2 ^ (64 - kept) * B))
+    → ((B low : ℕ) → low < B → sticky ≡ not (eqb low 0) → r.1 ≡ eqb ((top * B + low) % (2 ^ (64 - kept) * B)) 0)
+    → ((B low : ℕ) → low < B → sticky ≡ not (eqb low 0)
+        → round_div rm (top * B + low) (2 ^ (64 - kept) * B) ≡ (top * B + low) / (2 ^ (64 - kept) * B) + cond r.2 1 0)
+    → (r.1 ≡ true → r.2 ≡ false) → Read m (w - kept) rm r.0 r.1 r.2
+read-top m w kept top sticky rm r wide k t word exact up sides =
+    let B = 2 ^ (w - 64) in
+    let o : 64 - kept + (w - 64) ≡ w - kept = omega in
+    let D : 2 ^ (64 - kept) * B ≡ 2 ^ (w - kept) = sym (pow-add 2 (64 - kept) (w - 64)) ∙ ap (λ e. 2 ^ e) o in
+    let N = top * B + t.0 in
+    let nm : N ≡ m = sym t.2 in
+    subst (λ d. (r.0 ≡ m / d) × (r.1 ≡ eqb (m % d) 0) × (round_div rm m d ≡ m / d + cond r.2 1 0) × (r.1 ≡ true → r.2 ≡ false)) D
+      (subst (λ n. (r.0 ≡ n / (2 ^ (64 - kept) * B)) × (r.1 ≡ eqb (n % (2 ^ (64 - kept) * B)) 0)
+            × (round_div rm n (2 ^ (64 - kept) * B) ≡ n / (2 ^ (64 - kept) * B) + cond r.2 1 0) × (r.1 ≡ true → r.2 ≡ false)) nm
+        (word B t.0 t.1 t.3, exact B t.0 t.1 t.3, up B t.0 t.1 t.3, sides))
+
+pub ieee-magnitude_bits-overflow_add-bits {𝓁} : ieee-magnitude_bits-overflow_add-bits-goal {𝓁}
+ieee-magnitude_bits-overflow_add-bits known =
+    let d = known.args.double in
+    let m = known.args.m.now in
+    let kept = known.if-a-prec.kept in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let B = between d known.args.e _ _ _ known.a.result kept k known.if-e-emax.is known.if-e-low.is known.a.is in
+    let ks = kept-cases d _ known.a.result kept k.0 (elim known.if-a-prec.branch [
+        inl w ↦ inl (w.if-a-prec.is, w.kept-is) | inr w ↦ inr (w.if-a-prec.is, w.kept-is) ]) in
+    let kp = kept-small d _ _ ks in
+    let T : IsTop m known.args.width known.match-m.value-field-0 known.match-m.value-field-1 = elim known.match-m.branch [
+        inl w ↦
+          let xm : m ≡ w.in-Small.field-0 = w.in-Small.is in
+          top-small m known.args.width _ _ known.requires.wide known.requires.low (omega (xm, w.ranges-x.x)) (w.value-field-0-is ∙ sym xm) w.value-field-1-is
+      | inr w ↦
+          let ls : w.deref.result.now ≡ w.in-Large.limbs = grind_qf only (w.deref.ensures.value) in
+          let xm : value w.deref.result.now ≡ m = grind_qf only (w.in-Large.is, w.deref.ensures.value) in
+          top-large w.deref.result.now m known.args.width _ _ xm (limbs-of-items _ w.deref.range-items)
+            (subst (λ l. 2 ≤ length l) (sym ls) w.invariant_of-m.long)
+            (subst (λ l. get_or l (length l - 1) 0 ≢ 0) (sym ls) w.invariant_of-m.trimmed)
+            known.requires.whole known.requires.low known.requires.high
+            (w.value-field-0-is ∙ w.top_limb-top.ensures.value) (w.value-field-1-is ∙ w.top_limb-top.ensures.sticky)
+      ] in
+    let q = known.round_top-q.ensures in
+    let R = read-top m known.args.width kept _ _ known.args.rm known.round_top-q.result known.requires.wide kp T q.word q.exact q.up q.sides in
+    let h = word-fits m known.args.width kept (known.args.width - kept) known.requires.high refl kp known.requires.wide in
+    let S = field-sum d known.format-prec.result.0 known.a.result kept known.j.result known.round_top-q.result.0 k.0 B.1 ks known.j.is (omega (R.0, h)) in
+    omega S
+
+pub ieee-magnitude_bits-overflow_add-bits-2 {𝓁} : ieee-magnitude_bits-overflow_add-bits-2-goal {𝓁}
+ieee-magnitude_bits-overflow_add-bits-2 known =
+    let d = known.args.double in
+    let m = known.args.m.now in
+    let kept = known.if-a-prec.kept in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let B = between d known.args.e _ _ _ known.a.result kept k known.if-e-emax.is known.if-e-low.is known.a.is in
+    let ks = kept-cases d _ known.a.result kept k.0 (elim known.if-a-prec.branch [
+        inl w ↦ inl (w.if-a-prec.is, w.kept-is) | inr w ↦ inr (w.if-a-prec.is, w.kept-is) ]) in
+    let kp = kept-small d _ _ ks in
+    let T : IsTop m known.args.width known.match-m.value-field-0 known.match-m.value-field-1 = elim known.match-m.branch [
+        inl w ↦
+          let xm : m ≡ w.in-Small.field-0 = w.in-Small.is in
+          top-small m known.args.width _ _ known.requires.wide known.requires.low (omega (xm, w.ranges-x.x)) (w.value-field-0-is ∙ sym xm) w.value-field-1-is
+      | inr w ↦
+          let ls : w.deref.result.now ≡ w.in-Large.limbs = grind_qf only (w.deref.ensures.value) in
+          let xm : value w.deref.result.now ≡ m = grind_qf only (w.in-Large.is, w.deref.ensures.value) in
+          top-large w.deref.result.now m known.args.width _ _ xm (limbs-of-items _ w.deref.range-items)
+            (subst (λ l. 2 ≤ length l) (sym ls) w.invariant_of-m.long)
+            (subst (λ l. get_or l (length l - 1) 0 ≢ 0) (sym ls) w.invariant_of-m.trimmed)
+            known.requires.whole known.requires.low known.requires.high
+            (w.value-field-0-is ∙ w.top_limb-top.ensures.value) (w.value-field-1-is ∙ w.top_limb-top.ensures.sticky)
+      ] in
+    let q = known.round_top-q.ensures in
+    let R = read-top m known.args.width kept _ _ known.args.rm known.round_top-q.result known.requires.wide kp T q.word q.exact q.up q.sides in
+    let h = word-fits m known.args.width kept (known.args.width - kept) known.requires.high refl kp known.requires.wide in
+    let S = field-sum d known.format-prec.result.0 known.a.result kept known.j.result known.round_top-q.result.0 k.0 B.1 ks known.j.is (omega (R.0, h)) in
+    omega (S, bit-is known.round_top-q.result.2)
+
+pub ieee-magnitude_bits-returns {𝓁} : ieee-magnitude_bits-returns-goal {𝓁}
+ieee-magnitude_bits-returns known x c =
+    let d = known.args.double in
+    let m = known.args.m.now in
+    let kept = known.if-a-prec.kept in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let B = between d known.args.e _ _ _ known.a.result kept k known.if-e-emax.is known.if-e-low.is known.a.is in
+    let ks = kept-cases d _ known.a.result kept k.0 (elim known.if-a-prec.branch [
+        inl w ↦ inl (w.if-a-prec.is, w.kept-is) | inr w ↦ inr (w.if-a-prec.is, w.kept-is) ]) in
+    let kp = kept-small d _ _ ks in
+    let T : IsTop m known.args.width known.match-m.value-field-0 known.match-m.value-field-1 = elim known.match-m.branch [
+        inl w ↦
+          let xm : m ≡ w.in-Small.field-0 = w.in-Small.is in
+          top-small m known.args.width _ _ known.requires.wide known.requires.low (omega (xm, w.ranges-x.x)) (w.value-field-0-is ∙ sym xm) w.value-field-1-is
+      | inr w ↦
+          let ls : w.deref.result.now ≡ w.in-Large.limbs = grind_qf only (w.deref.ensures.value) in
+          let xm : value w.deref.result.now ≡ m = grind_qf only (w.in-Large.is, w.deref.ensures.value) in
+          top-large w.deref.result.now m known.args.width _ _ xm (limbs-of-items _ w.deref.range-items)
+            (subst (λ l. 2 ≤ length l) (sym ls) w.invariant_of-m.long)
+            (subst (λ l. get_or l (length l - 1) 0 ≢ 0) (sym ls) w.invariant_of-m.trimmed)
+            known.requires.whole known.requires.low known.requires.high
+            (w.value-field-0-is ∙ w.top_limb-top.ensures.value) (w.value-field-1-is ∙ w.top_limb-top.ensures.sticky)
+      ] in
+    let q = known.round_top-q.ensures in
+    let R = read-top m known.args.width kept _ _ known.args.rm known.round_top-q.result known.requires.wide kp T q.word q.exact q.up q.sides in
+    let h = word-fits m known.args.width kept (known.args.width - kept) known.requires.high refl kp known.requires.wide in
+    let S = field-sum d known.format-prec.result.0 known.a.result kept known.j.result known.round_top-q.result.0 k.0 B.1 ks known.j.is (omega (R.0, h)) in
+    let f = format_of d in
+    let e = known.args.e in
+    let rm = known.args.rm in
+    let r = known.round_top-q.result in
+    let H = bits-mid f rm m known.args.width e known.a.result kept r.0 r.1 r.2
+        known.requires.wide known.requires.high known.requires.low B.0 B.1 ks R.0 R.1 R.2 R.3 in
+    let same : e ≡ x = itself x e c (omega (B.0, bounds d)) (omega (B, bounds d)) in
+    let bits : known.bits.result ≡ (known.a.result - kept) * hid f + r.0 + cond r.2 1 0 = omega (known.bits.is, S.0, bit-is r.2) in
+    let v : known.if-up.value ≡ cond r.2 Greater (cond r.1 Equal Less) =
+        elim known.if-up.branch [
+          inl w ↦ w.value-is ∙ rw w.if-up.is refl
+        | inr w ↦ w.value-is ∙ elim w.if-exact.branch [
+            inl u ↦ u.value-is ∙ rw (w.if-up.is, u.if-exact.is) refl
+          | inr u ↦ u.value-is ∙ rw (w.if-up.is, u.if-exact.is) refl
+          ]
+        ] in
+    subst (λ y. MagnitudeBits f rm m known.args.width y known.bits.result known.if-up.value) same
+      (subst (λ o. MagnitudeBits f rm m known.args.width e known.bits.result o) (sym v)
+        (subst (λ b. MagnitudeBits f rm m known.args.width e b (cond r.2 Greater (cond r.1 Equal Less))) (sym bits) H))
+
+-- ---- The fields of a float
+
+fields-f64 : (x : Float) (b : ℕ) → T (fits binary64 x) → b ≡ to_bits binary64 x → b < 2 ^ 64
+    → x ≡ of_fields binary64 (eqb (b / 2 ^ 63) 1) (b % (1 * 2 ^ 63 % 2 ^ 64) / 2 ^ 52) (b % (1 * 2 ^ 52 % 2 ^ 64))
+fields-f64 x b h e lt =
+    let s : eqb (b / 2 ^ 63) 1 ≡ leb (top binary64) b = grind_qf only lt in
+    sym (of_bits-to_bits binary64 x h) ∙ ap (of_bits binary64) (sym e)
+      ∙ ap (λ s. of_fields binary64 s (b % top binary64 / hid binary64) (b % hid binary64)) (sym s)
+
+fields-f32 : (x : Float) (b : ℕ) → T (fits binary32 x) → b ≡ to_bits binary32 x → b < 2 ^ 32
+    → x ≡ of_fields binary32 (eqb (b / 2 ^ 31) 1) (b % (1 * 2 ^ 31 % 2 ^ 64) / 2 ^ 23) (b % (1 * 2 ^ 23 % 2 ^ 64))
+fields-f32 x b h e lt =
+    let s : eqb (b / 2 ^ 31) 1 ≡ leb (top binary32) b = grind_qf only lt in
+    sym (of_bits-to_bits binary32 x h) ∙ ap (of_bits binary32) (sym e)
+      ∙ ap (λ s. of_fields binary32 s (b % top binary32 / hid binary32) (b % hid binary32)) (sym s)
+
+pub ieee-f64_fields-returns {𝓁} : ieee-f64_fields-returns-goal {𝓁}
+ieee-f64_fields-returns known = fields-f64 known.args.x _ known.ranges.x.0 known.to_bits-bits.ensures.value known.to_bits-bits.range
+
+pub ieee-f32_fields-returns {𝓁} : ieee-f32_fields-returns-goal {𝓁}
+ieee-f32_fields-returns known =
+    fields-f32 known.args.x _ known.ranges.x.0 (known.bits.is ∙ known.to_bits.ensures.value) (omega (known.bits.is, known.to_bits.range))
+
+-- ---- ieee_parts
+
+-- What the code finds in the fields `field` and `digits`: the significand `m` of `64 - above` bits.
+parts-of : (d neg : Bool) (field digits m k above below L P : ℕ) → field < ones (format_of d) → digits < hid (format_of d)
+    → (field ≡ 0 → 0 < digits) → P ≡ prec (format_of d) → L ≡ low (format_of d)
+    → ((field ≡ 0) × (m ≡ digits) × (k ≡ 0)) ⊎ ((¬ (field ≡ 0)) × (m ≡ 1 * 2 ^ (P - 1) % 2 ^ 64 + digits) × (k ≡ field - 1))
+    → (0 < m → log2 m + 1 + above ≡ 64) → m % 2 ^ below ≡ 0 → (0 < m → below < 64 × (m / 2 ^ below % 2 ≡ 1))
+    → (below < 64 - above) × (of_ieee (of_fields (format_of d) neg field digits)
+          ≡ finite (not neg) (pos (64 - above + k) -ℤ pos L) (64 - above - below) (m * 2 ^ above % 2 ^ 64))
+      × Aligned (64 - above - below) (m * 2 ^ above % 2 ^ 64)
+parts-of d neg field digits m k above below L P fl dl nz pe le way lead z0 z1 =
+    let f = format_of d in
+    let hp = two-pow-pos (prec f - 1) in
+    let b = bounds d in
+    let F : (0 < m) × (m < 2 ^ prec f) × (of_fields f neg field digits ≡ odd (prec f) neg m k (low f)) = elim way [
+        inl w ↦
+          ( omega (w, nz w.0), omega (dl, w.1, two-hid d)
+          , rw (w.0, w.1, w.2) refl )
+      | inr w ↦
+          let one : 1 * 2 ^ (P - 1) % 2 ^ 64 ≡ hid f = ap (λ p. 1 * 2 ^ (p - 1) % 2 ^ 64) pe ∙ one-hid d in
+          let fk : field ≡ suc k = omega w in
+          let e : eqb (suc k) (ones f) ≡ false = grind_qf only (fl, fk) in
+          ( omega (w.1, one, hp), omega (w.1, one, dl, two-hid d)
+          , rw fk (rw e (ap (λ t. odd (prec f) neg t k (low f)) (sym (w.1 ∙ ap (λ t. t + digits) one)))) )
+      ] in
+    let n = 64 - above in
+    let ln : n ≡ suc (log2 m) = omega (lead F.0) in
+    let n1 : n - 1 ≡ log2 m = omega ln in
+    let lo : 2 ^ (n - 1) ≤ m = omega (log2_self-le m F.0, ap (λ t. 2 ^ t) n1) in
+    let hi : m < 2 ^ n = omega (lt-log2_self m, ap (λ t. 2 ^ t) ln) in
+    let R = of_ieee-parts (prec f) neg m n below k (low f) (omega b) F.1 (omega ln) lo hi omega z0 (z1 F.0).1 in
+    let ab : 64 - n ≡ above = omega (lead F.0) in
+    let na : n + above ≡ 64 = omega (lead F.0) in
+    let full : 2 ^ n * 2 ^ above ≡ 2 ^ 64 = sym (pow-add 2 n above) ∙ ap (λ t. 2 ^ t) na in
+    let nw : m * 2 ^ above % 2 ^ 64 ≡ m * 2 ^ (64 - n) =
+        mod-eq_of_lt (omega (full, mul-lt-mul_of_pos_right hi (two-pow-pos above))) ∙ ap (λ t. m * 2 ^ t) (sym ab) in
+    ( R.0
+    , ap of_ieee F.2 ∙ R.1 ∙ rw (nw, le) refl
+    , subst (λ t. Aligned (n - below) t) (sym nw) R.2 )
+  where
+    two-hid : (d : Bool) → 2 * hid (format_of d) ≡ 2 ^ prec (format_of d)
+    two-hid true = refl
+    two-hid false = refl
+    one-hid : (d : Bool) → 1 * 2 ^ (prec (format_of d) - 1) % 2 ^ 64 ≡ hid (format_of d)
+    one-hid true = refl
+    one-hid false = refl
+
+pub ieee-impl-BigExponentFloat-ieee_parts-overflow_sub-result-4 {𝓁} : ieee-impl-BigExponentFloat-ieee_parts-overflow_sub-result-4-goal {𝓁}
+ieee-impl-BigExponentFloat-ieee_parts-overflow_sub-result-4 known =
+    let d = known.args.double in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let way : ((known.args.field ≡ 0) × (known.if-field-eq0.value-field-0 ≡ known.args.digits) × (known.if-field-eq0.value-field-1 ≡ 0))
+          ⊎ ((¬ (known.args.field ≡ 0))
+            × (known.if-field-eq0.value-field-0 ≡ 1 * 2 ^ (known.format-prec.result.0 - 1) % 2 ^ 64 + known.args.digits)
+            × (known.if-field-eq0.value-field-1 ≡ known.args.field - 1)) =
+        elim known.if-field-eq0.branch [
+        inl w ↦ inl (w.if-field-eq0.is, w.value-field-0-is, w.value-field-1-is)
+      | inr w ↦ inr (w.if-field-eq0.is, w.value-field-0-is, w.value-field-1-is)
+      ] in
+    let lz = known.leading_zeros.ensures.value in
+    let tz = known.trailing_zeros.ensures.value in
+    let X = parts-of d known.args.negative known.args.field known.args.digits known.if-field-eq0.value-field-0 known.if-field-eq0.value-field-1
+      known.above.result known.below.result known.low.result known.format-prec.result.0 known.requires.exponent known.requires.digits
+      known.requires.nonzero k.0 k.2 way (λ h. omega (lz.above_one h, known.above.is))
+      (subst (λ t. known.if-field-eq0.value-field-0 % 2 ^ t ≡ 0) (sym known.below.is) tz.zeros)
+      (λ h. subst (λ t. t < 64 × (known.if-field-eq0.value-field-0 / 2 ^ t % 2 ≡ 1)) (sym known.below.is) (tz.below_one h)) in
+    omega X.0
+
+pub ieee-impl-BigExponentFloat-ieee_parts-returns {𝓁} : ieee-impl-BigExponentFloat-ieee_parts-returns-goal {𝓁}
+ieee-impl-BigExponentFloat-ieee_parts-returns known =
+    let d = known.args.double in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let way : ((known.args.field ≡ 0) × (known.if-field-eq0.value-field-0 ≡ known.args.digits) × (known.if-field-eq0.value-field-1 ≡ 0))
+          ⊎ ((¬ (known.args.field ≡ 0))
+            × (known.if-field-eq0.value-field-0 ≡ 1 * 2 ^ (known.format-prec.result.0 - 1) % 2 ^ 64 + known.args.digits)
+            × (known.if-field-eq0.value-field-1 ≡ known.args.field - 1)) =
+        elim known.if-field-eq0.branch [
+        inl w ↦ inl (w.if-field-eq0.is, w.value-field-0-is, w.value-field-1-is)
+      | inr w ↦ inr (w.if-field-eq0.is, w.value-field-0-is, w.value-field-1-is)
+      ] in
+    let lz = known.leading_zeros.ensures.value in
+    let tz = known.trailing_zeros.ensures.value in
+    let X = parts-of d known.args.negative known.args.field known.args.digits known.if-field-eq0.value-field-0 known.if-field-eq0.value-field-1
+      known.above.result known.below.result known.low.result known.format-prec.result.0 known.requires.exponent known.requires.digits
+      known.requires.nonzero k.0 k.2 way (λ h. omega (lz.above_one h, known.above.is))
+      (subst (λ t. known.if-field-eq0.value-field-0 % 2 ^ t ≡ 0) (sym known.below.is) tz.zeros)
+      (λ h. subst (λ t. t < 64 × (known.if-field-eq0.value-field-0 / 2 ^ t % 2 ≡ 1)) (sym known.below.is) (tz.below_one h)) in
+    X.1
+
+pub ieee-impl-BigExponentFloat-ieee_parts-returns-clause-aligned {𝓁} : ieee-impl-BigExponentFloat-ieee_parts-returns-clause-aligned-goal {𝓁}
+ieee-impl-BigExponentFloat-ieee_parts-returns-clause-aligned known =
+    let d = known.args.double in
+    let k = constants d 0 0 known.low.result known.format-prec.result known.format-prec.ensures.value known.low.is in
+    let way : ((known.args.field ≡ 0) × (known.if-field-eq0.value-field-0 ≡ known.args.digits) × (known.if-field-eq0.value-field-1 ≡ 0))
+          ⊎ ((¬ (known.args.field ≡ 0))
+            × (known.if-field-eq0.value-field-0 ≡ 1 * 2 ^ (known.format-prec.result.0 - 1) % 2 ^ 64 + known.args.digits)
+            × (known.if-field-eq0.value-field-1 ≡ known.args.field - 1)) =
+        elim known.if-field-eq0.branch [
+        inl w ↦ inl (w.if-field-eq0.is, w.value-field-0-is, w.value-field-1-is)
+      | inr w ↦ inr (w.if-field-eq0.is, w.value-field-0-is, w.value-field-1-is)
+      ] in
+    let lz = known.leading_zeros.ensures.value in
+    let tz = known.trailing_zeros.ensures.value in
+    let X = parts-of d known.args.negative known.args.field known.args.digits known.if-field-eq0.value-field-0 known.if-field-eq0.value-field-1
+      known.above.result known.below.result known.low.result known.format-prec.result.0 known.requires.exponent known.requires.digits
+      known.requires.nonzero k.0 k.2 way (λ h. omega (lz.above_one h, known.above.is))
+      (subst (λ t. known.if-field-eq0.value-field-0 % 2 ^ t ≡ 0) (sym known.below.is) tz.zeros)
+      (λ h. subst (λ t. t < 64 × (known.if-field-eq0.value-field-0 / 2 ^ t % 2 ≡ 1)) (sym known.below.is) (tz.below_one h)) in
+    X.2
+
+-- ---- From a format
+
+lifted-itself : (a : BigFloat) (p : ℕ) (rm : rounding-RoundingMode) (r : BigFloat × Ordering)
+    → LiftsE {R = ℝ} (λ v. v) a p rm r → RoundsVal {R = ℝ} p rm (to_val a) r
+lifted-itself nan p rm r h = h
+lifted-itself (infinity true) p rm r h = h
+lifted-itself (infinity false) p rm r h = h
+lifted-itself fzero p rm r h = h
+lifted-itself (finite s e q m) p rm r h = h
+
+exact-from : (x : Float) (a : BigFloat) (p : ℕ) (rm : rounding-RoundingMode) → a ≡ of_ieee x → allows_float p rm (ieee_val {R = ℝ} x)
+    → allows_float p rm (to_val {R = ℝ} a)
+exact-from x a p rm e h = subst (λ v. allows_float p rm v) (sym (ap (to_val {R = ℝ}) e ∙ of_ieee-value x)) h
+
+rounds-from : (x : Float) (a : BigFloat) (p : ℕ) (rm : rounding-RoundingMode) (r : BigFloat × Ordering) → a ≡ of_ieee x
+    → LiftsE {R = ℝ} (λ v. v) a p rm r → RoundsVal {R = ℝ} p rm (ieee_val x) r
+rounds-from x a p rm r e h = subst (λ v. RoundsVal {R = ℝ} p rm v r) (ap (to_val {R = ℝ}) e ∙ of_ieee-value x) (lifted-itself a p rm r h)
+
+pub ieee-impl-BigExponentFloat-from_f64_prec_round-from_float_prec_round-requires-clause-exact {𝓁} :
+    ieee-impl-BigExponentFloat-from_f64_prec_round-from_float_prec_round-requires-clause-exact-goal {𝓁}
+ieee-impl-BigExponentFloat-from_f64_prec_round-from_float_prec_round-requires-clause-exact known =
+    exact-from known.args.x _ _ _ known.from_f64.ensures.value known.requires.exact
+
+pub ieee-impl-BigExponentFloat-from_f64_prec_round-returns {𝓁} : ieee-impl-BigExponentFloat-from_f64_prec_round-returns-goal {𝓁}
+ieee-impl-BigExponentFloat-from_f64_prec_round-returns known =
+    rounds-from known.args.x _ _ _ _ known.from_f64.ensures.value known.from_float_prec_round.ensures.value
+
+pub ieee-impl-BigExponentFloat-from_f32_prec_round-from_float_prec_round-requires-clause-exact {𝓁} :
+    ieee-impl-BigExponentFloat-from_f32_prec_round-from_float_prec_round-requires-clause-exact-goal {𝓁}
+ieee-impl-BigExponentFloat-from_f32_prec_round-from_float_prec_round-requires-clause-exact known =
+    exact-from known.args.x _ _ _ known.from_f32.ensures.value known.requires.exact
+
+pub ieee-impl-BigExponentFloat-from_f32_prec_round-returns {𝓁} : ieee-impl-BigExponentFloat-from_f32_prec_round-returns-goal {𝓁}
+ieee-impl-BigExponentFloat-from_f32_prec_round-returns known =
+    rounds-from known.args.x _ _ _ _ known.from_f32.ensures.value known.from_float_prec_round.ensures.value
+
+-- ---- To a format
+
+aligned-nonzero : (p m : ℕ) → Aligned p m → 0 < m
+aligned-nonzero p m a = omega (a.1, two-pow-pos (width p - 1))
+
+aligned-wide : (p m : ℕ) → Aligned p m → 64 ≤ width p
+aligned-wide p m a = omega a.0
+
+-- The bits of a magnitude don't reach the sign's.
+bits-below : (f : Format) (rm : rounding-RoundingMode) (N w : ℕ) (x : ℤ) (b : ℕ) (o : Ordering) → MagnitudeBits f rm N w x b o → b < top f
+bits-below f rm N w x b o (t, j, S, res) =
+    let lead = rounded-lead f rm N w x t j S in
+    let r = round_div rm N (2 ^ t) in
+    let T2 = top-is f in
+    elim res [
+      inl fit ↦ elim lead.0 [
+          inl z ↦ omega (fit.1, lead.1, T2, ap (λ i. i * hid f) z, two-pow-pos (prec f - 1), mul-le-mul_right {m = 3} {n = ones f} (hid f) T2.2)
+        | inr h ↦
+            let q = small-step f j (omega (fit.0, mul-le-mul_right {m = hid f} {n = r} (2 ^ j) h)) in
+            omega (fit.1, lead.1, T2, mul-le-mul_right {m = j + 2} {n = ones f} (hid f) (omega q))
+        ]
+    | inr over ↦ omega (over.1, T2, two-pow-pos (prec f - 1), cond-le (overflows_to_infinity true rm) (ones f * hid f))
+    ]
+  where
+    top-is : (f : Format) → (top f ≡ ones f * hid f + hid f) × (2 ^ prec f ≡ 2 * hid f) × (3 ≤ ones f)
+    top-is binary32 = (refl, refl, omega)
+    top-is binary64 = (refl, refl, omega)
+    cond-le : (b : Bool) (k : ℕ) → cond b k (k - 1) ≤ k
+    cond-le true k = omega
+    cond-le false k = omega
+
+pub ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-bits {𝓁} : ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-bits-goal {𝓁}
+ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-bits known =
+    bits-below (format_of known.args.double) _ _ _ known.args.e _ _ (known.magnitude_bits-bits.ensures.value known.args.e (inl refl))
+
+pub ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-rounds {𝓁} : ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-rounds-goal {𝓁}
+ieee-impl-BigExponentFloat-finite_to_ieee-returns-clause-rounds known x zs c al =
+    let f = format_of known.args.double in
+    let s = known.args.sign in
+    let rm = known.args.rm in
+    let p = known.args.precision in
+    let m = known.args.significand.now in
+    let a = known.requires.aligned in
+    let we : known.width.result ≡ width p = omega (known.width.is, pad-width p) in
+    let ye : known.if-sign.y_rm ≡ cond s rm (negate rm) = elim known.if-sign.branch [
+        inl w ↦ w.y_rm-is ∙ rw w.if-sign.is refl
+      | inr w ↦ w.y_rm-is ∙ w.mirror-y_rm.ensures.value ∙ rw w.if-sign.is refl
+      ] in
+    let oe : known.if-sign-2.value ≡ cond s known.magnitude_bits-bits.result.1 (reversed known.magnitude_bits-bits.result.1) =
+        elim known.if-sign-2.branch [
+          inl w ↦ w.value-is ∙ rw w.if-sign-2.is refl
+        | inr w ↦ w.value-is ∙ w.reverse.ensures.value ∙ rw w.if-sign-2.is refl
+        ] in
+    let H = subst (λ w. MagnitudeBits f known.if-sign.y_rm m w x known.magnitude_bits-bits.result.0 known.magnitude_bits-bits.result.1) we
+        (known.magnitude_bits-bits.ensures.value x c) in
+    let R = magnitude-rounds {R = ℝ} f rm known.if-sign.y_rm zs s m (width p) x _ _ (aligned-nonzero p m a) ye (λ h. val-member f _ (al h)) H in
+    subst (λ o. RoundsIeeeNum {R = ℝ} f rm zs (rat (finite_value s x p m)) (of_bits f (cond s 0 (top f) + known.magnitude_bits-bits.result.0), o))
+      (sym oe) R
+
+zero-fits : (f : Format) → T (fits f (Ieee.fin false 0 (pos 0)))
+unfolding fits
+zero-fits binary32 = tt
+zero-fits binary64 = tt
+
+infinite : (f : Format) (rm : rounding-RoundingMode) (s : Bool) (x : Float) → x ≡ Ieee.inf (not s)
+    → RoundsIeee {R = ℝ} f rm true (to_val {R = ℝ} (infinity s)) (x, Equal)
+infinite f rm true x e = (e, refl, tt)
+infinite f rm false x e = (e, refl, tt)
+
+signed-bits : (s : Bool) (k b : ℕ) → cond (not s) k 0 + b ≡ cond s 0 k + b
+signed-bits true k b = refl
+signed-bits false k b = refl
+
+pub ieee-impl-BigExponentFloat-to_f64_round-returns {𝓁} : ieee-impl-BigExponentFloat-to_f64_round-returns-goal {𝓁}
+ieee-impl-BigExponentFloat-to_f64_round-returns known =
+    let rm = known.args.rm in
+    let at : (a : BigFloat) (r : Float × Ordering) → known.args.self.now ≡ a → known.match-self.value ≡ r
+          → RoundsIeee {R = ℝ} binary64 rm true (to_val {R = ℝ} a) r → RoundsIeee {R = ℝ} binary64 rm true (to_val {R = ℝ} known.args.self.now) known.match-self.value =
+        λ a r p q h. subst (λ a. RoundsIeee {R = ℝ} binary64 rm true (to_val {R = ℝ} a) known.match-self.value) (sym p)
+          (subst (λ r. RoundsIeee {R = ℝ} binary64 rm true (to_val {R = ℝ} a) r) (sym q) h) in
+    elim known.match-self.branch [
+      inl w ↦ at nan _ w.in-NaN.is w.value-is (w.from_bits.ensures.value, refl, tt)
+    | inr r ↦ elim r [
+        inl w ↦ at (infinity w.in-Infinity.field-0) _ w.in-Infinity.is w.value-is
+          (infinite binary64 rm w.in-Infinity.field-0 _ (w.f64_of_magnitude.ensures.value ∙ bits-infinity binary64 (not w.in-Infinity.field-0)))
+      | inr r ↦ elim r [
+          inl w ↦ at fzero _ w.in-Zero.is w.value-is
+            (subst (λ v. RoundsIeee {R = ℝ} binary64 rm true v (w.f64_of_magnitude-in-Zero.result, Equal))
+              (sym (of_ieee-value (Ieee.fin false 0 (pos 0))))
+              (subst (λ x. RoundsIeee {R = ℝ} binary64 rm true (ieee_val (Ieee.fin false 0 (pos 0))) (x, Equal)) (sym w.f64_of_magnitude-in-Zero.ensures.value)
+                (ieee-itself binary64 rm true (Ieee.fin false 0 (pos 0)) (zero-fits binary64) refl (λ _. refl))))
+        | inr w ↦
+            let F0 = finite w.in-Finite.sign w.in-Finite.exponent w.in-Finite.precision w.in-Finite.significand in
+            at F0 _ w.in-Finite.is w.value-is
+              (subst (λ x. RoundsIeee {R = ℝ} binary64 rm true (to_val {R = ℝ} F0) (x, w.finite_to_ieee-bits.result.1))
+                (sym (w.f64_of_magnitude-in-Finite.ensures.value ∙ ap (of_bits binary64) (signed-bits w.in-Finite.sign (top binary64) _)))
+                (w.finite_to_ieee-bits.ensures.rounds w.in-Finite.exponent true w.clamp_exponent-e.ensures.value
+                  (subst (λ a. allows_ieee {R = ℝ} binary64 rm (to_val {R = ℝ} a)) w.in-Finite.is known.requires.exact)))
+        ]
+      ]
+    ]
+
+pub ieee-impl-BigExponentFloat-to_f32_round-returns {𝓁} : ieee-impl-BigExponentFloat-to_f32_round-returns-goal {𝓁}
+ieee-impl-BigExponentFloat-to_f32_round-returns known =
+    let rm = known.args.rm in
+    let at : (a : BigFloat) (r : Float × Ordering) → known.args.self.now ≡ a → known.match-self.value ≡ r
+          → RoundsIeee {R = ℝ} binary32 rm true (to_val {R = ℝ} a) r → RoundsIeee {R = ℝ} binary32 rm true (to_val {R = ℝ} known.args.self.now) known.match-self.value =
+        λ a r p q h. subst (λ a. RoundsIeee {R = ℝ} binary32 rm true (to_val {R = ℝ} a) known.match-self.value) (sym p)
+          (subst (λ r. RoundsIeee {R = ℝ} binary32 rm true (to_val {R = ℝ} a) r) (sym q) h) in
+    elim known.match-self.branch [
+      inl w ↦ at nan _ w.in-NaN.is w.value-is (w.from_bits.ensures.value, refl, tt)
+    | inr r ↦ elim r [
+        inl w ↦ at (infinity w.in-Infinity.field-0) _ w.in-Infinity.is w.value-is
+          (infinite binary32 rm w.in-Infinity.field-0 _ (w.f32_of_magnitude.ensures.value ∙ bits-infinity binary32 (not w.in-Infinity.field-0)))
+      | inr r ↦ elim r [
+          inl w ↦ at fzero _ w.in-Zero.is w.value-is
+            (subst (λ v. RoundsIeee {R = ℝ} binary32 rm true v (w.f32_of_magnitude-in-Zero.result, Equal))
+              (sym (of_ieee-value (Ieee.fin false 0 (pos 0))))
+              (subst (λ x. RoundsIeee {R = ℝ} binary32 rm true (ieee_val (Ieee.fin false 0 (pos 0))) (x, Equal)) (sym w.f32_of_magnitude-in-Zero.ensures.value)
+                (ieee-itself binary32 rm true (Ieee.fin false 0 (pos 0)) (zero-fits binary32) refl (λ _. refl))))
+        | inr w ↦
+            let F0 = finite w.in-Finite.sign w.in-Finite.exponent w.in-Finite.precision w.in-Finite.significand in
+            at F0 _ w.in-Finite.is w.value-is
+              (subst (λ x. RoundsIeee {R = ℝ} binary32 rm true (to_val {R = ℝ} F0) (x, w.finite_to_ieee-bits.result.1))
+                (sym (w.f32_of_magnitude-in-Finite.ensures.value ∙ ap (of_bits binary32) (signed-bits w.in-Finite.sign (top binary32) _)))
+                (w.finite_to_ieee-bits.ensures.rounds w.in-Finite.exponent true w.clamp_exponent-e.ensures.value
+                  (subst (λ a. allows_ieee {R = ℝ} binary32 rm (to_val {R = ℝ} a)) w.in-Finite.is known.requires.exact)))
+        ]
+      ]
+    ]

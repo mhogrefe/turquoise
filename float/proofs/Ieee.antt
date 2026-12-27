@@ -1,0 +1,182 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Conversions from and to `f64` and `f32` (`ieee.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ieee ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.float.crate.needs use
+    ieee-impl-Float-from_f64_prec_round-from_float_prec_round-requires-clause-exact-goal, ieee-impl-Float-from_f64_prec_round-returns-goal,
+    ieee-impl-Float-from_f32_prec_round-from_float_prec_round-requires-clause-exact-goal, ieee-impl-Float-from_f32_prec_round-returns-goal,
+    ieee-impl-Float-to_f64_round-returns-goal, ieee-impl-Float-to_f32_round-returns-goal
+from RattleIeee.Bits use hid, of_bits, ones, top
+from RattleIeee.Float use Float, Format, binary32, binary64, is_nan, is_sign_negative
+use RattleIeee.Float as Ieee
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleTriples.Tests use T
+from Rattle.base.types use Exact, rounding-RoundingMode
+from Rattle.big_exponent_float.specs.Convert use allows_float
+from Rattle.big_exponent_float.specs.Ieee use RoundsIeee, allows_ieee, ieee_val
+from Rattle.big_exponent_float.specs.Lemmas.IeeeResult use bits-infinity
+from Rattle.big_exponent_float.specs.Lemmas.IeeeValue use ieee-itself, of_ieee-value as big-value
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.big_exponent_float.specs.Lift use LiftsE, RoundsVal
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering
+from Rattle.float.specs.Ieee use of_ieee
+from Rattle.float.specs.Lemmas.Exact use exact-in-range
+from Rattle.float.specs.Lemmas.Ieee use of_ieee-sign, of_ieee-valid, of_ieee-value
+from Rattle.float.specs.Range use FitsVal, LiftsEF, allows_exact, fit_range
+from Rattle.float.specs.Value use FloatModel, finite, infinity, nan, sign_negative, to_big, to_val, zero
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- From a format
+
+exact-from : (f : Format) (x : Float) (a : FloatModel) (p : ℕ) (rm : rounding-RoundingMode) → T (fits f x) → a ≡ of_ieee x
+    → allows_float p rm (ieee_val {R = ℝ} x) → allows_exact p rm (to_val {R = ℝ} a)
+exact-from f x a p rm h e al =
+    subst (λ a. allows_exact p rm (to_val {R = ℝ} a)) (sym e)
+      (exact-in-range p rm (of_ieee x) (of_ieee-valid f x h) (subst (λ v. allows_float p rm v) (sym (of_ieee-value {R = ℝ} x)) al))
+
+lifted-itself : (a : Big.BigFloat) (p : ℕ) (rm : rounding-RoundingMode) (r : Big.BigFloat × Ordering)
+    → LiftsE {R = ℝ} (λ v. v) a p rm r → RoundsVal {R = ℝ} p rm (Big.to_val a) r
+lifted-itself Big.nan p rm r h = h
+lifted-itself (Big.infinity true) p rm r h = h
+lifted-itself (Big.infinity false) p rm r h = h
+lifted-itself Big.zero p rm r h = h
+lifted-itself (Big.finite s e q m) p rm r h = h
+
+-- The sign of a NaN doesn't show in the result.
+nan-sign : (x : Float) (p : ℕ) (rm : rounding-RoundingMode) (a b : Bool) (res : FloatModel × Ordering) → is_nan x ≡ true
+    → FitsVal {R = ℝ} p rm a (ieee_val x) res → FitsVal {R = ℝ} p rm b (ieee_val x) res
+nan-sign (Ieee.nan _ _ _) p rm a b res h (r, v, e, valid) = (r, v, e ∙ same r.0 r.1 v.0, valid)
+  where
+    same : (y : Big.BigFloat) (o : Ordering) → y ≡ Big.nan → fit_range (y, o) p rm a ≡ fit_range (y, o) p rm b
+    same y o q = ap (λ z. fit_range (z, o) p rm a) q ∙ sym (ap (λ z. fit_range (z, o) p rm b) q)
+nan-sign (Ieee.inf _) p rm a b res h f = absurd (grind_qf only h)
+nan-sign (Ieee.fin _ _ _) p rm a b res h f = absurd (grind_qf only h)
+
+rounds-from : (x : Float) (a : FloatModel) (p : ℕ) (rm : rounding-RoundingMode) (res : FloatModel × Ordering) → a ≡ of_ieee x
+    → LiftsEF {R = ℝ} (λ v. v) a p rm (not (sign_negative a)) res → FitsVal {R = ℝ} p rm (not (is_sign_negative x)) (ieee_val x) res
+rounds-from x a p rm res e l =
+    let h : FitsVal {R = ℝ} p rm (not (sign_negative (of_ieee x))) (ieee_val x) res =
+        subst (λ v. FitsVal {R = ℝ} p rm (not (sign_negative (of_ieee x))) v res) (of_ieee-value {R = ℝ} x)
+          (plain (of_ieee x) (subst (λ a. LiftsEF {R = ℝ} (λ v. v) a p rm (not (sign_negative a)) res) e l)) in
+    go (is_nan x) refl h
+  where
+    plain : (a : FloatModel) → LiftsEF {R = ℝ} (λ v. v) a p rm (not (sign_negative a)) res → FitsVal {R = ℝ} p rm (not (sign_negative a)) (to_val {R = ℝ} a) res
+    plain a (r, v, q, valid) = (r, lifted-itself (to_big a) p rm r v, q, valid)
+    go : (b : Bool) → is_nan x ≡ b → FitsVal {R = ℝ} p rm (not (sign_negative (of_ieee x))) (ieee_val x) res
+        → FitsVal {R = ℝ} p rm (not (is_sign_negative x)) (ieee_val x) res
+    go true n h = nan-sign x p rm _ _ res n h
+    go false n h = subst (λ s. FitsVal {R = ℝ} p rm (not s) (ieee_val x) res) (of_ieee-sign x n) h
+
+pub ieee-impl-Float-from_f64_prec_round-from_float_prec_round-requires-clause-exact {𝓁} :
+    ieee-impl-Float-from_f64_prec_round-from_float_prec_round-requires-clause-exact-goal {𝓁}
+ieee-impl-Float-from_f64_prec_round-from_float_prec_round-requires-clause-exact known =
+    exact-from binary64 known.args.x _ _ _ known.ranges.x.0 known.from_f64.ensures.value known.requires.exact
+
+pub ieee-impl-Float-from_f64_prec_round-returns {𝓁} : ieee-impl-Float-from_f64_prec_round-returns-goal {𝓁}
+ieee-impl-Float-from_f64_prec_round-returns known =
+    rounds-from known.args.x _ _ _ _ known.from_f64.ensures.value known.from_float_prec_round.ensures.value
+
+pub ieee-impl-Float-from_f32_prec_round-from_float_prec_round-requires-clause-exact {𝓁} :
+    ieee-impl-Float-from_f32_prec_round-from_float_prec_round-requires-clause-exact-goal {𝓁}
+ieee-impl-Float-from_f32_prec_round-from_float_prec_round-requires-clause-exact known =
+    exact-from binary32 known.args.x _ _ _ known.ranges.x.0 known.from_f32.ensures.value known.requires.exact
+
+pub ieee-impl-Float-from_f32_prec_round-returns {𝓁} : ieee-impl-Float-from_f32_prec_round-returns-goal {𝓁}
+ieee-impl-Float-from_f32_prec_round-returns known =
+    rounds-from known.args.x _ _ _ _ known.from_f32.ensures.value known.from_float_prec_round.ensures.value
+
+-- ---- To a format
+
+-- What `to_f64_round` and `to_f32_round` say of a float `a`.
+abbrev Gives : Format → rounding-RoundingMode → FloatModel → Float × Ordering → Type 1
+Gives f rm a r = RoundsIeee {R = ℝ} f rm (not (sign_negative a)) (to_val {R = ℝ} a) r
+
+gives : (f : Format) (rm : rounding-RoundingMode) (a b : FloatModel) (r q : Float × Ordering) → a ≡ b → r ≡ q → Gives f rm b q → Gives f rm a r
+gives f rm a b r q ab rq h = subst (λ a. Gives f rm a r) (sym ab) (subst (λ r. Gives f rm b r) (sym rq) h)
+
+gives-infinity : (f : Format) (rm : rounding-RoundingMode) (s : Bool) (x : Float) → x ≡ of_bits f (cond (not s) (top f) 0 + ones f * hid f)
+    → Gives f rm (infinity s) (x, Equal)
+gives-infinity f rm true x e = (e ∙ bits-infinity f false, refl, tt)
+gives-infinity f rm false x e = (e ∙ bits-infinity f true, refl, tt)
+
+zero-fits : (f : Format) (n : Bool) → T (fits f (Ieee.fin n 0 (pos 0)))
+unfolding fits
+zero-fits binary32 n = tt
+zero-fits binary64 n = tt
+
+zero-bits : (f : Format) (n : Bool) → of_bits f (cond n (top f) 0 + 0) ≡ Ieee.fin n 0 (pos 0)
+zero-bits binary32 true = refl
+zero-bits binary32 false = refl
+zero-bits binary64 true = refl
+zero-bits binary64 false = refl
+
+twice : (b : Bool) → not (cond b false true) ≡ not (not b)
+twice true = refl
+twice false = refl
+
+gives-zero : (f : Format) (rm : rounding-RoundingMode) (s : Bool) (x : Float) → x ≡ of_bits f (cond (not s) (top f) 0 + 0) → Gives f rm (zero s) (x, Equal)
+gives-zero f rm s x e =
+    let z = Ieee.fin (not s) 0 (pos 0) in
+    let h = ieee-itself {R = ℝ} f rm (not (cond s false true)) z (zero-fits f (not s)) refl (λ _. twice s) in
+    subst (λ y. Gives f rm (zero s) (y, Equal)) (sym (e ∙ zero-bits f (not s)))
+      (subst (λ v. RoundsIeee {R = ℝ} f rm (not (cond s false true)) v (z, Equal)) (sym (big-value {R = ℝ} z)) h)
+
+signed-bits : (s : Bool) (k b : ℕ) → cond (not s) k 0 + b ≡ cond s 0 k + b
+signed-bits true k b = refl
+signed-bits false k b = refl
+
+pub ieee-impl-Float-to_f64_round-returns {𝓁} : ieee-impl-Float-to_f64_round-returns-goal {𝓁}
+ieee-impl-Float-to_f64_round-returns known =
+    let rm = known.args.rm in
+    let at = gives binary64 rm known.args.self.now in
+    elim known.match-self.branch [
+      inl w ↦
+        let s = w.in-Finite.sign in
+        let a = finite s w.in-Finite.exponent w.in-Finite.precision w.in-Finite.significand in
+        at a _ _ w.in-Finite.is w.value-is
+          (subst (λ x. Gives binary64 rm a (x, w.finite_to_ieee-bits.result.1))
+            (sym (w.f64_of_magnitude.ensures.value ∙ ap (of_bits binary64) (signed-bits s (top binary64) _)))
+            (w.finite_to_ieee-bits.ensures.rounds w.in-Finite.exponent (not (cond s false true)) (inl refl)
+              (subst (λ a. allows_ieee {R = ℝ} binary64 rm (to_val {R = ℝ} a)) w.in-Finite.is known.requires.exact)))
+    | inr r ↦ elim r [
+        inl w ↦ at (zero w.in-Zero.field-0) _ _ w.in-Zero.is w.value-is (gives-zero binary64 rm _ _ w.f64_of_magnitude-in-Zero.ensures.value)
+      | inr r ↦ elim r [
+          inl w ↦
+            at (infinity w.in-Infinity.field-0) _ _ w.in-Infinity.is w.value-is (gives-infinity binary64 rm _ _ w.f64_of_magnitude-in-Infinity.ensures.value)
+        | inr w ↦ at nan _ _ w.in-NaN.is w.value-is (w.from_bits.ensures.value, refl, tt)
+        ]
+      ]
+    ]
+
+pub ieee-impl-Float-to_f32_round-returns {𝓁} : ieee-impl-Float-to_f32_round-returns-goal {𝓁}
+ieee-impl-Float-to_f32_round-returns known =
+    let rm = known.args.rm in
+    let at = gives binary32 rm known.args.self.now in
+    elim known.match-self.branch [
+      inl w ↦
+        let s = w.in-Finite.sign in
+        let a = finite s w.in-Finite.exponent w.in-Finite.precision w.in-Finite.significand in
+        at a _ _ w.in-Finite.is w.value-is
+          (subst (λ x. Gives binary32 rm a (x, w.finite_to_ieee-bits.result.1))
+            (sym (w.f32_of_magnitude.ensures.value ∙ ap (of_bits binary32) (signed-bits s (top binary32) _)))
+            (w.finite_to_ieee-bits.ensures.rounds w.in-Finite.exponent (not (cond s false true)) (inl refl)
+              (subst (λ a. allows_ieee {R = ℝ} binary32 rm (to_val {R = ℝ} a)) w.in-Finite.is known.requires.exact)))
+    | inr r ↦ elim r [
+        inl w ↦ at (zero w.in-Zero.field-0) _ _ w.in-Zero.is w.value-is (gives-zero binary32 rm _ _ w.f32_of_magnitude-in-Zero.ensures.value)
+      | inr r ↦ elim r [
+          inl w ↦
+            at (infinity w.in-Infinity.field-0) _ _ w.in-Infinity.is w.value-is (gives-infinity binary32 rm _ _ w.f32_of_magnitude-in-Infinity.ensures.value)
+        | inr w ↦ at nan _ _ w.in-NaN.is w.value-is (w.from_bits.ensures.value, refl, tt)
+        ]
+      ]
+    ]

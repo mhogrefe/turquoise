@@ -306,8 +306,18 @@ Next, in order:
    the same as Malachite's, in both cases (`benches/float_hex`). Writing is 2.4× as fast as
    Malachite's at one limb and 5× at 4096; reading 1.5× and 8.7×. Malachite's plain `Float`
    leaves out the precision; Turquoise's has it.
-17. **Next**, the rest of step 8, in this order: conversions with `f64` and `f32`, decimal input
-   (which brings in Azurite's bracket of a power of ten), shortest decimal output.
+17. **Done 2026-12-27**: conversions with `f64` and `f32`, for both float types. `from_f64` is exact,
+   at the least precision that holds the value, as in Malachite; `from_f64_prec_round` rounds; and
+   `to_f64_round` rounds once to what an `f64` holds at that size, subnormal values, overflow and
+   underflow included, and returns how the result compares. The contract is `RoundsIeee`
+   (`big_exponent_float/specs/Ieee.antt`): the rounding of the value to the format's set of numbers,
+   as the `f64` of Rattle's own IEEE model that has it. `ieee-unique` proves that it has one
+   answer, and `ieee-back` that every `f64` but NaN comes back from `Float` as it was, in every mode
+   and with the sign of a zero. The same results as Malachite on 40,050 bit patterns and 60,005
+   floats in five modes, and as MPFR on the latter (`benches/float_prim`). Malachite's `try_from`
+   is left out: the ordering says whether the conversion was exact.
+18. **Next**, the rest of step 8, in this order: decimal input (which brings in Azurite's bracket of
+   a power of ten), shortest decimal output.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 

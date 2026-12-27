@@ -1,0 +1,193 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rounding at a place within the top limb (`top_limb`, `round_top`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Top ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_float.crate.needs use top_limb-returns-goal, round_top-returns-clause-word-goal, round_top-returns-clause-exact-goal,
+    round_top-returns-clause-up-goal
+from Rattle.base.specs.Rounding use ceiling_div, nearest_div, round_div
+from Rattle.limbs_value.specs.Value use value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-take-lt, value-take-suc
+from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?-eq-get_or, get_or, length, take, take_of_length-le
+from native.Nat use div-add-mod', div-div-eq-div-mul, div-eq_of_lt-le, mod-lt, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, mul_assoc,
+    pow-add
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `w · B + low`, divided at bit `64 - k` of `w`.
+divided : (w K B low : ℕ) → low < B → ((w * B + low) / (2 ^ K * B) ≡ w / 2 ^ K) × ((w * B + low) % (2 ^ K * B) ≡ w % 2 ^ K * B + low)
+divided w K B low h =
+    let D = 2 ^ K in
+    let q = w / D in
+    let M = w % D in
+    let dm : q * D + M ≡ w = div-add-mod' w D in
+    let ml : M < D = mod-lt w (two-pow-pos K) in
+    let N = w * B + low in
+    let e : N ≡ q * (D * B) + (M * B + low) = omega (ap (λ t. t * B) dm, mul_assoc q D B) in
+    let small : M * B + low < D * B = omega (mul-le-mul_right {m = suc M} {n = D} B ml, h) in
+    let quotient : N / (D * B) ≡ q = div-eq_of_lt-le (D * B) (omega e) (omega (e, small)) in
+    let back : N / (D * B) * (D * B) + N % (D * B) ≡ N = div-add-mod' N (D * B) in
+    (quotient, omega (back, e, ap (λ t. t * (D * B)) quotient))
+
+-- The word below the place, shifted to the top.
+shifted-rest : (w k : ℕ) → k < 64 → w * 2 ^ k % 2 ^ 64 ≡ w % 2 ^ (64 - k) * 2 ^ k
+shifted-rest w k h =
+    let D = 2 ^ (64 - k) in
+    let E = 2 ^ k in
+    let ko : 64 - k + k ≡ 64 = omega in
+    let full : D * E ≡ 2 ^ 64 = sym (pow-add 2 (64 - k) k) ∙ ap (λ t. 2 ^ t) ko in
+    let dm : w / D * D + w % D ≡ w = div-add-mod' w D in
+    let e : w * E ≡ w / D * 2 ^ 64 + w % D * E = omega (ap (λ t. t * E) dm, mul_assoc (w / D) D E, ap (λ t. w / D * t) full) in
+    let small : w % D * E < 2 ^ 64 = omega (mul-lt-mul_of_pos_right (mod-lt w (two-pow-pos (64 - k))) (two-pow-pos k), full) in
+    omega (e, small)
+
+pub top_limb-returns {𝓁} : top_limb-returns-goal {𝓁}
+top_limb-returns known =
+    let xs = known.args.xs.now in
+    let i = length xs - 1 in
+    let li : known.last.result ≡ i = omega (known.last.is, known.len.ensures.value) in
+    let x = known.element-xs.value in
+    let gx : get_or xs i 0 ≡ x =
+        let at : i < length xs = omega known.requires in
+        grind_qf only (known.element-xs.is, li, get_elem?-eq-get_or xs 0 {n = i} at) in
+    let limbs = limbs-of-items xs known.ranges.xs-items in
+    let all : suc i ≡ length xs = omega known.requires in
+    let within : length xs ≤ suc i = omega all in
+    let whole : value xs ≡ value (take i xs) + 2 ^ (64 * i) * get_or xs i 0 =
+        ap value (sym (take_of_length-le xs within)) ∙ value-take-suc i xs in
+    let low = value-take-lt i xs limbs in
+    sym (div-eq_of_lt-le (2 ^ (64 * i)) (omega (whole, ap (λ t. 2 ^ (64 * i) * t) gx)) (omega (whole, ap (λ t. 2 ^ (64 * i) * t) gx, low)))
+
+pub round_top-returns-clause-word {𝓁} : round_top-returns-clause-word-goal {𝓁}
+round_top-returns-clause-word known B low h st =
+    let w = known.args.top in
+    let k = known.args.k in
+    let e : 2 ^ 1 * 2 ^ (63 - k) ≡ 2 ^ (64 - k) =
+        let o : 1 + (63 - k) ≡ 64 - k = omega known.requires in sym (pow-add 2 1 (63 - k)) ∙ ap (λ t. 2 ^ t) o in
+    known.q.is ∙ div-div-eq-div-mul w (2 ^ 1) (2 ^ (63 - k)) ∙ ap (λ t. w / t) e ∙ sym (divided w (64 - k) B low h).0
+
+-- How the rest of the word compares with 0 and a half.
+exact-as : (M E B low : ℕ) (r : ℕ) (s : Bool) → 0 < E → low < B → r ≡ M * E → s ≡ not (eqb low 0) → (eqb r 0 && not s) ≡ eqb (M * B + low) 0
+exact-as M E B low r s ep h re se =
+    let c : (M ≡ 0) ⊎ (0 < M) = omega in
+    elim c [
+      inl z ↦
+        let a : r ≡ 0 = re ∙ ap (λ t. t * E) z ∙ omega in
+        let b : M * B + low ≡ low = ap (λ t. t * B + low) z ∙ omega in
+        grind_qf only (a, b, se)
+    | inr p ↦
+        let a : 0 < r = omega (re, mul-pos {m = M} {n = E} p ep) in
+        let b : 0 < M * B + low = omega (mul-pos {m = M} {n = B} p (omega h)) in
+        grind_qf only (a, b)
+    ]
+
+pub round_top-returns-clause-exact {𝓁} : round_top-returns-clause-exact-goal {𝓁}
+round_top-returns-clause-exact known B low h st =
+    let w = known.args.top in
+    let k = known.args.k in
+    known.exact.is
+      ∙ exact-as (w % 2 ^ (64 - k)) (2 ^ k) B low known.rest.result known.args.sticky (two-pow-pos k) h
+          (known.rest.is ∙ shifted-rest w k known.requires) st
+      ∙ ap (λ t. eqb t 0) (sym (divided w (64 - k) B low h).1)
+
+odd-bit : (q : ℕ) (b : Bool) → b ≡ eqb (bit_and q 1) 1 → q % 2 ≡ cond b 1 0
+odd-bit q b e =
+    let m : bit_and q 1 ≡ q % 2 = bit_and-two-pow-sub-one 1 q in
+    let r : q % 2 < 2 = omega in
+    grind_qf only (e, m, r)
+
+-- `H · E` is half a word, and `H · B` half of the divisor `2H · B`.
+nearest-as : (q M H E B low r : ℕ) (s b : Bool) → 0 < E → low < B → r ≡ M * E → H * E ≡ 2 ^ 63 → s ≡ not (eqb low 0) → q % 2 ≡ cond b 1 0
+    → cond (ltb (2 * (M * B + low)) (2 * H * B)) q (cond (ltb (2 * H * B) (2 * (M * B + low))) (q + 1) (q + q % 2))
+      ≡ q + cond (ltb (2 ^ 63) r || (eqb r (2 ^ 63) && (s || b))) 1 0
+nearest-as q M H E B low r s b ep h re he se qe =
+    let c : (M < H) ⊎ (H < M) ⊎ (M ≡ H) = omega in
+    elim c [
+      inl lt ↦
+        let a : r < 2 ^ 63 = omega (re, he, mul-lt-mul_of_pos_right lt ep) in
+        let d : 2 * (M * B + low) < 2 * H * B = omega (mul-le-mul_right {m = suc M} {n = H} B lt, h) in
+        let u1 : ltb (2 * (M * B + low)) (2 * H * B) ≡ true = grind_qf only d in
+        let u2 : ltb (2 ^ 63) r ≡ false = grind_qf only a in
+        let u3 : eqb r (2 ^ 63) ≡ false = grind_qf only a in
+        rw (u1, u2, u3) omega
+    | inr c ↦ elim c [
+        inl gt ↦
+          let a : 2 ^ 63 < r = omega (re, he, mul-lt-mul_of_pos_right gt ep) in
+          let d : 2 * H * B < 2 * (M * B + low) = omega (mul-le-mul_right {m = suc H} {n = M} B gt, h) in
+          let u1 : ltb (2 * (M * B + low)) (2 * H * B) ≡ false = grind_qf only d in
+          let u2 : ltb (2 * H * B) (2 * (M * B + low)) ≡ true = grind_qf only d in
+          let u3 : ltb (2 ^ 63) r ≡ true = grind_qf only a in
+          rw (u1, u2, u3) refl
+      | inr eq ↦
+          let a : r ≡ 2 ^ 63 = re ∙ ap (λ t. t * E) eq ∙ he in
+          let d : 2 * (M * B + low) ≡ 2 * H * B + 2 * low = omega (ap (λ t. t * B) eq) in
+          let u2 : ltb (2 ^ 63) r ≡ false = grind_qf only a in
+          let u3 : eqb r (2 ^ 63) ≡ true = grind_qf only a in
+          let u1 : ltb (2 * (M * B + low)) (2 * H * B) ≡ false = grind_qf only d in
+          let z : (low ≡ 0) ⊎ (0 < low) = omega in
+          rw (u1, u2, u3) (elim z [
+              inl z ↦
+                let v : ltb (2 * H * B) (2 * (M * B + low)) ≡ false = grind_qf only (d, z) in
+                let sv : s ≡ false = grind_qf only (se, z) in
+                rw (v, sv) (ap (λ t. q + t) qe)
+            | inr p ↦
+                let v : ltb (2 * H * B) (2 * (M * B + low)) ≡ true = grind_qf only (d, p) in
+                let sv : s ≡ true = grind_qf only (se, p) in
+                rw (v, sv) refl
+            ])
+      ]
+    ]
+
+pub round_top-returns-clause-up {𝓁} : round_top-returns-clause-up-goal {𝓁}
+round_top-returns-clause-up known B low h st =
+    let w = known.args.top in
+    let k = known.args.k in
+    let K = 64 - k in
+    let N = w * B + low in
+    let T = 2 ^ K * B in
+    let D = divided w K B low h in
+    let M = w % 2 ^ K in
+    let H = 2 ^ (63 - k) in
+    let re = known.rest.is ∙ shifted-rest w k known.requires in
+    let hk : 2 ^ K ≡ 2 * H =
+        let o : K ≡ 1 + (63 - k) = omega known.requires in ap (λ t. 2 ^ t) o ∙ pow-add 2 1 (63 - k) in
+    let he : H * 2 ^ k ≡ 2 ^ 63 =
+        let o : 63 - k + k ≡ 63 = omega known.requires in sym (pow-add 2 (63 - k) k) ∙ ap (λ t. 2 ^ t) o in
+    let word = round_top-returns-clause-word known B low h st in
+    let ex : known.exact.result ≡ eqb (N % T) 0 = round_top-returns-clause-exact known B low h st in
+    let up : (b : Bool) → b ≡ not known.exact.result → ceiling_div N T ≡ N / T + cond b 1 0 = λ b e. grind_qf only (e, ex) in
+    let T2 : T ≡ 2 * H * B = ap (λ t. t * B) hk in
+    let near : (b : Bool) → b ≡ (ltb known.half.result known.rest.result || (eqb known.rest.result known.half.result
+              && (known.args.sticky || eqb (bit_and known.q.result 1) 1))) → nearest_div N T ≡ N / T + cond b 1 0 =
+        λ b e.
+          let hf : known.half.result ≡ 2 ^ 63 = known.half.is ∙ refl in
+          let parity : N / T % 2 ≡ cond (eqb (bit_and known.q.result 1) 1) 1 0 = ap (λ t. t % 2) (sym word) ∙ odd-bit known.q.result _ refl in
+          let c = nearest-as (N / T) M H (2 ^ k) B low known.rest.result known.args.sticky _ (two-pow-pos k) h re he st parity in
+          let left : nearest_div N T ≡ cond (ltb (2 * (M * B + low)) (2 * H * B)) (N / T)
+                (cond (ltb (2 * H * B) (2 * (M * B + low))) (N / T + 1) (N / T + N / T % 2)) =
+              ap (λ r. cond (ltb (2 * r) T) (N / T) (cond (ltb T (2 * r)) (N / T + 1) (N / T + N / T % 2))) D.1
+                ∙ ap (λ t. cond (ltb (2 * (M * B + low)) t) (N / T) (cond (ltb t (2 * (M * B + low))) (N / T + 1) (N / T + N / T % 2))) T2 in
+          left ∙ c ∙ ap (λ t. N / T + cond t 1 0)
+            (sym (e ∙ ap (λ t. ltb t known.rest.result || (eqb known.rest.result t && (known.args.sticky || eqb (bit_and known.q.result 1) 1))) hf)) in
+    elim known.match-rm.branch [
+      inl v ↦ rw v.in-Nearest.is (near _ (v.up-is ∙ v.up.is))
+    | inr r ↦ elim r [
+        inl v ↦ rw v.in-Up.is (up _ (v.up-is ∙ v.up.is))
+      | inr r ↦ elim r [
+          inl v ↦ rw v.in-Ceiling.is (up _ (v.up-is ∙ v.up.is))
+        | inr v ↦
+            let z : N / T ≡ N / T + cond known.match-rm.up 1 0 = rw v.up-is omega in
+            elim v.in_default.is [
+              inl d ↦ rw d.is z
+            | inr d ↦ elim d [ inl d ↦ rw d.is z | inr d ↦ rw d.is z ]
+            ]
+        ]
+      ]
+    ]

@@ -1,0 +1,302 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the contracts of the conversions from and to `f64` and `f32` say.
+--
+-- * `of_ieee-value`: the float that an `f64` or `f32` gives has its value.
+-- * `of_ieee-parts`: how the bits give that float.
+-- * `ieee-unique`: `RoundsIeee` has at most one answer, so that a contract stated with it is as
+--   strong as an equality.
+-- * `ieee-itself`: a value of the format rounds to itself, with `Equal`, in every mode, and
+--   `ieee-allowed`: `Exact` allows it.
+-- * `ieee-back`: so a conversion from `f64` or `f32` and back gives the same number.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIeee.Bits use hid, of_bits, of_fields, ones, to_bits
+from RattleIeee.Float use Float, Format, binary32, binary64, down, emax, is_nan, is_sign_negative, low, prec, up
+use RattleIeee.Float as Ieee
+from RattleIeee.Round use minus, odd, size
+from RattleIntegers.Integer use neg_ℤ, negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from RattleSep.Proofs.Ieee.Class use Proper, fits, fits→Proper, zero_exp
+from RattleSep.Proofs.Ieee.Digits use as_minus, minus_val, size-le, size-lt, size_exact
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_of_shifted
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleTriples.Tests use T
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use div-add-mod', div-eq_of_eq-mul_left, mul-lt-mul_of_pos_right, mul-le-mul_right, mul-pos, mul_assoc, mul_comm, pow-add, pow-suc
+from Rattle.base.specs.Lemmas.RoundingTarget use rounds-of-mem, rounds-unique
+from Rattle.base.specs.RoundingTarget use Ext, Rounds, bot, fin, top
+from Rattle.base.types use Exact, rounding-RoundingMode
+from Rattle.big_exponent_float.specs.Ieee use IsIeeeVal, RoundsIeee, RoundsIeeeNum, SignOf, ieee_bound, ieee_set, ieee_units, ieee_val,
+    FitsFormat, ieee_largest, is-ieee, is_zero, of_ieee, overflows_to_infinity, tag_away
+from Rattle.big_exponent_float.specs.Lift use Compares
+from Rattle.big_exponent_float.specs.Target use Same
+from Rattle.big_exponent_float.specs.Value use Aligned, BigFloat, finite, finite_value, pow2, signed, to_val, width
+from Rattle.big_exponent_float.specs.Lemmas.Binade use fin-inj
+from Rattle.big_exponent_float.specs.Lemmas.Bridge use pad, value-of
+from Rattle.big_exponent_float.specs.Lemmas.Convert use lt-cancel
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-eq-inv, frac-lt, nat-pow2, negQ-neg, negQ-zero, pow2-pos
+from Rattle.big_exponent_float.specs.Lemmas.IeeeResult use sign-of
+from Rattle.big_exponent_float.specs.Lemmas.Significand use aligned-shift, pad-width
+from Rattle.big_exponent_float.specs.Lemmas.Unique use cancel-pos, compares-unique
+from Rattle.base.specs.Lemmas.Transfer use rat-inj
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering
+from reals.Field.CompleteField use OrderedField, rat, 𝟘, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Field.FieldLaws use <_irrefl, ≤_of_not-lt, ≤_refl
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- From a format
+
+mul-zero : (q : ℚ) → nat 0 *ℚ q ≡ Q.𝟘
+mul-zero q = Q.zero-mul q
+
+signed-zero : (s : Bool) → signed s Q.𝟘 ≡ Q.𝟘
+signed-zero true = refl
+signed-zero false = negQ-zero
+
+-- **The float that an `f64` or `f32` gives has its value.**
+pub of_ieee-value {ℓ} : {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ (x : Float) → to_val {R = R} (of_ieee x) ≡ ieee_val x
+of_ieee-value (Ieee.nan _ _ _) = refl
+of_ieee-value (Ieee.inf true) = refl
+of_ieee-value (Ieee.inf false) = refl
+of_ieee-value {R = R} (Ieee.fin neg zero e) =
+    ap (λ q. some (fin (rat {R = R} q))) (sym (ap (signed (not neg)) (mul-zero (pow2 e)) ∙ signed-zero (not neg)))
+of_ieee-value {R = R} (Ieee.fin neg (suc n) e) =
+    let p = size (suc n) in
+    ap (λ q. some (fin (rat {R = R} (signed (not neg) q))))
+      (ap (λ k. nat (suc n * 2 ^ k) *ℚ pow2 ((e +ℤ pos p) -ℤ pos (width p))) (sym (pad-width p)) ∙ value-of e p (suc n))
+
+-- The parts of `minus`.
+pub minus-parts : (a l : ℕ) → (positive_part (minus a l) ≡ a - l) × (negative_part (minus a l) ≡ l - a)
+minus-parts a l =
+    let c : (l ≤ a) ⊎ (a < l) = omega in
+    elim c [
+      inl h ↦ let e : leb l a ≡ true = grind_qf only h in rw e (refl, omega)
+    | inr h ↦ let e : leb l a ≡ false = grind_qf only h in rw e (omega, omega)
+    ]
+
+-- **How a significand `m` of `n` bits, `z` of them trailing zeros, gives the float** of `m · 2^(k - l)`.
+pub of_ieee-parts : (d : ℕ) (neg : Bool) (m n z k l : ℕ) → d ≤ 64 → m < 2 ^ d → 1 ≤ n → 2 ^ (n - 1) ≤ m → m < 2 ^ n → n ≤ 64
+    → m % 2 ^ z ≡ 0 → m / 2 ^ z % 2 ≡ 1
+    → (z < n) × (of_ieee (odd d neg m k l) ≡ finite (not neg) (pos (n + k) -ℤ pos l) (n - z) (m * 2 ^ (64 - n)))
+      × Aligned (n - z) (m * 2 ^ (64 - n))
+of_ieee-parts d neg m n z k l d64 md one lo hi n64 z0 z1 =
+    let a = m / 2 ^ z in
+    let ma : m ≡ a * 2 ^ z = omega (div-add-mod' m (2 ^ z), z0) in
+    let ap' : 1 ≤ a = omega z1 in
+    let zm : 2 ^ z ≤ m = omega (ma, mul-le-mul_right {m = 1} {n = a} (2 ^ z) ap') in
+    let zn : z < n = below z n (omega (zm, hi)) in
+    let zd : z < d = below z d (omega (zm, md)) in
+    let p = n - z in
+    let nz : p + z ≡ n = omega zn in
+    let nz1 : p - 1 + z ≡ n - 1 = omega zn in
+    let alo : 2 ^ (p - 1) ≤ a = le-cancel-nat (2 ^ (p - 1)) a (2 ^ z) (two-pow-pos z)
+        (omega (lo, ma, sym (pow-add 2 (p - 1) z) ∙ ap (λ t. 2 ^ t) nz1)) in
+    let ahi : a < 2 ^ p = lt-cancel a (2 ^ p) (2 ^ z) (omega (hi, ma, sym (pow-add 2 p z) ∙ ap (λ t. 2 ^ t) nz)) in
+    let p1 : suc (p - 1) ≡ p = omega zn in
+    let sz : size a ≡ p = size_exact a (p - 1) alo (subst (λ t. a < 2 ^ t) (sym p1) ahi) ∙ p1 in
+    let w : width p ≡ 64 = omega (zn, n64) in
+    let sig : a * 2 ^ (width p - p) ≡ m * 2 ^ (64 - n) =
+        let e : width p - p ≡ z + (64 - n) = omega (w, zn, n64) in
+        ap (λ t. a * 2 ^ t) e ∙ ap (λ t. a * t) (pow-add 2 z (64 - n)) ∙ sym (mul_assoc a _ _) ∙ ap (λ t. t * 2 ^ (64 - n)) (sym ma) in
+    let o : odd d neg m k l ≡ Ieee.fin neg a (minus (k + z) l) =
+        ap (λ t. odd d neg t k l) ma ∙ odd_of_shifted d neg a z k l z1 zd in
+    let ex : minus (k + z) l +ℤ pos p ≡ pos (n + k) -ℤ pos l =
+        let mp = minus-parts (k + z) l in
+        let a1 = positive_part-add (minus (k + z) l) (pos p) in
+        let b1 = negative_part-add (minus (k + z) l) (pos p) in
+        let a2 = positive_part-add (pos (n + k)) (neg_ℤ (pos l)) in
+        let b2 = negative_part-add (pos (n + k)) (neg_ℤ (pos l)) in
+        eq_of_parts _ _ (omega (a1, b1, a2, b2, mp.0, mp.1, nz, positive_part-neg (pos l), negative_part-neg (pos l))) in
+    let whole = of-positive a neg (minus (k + z) l) ap' in
+    ( zn
+    , ap of_ieee o ∙ whole ∙ rw (sz, sig, ex) refl
+    , subst (λ t. Aligned p t) (ap (λ t. a * 2 ^ t) (pad-width p) ∙ sig) (aligned-shift a p omega ahi alo) )
+  where
+    below : (a b : ℕ) → 2 ^ a < 2 ^ b → a < b
+    below a b h =
+        let c : (a < b) ⊎ (b ≤ a) = omega in
+        elim c [ inl lt ↦ lt | inr ge ↦ absurd (omega (h, two-pow-le-two-pow b a ge)) ]
+    le-cancel-nat : (a b E : ℕ) → 0 < E → a * E ≤ b * E → a ≤ b
+    le-cancel-nat a b E ep h =
+        let c : (a ≤ b) ⊎ (b < a) = omega in
+        elim c [ inl le ↦ le | inr gt ↦ absurd (omega (h, mul-lt-mul_of_pos_right gt ep)) ]
+    of-positive : (a : ℕ) (neg : Bool) (e : ℤ) → 1 ≤ a
+        → of_ieee (Ieee.fin neg a e) ≡ finite (not neg) (e +ℤ pos (size a)) (size a) (a * 2 ^ (width (size a) - size a))
+    of-positive zero neg e h = absurd omega
+    of-positive (suc a) neg e h = refl
+
+-- ---- One answer
+
+-- The value of a finite value in units.
+pub value-units : (f : Format) (n : Bool) (m : ℕ) (e : ℤ) (M : ℕ) → m * up e * 2 ^ low f ≡ M * down e
+    → nat m *ℚ pow2 e ≡ nat M *ℚ pow2 (neg_ℤ (pos (low f)))
+value-units f n m e M h =
+    let L = low f in
+    let U = neg_ℤ (pos L) in
+    let p = positive_part-neg (pos L) in
+    let q = negative_part-neg (pos L) in
+    nat-pow2 m e ∙ frac-eq (m * 2 ^ positive_part e) (2 ^ negative_part e) (M * 2 ^ positive_part U) (2 ^ negative_part U)
+        (two-pow-pos _) (two-pow-pos _)
+        (rw (p, q) (rw (sym (up-is e), sym (down-is e)) (h ∙ ap (λ t. t * down e) (one-pow M))))
+      ∙ sym (nat-pow2 M U)
+  where
+    up-is : (e : ℤ) → up e ≡ 2 ^ positive_part e
+    up-is (pos k) = refl
+    up-is (negsuc k) = refl
+    down-is : (e : ℤ) → down e ≡ 2 ^ negative_part e
+    down-is (pos k) = refl
+    down-is (negsuc k) = refl
+    one-pow : (M : ℕ) → M ≡ M * 2 ^ 0
+    one-pow M = omega
+
+-- A value of the format is determined by its sign and its value.
+same-float : (f : Format) (x y : Float) (n : Bool) (M : ℕ) → T (fits f x) → T (fits f y) → HasValue x n M (2 ^ low f)
+    → HasValue y n M (2 ^ low f) → x ≡ y
+same-float f x y n M fx fy hx hy =
+    sym (of_bits-to_bits f x fx) ∙ ap (of_bits f) (bits x hx ∙ sym (bits y hy)) ∙ of_bits-to_bits f y fy
+  where
+    own : (f : Format) → M * up (neg_ℤ (pos (low f))) * 2 ^ low f / down (neg_ℤ (pos (low f))) ≡ M
+    own binary32 = omega
+    own binary64 = omega
+    bits : (x : Float) → HasValue x n M (2 ^ low f) → to_bits f x ≡ to_bits f (Ieee.fin n M (neg_ℤ (pos (low f))))
+    bits (Ieee.nan _ _ _) h = absurd h
+    bits (Ieee.inf _) h = absurd h
+    bits (Ieee.fin s m e) h =
+        let q : m * up e * 2 ^ low f / down e ≡ M = div-eq_of_eq-mul_left (down_pos e) h.1 in
+        let r : M * up (neg_ℤ (pos (low f))) * 2 ^ low f / down (neg_ℤ (pos (low f))) ≡ M = own f in
+        rw (q, r, h.0) refl
+
+pair : (a b : Float × Ordering) → a.0 ≡ b.0 → a.1 ≡ b.1 → a ≡ b
+pair a b p q = ap (λ x. (x, a.1)) p ∙ ap (λ o. (b.0, o)) q
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  sign-unique : (zs s t : Bool) (r : R) → SignOf zs s r → SignOf zs t r → s ≡ t
+  sign-unique zs true true r a b = refl
+  sign-unique zs false false r a b = refl
+  sign-unique zs true false r a b =
+      let z : Same r 𝟘 = (≤_of_not-lt _ _ (λ h. absurd (clash (sym (b.0 h)))), ≤_of_not-lt _ _ (λ h. absurd (clash (a.1 h)))) in
+      a.2 z ∙ sym (b.2 z)
+    where
+      clash : true ≡ false → ⊥
+      clash e = absurd (grind_qf only e)
+  sign-unique zs false true r a b =
+      let z : Same r 𝟘 = (≤_of_not-lt _ _ (λ h. absurd (clash (sym (a.0 h)))), ≤_of_not-lt _ _ (λ h. absurd (clash (b.1 h)))) in
+      a.2 z ∙ sym (b.2 z)
+    where
+      clash : true ≡ false → ⊥
+      clash e = absurd (grind_qf only e)
+
+  units-inj : (f : Format) (s : Bool) (M N : ℕ) → fin (rat {R = R} (ieee_units f s M)) ≡ fin (rat (ieee_units f s N)) → M ≡ N
+  units-inj f s M N h =
+      let U = neg_ℤ (pos (low f)) in
+      let e : ieee_units f s M ≡ ieee_units f s N = rat-inj {R = R} _ _ (fin-inj _ _ h) in
+      let v : nat M *ℚ pow2 U ≡ nat N *ℚ pow2 U = unsign s _ _ e in
+      let c = frac-eq-inv _ _ _ _ (two-pow-pos _) (two-pow-pos _) (sym (nat-pow2 M U) ∙ v ∙ nat-pow2 N U) in
+      let X = 2 ^ positive_part U * 2 ^ negative_part U in
+      cancel-pos M N X (mul-pos {m = 2 ^ positive_part U} {n = 2 ^ negative_part U} (two-pow-pos _) (two-pow-pos _))
+        (sym (mul_assoc M _ _) ∙ c ∙ mul_assoc N _ _)
+    where
+      unsign : (s : Bool) (a b : ℚ) → signed s a ≡ signed s b → a ≡ b
+      unsign true a b e = e
+      unsign false a b e = sym (negQ-neg a) ∙ ap Q.neg e ∙ negQ-neg b
+
+  -- **`RoundsIeee` has at most one answer.**
+  pub ieee-unique : (f : Format) (mode : rounding-RoundingMode) (zs : Bool) (v : Option (Ext R)) (a b : Float × Ordering)
+      → RoundsIeee f mode zs v a → RoundsIeee f mode zs v b → a ≡ b
+  ieee-unique f mode zs none a b ha hb = pair a b (ha.0 ∙ sym hb.0) (ha.1 ∙ sym hb.1)
+  ieee-unique f mode zs (some bot) a b ha hb = pair a b (ha.0 ∙ sym hb.0) (ha.1 ∙ sym hb.1)
+  ieee-unique f mode zs (some top) a b ha hb = pair a b (ha.0 ∙ sym hb.0) (ha.1 ∙ sym hb.1)
+  ieee-unique f mode zs (some (fin r)) a b (s, M, ra, sa, wa) (t, N, rb, sb, wb) =
+      let st : s ≡ t = sign-unique zs s t r sa sb in
+      let rb' = subst (λ k. Rounds (ieee_set f) mode r (fin (rat {R = R} (ieee_units f k N)))) (sym st) rb in
+      let MN : M ≡ N = units-inj f s M N (rounds-unique (ieee_set f) mode r _ _ ra rb') in
+      let wb' = subst (λ k. FitsFormat f mode s k r b) (sym MN) (subst (λ k. FitsFormat f mode k N r b) (sym st) wb) in
+      go s M (ltb M (ieee_bound f)) wa wb'
+    where
+      go : (s : Bool) (M : ℕ) (t : Bool)
+          → cond t (T (fits f a.0) × HasValue a.0 (not s) M (2 ^ low f) × Compares a.1 (fin (rat (ieee_units f s M))) r)
+              ((a.0 ≡ cond (overflows_to_infinity s mode) (Ieee.inf (not s)) (ieee_largest f (not s)))
+                × (a.1 ≡ tag_away s (overflows_to_infinity s mode)) × Unit {0})
+          → cond t (T (fits f b.0) × HasValue b.0 (not s) M (2 ^ low f) × Compares b.1 (fin (rat (ieee_units f s M))) r)
+              ((b.0 ≡ cond (overflows_to_infinity s mode) (Ieee.inf (not s)) (ieee_largest f (not s)))
+                × (b.1 ≡ tag_away s (overflows_to_infinity s mode)) × Unit {0})
+          → a ≡ b
+      go s M true x y = pair a b (same-float f a.0 b.0 (not s) M x.0 y.0 x.1 y.1) (compares-unique a.1 b.1 _ r x.2 y.2)
+      go s M false x y = pair a b (x.0 ∙ sym y.0) (x.1 ∙ sym y.1)
+
+  -- A finite value of the format in units: `m · 2^j` of them for an `m` of at most `prec f` bits.
+  finite-units : (f : Format) (neg : Bool) (m : ℕ) (e : ℤ) → T (fits f (Ieee.fin neg m e))
+      → (j : ℕ) × (m < 2 ^ prec f) × (m * 2 ^ j < ieee_bound f) × (m * up e * 2 ^ low f ≡ m * 2 ^ j * down e)
+  finite-units f neg zero e h =
+      (0, two-pow-pos (prec f), omega (two-pow-pos (low f + suc (emax f))), omega)
+  finite-units f neg (suc n) e h =
+      let P = fits→Proper f neg n e h in
+      let place = as_minus (low f) e P.2 in
+      let j = place.0 in
+      let v = subst (λ d. suc n * up d * 2 ^ low f ≡ suc n * 2 ^ j * down d) place.1 (minus_val (suc n) j (low f)) in
+      let b : suc n * up e * 2 ^ low f < 2 ^ suc (emax f) * down e * 2 ^ low f = mul-lt-mul_of_pos_right P.3 (two-pow-pos (low f)) in
+      let c : suc n * 2 ^ j * down e < ieee_bound f * down e =
+          omega (v, b, ap (λ t. t * down e) (pow-add 2 (low f) (suc (emax f))), swap (2 ^ suc (emax f)) (down e) (2 ^ low f)) in
+      (j, P.1, lt-cancel _ _ (down e) c, v)
+    where
+      swap : (a b c : ℕ) → a * b * c ≡ c * a * b
+      swap a b c = omega
+
+  -- **A value of the format may be rounded to it by `Exact`.**
+  pub ieee-allowed : (f : Format) (x : Float) → T (fits f x) → IsIeeeVal {R = R} f (ieee_val x)
+  ieee-allowed f (Ieee.nan _ _ _) h = tt
+  ieee-allowed f (Ieee.inf true) h = tt
+  ieee-allowed f (Ieee.inf false) h = tt
+  ieee-allowed f (Ieee.fin neg m e) h =
+      let u = finite-units f neg m e h in
+      let q : rat {R = R} (signed (not neg) (nat m *ℚ pow2 e)) ≡ rat (ieee_units f (not neg) (m * 2 ^ u.0)) =
+          ap (λ k. rat {R = R} (signed (not neg) k)) (value-units f neg m e (m * 2 ^ u.0) u.3) in
+      (not neg, m, u.0, u.1, u.2, subst (λ k. Same (rat {R = R} (signed (not neg) (nat m *ℚ pow2 e))) k) q (≤_refl _, ≤_refl _))
+
+  -- **A value of the format rounds to itself**, in every mode, a zero if `zs` is its sign.
+  pub ieee-itself : (f : Format) (mode : rounding-RoundingMode) (zs : Bool) (x : Float) → T (fits f x) → is_nan x ≡ false
+      → (is_zero x ≡ true → zs ≡ not (is_sign_negative x)) → RoundsIeee {R = R} f mode zs (ieee_val x) (x, Equal)
+  ieee-itself f mode zs (Ieee.nan _ _ _) h n z = absurd (grind_qf only n)
+  ieee-itself f mode zs (Ieee.inf true) h n z = (refl, refl, tt)
+  ieee-itself f mode zs (Ieee.inf false) h n z = (refl, refl, tt)
+  ieee-itself f mode zs (Ieee.fin neg m e) h n zero-sign =
+      let u = finite-units f neg m e h in
+      let M = m * 2 ^ u.0 in
+      let r = rat {R = R} (signed (not neg) (nat m *ℚ pow2 e)) in
+      let q : r ≡ rat (ieee_units f (not neg) M) =
+          ap (λ k. rat {R = R} (signed (not neg) k)) (value-units f neg m e M u.3) in
+      let mem : is-ieee f (fin r) = (not neg, m, u.0, u.1, subst (λ k. Same r k) q (≤_refl _, ≤_refl _)) in
+      let test : ltb M (ieee_bound f) ≡ true = grind_qf only u.2 in
+      ( not neg, M, subst (λ k. Rounds (ieee_set f) mode r (fin k)) q (rounds-of-mem (ieee_set f) mode r mem), sign m zero-sign
+      , rw test (h, (sym (twice neg), u.3), subst (λ k. Compares Equal (fin k) r) q (≤_refl _, ≤_refl _)) )
+    where
+      twice : (b : Bool) → not (not b) ≡ b
+      twice true = refl
+      twice false = refl
+      sign : (m : ℕ) → (is_zero (Ieee.fin neg m e) ≡ true → zs ≡ not neg) → SignOf zs (not neg) (rat {R = R} (signed (not neg) (nat m *ℚ pow2 e)))
+      sign zero zv =
+          let z : rat {R = R} (signed (not neg) (nat 0 *ℚ pow2 e)) ≡ 𝟘 =
+              ap (rat {R = R}) (ap (signed (not neg)) (mul-zero (pow2 e)) ∙ signed-zero (not neg)) in
+          ( λ p. absurd (<_irrefl _ (subst (λ k. 𝟘 <ᵣ k) z p)), λ p. absurd (<_irrefl _ (subst (λ k. k <ᵣ 𝟘) z p)), λ _. sym (zv refl) )
+      sign (suc n) zv =
+          sign-of zs (not neg) (nat (suc n) *ℚ pow2 e)
+            (Q.mul-pos (nat (suc n)) (pow2 e) (frac-lt 0 1 (suc n) 1 omega omega omega) (pow2-pos e))
+
+  -- **There and back**: what rounds the value of the float that `x` gives, to the format of `x`, is
+  -- `x`, with `Equal`. `BigExponentFloat` has no signed zero, so there `x` is not 0, or `zs` is its
+  -- sign.
+  pub ieee-back : (f : Format) (mode : rounding-RoundingMode) (zs : Bool) (x : Float) (r : Float × Ordering) → T (fits f x) → is_nan x ≡ false
+      → (is_zero x ≡ true → zs ≡ not (is_sign_negative x)) → RoundsIeee {R = R} f mode zs (to_val (of_ieee x)) r → r ≡ (x, Equal)
+  ieee-back f mode zs x r h n z back =
+      ieee-unique f mode zs (ieee_val x) r (x, Equal) (subst (λ v. RoundsIeee {R = R} f mode zs v r) (of_ieee-value x) back)
+        (ieee-itself f mode zs x h n z)

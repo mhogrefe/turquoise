@@ -2145,3 +2145,29 @@ the Toom-3 notes:
   only a hint, so it saturates.
 - **Two planted bugs were refused for the wrong reason**: they changed the shape of a branch, and so
   the names of its facts. Plant a changed constant, not a changed branch.
+
+## `f64` and `f32` (2026-12-27)
+
+- **Rattle's `Float` is `±m · 2^e` with an odd `m`**, and `of_bits`, `to_bits` and `odd` have lemmas in
+  `rattle/logic/sep/src/Proofs/Ieee`: `Exact.odd_sign` gives a value, `Bits.of_bits-to_bits` and
+  `of_bits-fits` the way back, `Digits.size_exact` the bit length. Say what a result is by `fits` and
+  `HasValue`: together they leave one `Float`.
+- **An argument's `fits` fact is `known.ranges.x.0`**: an `f64` that a program holds is one of the
+  format's values.
+- **Count units.** Every value of a format is a whole number `M` of units `2^-low`, so rounding to it is
+  a rounding of naturals: `M = round_div(m, 2^t) · 2^j`. The bits are `j · 2^(prec-1) + round_div(m, 2^t)`
+  with no case for a subnormal value, a leading one, or a carry into the exponent (`bits-value`).
+- **Take the overflow out of the set.** `ieee_set` has no largest value; whether `M` is past the bound
+  is a second question, with its own answer. One rounding lemma then covers both.
+- **An `i64` can stand for an `Integer`** by a relation (`Clamps`), with a contract for every exponent that
+  it stands for. A precondition in that form would have to hold for all of them; as a premise of the
+  `ensures`, it is needed only for the one at hand.
+- **State an integer hypothesis by its parts** (`K + negative_part x ≤ positive_part x`), and `omega`
+  does the rest. `≤ℤ`'s field `by_parts` gives them.
+- **A contract may quantify over what the function never sees.** `round_top` gets the top limb and
+  whether the rest is nonzero, and its `ensures` holds for every `B` and `low < B` with that answer.
+- **Don't branch on random bits.** Rounding to 53 bits by an `if` on each took 18 ns, and 9 where the
+  result was exact, so that the branches were predictable. Comparing the rest of the top limb with a
+  half takes 7 in either case.
+- Give `two-pow-le-two-pow _ _ omega` its exponents, and `ap (λ t. 2 ^ t) omega` its equation by a typed
+  `let`: a tactic never chooses them.

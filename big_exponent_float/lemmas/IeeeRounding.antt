@@ -1,0 +1,625 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Rounding to `f64` and `f32` is one rounded division**, subnormal values included
+-- (`rounds-ieee`). Count in units of the format's least positive value, so that its values are
+-- `±m · 2^j` for naturals `m < 2^p` and `j`. For `N / D` units and a step `2^i` that is either 1 or
+-- small enough that `N / D ≥ 2^(p-1)` steps, no value of the format lies strictly between two
+-- neighboring multiples of `2^i` around `N / D`. So the floor there is `⌊N / (D 2^i)⌋` steps, the
+-- ceiling the same division rounded up, and the nearest the same division rounded to nearest.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌ as ◌*ℕ◌, ◌+◌ as ◌+ℕ◌, ◌-◌ as ◌-ℕ◌, ◌/◌, ◌<◌ as ◌<ℕ◌, ◌^◌, ◌≤◌ as ◌≤ℕ◌
+from RattleIeee.Float use Format, binary32, binary64, low, prec
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod', le-div_iff_mul-le, mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, mul_assoc,
+    mul_comm, pow-add, pow-suc
+from reals.Field.CompleteField use OrderedField, neg, ◌+◌, rat, whole, 𝟘, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use add-mul, mul-lt-mul, not-lt_of_≤, rat-mul, rat-pos, rat_mono, ≤_antisymm, ≤_of_<,
+    ≤_of_not-lt, ≤_refl, ≤_trans
+from reals.Field.Solve use algebra, fold-rat, follows, over, reify
+from reals.Solver.Linear use lin
+from reals.Field.Strict use lt_of_mul-lt-mul
+from reals.Field.Size use whole-add, whole_mono, ≤_of_≡
+from reals.Field.RatField use ℚ_field
+from Rattle.base.specs.Lemmas.RoundingTarget use floor-of-mem, floor-unique
+from Rattle.base.specs.Lemmas.RoundingNat use le-of-whole-le-x, le-of-x-le-whole, whole-le-x, x-le-whole
+from Rattle.base.specs.Lemmas.RoundingSymmetric use above-neg, below-neg, ceiling-neg-of, floor-neg-of, neg-neg
+from Rattle.base.specs.Rounding use allows_round, ceiling_div, nearest_div, round_div
+from Rattle.base.specs.RoundingTarget use Ext, IsCeiling, IsFloor, NearestOf, Rounds, Target, TieOf, bot, fin, negate, negₑ, top, ◌≤ₑ◌
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.big_exponent_float.specs.Ieee use ieee_set, ieee_units, is-ieee
+from Rattle.big_exponent_float.specs.Lift use Compares
+from Rattle.big_exponent_float.specs.Target use Same, float-high, scaled
+from Rattle.big_exponent_float.specs.Value use pow2, signed
+from Rattle.big_exponent_float.specs.Lemmas.Binade use even-neg-high, fin-inj, le-cancel, mul-le-pos, neg-high-even, neg-nonpos-R, not-nonneg-neg,
+    odd-high, rat-negQ, same-rat, scaled-is, scaled-pos, neg-same, whole-pos, zero-le-scaled
+from Rattle.big_exponent_float.specs.Lemmas.Bridge use compares-neg
+from Rattle.big_exponent_float.specs.Lemmas.Cell use scaled-add, scaled_mono
+from Rattle.big_exponent_float.specs.Lemmas.Convert use cmp-cases, div-mul, lt-cancel, negate-negate, whole-lt, whole-mul
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use neg-nonpos, neg-signed, pow2-add, pow2-pos, tie-coord
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, nat_cmp, reversed
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- In the naturals
+
+-- `D · 2^i` for `D' `, and `m · 2^j` on the grid of `2^i`.
+on-grid : (m i j : ℕ) → i ≤ℕ j → m *ℕ 2 ^ j ≡ m *ℕ 2 ^ (j -ℕ i) *ℕ 2 ^ i
+on-grid m i j h =
+    let e : j ≡ j -ℕ i +ℕ i = omega in
+    ap (λ t. m *ℕ 2 ^ t) e ∙ ap (λ t. m *ℕ t) (pow-add 2 (j -ℕ i) i) ∙ sym (mul_assoc m _ _)
+
+swap-grid : (a D E : ℕ) → a *ℕ E *ℕ D ≡ a *ℕ (D *ℕ E)
+swap-grid a D E = mul_assoc a E D ∙ ap (λ t. a *ℕ t) (mul_comm E D)
+
+-- A number of at most `p` bits on a finer grid is at most `2^(p-1)` steps.
+finer : (p m i j : ℕ) → 1 ≤ℕ p → m <ℕ 2 ^ p → j <ℕ i → m *ℕ 2 ^ j <ℕ 2 ^ (p -ℕ 1) *ℕ 2 ^ i
+finer p m i j one mlt ji =
+    let a : m *ℕ 2 ^ j <ℕ 2 ^ p *ℕ 2 ^ j = mul-lt-mul_of_pos_right mlt (two-pow-pos j) in
+    let b : 2 ^ (p +ℕ j) ≤ℕ 2 ^ (p -ℕ 1 +ℕ i) = two-pow-le-two-pow _ _ omega in
+    omega (a, b, pow-add 2 p j, pow-add 2 (p -ℕ 1) i)
+
+-- The step `2^i` is 1, or `N / D` has at least `2^(p-1)` of them.
+abbrev Coarse : ℕ → ℕ → ℕ → ℕ → Type 0
+Coarse p i N D = (i ≡ 0) ⊎ (2 ^ (p -ℕ 1) *ℕ (D *ℕ 2 ^ i) ≤ℕ N)
+
+below-grid : (p i j m N D : ℕ) → 1 ≤ℕ p → 0 <ℕ D → m <ℕ 2 ^ p → Coarse p i N D → m *ℕ 2 ^ j *ℕ D ≤ℕ N
+    → m *ℕ 2 ^ j ≤ℕ N / (D *ℕ 2 ^ i) *ℕ 2 ^ i
+below-grid p i j m N D one dp mlt co h =
+    let E = 2 ^ i in
+    let dpos : 0 <ℕ D *ℕ E = mul-pos {m = D} {n = E} dp (two-pow-pos i) in
+    let cases : (i ≤ℕ j) ⊎ (j <ℕ i) = omega in
+    elim cases [
+      inl le ↦
+        let a = m *ℕ 2 ^ (j -ℕ i) in
+        let g : m *ℕ 2 ^ j ≡ a *ℕ E = on-grid m i j le in
+        let k : a *ℕ (D *ℕ E) ≤ℕ N = subst (λ t. t ≤ℕ N) (ap (λ t. t *ℕ D) g ∙ swap-grid a D E) h in
+        subst (λ t. t ≤ℕ N / (D *ℕ E) *ℕ E) (sym g) (mul-le-mul_right E ((le-div_iff_mul-le dpos).1 k))
+    | inr lt ↦ elim co [
+        inl z ↦ absurd (omega (z, lt))
+      | inr big ↦
+          let q : 2 ^ (p -ℕ 1) *ℕ E ≤ℕ N / (D *ℕ E) *ℕ E = mul-le-mul_right E ((le-div_iff_mul-le dpos).1 big) in
+          omega (q, finer p m i j one mlt lt)
+      ]
+    ]
+
+-- A ceiling is at most any natural that is large enough.
+ceiling-least : (N D k : ℕ) → 0 <ℕ D → N ≤ℕ k *ℕ D → ceiling_div N D ≤ℕ k
+ceiling-least N D k dp h =
+    let q = N / D in
+    let dm : q *ℕ D +ℕ N % D ≡ N = div-add-mod' N D in
+    let ml : N % D <ℕ D = mod-lt N dp in
+    let cases : (q <ℕ k) ⊎ (k ≤ℕ q) = omega in
+    elim cases [
+      inl lt ↦ grind
+    | inr ge ↦
+        let le : k *ℕ D ≤ℕ q *ℕ D = mul-le-mul_right D ge in
+        let z : N % D ≡ 0 = omega (le, dm, h) in
+        let kd : q *ℕ D ≡ k *ℕ D = omega (le, dm, h) in
+        let qk : q ≤ℕ k = (let c : (q ≤ℕ k) ⊎ (suc k ≤ℕ q) = omega in elim c [
+              inl a ↦ a
+            | inr b ↦ let bb : suc k *ℕ D ≤ℕ q *ℕ D = mul-le-mul_right D b in absurd (omega (bb, kd, dp))
+            ]) in
+        grind
+    ]
+
+ceiling-above : (N D : ℕ) → 0 <ℕ D → N ≤ℕ ceiling_div N D *ℕ D
+ceiling-above N D dp =
+    let dm : N / D *ℕ D +ℕ N % D ≡ N = div-add-mod' N D in
+    let ml : N % D <ℕ D = mod-lt N dp in
+    let cases : (N % D ≡ 0) ⊎ (0 <ℕ N % D) = omega in
+    elim cases [
+      inl z ↦ let e : ceiling_div N D ≡ N / D = grind in rw e (omega (dm, z))
+    | inr nz ↦ let e : ceiling_div N D ≡ N / D +ℕ 1 = grind in rw e (omega (dm, ml))
+    ]
+
+above-grid : (p i j m N D : ℕ) → 1 ≤ℕ p → 0 <ℕ D → m <ℕ 2 ^ p → Coarse p i N D → N ≤ℕ m *ℕ 2 ^ j *ℕ D
+    → ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i ≤ℕ m *ℕ 2 ^ j
+above-grid p i j m N D one dp mlt co h =
+    let E = 2 ^ i in
+    let dpos : 0 <ℕ D *ℕ E = mul-pos {m = D} {n = E} dp (two-pow-pos i) in
+    let cases : (i ≤ℕ j) ⊎ (j <ℕ i) = omega in
+    elim cases [
+      inl le ↦
+        let a = m *ℕ 2 ^ (j -ℕ i) in
+        let g : m *ℕ 2 ^ j ≡ a *ℕ E = on-grid m i j le in
+        let k : N ≤ℕ a *ℕ (D *ℕ E) = subst (λ t. N ≤ℕ t) (ap (λ t. t *ℕ D) g ∙ swap-grid a D E) h in
+        subst (λ t. ceiling_div N (D *ℕ E) *ℕ E ≤ℕ t) (sym g) (mul-le-mul_right E (ceiling-least N (D *ℕ E) a dpos k))
+    | inr lt ↦ elim co [
+        inl z ↦ absurd (omega (z, lt))
+      | inr big ↦
+          let f : m *ℕ 2 ^ j *ℕ D <ℕ 2 ^ (p -ℕ 1) *ℕ E *ℕ D = mul-lt-mul_of_pos_right (finer p m i j one mlt lt) dp in
+          absurd (omega (big, h, f, swap-grid (2 ^ (p -ℕ 1)) D E))
+      ]
+    ]
+
+-- The ceiling of a quotient is its floor or the next natural.
+ceiling-step : (N D : ℕ) → (ceiling_div N D ≡ N / D) ⊎ (ceiling_div N D ≡ suc (N / D))
+ceiling-step N D =
+    let cases : (N % D ≡ 0) ⊎ (0 <ℕ N % D) = omega in
+    elim cases [ inl z ↦ inl grind | inr nz ↦ inr grind ]
+
+-- Where `N / D` lies between its floor `f` and its ceiling `c` says what `nearest_div` is.
+record Sides (N D f c r : ℕ) : Type 0 where
+  low-side : 2 *ℕ N <ℕ (f +ℕ c) *ℕ D → r ≡ f
+  high-side : (f +ℕ c) *ℕ D <ℕ 2 *ℕ N → r ≡ c
+  middle-odd : 2 *ℕ N ≡ (f +ℕ c) *ℕ D → f % 2 ≡ 1 → r ≡ c
+  middle-even : 2 *ℕ N ≡ (f +ℕ c) *ℕ D → f % 2 ≡ 0 → r ≡ f
+
+nearest-sides : (N D : ℕ) → 0 <ℕ D → Sides N D (N / D) (ceiling_div N D) (nearest_div N D)
+nearest-sides N D dp =
+    let q = N / D in
+    let dm : q *ℕ D +ℕ N % D ≡ N = div-add-mod' N D in
+    let ml : N % D <ℕ D = mod-lt N dp in
+    let cases : (N % D ≡ 0) ⊎ (0 <ℕ N % D) = omega in
+    elim cases [
+      inl z ↦
+        let ce : ceiling_div N D ≡ q = grind in
+        let ne : nearest_div N D ≡ q = grind in
+        record {
+          low-side = λ _. ne;
+          high-side = λ _. ne ∙ sym ce;
+          middle-odd = λ _ _. ne ∙ sym ce;
+          middle-even = λ _ _. ne;
+        }
+    | inr nz ↦
+        let ce : ceiling_div N D ≡ q +ℕ 1 = grind in
+        let sum : (q +ℕ ceiling_div N D) *ℕ D ≡ q *ℕ D +ℕ q *ℕ D +ℕ D = rw ce omega in
+        record {
+          low-side = λ h. let a : 2 *ℕ (N % D) <ℕ D = omega (h, sum, dm) in grind;
+          high-side = λ h. let a : D <ℕ 2 *ℕ (N % D) = omega (h, sum, dm) in grind;
+          middle-odd = λ h odd. let a : 2 *ℕ (N % D) ≡ D = omega (h, sum, dm) in grind;
+          middle-even = λ h even. let a : 2 *ℕ (N % D) ≡ D = omega (h, sum, dm) in grind;
+        }
+    ]
+
+nearest-one : (N D : ℕ) → (nearest_div N D ≡ N / D) ⊎ (nearest_div N D ≡ ceiling_div N D)
+nearest-one N D =
+    let cases : (N % D ≡ 0) ⊎ (0 <ℕ N % D) = omega in
+    elim cases [
+      inl z ↦ inl (go-zero z)
+    | inr nz ↦
+        let ce : ceiling_div N D ≡ N / D +ℕ 1 = grind in
+        let either : (nearest_div N D ≡ N / D) ⊎ (nearest_div N D ≡ N / D +ℕ 1) = near nz in
+        elim either [ inl a ↦ inl a | inr b ↦ inr (b ∙ sym ce) ]
+    ]
+  where
+    go-zero : N % D ≡ 0 → nearest_div N D ≡ N / D
+    go-zero z = grind
+    near : 0 <ℕ N % D → (nearest_div N D ≡ N / D) ⊎ (nearest_div N D ≡ N / D +ℕ 1)
+    near nz =
+        let par : (N / D % 2 ≡ 0) ⊎ (N / D % 2 ≡ 1) = omega in
+        let side : (2 *ℕ (N % D) <ℕ D) ⊎ (D <ℕ 2 *ℕ (N % D)) ⊎ (2 *ℕ (N % D) ≡ D) = omega in
+        elim side [
+          inl a ↦ inl grind
+        | inr more ↦ elim more [
+            inl b ↦ inr grind
+          | inr e ↦ elim par [ inl even ↦ inl grind | inr odd ↦ inr grind ]
+          ]
+        ]
+
+prec-pos : (f : Format) → 1 ≤ℕ prec f
+prec-pos binary32 = omega
+prec-pos binary64 = omega
+
+-- The exponent of a unit.
+abbrev unit : Format → ℤ
+unit f = neg_ℤ (pos (low f))
+
+-- ---- In the ordered field
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+
+  -- `±M` units are values of the format, if `M` is one.
+  pub ieee-has-neg : (f : Format) (s : Ext R) → is-ieee f s → is-ieee f (negₑ s)
+  ieee-has-neg f bot _ = tt
+  ieee-has-neg f top _ = tt
+  ieee-has-neg f (fin x) (s, m, j, lt, same) =
+      let q = ieee_units f s (m *ℕ 2 ^ j) in
+      ( not s, m, j, lt
+      , subst (λ w. Same (neg x) w) (sym (rat-negQ q) ∙ ap rat (neg-signed s _)) (neg-same _ _ same) )
+
+  -- `x` is `N / D` units.
+  record Point (f : Format) (N D : ℕ) (x y : R) : Type ℓ where
+    dp : 0 <ℕ D
+    ratio : y * whole D ≡ whole N
+    at : x ≡ y * rat (pow2 (unit f))
+
+  -- `M` units.
+  abbrev pt : Format → ℕ → R
+  pt f M = scaled M (unit f)
+
+  unit-pos : (f : Format) → 𝟘 {R = R} < rat (pow2 (unit f))
+  unit-pos f = rat-pos R (pow2 (unit f)) (pow2-pos (unit f))
+
+  pt-le : (f : Format) (N D M : ℕ) (x y : R) → Point f N D x y → M *ℕ D ≤ℕ N → pt f M ≤ x
+  pt-le f N D M x y P h =
+      rw (scaled-is M (unit f), P.at) (mul-le-pos _ _ _ (unit-pos f) (whole-le-x N D y P.dp P.ratio M h))
+
+  le-pt : (f : Format) (N D M : ℕ) (x y : R) → Point f N D x y → N ≤ℕ M *ℕ D → x ≤ pt f M
+  le-pt f N D M x y P h =
+      rw (scaled-is M (unit f), P.at) (mul-le-pos _ _ _ (unit-pos f) (x-le-whole N D y P.dp P.ratio M h))
+
+  of-pt-le : (f : Format) (N D M : ℕ) (x y : R) → Point f N D x y → pt f M ≤ x → M *ℕ D ≤ℕ N
+  of-pt-le f N D M x y P h =
+      let a : whole M * rat (pow2 (unit f)) ≤ y * rat (pow2 (unit f)) =
+          subst (λ w. whole M * rat (pow2 (unit f)) ≤ w) P.at (subst (λ w. w ≤ x) (scaled-is M (unit f)) h) in
+      le-of-whole-le-x N D y P.dp P.ratio M (le-cancel _ _ _ (unit-pos f) a)
+
+  of-le-pt : (f : Format) (N D M : ℕ) (x y : R) → Point f N D x y → x ≤ pt f M → N ≤ℕ M *ℕ D
+  of-le-pt f N D M x y P h =
+      let a : y * rat (pow2 (unit f)) ≤ whole M * rat (pow2 (unit f)) =
+          subst (λ w. w ≤ whole M * rat (pow2 (unit f))) P.at (subst (λ w. x ≤ w) (scaled-is M (unit f)) h) in
+      le-of-x-le-whole N D y P.dp P.ratio M (le-cancel _ _ _ (unit-pos f) a)
+
+  -- Twice `x` is `2N / D` units.
+  double : (f : Format) (N D : ℕ) (x y : R) → Point f N D x y → Point f (N +ℕ N) D (x + x) (y + y)
+  double f N D x y P = record {
+    dp = P.dp;
+    ratio = add-mul y y (whole D) ∙ ap (λ w. w + w) P.ratio ∙ sym (whole-add {R = R} N N);
+    at = ap (λ w. w + w) P.at ∙ sym (add-mul y y (rat (pow2 (unit f))));
+  }
+
+  -- Which side of the middle of `a` and `c` a number is on.
+  past-middle : (a c x : R) → a + c ≤ x + x → c - x ≤ x - a
+  past-middle = over (algebra R) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  before-middle : (a c x : R) → x + x ≤ a + c → x - a ≤ c - x
+  before-middle = over (algebra R) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  of-past-middle : (a c x : R) → c - x ≤ x - a → a + c ≤ x + x
+  of-past-middle = over (algebra R) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  of-before-middle : (a c x : R) → x - a ≤ c - x → x + x ≤ a + c
+  of-before-middle = over (algebra R) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  -- The sum of `F` and `C` units against `2x`.
+  middle-low : (f : Format) (N D F C : ℕ) (x y : R) → Point f N D x y → x - pt f F < pt f C - x → 2 *ℕ N <ℕ (F +ℕ C) *ℕ D
+  middle-low f N D F C x y P lt =
+      let cases : (2 *ℕ N <ℕ (F +ℕ C) *ℕ D) ⊎ ((F +ℕ C) *ℕ D ≤ℕ N +ℕ N) = omega in
+      elim cases [
+        inl a ↦ a
+      | inr b ↦
+          let s = subst (λ w. w ≤ x + x) (scaled-add F C (unit f)) (pt-le f (N +ℕ N) D (F +ℕ C) _ _ (double f N D x y P) b) in
+          absurd (not-lt_of_≤ _ _ (past-middle _ _ _ s) lt)
+      ]
+
+  middle-high : (f : Format) (N D F C : ℕ) (x y : R) → Point f N D x y → pt f C - x < x - pt f F → (F +ℕ C) *ℕ D <ℕ 2 *ℕ N
+  middle-high f N D F C x y P lt =
+      let cases : ((F +ℕ C) *ℕ D <ℕ 2 *ℕ N) ⊎ (N +ℕ N ≤ℕ (F +ℕ C) *ℕ D) = omega in
+      elim cases [
+        inl a ↦ a
+      | inr b ↦
+          let s = subst (λ w. x + x ≤ w) (scaled-add F C (unit f)) (le-pt f (N +ℕ N) D (F +ℕ C) _ _ (double f N D x y P) b) in
+          absurd (not-lt_of_≤ _ _ (before-middle _ _ _ s) lt)
+      ]
+
+  middle-same : (f : Format) (N D F C : ℕ) (x y : R) → Point f N D x y → x - pt f F ≡ pt f C - x → 2 *ℕ N ≡ (F +ℕ C) *ℕ D
+  middle-same f N D F C x y P e =
+      let sum = scaled-add {R = R} F C (unit f) in
+      let a = of-pt-le f (N +ℕ N) D (F +ℕ C) _ _ (double f N D x y P)
+          (subst (λ w. w ≤ x + x) (sym sum) (of-past-middle _ _ _ (≤_of_≡ _ _ (sym e)))) in
+      let b = of-le-pt f (N +ℕ N) D (F +ℕ C) _ _ (double f N D x y P)
+          (subst (λ w. x + x ≤ w) (sym sum) (of-before-middle _ _ _ (≤_of_≡ _ _ e))) in
+      omega (a, b)
+
+  -- What the lemmas on one rounding share: `D' = D · 2^i`.
+  record Setting (f : Format) (N D i : ℕ) (x y : R) : Type ℓ where
+    point : Point f N D x y
+    coarse : Coarse (prec f) i N D
+    below : N <ℕ 2 ^ prec f *ℕ (D *ℕ 2 ^ i)
+
+  step-pos : (D i : ℕ) → 0 <ℕ D → 0 <ℕ D *ℕ 2 ^ i
+  step-pos D i dp = mul-pos {m = D} {n = 2 ^ i} dp (two-pow-pos i)
+
+  -- Up to `2^p` steps are a value of the format.
+  member-steps : (f : Format) (r i : ℕ) → r ≤ℕ 2 ^ prec f → is-ieee {R = R} f (fin (pt f (r *ℕ 2 ^ i)))
+  member-steps f r i le =
+      let cases : (r <ℕ 2 ^ prec f) ⊎ (r ≡ 2 ^ prec f) = omega in
+      elim cases [
+        inl lt ↦ (true, r, i, lt, (≤_refl _, ≤_refl _))
+      | inr full ↦
+          let one : 1 <ℕ 2 ^ prec f = omega (two-pow-le-two-pow 1 (prec f) (prec-pos f)) in
+          let e : r *ℕ 2 ^ i ≡ 1 *ℕ 2 ^ (prec f +ℕ i) = ap (λ t. t *ℕ 2 ^ i) full ∙ sym (pow-add 2 (prec f) i) ∙ omega in
+          let same : pt f (r *ℕ 2 ^ i) ≡ pt f (1 *ℕ 2 ^ (prec f +ℕ i)) = ap (λ t. pt f t) e in
+          (true, 1, prec f +ℕ i, one, (≤_of_≡ _ _ same, ≤_of_≡ _ _ (sym same)))
+      ]
+
+  nonneg : (f : Format) (N D i : ℕ) (x y : R) → Setting f N D i x y → 𝟘 ≤ x
+  nonneg f N D i x y S =
+      ≤_trans _ _ _ (zero-le-scaled 0 (unit f)) (pt-le f N D 0 x y S.point omega)
+
+  floor-ieee : (f : Format) (N D i : ℕ) (x y : R) → Setting f N D i x y
+      → IsFloor (ieee_set f) x (fin (pt f (N / (D *ℕ 2 ^ i) *ℕ 2 ^ i)))
+  floor-ieee f N D i x y S =
+      let E = 2 ^ i in
+      let q = N / (D *ℕ E) in
+      let P = S.point in
+      let dm : q *ℕ (D *ℕ E) +ℕ N % (D *ℕ E) ≡ N = div-add-mod' N (D *ℕ E) in
+      let le : q *ℕ E *ℕ D ≤ℕ N = omega (swap-grid q D E, dm) in
+      let lt : q <ℕ 2 ^ prec f = lt-cancel q (2 ^ prec f) (D *ℕ E) (omega (dm, S.below)) in
+      (member-steps f q i omega, pt-le f N D (q *ℕ E) x y P le, below)
+    where
+      below : (t : Ext R) → is-ieee f t → t ≤ₑ fin x → t ≤ₑ fin (pt f (N / (D *ℕ 2 ^ i) *ℕ 2 ^ i))
+      below bot _ _ = tt
+      below top _ h = absurd h
+      below (fin z) (true, m, j, mlt, same) h =
+          let a = of-pt-le f N D (m *ℕ 2 ^ j) x y S.point (≤_trans _ _ _ same.1 h) in
+          ≤_trans _ _ _ same.0
+            (scaled_mono _ _ (unit f) (below-grid (prec f) i j m N D (prec-pos f) S.point.dp mlt S.coarse a))
+      below (fin z) (false, m, j, mlt, same) h =
+          let n : rat {R = R} (ieee_units f false (m *ℕ 2 ^ j)) ≤ 𝟘 =
+              subst (λ w. w ≤ 𝟘) (sym (rat-negQ _)) (neg-nonpos-R _ (zero-le-scaled (m *ℕ 2 ^ j) (unit f))) in
+          ≤_trans _ _ _ same.0 (≤_trans _ _ _ n (zero-le-scaled _ (unit f)))
+
+  ceiling-ieee : (f : Format) (N D i : ℕ) (x y : R) → 0 <ℕ N → Setting f N D i x y
+      → IsCeiling (ieee_set f) x (fin (pt f (ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i)))
+  ceiling-ieee f N D i x y np S =
+      let E = 2 ^ i in
+      let c = ceiling_div N (D *ℕ E) in
+      let P = S.point in
+      let dpos = step-pos D i P.dp in
+      let up : N ≤ℕ c *ℕ (D *ℕ E) = ceiling-above N (D *ℕ E) dpos in
+      let le : N ≤ℕ c *ℕ E *ℕ D = omega (swap-grid c D E, up) in
+      let top : c ≤ℕ 2 ^ prec f = ceiling-least N (D *ℕ E) (2 ^ prec f) dpos omega in
+      (member-steps f c i top, le-pt f N D (c *ℕ E) x y P le, above)
+    where
+      above : (t : Ext R) → is-ieee f t → fin x ≤ₑ t → fin (pt f (ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i)) ≤ₑ t
+      above bot _ h = absurd h
+      above top _ _ = tt
+      above (fin z) (true, m, j, mlt, same) h =
+          let a = of-le-pt f N D (m *ℕ 2 ^ j) x y S.point (≤_trans _ _ _ h same.0) in
+          ≤_trans _ _ _
+            (scaled_mono _ _ (unit f) (above-grid (prec f) i j m N D (prec-pos f) S.point.dp mlt S.coarse a)) same.1
+      above (fin z) (false, m, j, mlt, same) h =
+          let n : rat {R = R} (ieee_units f false (m *ℕ 2 ^ j)) ≤ 𝟘 =
+              subst (λ w. w ≤ 𝟘) (sym (rat-negQ _)) (neg-nonpos-R _ (zero-le-scaled (m *ℕ 2 ^ j) (unit f))) in
+          let x0 : x ≤ pt f 0 = ≤_trans _ _ _ h (≤_trans _ _ _ same.0 (≤_trans _ _ _ n (zero-le-scaled 0 (unit f)))) in
+          absurd (omega (of-le-pt f N D 0 x y S.point x0, np))
+
+  -- ---- Ties
+
+  -- `F` steps of `2^i`, as `float-high` counts them.
+  as-steps : (f : Format) (F i : ℕ) → pt f (F *ℕ 2 ^ i) ≡ scaled F (pos i +ℤ unit f)
+  as-steps f F i =
+      ap rat (ap (λ t. t *ℚ pow2 (unit f)) (Q.nat-mul F (2 ^ i)) ∙ Q.mul_assoc (nat F) (nat (2 ^ i)) (pow2 (unit f))
+        ∙ ap (λ t. nat F *ℚ t) (sym (pow2-add (pos i) (unit f))))
+
+  high-is-odd : (F : ℕ) (k : ℤ) → float-high {R = R} (scaled F k) (scaled (suc F) k) → F % 2 ≡ 1
+  high-is-odd F k h =
+      let g = h.0 in
+      let j = h.1 in
+      elim h.2 [
+        inl w ↦
+          let fg : F ≡ g = tie-coord F g k j (same-rat _ _ w.0) (same-rat _ _ w.1) in
+          rw fg w.2
+      | inr w ↦ absurd (not-nonneg-neg _ (scaled-pos (suc g) j omega) (≤_trans _ _ _ (zero-le-scaled F k) w.0.0))
+      ]
+
+  tie-ieee : (f : Format) (N D F C r i : ℕ) → (C ≡ F) ⊎ (C ≡ suc F) → Sides N D F C r → 2 *ℕ N ≡ (F +ℕ C) *ℕ D
+      → TieOf (ieee_set f) (fin (pt f (F *ℕ 2 ^ i))) (fin (pt f (C *ℕ 2 ^ i))) (fin (pt f (r *ℕ 2 ^ i)))
+  tie-ieee f N D F C r i step S e =
+      let par : (F % 2 ≡ 1) ⊎ (F % 2 ≡ 0) = omega in
+      let to : (a b : ℕ) → a ≡ b → fin (pt f (a *ℕ 2 ^ i)) ≡ fin (pt f (b *ℕ 2 ^ i)) = λ a b h. ap (λ t. fin (pt f (t *ℕ 2 ^ i))) h in
+      elim step [
+        inl cf ↦
+          let rf : r ≡ F = elim par [ inl odd ↦ S.middle-odd e odd ∙ cf | inr even ↦ S.middle-even e even ] in
+          (λ _. to r C (rf ∙ sym cf), λ _. to r F rf)
+      | inr cs ↦
+          let K = pos i +ℤ unit f in
+          let c' : pt f (C *ℕ 2 ^ i) ≡ scaled (suc F) K = as-steps f C i ∙ ap (λ t. scaled t K) cs in
+          ( λ h. to r C (S.middle-odd e (high-is-odd F K
+              (subst (λ v. float-high (scaled F K) v) c' (subst (λ v. float-high v (pt f (C *ℕ 2 ^ i))) (as-steps f F i) h))))
+          , λ nh. elim par [
+              inl odd ↦ absurd (nh (subst (λ v. float-high v (pt f (C *ℕ 2 ^ i))) (sym (as-steps f F i))
+                (subst (λ v. float-high (scaled F K) v) (sym c') (odd-high F K odd))))
+            | inr even ↦ to r F (S.middle-even e even)
+            ] )
+      ]
+
+  tie-ieee-neg : (f : Format) (N D F C r i : ℕ) → (C ≡ F) ⊎ (C ≡ suc F) → Sides N D F C r → 2 *ℕ N ≡ (F +ℕ C) *ℕ D
+      → TieOf (ieee_set f) (fin (neg (pt f (C *ℕ 2 ^ i)))) (fin (neg (pt f (F *ℕ 2 ^ i)))) (fin (neg (pt f (r *ℕ 2 ^ i))))
+  tie-ieee-neg f N D F C r i step S e =
+      let par : (F % 2 ≡ 1) ⊎ (F % 2 ≡ 0) = omega in
+      let to : (a b : ℕ) → a ≡ b → fin (neg (pt f (a *ℕ 2 ^ i))) ≡ fin (neg (pt f (b *ℕ 2 ^ i))) =
+          λ a b h. ap (λ t. fin (neg (pt f (t *ℕ 2 ^ i)))) h in
+      elim step [
+        inl cf ↦
+          let rf : r ≡ F = elim par [ inl odd ↦ S.middle-odd e odd ∙ cf | inr even ↦ S.middle-even e even ] in
+          (λ _. to r F rf, λ _. to r C (rf ∙ sym cf))
+      | inr cs ↦
+          let K = pos i +ℤ unit f in
+          let f' : pt f (F *ℕ 2 ^ i) ≡ scaled F K = as-steps f F i in
+          let c' : pt f (C *ℕ 2 ^ i) ≡ scaled (suc F) K = as-steps f C i ∙ ap (λ t. scaled t K) cs in
+          ( λ h. to r F (S.middle-even e (neg-high-even F K
+              (subst (λ v. float-high (neg (scaled (suc F) K)) (neg v)) f' (subst (λ v. float-high (neg v) (neg (pt f (F *ℕ 2 ^ i)))) c' h))))
+          , λ nh. elim par [
+              inl odd ↦ to r C (S.middle-odd e odd)
+            | inr even ↦ absurd (nh (subst (λ v. float-high (neg v) (neg (pt f (F *ℕ 2 ^ i)))) (sym c')
+                (subst (λ v. float-high (neg (scaled (suc F) K)) (neg v)) (sym f') (even-neg-high F K even))))
+            ] )
+      ]
+
+  -- ---- Every mode, for `x` and for `-x`
+
+  -- `F` and `C` steps: twice their middle, against `N`.
+  steps-sum : (F C D E : ℕ) → (F *ℕ E +ℕ C *ℕ E) *ℕ D ≡ (F +ℕ C) *ℕ (D *ℕ E)
+  steps-sum F C D E = let e : F *ℕ E +ℕ C *ℕ E ≡ (F +ℕ C) *ℕ E = omega in ap (λ t. t *ℕ D) e ∙ swap-grid (F +ℕ C) D E
+
+  sides : (N D i r : ℕ) → 0 <ℕ D → r ≡ nearest_div N (D *ℕ 2 ^ i)
+      → Sides N (D *ℕ 2 ^ i) (N / (D *ℕ 2 ^ i)) (ceiling_div N (D *ℕ 2 ^ i)) r
+  sides N D i r dp re =
+      subst (λ t. Sides N (D *ℕ 2 ^ i) (N / (D *ℕ 2 ^ i)) (ceiling_div N (D *ℕ 2 ^ i)) t) (sym re)
+        (nearest-sides N (D *ℕ 2 ^ i) (step-pos D i dp))
+
+  pt-eq : (f : Format) (i a b : ℕ) → a ≡ b → fin (pt f (a *ℕ 2 ^ i)) ≡ fin (pt f (b *ℕ 2 ^ i))
+  pt-eq f i a b h = ap (λ t. fin (pt f (t *ℕ 2 ^ i))) h
+
+  nearest-ieee : (f : Format) (N D i F C r : ℕ) (x y : R) → Point f N D x y → (C ≡ F) ⊎ (C ≡ suc F) → Sides N (D *ℕ 2 ^ i) F C r
+      → NearestOf (ieee_set f) x (fin (pt f (F *ℕ 2 ^ i))) (fin (pt f (C *ℕ 2 ^ i))) (fin (pt f (r *ℕ 2 ^ i)))
+        × NearestOf (ieee_set f) (neg x) (fin (neg (pt f (C *ℕ 2 ^ i)))) (fin (neg (pt f (F *ℕ 2 ^ i)))) (fin (neg (pt f (r *ℕ 2 ^ i))))
+  nearest-ieee f N D i F C r x y P step S =
+      let E = 2 ^ i in
+      let a = pt f (F *ℕ E) in
+      let c = pt f (C *ℕ E) in
+      let sum = steps-sum F C D E in
+      let low : x - a < c - x → r ≡ F = λ lt.
+          S.low-side (subst (λ t. 2 *ℕ N <ℕ t) sum (middle-low f N D (F *ℕ E) (C *ℕ E) x y P lt)) in
+      let high : c - x < x - a → r ≡ C = λ lt.
+          S.high-side (subst (λ t. t <ℕ 2 *ℕ N) sum (middle-high f N D (F *ℕ E) (C *ℕ E) x y P lt)) in
+      let same : x - a ≡ c - x → 2 *ℕ N ≡ (F +ℕ C) *ℕ (D *ℕ E) = λ e.
+          middle-same f N D (F *ℕ E) (C *ℕ E) x y P e ∙ sum in
+      let bC : neg x - neg c ≡ c - x = fin-inj _ _ (below-neg x (fin c)) in
+      let aF : neg a - neg x ≡ x - a = fin-inj _ _ (above-neg (fin a) x) in
+      ( ( λ lt. pt-eq f i r F (low lt)
+        , λ lt. pt-eq f i r C (high lt)
+        , λ e. tie-ieee f N (D *ℕ E) F C r i step S (same (fin-inj _ _ e)) )
+      , ( λ lt. ap negₑ (pt-eq f i r C (high (subst (λ w. w < x - a) bC (subst (λ w. neg x - neg c < w) aF lt))))
+        , λ lt. ap negₑ (pt-eq f i r F (low (subst (λ w. w < c - x) aF (subst (λ w. neg a - neg x < w) bC lt))))
+        , λ e. tie-ieee-neg f N (D *ℕ E) F C r i step S (same (sym aF ∙ sym (fin-inj _ _ e) ∙ bC)) ) )
+
+  -- **One rounded division rounds `x`**, and mirrored `-x`.
+  rounds-both : (m : rounding-RoundingMode) (f : Format) (N D i : ℕ) (x y : R) → 0 <ℕ N → Setting f N D i x y
+      → allows_round m N (D *ℕ 2 ^ i)
+      → Rounds (ieee_set f) m x (fin (pt f (round_div m N (D *ℕ 2 ^ i) *ℕ 2 ^ i)))
+        × Rounds (ieee_set f) (negate m) (neg x) (fin (neg (pt f (round_div m N (D *ℕ 2 ^ i) *ℕ 2 ^ i))))
+  rounds-both m f N D i x y np S al = go m al
+    where
+      E : ℕ
+      E = 2 ^ i
+      hn : (s : Ext R) → is-ieee f s → is-ieee f (negₑ s)
+      hn = ieee-has-neg f
+      F' : IsFloor (ieee_set f) x (fin (pt f (N / (D *ℕ 2 ^ i) *ℕ 2 ^ i)))
+      F' = floor-ieee f N D i x y S
+      C' : IsCeiling (ieee_set f) x (fin (pt f (ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i)))
+      C' = ceiling-ieee f N D i x y np S
+      x0 : 𝟘 ≤ x
+      x0 = nonneg f N D i x y S
+      not-neg : 𝟘 ≤ neg x → ⊥
+      not-neg h =
+          let e : x ≤ 𝟘 = subst (λ w. w ≤ 𝟘) (neg-neg x) (neg-nonpos-R (neg x) h) in
+          absurd (omega (of-le-pt f N D 0 x y S.point (≤_trans _ _ _ e (zero-le-scaled 0 (unit f))), np))
+      go : (m : rounding-RoundingMode) → allows_round m N (D *ℕ 2 ^ i)
+          → Rounds (ieee_set f) m x (fin (pt f (round_div m N (D *ℕ 2 ^ i) *ℕ 2 ^ i)))
+            × Rounds (ieee_set f) (negate m) (neg x) (fin (neg (pt f (round_div m N (D *ℕ 2 ^ i) *ℕ 2 ^ i))))
+      go Floor _ = (F', ceiling-neg-of (ieee_set f) hn x (fin (pt f (N / (D *ℕ 2 ^ i) *ℕ 2 ^ i))) F')
+      go Ceiling _ = (C', floor-neg-of (ieee_set f) hn x (fin (pt f (ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i))) C')
+      go Down _ =
+          ( (F'.0, λ _. F', λ n. absurd (not-lt_of_≤ _ _ x0 n))
+          , (hn (fin (pt f (N / (D *ℕ 2 ^ i) *ℕ 2 ^ i))) F'.0, λ h. absurd (not-neg h), λ _. ceiling-neg-of (ieee_set f) hn x (fin (pt f (N / (D *ℕ 2 ^ i) *ℕ 2 ^ i))) F') )
+      go Up _ =
+          ( (C'.0, λ _. C', λ n. absurd (not-lt_of_≤ _ _ x0 n))
+          , (hn (fin (pt f (ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i))) C'.0, λ h. absurd (not-neg h), λ _. floor-neg-of (ieee_set f) hn x (fin (pt f (ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i))) C') )
+      go Nearest _ =
+          let q = N / (D *ℕ 2 ^ i) in
+          let c = ceiling_div N (D *ℕ 2 ^ i) in
+          let r = nearest_div N (D *ℕ 2 ^ i) in
+          let step = ceiling-step N (D *ℕ 2 ^ i) in
+          let n = nearest-ieee f N D i q c r x y S.point step (sides N D i r S.point.dp refl) in
+          let near : (r ≡ q) ⊎ (r ≡ c) = nearest-one N (D *ℕ 2 ^ i) in
+          let mem : is-ieee {R = R} f (fin (pt f (r *ℕ 2 ^ i))) = elim near [
+              inl a ↦ subst (λ t. is-ieee {R = R} f (fin (pt f (t *ℕ 2 ^ i)))) (sym a) F'.0
+            | inr b ↦ subst (λ t. is-ieee {R = R} f (fin (pt f (t *ℕ 2 ^ i)))) (sym b) C'.0
+            ] in
+          ( (mem, _, _, F', C', n.0)
+          , (hn (fin (pt f (r *ℕ 2 ^ i))) mem, _, _, floor-neg-of (ieee_set f) hn x (fin (pt f (ceiling_div N (D *ℕ 2 ^ i) *ℕ 2 ^ i))) C', ceiling-neg-of (ieee_set f) hn x (fin (pt f (N / (D *ℕ 2 ^ i) *ℕ 2 ^ i))) F', n.1) )
+      go Exact z =
+          let q = N / (D *ℕ 2 ^ i) in
+          let dm : q *ℕ (D *ℕ 2 ^ i) +ℕ N % (D *ℕ 2 ^ i) ≡ N = div-add-mod' N (D *ℕ 2 ^ i) in
+          let e : q *ℕ 2 ^ i *ℕ D ≡ N = omega (swap-grid q D (2 ^ i), dm, z) in
+          let same : pt f (q *ℕ 2 ^ i) ≡ x =
+              ≤_antisymm _ _ (pt-le f N D _ x y S.point omega) (le-pt f N D _ x y S.point omega) in
+          let mem = subst (λ w. is-ieee {R = R} f (fin w)) same F'.0 in
+          ((mem, ap fin same), (hn (fin x) mem, ap (λ w. fin (neg w)) same))
+
+  -- How the rounded value compares with `x`.
+  compares-ieee : (f : Format) (N D M : ℕ) (x y : R) → Point f N D x y → Compares (nat_cmp (M *ℕ D) N) (fin (pt f M)) x
+  compares-ieee f N D M x y P =
+      elim (cmp-cases (M *ℕ D) N) [
+        inl lt ↦ rw lt.1 (strict-low lt.0)
+      | inr rest ↦ elim rest [
+          inl eq ↦ rw eq.1 (pt-le f N D M x y P omega, le-pt f N D M x y P omega)
+        | inr gt ↦ rw gt.1 (strict-high gt.0)
+        ]
+      ]
+    where
+      u : R
+      u = rat (pow2 (unit f))
+      dw : 𝟘 < whole {R = R} D
+      dw = whole-pos D P.dp
+      strict-low : M *ℕ D <ℕ N → pt f M < x
+      strict-low h =
+          let a : whole M * whole D < y * whole D = rw (P.ratio, sym (whole-mul M D)) (whole-lt _ _ h) in
+          rw (scaled-is M (unit f), P.at) (mul-lt-mul _ _ _ (unit-pos f) (lt_of_mul-lt-mul _ _ _ dw a))
+      strict-high : N <ℕ M *ℕ D → x < pt f M
+      strict-high h =
+          let a : y * whole D < whole M * whole D = rw (P.ratio, sym (whole-mul M D)) (whole-lt _ _ h) in
+          rw (scaled-is M (unit f), P.at) (mul-lt-mul _ _ _ (unit-pos f) (lt_of_mul-lt-mul _ _ _ dw a))
+
+  -- **Rounding `±N / D` units**, of either sign, by one division in the mode for the magnitude:
+  -- with the step `2^i`, the rounded value and how it compares.
+  pub rounds-ieee : (s : Bool) (f : Format) (N D i : ℕ) (rm ym : rounding-RoundingMode) → 0 <ℕ N → 0 <ℕ D
+      → (i ≡ 0) ⊎ (2 ^ (prec f -ℕ 1) *ℕ (D *ℕ 2 ^ i) ≤ℕ N) → N <ℕ 2 ^ prec f *ℕ (D *ℕ 2 ^ i)
+      → ym ≡ cond s rm (negate rm) → allows_round ym N (D *ℕ 2 ^ i)
+      → let M = round_div ym N (D *ℕ 2 ^ i) *ℕ 2 ^ i in
+        Rounds (ieee_set f) rm (rat {R = R} (signed s (N // D *ℚ pow2 (neg_ℤ (pos (low f)))))) (fin (rat (ieee_units f s M)))
+          × Compares (cond s (nat_cmp (M *ℕ D) N) (reversed (nat_cmp (M *ℕ D) N))) (fin (rat (ieee_units f s M)))
+              (rat {R = R} (signed s (N // D *ℚ pow2 (neg_ℤ (pos (low f))))))
+  rounds-ieee s f N D i rm ym np dp co lt ye al =
+      let y = rat {R = R} (N // D) in
+      let x = rat {R = R} (N // D *ℚ pow2 (unit f)) in
+      let P : Point f N D x y = record {
+          dp = dp;
+          ratio = sym (rat-mul (N // D) (nat D)) ∙ ap rat (div-mul N D dp);
+          at = rat-mul (N // D) (pow2 (unit f));
+        } in
+      let S : Setting f N D i x y = record { point = P; coarse = co; below = lt } in
+      let M = round_div ym N (D *ℕ 2 ^ i) *ℕ 2 ^ i in
+      go s ye (rounds-both ym f N D i x y np S al) (compares-ieee f N D M x y P)
+    where
+      q : ℚ
+      q = N // D *ℚ pow2 (unit f)
+      v : ℕ
+      v = round_div ym N (D *ℕ 2 ^ i) *ℕ 2 ^ i
+      go : (s : Bool) → ym ≡ cond s rm (negate rm)
+          → Rounds (ieee_set f) ym (rat {R = R} q) (fin (pt f v)) × Rounds (ieee_set f) (negate ym) (neg (rat {R = R} q)) (fin (neg (pt f v)))
+          → Compares (nat_cmp (v *ℕ D) N) (fin (pt f v)) (rat {R = R} q)
+          → Rounds (ieee_set f) rm (rat {R = R} (signed s q)) (fin (rat (ieee_units f s v)))
+            × Compares (cond s (nat_cmp (v *ℕ D) N) (reversed (nat_cmp (v *ℕ D) N))) (fin (rat (ieee_units f s v))) (rat {R = R} (signed s q))
+      go true ye b c = (subst (λ m. Rounds (ieee_set f) m (rat {R = R} q) (fin (pt f v))) ye b.0, c)
+      go false ye b c =
+          let mm : negate ym ≡ rm = ap negate ye ∙ negate-negate rm in
+          let a = subst (λ m. Rounds (ieee_set f) m (neg (rat {R = R} q)) (fin (neg (pt f v)))) mm b.1 in
+          rw (rat-negQ q, rat-negQ (nat v *ℚ pow2 (unit f))) (a, compares-neg _ _ _ c)
+
+  -- **A value of the format has no remainder**: what `Exact` asks of the caller, in the naturals.
+  pub ieee-divides : (s : Bool) (f : Format) (N D i : ℕ) → 0 <ℕ N → 0 <ℕ D
+      → (i ≡ 0) ⊎ (2 ^ (prec f -ℕ 1) *ℕ (D *ℕ 2 ^ i) ≤ℕ N) → N <ℕ 2 ^ prec f *ℕ (D *ℕ 2 ^ i)
+      → is-ieee f (fin (rat {R = R} (signed s (N // D *ℚ pow2 (neg_ℤ (pos (low f))))))) → N % (D *ℕ 2 ^ i) ≡ 0
+  ieee-divides s f N D i np dp co lt m =
+      let y = rat {R = R} (N // D) in
+      let v = N // D *ℚ pow2 (unit f) in
+      let x = rat {R = R} v in
+      let P : Point f N D x y = record {
+          dp = dp;
+          ratio = sym (rat-mul (N // D) (nat D)) ∙ ap rat (div-mul N D dp);
+          at = rat-mul (N // D) (pow2 (unit f));
+        } in
+      let S : Setting f N D i x y = record { point = P; coarse = co; below = lt } in
+      let q = N / (D *ℕ 2 ^ i) in
+      let same : x ≡ pt f (q *ℕ 2 ^ i) =
+          fin-inj _ _ (floor-unique (ieee_set f) x _ _ (floor-of-mem (ieee_set f) x (positive s m)) (floor-ieee f N D i x y S)) in
+      let a = of-le-pt f N D (q *ℕ 2 ^ i) x y P (≤_of_≡ _ _ same) in
+      let dm : q *ℕ (D *ℕ 2 ^ i) +ℕ N % (D *ℕ 2 ^ i) ≡ N = div-add-mod' N (D *ℕ 2 ^ i) in
+      omega (a, dm, swap-grid q D (2 ^ i))
+    where
+      positive : (s : Bool) → is-ieee f (fin (rat {R = R} (signed s (N // D *ℚ pow2 (unit f)))))
+          → is-ieee f (fin (rat {R = R} (N // D *ℚ pow2 (unit f))))
+      positive true m = m
+      positive false m =
+          let v = N // D *ℚ pow2 (unit f) in
+          subst (λ t. is-ieee {R = R} f (fin t)) (ap neg (rat-negQ v) ∙ neg-neg (rat v)) (ieee-has-neg f (fin (rat (Q.neg v))) m)
