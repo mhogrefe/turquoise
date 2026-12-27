@@ -1,0 +1,436 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Base 16 straight between limbs and bytes (`hex.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Hex ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Digits use all_below, are_digits, digits_value, trimmed
+from Rattle.base.specs.Lemmas.Digits use all_below-append, all_below-left, all_below-right, digits_value-append
+from Rattle.base.specs.Strings use char_digit, digit_char, in_base, reads_in_base, text_in
+from Rattle.base.specs.Lemmas.Strings use Shows, shows-snoc, text_in-last
+from Rattle.natural.crate.needs use
+    hex-push_top-loop-s-init-goal, hex-push_top-loop-s-preserved-goal, hex-push_limb-returns-goal, hex-read_limb-loop-i-preserved-goal,
+    hex-read_limb-returns-clause-other-goal,
+    hex-impl-Natural-to_hex_bytes-loop-i-init-goal, hex-impl-Natural-to_hex_bytes-loop-i-preserved-goal,
+    hex-impl-Natural-from_hex_bytes-loop-rest-init-goal, hex-impl-Natural-from_hex_bytes-returns-then-not-all-clause-none-goal,
+    hex-impl-Natural-from_hex_bytes-loop-rest-preserved-goal, hex-impl-Natural-from_hex_bytes-returns-then-not-all-2-clause-none-goal,
+    hex-impl-Natural-from_hex_bytes-returns-clause-some-goal,
+    strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-shows-goal, strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-ascii-goal
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.limbs_value.specs.Value use value
+from Rattle.limbs_value.specs.Lemmas.Value use value-append, value-ge-top
+from Rattle.natural.crate.proofs.Digits use element-get
+from Rattle.natural.crate.proofs.Strings use below-reverse, digit_char-ascii
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.Bool use leb, ltb
+from native.List use elements, get_or, get_elem?, length, length-map, length-reverse, lengths, drop, drop-eq-get_or-cons, drop-length, take, take-append-drop, take-length, take-suc
+from native.Nat use div-add-mod, div-eq_of_lt, div-lt_self, mod-eq_of_lt, mod-lt, mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, pow-add, pow-suc, pow-zero
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc, map, map-append, reverse, reverse-append, reverse-cons
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- `text_in` shows its number
+
+below-map : (b : ℕ) (ds : List ℕ) → b ≤ 62 → all_below b ds → all_below 128 (map (digit_char b) ds)
+below-map b [] most h = tt
+below-map b (d ∷ ds) most h = (digit_char-ascii b d h.0 most, below-map b ds most h.1)
+
+-- The digits from the bottom.
+abbrev Shown : ℕ → List ℕ → Type 0
+Shown n text = (ds : List ℕ) × are_digits 16 n ds × (ds ≢ []) × (text ≡ map (digit_char 16) (reverse ds))
+
+more-top : (d : ℕ) (ds : List ℕ) → ds ≢ [] → trimmed ds → trimmed (d ∷ ds)
+more-top d [] ne tr = absurd (ne refl)
+more-top d (r ∷ rs) ne (inl e) = absurd (cc e)
+more-top d (r ∷ rs) ne (inr nz) =
+    let g : get_or (d ∷ r ∷ rs) (length (d ∷ r ∷ rs) - 1) 0 ≡ get_or (r ∷ rs) (length (r ∷ rs) - 1) 0 = grind (elements, lengths) in
+    inr (λ z. nz (sym g ∙ z))
+
+shown : (fuel n : ℕ) → 0 < n → n ≤ fuel → Shown n (text_in 16 n)
+shown zero n np le = absurd (omega (np, le))
+shown (suc fuel) n np le =
+    let l = text_in-last 16 n omega in
+    let cases : (n < 16) ⊎ (16 ≤ n) = omega in
+    elim cases [
+      inl lt ↦
+        let t : ltb n 16 ≡ true = grind (lt) in
+        let m : n % 16 ≡ n = mod-eq_of_lt lt in
+        let v : digits_value 16 [ n ] ≡ n = omega in
+        let g : get_or [ n ] (length [ n ] - 1) 0 ≡ n = grind (elements, lengths) in
+        ( [ n ], (v, (lt, tt), inr (λ z. absurd (omega (g, z, np)))), (λ e. cc e)
+        , l ∙ ap (λ c. cond c [] (text_in 16 (n / 16)) ++ [ digit_char 16 (n % 16) ]) t ∙ ap (λ x. [ digit_char 16 x ]) m
+            ∙ sym (ap (map (digit_char 16)) (reverse-cons n [])) )
+    | inr ge ↦
+        let t : ltb n 16 ≡ false = grind (ge) in
+        let r = shown fuel (n / 16) (omega ge) (omega (le, np)) in
+        let ds = r.0 in
+        ( n % 16 ∷ ds
+        , (ap (λ q. n % 16 + 16 * q) r.1.0 ∙ omega, (omega, r.1.1), more-top (n % 16) ds r.2 r.1.2)
+        , (λ e. cc e)
+        , l ∙ ap (λ c. cond c [] (text_in 16 (n / 16)) ++ [ digit_char 16 (n % 16) ]) t
+            ∙ ap (λ x. x ++ [ digit_char 16 (n % 16) ]) r.3
+            ∙ sym (ap (map (digit_char 16)) (reverse-cons (n % 16) ds) ∙ map-append (digit_char 16) (reverse ds) [ n % 16 ]) )
+    ]
+
+pub shown-in_base : (n : ℕ) → in_base 16 n (text_in 16 n)
+shown-in_base zero = inl (refl, grind)
+shown-in_base (suc n) = inr (shown (suc n) (suc n) omega omega)
+
+pub in_base-below : (n : ℕ) (text : List ℕ) → in_base 16 n text → all_below 128 text
+in_base-below n text (inl z) = subst (all_below 128) (sym z.1) (omega, tt)
+in_base-below n text (inr w) = subst (all_below 128) (sym w.3) (below-map 16 (reverse w.0) omega (below-reverse 16 w.0 w.1.1))
+
+-- ---- Writing
+
+-- One more digit.
+pub text-step : (v d : ℕ) → 0 < v → d < 16 → text_in 16 (v * 16 + d) ≡ text_in 16 v ++ [ digit_char 16 d ]
+text-step v d vp lt =
+    let t : ltb (v * 16 + d) 16 ≡ false = grind (vp) in
+    let q : (v * 16 + d) / 16 ≡ v = omega (lt) in
+    let m : (v * 16 + d) % 16 ≡ d = omega (lt) in
+    text_in-last 16 (v * 16 + d) omega ∙ ap (λ c. cond c [] (text_in 16 ((v * 16 + d) / 16)) ++ [ digit_char 16 ((v * 16 + d) % 16) ]) t
+      ∙ ap (λ x. text_in 16 x ++ [ digit_char 16 ((v * 16 + d) % 16) ]) q ∙ ap (λ x. text_in 16 v ++ [ digit_char 16 x ]) m
+
+pub text-one : (d : ℕ) → d < 16 → text_in 16 d ≡ [ digit_char 16 d ]
+text-one d lt =
+    let t : ltb d 16 ≡ true = grind (lt) in
+    text_in-last 16 d omega ∙ ap (λ c. cond c [] (text_in 16 (d / 16)) ++ [ digit_char 16 (d % 16) ]) t ∙ ap (λ x. [ digit_char 16 x ]) (mod-eq_of_lt lt)
+
+-- The digits of `x` below `16 ^ k`, all `k` of them.
+pub lower_digits : (k x : ℕ) → List ℕ
+lower_digits zero x = []
+lower_digits (suc k) x = digit_char 16 (x / 2 ^ (4 * k) % 16) ∷ lower_digits k x
+
+-- A quotient by four bits less.
+pub quotient-step : (x j : ℕ) → x / 2 ^ (4 * suc j) * 16 + x / 2 ^ (4 * j) % 16 ≡ x / 2 ^ (4 * j)
+quotient-step x j =
+    let e : 4 * suc j ≡ 4 * j + 4 = omega in
+    let h : x / 2 ^ (4 * suc j) ≡ x / 2 ^ (4 * j) / 16 =
+        ap (λ i. x / 2 ^ i) e ∙ ap (λ d. x / d) (pow-add 2 (4 * j) 4) ∙ sym (native.Nat.div-div-eq-div-mul x (2 ^ (4 * j)) (2 ^ 4)) in
+    ap (λ q. q * 16 + x / 2 ^ (4 * j) % 16) h ∙ omega
+
+mod-split : (x D : ℕ) → 0 < D → x % (D * 16) ≡ x % D + D * (x / D % 16)
+mod-split x D dp =
+    let q = x / D in
+    let a = div-add-mod x D in
+    let b = div-add-mod q 16 in
+    let r = x % D + D * (q % 16) in
+    let e : x ≡ r + D * 16 * (q / 16) = grind only (a, ap (λ t. D * t) b) in
+    let le : D * suc (q % 16) ≤ D * 16 = mul-le-mul_left D (mod-lt q {m = 16} omega) in
+    let lt : r < D * 16 = omega (le, native.Nat.mul-suc D (q % 16), mod-lt x dp) in
+    ap (λ t. t % (D * 16)) e ∙ native.Nat.add-mul-mod_self_left r (D * 16) (q / 16) ∙ mod-eq_of_lt lt
+
+pub text-lower : (k v x : ℕ) → 0 < v → text_in 16 (v * 2 ^ (4 * k) + x % 2 ^ (4 * k)) ≡ text_in 16 v ++ lower_digits k x
+unfolding lower_digits
+text-lower zero v x vp =
+    let e : v * 2 ^ (4 * 0) + x % 2 ^ (4 * 0) ≡ v = omega in
+    ap (text_in 16) e ∙ sym (std.List.append-nil (text_in 16 v))
+text-lower (suc k) v x vp =
+    let D = 2 ^ (4 * k) in
+    let d = x / D % 16 in
+    let i : 4 * suc k ≡ 4 * k + 4 = omega in
+    let p : 2 ^ (4 * suc k) ≡ D * 16 = ap (λ j. 2 ^ j) i ∙ pow-add 2 (4 * k) 4 in
+    let m : x % (D * 16) ≡ x % D + D * d = mod-split x D (two-pow-pos (4 * k)) in
+    let e : v * 2 ^ (4 * suc k) + x % 2 ^ (4 * suc k) ≡ (v * 16 + d) * D + x % D =
+        ap (λ q. v * q + x % q) p ∙ ap (λ y. v * (D * 16) + y) m ∙ grind in
+    ap (text_in 16) e ∙ text-lower k (v * 16 + d) x (omega vp) ∙ ap (λ t. t ++ lower_digits k x) (text-step v d vp omega)
+      ∙ append_assoc (text_in 16 v) [ digit_char 16 d ] (lower_digits k x)
+
+-- ---- Reading
+
+pub shows-append : (a c : List ℕ) (x y k : ℕ) → Shows 16 a x → Shows 16 c y → length c ≡ 16 * k → Shows 16 (a ++ c) (y + 2 ^ (64 * k) * x)
+shows-append a c x y k h g len =
+    let f = char_digit 16 in
+    let P = 2 ^ (64 * k) in
+    let mp : map f (a ++ c) ≡ map f a ++ map f c = map-append f a c in
+    let rv = ap reverse mp ∙ reverse-append (map f a) (map f c) in
+    let lr : length (reverse (map f c)) ≡ 16 * k = length-reverse (map f c) ∙ length-map c f ∙ len in
+    let sx : 16 ^ (16 * k) ≡ P = sixteen (16 * k) ∙ ap (λ i. 2 ^ i) omega in
+    let la : 16 ^ length (a ++ c) ≡ 16 ^ length a * P =
+        ap (λ i. 16 ^ i) (native.List.length-append a c ∙ ap (λ i. length a + i) len) ∙ pow-add 16 (length a) (16 * k) ∙ ap (λ i. 16 ^ length a * i) sx in
+    let yl : y < P = subst (λ i. y < i) (ap (λ i. 16 ^ i) len ∙ sx) g.2 in
+    let xl : P * suc x ≤ P * 16 ^ length a = mul-le-mul_left P h.2 in
+    ( subst (all_below 16) (sym mp) (all_below-append 16 (map f a) (map f c) h.0 g.0)
+    , ap (digits_value 16) rv ∙ digits_value-append 16 (reverse (map f c)) (reverse (map f a))
+        ∙ ap (λ i. digits_value 16 (reverse (map f c)) + 16 ^ i * digits_value 16 (reverse (map f a))) lr
+        ∙ ap (λ i. digits_value 16 (reverse (map f c)) + i * digits_value 16 (reverse (map f a))) sx
+        ∙ ap (λ i. i + P * digits_value 16 (reverse (map f a))) g.1 ∙ ap (λ i. y + P * i) h.1
+    , omega (la, yl, xl, mul_comm P (16 ^ length a), native.Nat.mul-suc P x) )
+  where
+    sixteen : (j : ℕ) → 16 ^ j ≡ 2 ^ (4 * j)
+    sixteen zero = refl
+    sixteen (suc j) =
+        let i : 4 * suc j ≡ 4 * j + 4 = omega in
+        pow-suc 16 j ∙ ap (λ q. q * 16) (sixteen j) ∙ sym (ap (λ q. 2 ^ q) i ∙ pow-add 2 (4 * j) 4)
+
+pub shows-none : Shows 16 [] 0
+shows-none = (tt, refl, omega)
+
+pub shows-reads : (t : List ℕ) (n m : ℕ) → t ≢ [] → Shows 16 t n → n ≡ m → reads_in_base 16 t m
+shows-reads t n m ne s e = (ne, s.0, s.1 ∙ e)
+
+-- ---- push_top
+
+-- What `leading_zeros` says of a nonzero limb, as in `Lib.antt`.
+nonzero-bits : (x lz : ℕ) → LeadingZeros 64 x lz → 0 < x → (64 - lz ≡ log2 x + 1) × (2 ^ log2 x ≤ x) × (x < 2 ^ (log2 x + 1))
+nonzero-bits x lz zeros pos =
+    let e : 2 ^ suc (log2 x) ≡ 2 ^ (log2 x + 1) = ap (λ d. 2 ^ d) omega in
+    (omega (zeros.above_one pos), log2_self-le x pos, omega (lt-log2_self x, e))
+
+pub hex-push_top-loop-s-init {𝓁} : hex-push_top-loop-s-init-goal {𝓁}
+hex-push_top-loop-s-init known =
+    elim known.if-x-eq0.branch [
+      inl w ↦ (omega (w.s-is), omega (w.s-is), inl (known.requires, omega (w.s-is), subst (λ i. known.args.x < 2 ^ i) (sym w.s-is) (omega (w.if-x-eq0.is)), λ h. absurd (omega (h, w.s-is))))
+    | inr w ↦
+        let x = known.args.x in
+        let lz = w.leading_zeros.result in
+        let b = nonzero-bits x lz w.leading_zeros.ensures.value (omega (w.if-x-eq0.is)) in
+        let s = known.if-x-eq0.s in
+        let se : s ≡ (67 - lz) / 4 * 4 = w.s-is ∙ w.s.is in
+        let L = log2 x in
+        ( omega se, omega se
+        , inl ( known.requires, omega (se, b.0)
+              , omega (b.2, two-pow-le-two-pow (L + 1) s (omega (se, b.0)))
+              , λ h. omega (b.1, two-pow-le-two-pow (s - 4) L (omega (se, b.0))) ) )
+    ]
+
+pub hex-push_top-loop-s-preserved {𝓁} : hex-push_top-loop-s-preserved-goal {𝓁}
+hex-push_top-loop-s-preserved known =
+    let inv = known.loop-s.invariant in
+    let x = known.args.x in
+    let s = known.loop-s.s in
+    let t = known.s.result in
+    let te : t ≡ s - 4 = known.s.is in
+    let four : 4 ≤ s = omega (inv.0, known.loop-s-test.is) in
+    let j = t / 4 in
+    let je : t ≡ 4 * j = omega (te, inv.0) in
+    let js : s ≡ 4 * suc j = omega (te, je, four) in
+    let Q = x / 2 ^ t in
+    let o : known.borrow-push.new ≡ known.loop-s.out ++ [ digit_char 16 (Q % 16) ] =
+        known.push.ensures.value ∙ ap (λ d. known.loop-s.out ++ [ d ]) known.digit_byte.ensures.value in
+    ( omega (te, inv.0), omega (te, inv.1)
+    , inr (elim inv.2 [
+          inl w ↦
+            let i : s ≡ t + 4 = omega (te, four) in
+            let p : 2 ^ s ≡ 2 ^ t * 16 = ap (λ k. 2 ^ k) i ∙ pow-add 2 t 4 in
+            let small : Q < 16 = (native.Nat.div-lt_iff_lt-mul {k = 2 ^ t} {x = x} {y = 16} (two-pow-pos t)).1 (subst (λ k. x < k) (p ∙ mul_comm (2 ^ t) 16) w.2) in
+            ( o ∙ ap (λ l. l ++ [ digit_char 16 (Q % 16) ]) w.0 ∙ ap (λ d. [ digit_char 16 d ]) (mod-eq_of_lt small) ∙ sym (text-one Q small)
+            , λ h. div-pos (2 ^ t) x (two-pow-pos t) (subst (λ k. 2 ^ k ≤ x) (sym te) (w.3 (omega (h, te)))) )
+        | inr w ↦
+            let v = x / 2 ^ s in
+            let vp : 0 < v = w.1 known.loop-s-test.is in
+            let q : v * 16 + Q % 16 ≡ Q = ap (λ k. x / 2 ^ k * 16 + x / 2 ^ t % 16) js ∙ ap (λ k. x / 2 ^ (4 * suc j) * 16 + x / 2 ^ k % 16) je
+                  ∙ quotient-step x j ∙ ap (λ k. x / 2 ^ k) (sym je) in
+            ( o ∙ ap (λ l. l ++ [ digit_char 16 (Q % 16) ]) w.0 ∙ sym (text-step v (Q % 16) vp omega) ∙ ap (text_in 16) q
+            , λ h. omega (q, vp) )
+        ]) )
+  where
+    div-pos : (d x : ℕ) → 0 < d → d ≤ x → 0 < x / d
+    div-pos d x dp le = (native.Nat.le-div_iff_mul-le {k = d} {x = 1} {y = x} dp).1 (omega le)
+
+-- ---- push_limb
+
+pub hex-push_limb-returns {𝓁} : hex-push_limb-returns-goal {𝓁}
+unfolding lower_digits
+hex-push_limb-returns known v vp e =
+    let x = known.args.x in
+    let last : x / 2 ^ (4 * 0) ≡ x = omega in
+    let m : x % 2 ^ 64 ≡ x = mod-eq_of_lt known.ranges.x in
+    let whole : text_in 16 (v * 2 ^ 64 + x) ≡ text_in 16 v ++ lower_digits 16 x =
+        ap (λ y. text_in 16 (v * 2 ^ 64 + y)) (sym m) ∙ text-lower 16 v x vp in
+    let bytes : List ℕ = known.digit_byte.result ∷ known.digit_byte-2.result ∷ known.digit_byte-3.result ∷ known.digit_byte-4.result ∷ known.digit_byte-5.result ∷ known.digit_byte-6.result ∷ known.digit_byte-7.result ∷ known.digit_byte-8.result ∷ known.digit_byte-9.result ∷ known.digit_byte-10.result ∷ known.digit_byte-11.result ∷ known.digit_byte-12.result ∷ known.digit_byte-13.result ∷ known.digit_byte-14.result ∷ known.digit_byte-15.result ∷ known.digit_byte-16.result ∷ [] in
+    let lowest : digit_char 16 (x % 16) ≡ digit_char 16 (x / 2 ^ (4 * 0) % 16) = ap (λ y. digit_char 16 (y % 16)) (sym last) in
+    let same : bytes ≡ lower_digits 16 x = cc only (known.digit_byte.ensures.value, known.digit_byte-2.ensures.value, known.digit_byte-3.ensures.value, known.digit_byte-4.ensures.value, known.digit_byte-5.ensures.value, known.digit_byte-6.ensures.value, known.digit_byte-7.ensures.value, known.digit_byte-8.ensures.value, known.digit_byte-9.ensures.value, known.digit_byte-10.ensures.value, known.digit_byte-11.ensures.value, known.digit_byte-12.ensures.value, known.digit_byte-13.ensures.value, known.digit_byte-14.ensures.value, known.digit_byte-15.ensures.value, known.digit_byte-16.ensures.value, lowest) in
+    equal_appends known.extend_from_slice.ensures.value ∙ ap (λ l. l ++ bytes) e ∙ ap (λ l. text_in 16 v ++ l) same ∙ sym whole
+
+-- ---- read_limb
+
+table_from : (c k : ℕ) → List ℕ
+table_from c zero = []
+table_from c (suc k) = char_digit 16 c ∷ table_from (suc c) k
+
+table-get : (k c i : ℕ) → i < k → get_or (table_from c k) i 0 ≡ char_digit 16 (c + i)
+unfolding table_from
+table-get zero c i h = absurd (omega h)
+table-get (suc k) c zero h = let e : c ≡ c + 0 = omega in ap (char_digit 16) e
+table-get (suc k) c (suc i) h = (let e : suc c + i ≡ c + suc i = omega in table-get k (suc c) i (omega h) ∙ ap (char_digit 16) e)
+
+table-length : (k c : ℕ) → length (table_from c k) ≡ k
+unfolding table_from
+table-length zero c = refl
+table-length (suc k) c = ap suc (table-length k (suc c))
+
+table-entry-is : (c v : ℕ) → c < 256 → get_elem? (table_from 0 256) c ≡ some v → v ≡ char_digit 16 c
+table-entry-is c v lt e =
+    let l : c < length (table_from 0 256) = omega (table-length 256 0, lt) in
+    let z : 0 + c ≡ c = omega in
+    element-get (table_from 0 256) c v l e ∙ table-get 256 0 c lt ∙ ap (char_digit 16) z
+
+pub hex-read_limb-loop-i-preserved {𝓁} : hex-read_limb-loop-i-preserved-goal {𝓁}
+unfolding table_from
+hex-read_limb-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let f = char_digit 16 in
+    let lt : i < length xs = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let c = known.element-bytes.value in
+    let g : c ≡ get_or xs i 0 = element-get xs i c lt known.element-bytes.is in
+    let d = known.element-value.value in
+    let dc : d ≡ f c = table-entry-is c d known.ranges-bytes.value known.element-value.is in
+    let ie : known.i.result ≡ suc i = omega (known.i.is) in
+    let tk : take known.i.result xs ≡ take i xs ++ [ c ] = ap (λ k. take k xs) ie ∙ take-suc xs i 0 lt ∙ ap (λ y. take i xs ++ [ y ]) (sym g) in
+    let X = known.loop-i.x in
+    let ln : length (take i xs) ≡ i = native.List.length-take_of_le i xs (omega lt) in
+    ( omega (ie, lt)
+    , (λ a.
+        let two = both known.loop-i.all (ltb d 16) (sym known.all.is ∙ a) in
+        let dl : d < 16 = grind (two.1) in
+        let s = inv.1 two.0 in
+        let r = shows-snoc 16 (take i xs) X c d omega s dl (sym dc) in
+        let hi : 16 ^ length (take i xs) ≤ 16 ^ 15 = subst (λ k. 16 ^ k ≤ 16 ^ 15) (sym ln) (native.Nat.pow-le-pow_right {n = 16} omega {i = i} {j = 15} (omega (lt, known.requires))) in
+        let xl : X < 16 ^ 15 = omega (s.2, hi) in
+        let w : known.wrapping_add-x.result ≡ d + 16 * X = known.wrapping_add-x.ensures.value ∙ wraps X d xl dl in
+        subst (λ t. Shows 16 t known.wrapping_add-x.result) (sym tk) (subst (Shows 16 (take i xs ++ [ c ])) (sym w) r))
+    , (λ a h.
+        let h2 : all_below 16 (map f (take i xs) ++ [ f c ]) = subst (all_below 16) (ap (map f) tk ∙ map-append f (take i xs) [ c ]) h in
+        let dl : ltb d 16 ≡ true = let q = (all_below-right 16 (map f (take i xs)) [ f c ] h2).0 in grind (q, dc) in
+        let al : known.loop-i.all ≡ false = left-false known.loop-i.all (ltb d 16) (sym known.all.is ∙ a) dl in
+        inv.2 al (all_below-left 16 (map f (take i xs)) [ f c ] h2)) )
+  where
+    wraps : (X d : ℕ) → X < 16 ^ 15 → d < 16 → (X * 2 ^ 4 % 2 ^ 64 + d) % 2 ^ 64 ≡ d + 16 * X
+    wraps X d a b = omega (a, b)
+    both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+    both true true e = (refl, refl)
+    both true false e = absurd (cc e)
+    both false b e = absurd (cc e)
+    left-false : (a b : Bool) → a && b ≡ false → b ≡ true → a ≡ false
+    left-false false b e h = refl
+    left-false true true e h = e
+    left-false true false e h = refl ∙ absurd (cc h)
+
+pub hex-read_limb-returns-clause-other {𝓁} : hex-read_limb-returns-clause-other-goal {𝓁}
+hex-read_limb-returns-clause-other known a h =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let e : known.loop-i.i ≡ length xs = omega (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+    inv.2 a (subst (λ t. all_below 16 (map (char_digit 16) t)) (sym (ap (λ k. take k xs) e ∙ take-length xs)) h)
+
+-- ---- to_hex_bytes
+
+pub hex-impl-Natural-to_hex_bytes-loop-i-init {𝓁} : hex-impl-Natural-to_hex_bytes-loop-i-init-goal {𝓁}
+hex-impl-Natural-to_hex_bytes-loop-i-init known =
+    let xs = known.in-Large.limbs in
+    let i = known.i.result in
+    let v = known.element-value.value in
+    let long = known.invariant_of-self.long in
+    let lt : i < length xs = omega (known.i.is, known.len.ensures.value, long) in
+    let de : known.deref.result.now ≡ xs = grind_qf (known.deref.ensures.value) in
+    let g : v ≡ get_or xs i 0 = element-get xs i v lt (cc (known.element-value.is, de)) in
+    let ie : i ≡ length xs - 1 = omega (known.i.is, known.len.ensures.value) in
+    let nz : v ≢ 0 = λ z. known.invariant_of-self.trimmed (ap (λ k. get_or xs k 0) (sym ie) ∙ sym g ∙ z) in
+    let si : suc i ≡ length xs = omega (ie, lt) in
+    let dr : value (drop i xs) ≡ v = ap value (drop-eq-get_or-cons xs i 0 lt) ∙ ap (λ k. value (get_or xs i 0 ∷ drop k xs)) si
+          ∙ ap (λ t. value (get_or xs i 0 ∷ t)) (drop-length xs) ∙ omega (g) in
+    (lt, known.push_top-in-Large.ensures.value ∙ ap (text_in 16) (sym dr), omega (dr, nz))
+
+pub hex-impl-Natural-to_hex_bytes-loop-i-preserved {𝓁} : hex-impl-Natural-to_hex_bytes-loop-i-preserved-goal {𝓁}
+hex-impl-Natural-to_hex_bytes-loop-i-preserved known =
+    let xs = known.in-Large.limbs in
+    let inv = known.loop-i.invariant in
+    let i = known.i-2.result in
+    let v = known.element-value-2.value in
+    let lt : i < length xs = omega (known.i-2.is, inv.0) in
+    let de : known.deref-in-Large.result.now ≡ xs = grind_qf (known.deref-in-Large.ensures.value) in
+    let g : v ≡ get_or xs i 0 = element-get xs i v lt (cc (known.element-value-2.is, de)) in
+    let si : suc i ≡ known.loop-i.i = omega (known.i-2.is, known.loop-i-test.is) in
+    let V = value (drop known.loop-i.i xs) in
+    let dr : value (drop i xs) ≡ V * 2 ^ 64 + v = ap value (drop-eq-get_or-cons xs i 0 lt) ∙ ap (λ k. value (get_or xs i 0 ∷ drop k xs)) si ∙ omega (g) in
+    (lt, known.push_limb.ensures.value V inv.2 inv.1 ∙ ap (text_in 16) (sym dr), omega (dr, inv.2))
+
+-- ---- from_hex_bytes
+
+pub hex-impl-Natural-from_hex_bytes-loop-rest-init {𝓁} : hex-impl-Natural-from_hex_bytes-loop-rest-init-goal {𝓁}
+hex-impl-Natural-from_hex_bytes-loop-rest-init known =
+    let e = known.with_capacity-limbs.ensures.value in
+    ( omega (known.if-len-eq0.is, known.len.ensures.value)
+    , ([], sym (std.List.append-nil known.args.bytes.now), subst (λ l. Shows 16 [] (value l)) (sym e) shows-none, sym (ap (λ l. 16 * length l) e)) )
+
+pushed : (limbs new : List ℕ) (x : ℕ) → new ≡ limbs ++ [ x ] → value new ≡ value limbs + 2 ^ (64 * length limbs) * x
+pushed limbs new x e =
+    let one : value [ x ] ≡ x = omega in
+    ap value e ∙ value-append limbs [ x ] ∙ ap (λ y. value limbs + 2 ^ (64 * length limbs) * y) one
+
+-- A byte that isn't a digit spoils the whole.
+spoiled : (text a c : List ℕ) (n : ℕ) → text ≡ a ++ c → reads_in_base 16 text n → all_below 16 (map (char_digit 16) a) × all_below 16 (map (char_digit 16) c)
+spoiled text a c n e r =
+    let f = char_digit 16 in
+    let h : all_below 16 (map f a ++ map f c) = subst (all_below 16) (ap (map f) e ∙ map-append f a c) r.1 in
+    (all_below-left 16 (map f a) (map f c) h, all_below-right 16 (map f a) (map f c) h)
+
+pub hex-impl-Natural-from_hex_bytes-returns-then-not-all-clause-none {𝓁} : hex-impl-Natural-from_hex_bytes-returns-then-not-all-clause-none-goal {𝓁}
+hex-impl-Natural-from_hex_bytes-returns-then-not-all-clause-none known _ n r =
+    let inv = known.loop-rest.invariant.1 in
+    let R = known.loop-rest.rest.now in
+    let m = known.len-4.result - 16 in
+    let h = (spoiled known.args.bytes.now R inv.0 n inv.1 r).0 in
+    let k = spoiled R (take m R) (drop m R) (digits_value 16 (reverse (map (char_digit 16) R))) (sym (take-append-drop m R))
+        ((λ e. absurd (omega (known.loop-rest.invariant.0, ap length e))), h, refl) in
+    known.read_limb-x.ensures.other known.if-not-all.is (subst (λ t. all_below 16 (map (char_digit 16) t)) (sym known.split_at-front.ensures.rest) k.1)
+
+pub hex-impl-Natural-from_hex_bytes-loop-rest-preserved {𝓁} : hex-impl-Natural-from_hex_bytes-loop-rest-preserved-goal {𝓁}
+hex-impl-Natural-from_hex_bytes-loop-rest-preserved known =
+    let inv = known.loop-rest.invariant.1 in
+    let R = known.loop-rest.rest.now in
+    let m = known.len-4.result - 16 in
+    let F = known.split_at-front.result.0.now in
+    let L = known.split_at-front.result.1.now in
+    let limbs = known.loop-rest.limbs in
+    let big : 16 < length R = omega (known.loop-rest-test.is, known.len-3.ensures.value) in
+    let me : m ≡ length R - 16 = omega (known.len-4.ensures.value) in
+    let re : R ≡ F ++ L = sym (take-append-drop m R) ∙ ap (λ t. t ++ drop m R) (sym known.split_at-front.ensures.front) ∙ ap (λ t. F ++ t) (sym known.split_at-front.ensures.rest) in
+    let fl : length F ≡ m = ap length known.split_at-front.ensures.front ∙ native.List.length-take_of_le m R (omega me) in
+    let ll : length L ≡ 16 = ap length known.split_at-front.ensures.rest ∙ native.List.length-drop m R ∙ omega (me, big) in
+    let s = shows-append L inv.0 known.read_limb-x.result.0 (value limbs) (length limbs) (known.read_limb-x.ensures.digits known.if-not-all.is) inv.2 inv.3 in
+    let ve : value known.borrow-push.new ≡ value limbs + 2 ^ (64 * length limbs) * known.read_limb-x.result.0 = pushed limbs _ _ known.push.ensures.value in
+    ( omega (fl, me, big)
+    , ( L ++ inv.0, inv.1 ∙ ap (λ t. t ++ inv.0) re ∙ append_assoc F L inv.0
+    , subst (Shows 16 (L ++ inv.0)) (sym ve) s
+    , native.List.length-append L inv.0 ∙ omega (ll, inv.3, ap length known.push.ensures.value, native.List.length-append limbs [ known.read_limb-x.result.0 ])) )
+
+pub hex-impl-Natural-from_hex_bytes-returns-then-not-all-2-clause-none {𝓁} : hex-impl-Natural-from_hex_bytes-returns-then-not-all-2-clause-none-goal {𝓁}
+hex-impl-Natural-from_hex_bytes-returns-then-not-all-2-clause-none known _ n r =
+    let inv = known.loop-rest.invariant.1 in
+    known.read_limb-x-2.ensures.other known.if-not-all-2.is (spoiled known.args.bytes.now known.loop-rest.rest.now inv.0 n inv.1 r).0
+
+pub hex-impl-Natural-from_hex_bytes-returns-clause-some {𝓁} : hex-impl-Natural-from_hex_bytes-returns-clause-some-goal {𝓁}
+hex-impl-Natural-from_hex_bytes-returns-clause-some known n e =
+    let inv = known.loop-rest.invariant.1 in
+    let R = known.loop-rest.rest.now in
+    let limbs = known.loop-rest.limbs in
+    let s = shows-append R inv.0 known.read_limb-x-2.result.0 (value limbs) (length limbs) (known.read_limb-x-2.ensures.digits known.if-not-all-2.is) inv.2 inv.3 in
+    let ne : known.args.bytes.now ≡ [] → ⊥ = λ z. known.if-len-eq0.is (known.len.ensures.value ∙ ap length z) in
+    let ve = pushed limbs known.borrow-push-2.new known.read_limb-x-2.result.0 known.push-2.ensures.value in
+    shows-reads known.args.bytes.now (value limbs + 2 ^ (64 * length limbs) * known.read_limb-x-2.result.0) n ne (subst (λ t. Shows 16 t (value limbs + 2 ^ (64 * length limbs) * known.read_limb-x-2.result.0)) (sym inv.1) s) (sym ve ∙ sym known.from_owned_limbs_asc.ensures.value ∙ some-same e)
+  where
+    some-same : {a b : ℕ} → some a ≡ some b → a ≡ b
+    some-same e = cc e
+
+-- ---- in_base_bytes
+
+pub strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-shows {𝓁} : strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-shows-goal {𝓁}
+strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-shows known =
+    let n = known.args.self.now in
+    subst (λ b. in_base b n known.to_hex_bytes.result) (sym known.if-b-eq16.is)
+      (subst (in_base 16 n) (sym known.to_hex_bytes.ensures.value) (shown-in_base n))
+
+pub strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-ascii {𝓁} : strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-ascii-goal {𝓁}
+strings-impl-Natural-in_base_bytes-returns-then-b-eq16-clause-ascii known =
+    let n = known.args.self.now in
+    subst (all_below 128) (sym known.to_hex_bytes.ensures.value) (in_base-below n (text_in 16 n) (shown-in_base n))

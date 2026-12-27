@@ -298,7 +298,16 @@ Next, in order:
    only the middle limbs of `x y²` and the high ones of the correction (`limbs_product::mul_from`):
    the bracket of the step before proves that the limbs it leaves out are 0. 1.04× faster at 16
    limbs, 1.17× at 32, 1.28× at 64 and 1.16× at 256, with the same results.
-16. **Next**: text and primitive floats (step 8).
+16. **Done 2026-12-27**: the hexadecimal format, for both float types. `to_hex_string` and `{:#x}`
+   write the exact value and the precision (`0x1.8#2`), as Malachite does for its
+   `ComparableFloat`; `from_hex_string` reads it back. The contracts name one text for each float
+   (`hex_text`) and at most one float for each text (`ReadsHex`), and `hex-round-trip` proves that
+   every valid float is read from its own text, in either case. The text of 16005 mixed floats is
+   the same as Malachite's, in both cases (`benches/float_hex`). Writing is 2.4× as fast as
+   Malachite's at one limb and 5× at 4096; reading 1.5× and 8.7×. Malachite's plain `Float`
+   leaves out the precision; Turquoise's has it.
+17. **Next**, the rest of step 8, in this order: conversions with `f64` and `f32`, decimal input
+   (which brings in Azurite's bracket of a power of ten), shortest decimal output.
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 

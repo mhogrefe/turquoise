@@ -1,0 +1,123 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `Float`s as hexadecimal text, exactly and with the precision, as `0x1.8#2`: a
+//! `BigExponentFloat`'s text (`big_exponent_float/src/hex.rt`), and `-0x0.0` for `-0`.
+
+use std::fmt::{self, Formatter, LowerHex, UpperHex};
+
+use std::string::String;
+
+use base::conversion::CheckedFrom;
+use big_exponent_float::BigExponentFloat;
+use big_exponent_float::hex::finite_hex;
+use integer::Integer;
+
+use crate::Float;
+
+ghost { from Rattle.std.specs.Fmt use WritesSome, exactly };
+ghost { from std.List use ◌++◌ };
+
+impl Float {
+    /// The text of `self`, with or without `0x` and in either case.
+    #[total]
+    fn hex_string(&self, prefixed: bool, upper: bool) -> String
+        ensures { result ≡ specs.Hex.hex_text prefixed upper self.now }
+    {
+        match self {
+            Float::NaN => String::from("NaN"),
+            Float::Infinity(true) => String::from("Infinity"),
+            Float::Infinity(false) => String::from("-Infinity"),
+            Float::Zero(true) => String::from(if prefixed { "0x0.0" } else { "0.0" }),
+            Float::Zero(false) => String::from(if prefixed { "-0x0.0" } else { "-0.0" }),
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                finite_hex(*sign, prefixed, upper, &Integer::from(*exponent), *precision, significand)
+            }
+        }
+    }
+
+    /// The exact value in hexadecimal and the precision, as `0x1.8#2`: what `{:#x}` writes.
+    /// `from_hex_string` reads it back as the same float.
+    #[total]
+    pub fn to_hex_string(&self) -> String
+        ensures { result ≡ specs.Hex.hex_text true false self.now }
+    {
+        self.hex_string(true, false)
+    }
+
+    /// `to_hex_string` with capital digits, as `0xFF.0#8`: what `{:#X}` writes.
+    #[total]
+    pub fn to_hex_string_upper(&self) -> String
+        ensures { result ≡ specs.Hex.hex_text true true self.now }
+    {
+        self.hex_string(true, true)
+    }
+
+    #[total]
+    fn fmt_hex(&self, f: &mut Formatter<'_>, upper: bool) -> fmt::Result
+        ensures {
+            WritesSome (λ it. Some it) (λ _. Some false)
+              (exactly (specs.Hex.hex_text false upper self.now)) f.old f.new result
+        }
+    {
+        match self {
+            Float::Zero(sign) => f.pad_integral(*sign, "0x", "0.0"),
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                let text = finite_hex(true, false, upper, &Integer::from(*exponent), *precision, significand);
+                f.pad_integral(*sign, "0x", text.as_str())
+            }
+            Float::Infinity(sign) => f.pad_integral(*sign, "", "Infinity"),
+            Float::NaN => f.pad_integral(true, "", "NaN"),
+        }
+    }
+
+    /// The float that `text` stands for, in the form that `to_hex_string` writes: digits on both
+    /// sides of the point, perhaps an exponent, and `#` with the precision. `None` if it isn't in
+    /// that form, isn't exact at that precision, or its exponent is out of range.
+    #[total]
+    pub fn from_hex_string(text: &str) -> Option<Float>
+        ensures { (x : specs.Value.FloatModel) → (result ≡ Some x) ↔ specs.Hex.ReadsHex text.now x }
+    {
+        if text == "-0x0.0" {
+            return Some(Float::Zero(false));
+        }
+        match BigExponentFloat::from_hex_string(text) {
+            None => None,
+            Some(BigExponentFloat::NaN) => Some(Float::NaN),
+            Some(BigExponentFloat::Infinity(s)) => Some(Float::Infinity(s)),
+            Some(BigExponentFloat::Zero) => Some(Float::Zero(true)),
+            Some(BigExponentFloat::Finite { sign, exponent, precision, significand, .. }) => {
+                match i64::checked_from(&exponent) {
+                    Some(e) => {
+                        if -1073741823 <= e && e <= 1073741823 {
+                            Some(Float::Finite { sign, exponent: e, precision, significand })
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                }
+            }
+        }
+    }
+}
+
+/// `{:#x}` writes `to_hex_string`'s text, and `{:x}` the same without `0x`.
+impl LowerHex for Float {
+    ghost shows = { λ x. Some (exactly (specs.Hex.hex_text false false x)) };
+
+    #[total]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.fmt_hex(f, false)
+    }
+}
+
+/// `{:#X}` writes `to_hex_string_upper`'s text, and `{:X}` the same without `0x`.
+impl UpperHex for Float {
+    ghost shows = { λ x. Some (exactly (specs.Hex.hex_text false true x)) };
+
+    #[total]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.fmt_hex(f, true)
+    }
+}

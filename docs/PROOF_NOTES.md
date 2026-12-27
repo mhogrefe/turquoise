@@ -2121,3 +2121,27 @@ the Toom-3 notes:
   calls. Timing each product by itself showed it, and gave the threshold.
 - **Try a lower threshold before keeping it.** Turning the short products off below 10 limbs looked
   right from the table of single products and made 16 to 64 limbs slower.
+
+## Hexadecimal text (2026-12-27)
+
+- **Specify a reader by a relation, and prove the round trip as a lemma.** `ReadsHex text x` says
+  what a text means without saying how it is parsed, and the reader's contract is `result ≡ Some x`
+  exactly when it holds. The writer's contract is an equation with a function, `hex_text`. That every
+  float is read from its own text is then a lemma about the two specs, with no code in it.
+- **`(x) → (result ≡ Some x) ↔ P x` covers `None` too**, and shows that `P` holds of at most one `x`.
+- **A parser's completeness is about where the text can be cut.** Each search promises its answer
+  for *every* way to write the text as `a ++ c ∷ b` with no `c` in `a` (`position`), or with only
+  digits in `b` (`numeral_start`). The caller hands it the parts that the spec names.
+- **Loop over a number's digits with the text of a quotient.** The invariant `out ≡ text_in 16 (x / 2^s)`
+  has no list of digits in it, and `text-step` adds one. `push_limb`'s contract is the same fact for 16
+  digits, for every `v` that the text before it may stand for.
+- **Write a function on lists in the order in which the code lists the bytes.** `lower_digits 16 x`
+  computes to the 16 bytes of `push_limb`'s array, so `cc` with the 16 calls' facts proves it.
+- **A table of 256 bytes is checked by computing.** `table_from 0 256` unfolds to the table, and an
+  induction says what its entries are.
+- **Name a goal's constant by the list it equals.** `hex-DIGITS-value` could not be imported, but a
+  lemma about `table_from 0 256`, used under `unfolding table_from`, applies to it.
+- **A capacity is a goal**: `16 * limbs.len()` may be `2^64`, as far as `Vec`'s length is known. It is
+  only a hint, so it saturates.
+- **Two planted bugs were refused for the wrong reason**: they changed the shape of a branch, and so
+  the names of its facts. Plant a changed constant, not a changed branch.
