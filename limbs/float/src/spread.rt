@@ -1,0 +1,141 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding a significand to fewer bits, written with a length of its own: `round_spread` rounds a
+//! number of `n` limbs with its top bit set to `q` bits, and puts them at the top of `l` limbs. The
+//! kept limbs are copied once, to their final place, or stay where they are (`round_spread_owned`).
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+
+use crate::{clear_low_bits, round_up, set_top};
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+/// `⌊x / 2^(64j + pad)⌋ · 2^(64z + pad)`: limb `j` of `x` and those above it, on `z` zero limbs, with
+/// the low `pad` bits of the lowest one cleared.
+#[total]
+pub fn floor_spread(xs: &[u64], j: usize, z: usize, pad: u64) -> Vec<u64>
+    requires some { j < length xs.now }
+    requires short { pad < 64 }
+    requires fits { z + length xs.now < 2 ^ 64 }
+    ensures value { value result ≡ value xs.now / 2 ^ (64 * j + pad) * 2 ^ (64 * z + pad) }
+    ensures length { length result ≡ z + (length xs.now - j) }
+{
+    let mut ys = Vec::with_capacity(z + (xs.len() - j));
+    ys.resize_with_copies(z, 0);
+    ys.extend_from_slice(&xs[j..]);
+    let (_, high) = ys.split_at_mut(z);
+    clear_low_bits(high, pad);
+    ys
+}
+
+/// The low `64z + pad` bits cleared, in the number's own buffer.
+#[total]
+pub fn floor_spread_owned(mut xs: Vec<u64>, z: usize, pad: u64) -> Vec<u64>
+    requires some { z < length xs }
+    requires short { pad < 64 }
+    ensures value { value result ≡ value xs / 2 ^ (64 * z + pad) * 2 ^ (64 * z + pad) }
+    ensures length { length result ≡ length xs }
+{
+    let (low, high) = xs.split_at_mut(z);
+    low.fill(0);
+    clear_low_bits(high, pad);
+    xs
+}
+
+/// Adds `2^(64z + pad)` to a multiple of it. If that carries out of the top limb the result is the
+/// next power of 2, and the limbs are made that of the last, `2^(64n - 1)`.
+#[total]
+#[inline(always)]
+pub fn add_unit(xs: &mut [u64], z: usize, pad: u64) -> bool
+    requires some { z < length xs.old }
+    requires short { pad < 64 }
+    requires multiple { value xs.old % 2 ^ (64 * z + pad) ≡ 0 }
+    ensures carry { result ≡ eqb (value xs.old + 2 ^ (64 * z + pad)) (2 ^ (64 * length xs.old)) }
+    ensures value { value xs.new ≡ cond result (2 ^ (64 * length xs.old - 1)) (value xs.old + 2 ^ (64 * z + pad)) }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let (_, high) = xs.split_at_mut(z);
+    let carry = limbs_add::add_limb_in_place(high, 1u64 << pad);
+    if carry {
+        set_top(xs);
+    }
+    carry
+}
+
+/// A number of `n` limbs with its top bit set, rounded to `q` bits by `rm`, at the top of `l` limbs.
+/// Also whether the rounding carried to `2^q`, in which case the limbs are those of `2^(q-1)`, and
+/// how the rounded number compares.
+#[total]
+pub fn round_spread(xs: &[u64], q: u64, l: usize, rm: RoundingMode) -> (Vec<u64>, bool, Ordering)
+    requires prec_pos { 1 ≤ q }
+    requires at_least { q ≤ 64 * length xs.now }
+    requires needed { 2 ^ (64 * length xs.now - 1) ≤ value xs.now }
+    requires room { (q + 63) / 64 ≤ l }
+    requires fits { l + length xs.now < 2 ^ 64 }
+    ensures length { length result.0 ≡ l }
+    ensures carry { result.1 ≡ eqb (round_div rm (value xs.now) (2 ^ (64 * length xs.now - q))) (2 ^ q) }
+    ensures value {
+        value result.0 ≡ cond result.1 (2 ^ (64 * l - 1)) (round_div rm (value xs.now) (2 ^ (64 * length xs.now - q)) * 2 ^ (64 * l - q))
+    }
+    ensures order {
+        result.2 ≡ nat_cmp (round_div rm (value xs.now) (2 ^ (64 * length xs.now - q)) * 2 ^ (64 * length xs.now - q)) (value xs.now)
+    }
+{
+    let k = ((q as u128 + 63) / 64) as usize;
+    let pad = (64 - q % 64) % 64;
+    let n = xs.len();
+    let (exact, up) = round_up(xs, 64 * (n - k) as u128 + pad as u128, rm);
+    let mut ys = floor_spread(xs, n - k, l - k, pad);
+    let mut carry = false;
+    if up {
+        carry = add_unit(&mut ys, l - k, pad);
+    }
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (ys, carry, o)
+}
+
+/// `round_spread` at the number's own length, in its own buffer.
+#[total]
+pub fn round_spread_owned(xs: Vec<u64>, q: u64, rm: RoundingMode) -> (Vec<u64>, bool, Ordering)
+    requires prec_pos { 1 ≤ q }
+    requires at_least { q ≤ 64 * length xs }
+    requires needed { 2 ^ (64 * length xs - 1) ≤ value xs }
+    ensures length { length result.0 ≡ length xs }
+    ensures carry { result.1 ≡ eqb (round_div rm (value xs) (2 ^ (64 * length xs - q))) (2 ^ q) }
+    ensures value {
+        value result.0 ≡ cond result.1 (2 ^ (64 * length xs - 1)) (round_div rm (value xs) (2 ^ (64 * length xs - q)) * 2 ^ (64 * length xs - q))
+    }
+    ensures order {
+        result.2 ≡ nat_cmp (round_div rm (value xs) (2 ^ (64 * length xs - q)) * 2 ^ (64 * length xs - q)) (value xs)
+    }
+{
+    let k = ((q as u128 + 63) / 64) as usize;
+    let pad = (64 - q % 64) % 64;
+    let z = xs.len() - k;
+    let (exact, up) = round_up(&xs, 64 * z as u128 + pad as u128, rm);
+    let mut ys = floor_spread_owned(xs, z, pad);
+    let mut carry = false;
+    if up {
+        carry = add_unit(&mut ys, z, pad);
+    }
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (ys, carry, o)
+}

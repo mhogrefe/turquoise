@@ -1,0 +1,182 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding a finite float to an integer that a given precision holds, in one rounding (Azurite's
+//! `roundToIntegerPrecRound`; `specs/Whole.antt`). For `2^(e-1) ≤ |x| < 2^e` with `e ≥ 1`, the
+//! integers of at most `p` bits next to `x` are the floats of `min p e` bits next to it, so this is
+//! rounding to that many bits, and then writing the result at precision `p`.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::BigExponentFloat;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Whole use is-whole-float as is_whole_float };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+ghost { from std.Logic use ◌↔◌ };
+
+/// `m`, of exactly `b` bits, `b` a multiple of 64, rounded to `q` bits by `rm`, and shifted up to the
+/// width of `prec ≥ q` bits (`limbs_float::round_spread`); whether the rounding carried to `2^q`, in
+/// which case the significand is a power of 2; and how the rounded number compares.
+#[total]
+fn whole_significand(m: &Natural, b: u128, q: u64, prec: u64, rm: RoundingMode) -> (Natural, bool, Ordering)
+    requires q_pos { 1 ≤ q }
+    requires at_least { q ≤ b }
+    requires room { q ≤ prec }
+    requires limbs { b % 64 ≡ 0 }
+    requires low { 2 ^ (b - 1) ≤ m.now }
+    requires high { m.now < 2 ^ b }
+    ensures carry { result.1 ≡ eqb (round_div rm m.now (2 ^ (b - q))) (2 ^ q) }
+    ensures significand {
+        result.0 ≡ cond result.1 (2 ^ (64 * ((prec + 63) / 64) - 1)) (round_div rm m.now (2 ^ (b - q)) * 2 ^ (64 * ((prec + 63) / 64) - q))
+    }
+    ensures order { result.2 ≡ nat_cmp (round_div rm m.now (2 ^ (b - q)) * 2 ^ (b - q)) m.now }
+{
+    if prec <= 64 {
+        // One word: no `Vec` for the rounded limbs.
+        let (w, carry, o) = match m {
+            Natural::Small(x) => {
+                let xs = [*x];
+                limbs_float::round_word(&xs, b, q, rm)
+            }
+            Natural::Large { limbs, .. } => limbs_float::round_word(limbs, b, q, rm),
+        };
+        return (Natural::Small(w), carry, o);
+    }
+    let l = ((prec as u128 + 63) / 64) as usize;
+    let (limbs, carry, o) = match m {
+        Natural::Small(x) => {
+            let xs = [*x];
+            limbs_float::round_spread(&xs, q, l, rm)
+        }
+        Natural::Large { limbs, .. } => limbs_float::round_spread(limbs, q, l, rm),
+    };
+    (Natural::from_owned_limbs_asc(limbs), carry, o)
+}
+
+/// `whole_significand` for an `m` it may consume.
+#[total]
+fn whole_significand_owned(m: Natural, b: u128, q: u64, prec: u64, rm: RoundingMode) -> (Natural, bool, Ordering)
+    requires q_pos { 1 ≤ q }
+    requires at_least { q ≤ b }
+    requires room { q ≤ prec }
+    requires limbs { b % 64 ≡ 0 }
+    requires low { 2 ^ (b - 1) ≤ m }
+    requires high { m < 2 ^ b }
+    ensures carry { result.1 ≡ eqb (round_div rm m (2 ^ (b - q))) (2 ^ q) }
+    ensures significand {
+        result.0 ≡ cond result.1 (2 ^ (64 * ((prec + 63) / 64) - 1)) (round_div rm m (2 ^ (b - q)) * 2 ^ (64 * ((prec + 63) / 64) - q))
+    }
+    ensures order { result.2 ≡ nat_cmp (round_div rm m (2 ^ (b - q)) * 2 ^ (b - q)) m }
+{
+    if prec <= 64 {
+        // One word: no `Vec` for the rounded limbs.
+        let (w, carry, o) = match &m {
+            Natural::Small(x) => {
+                let xs = [*x];
+                limbs_float::round_word(&xs, b, q, rm)
+            }
+            Natural::Large { limbs, .. } => limbs_float::round_word(limbs, b, q, rm),
+        };
+        return (Natural::Small(w), carry, o);
+    }
+    let l = ((prec as u128 + 63) / 64) as usize;
+    let (limbs, carry, o) = match m {
+        Natural::Small(x) => {
+            let xs = [x];
+            limbs_float::round_spread(&xs, q, l, rm)
+        }
+        Natural::Large { limbs, .. } => {
+            if limbs.len() == l {
+                limbs_float::round_spread_owned(limbs, q, rm)
+            } else {
+                limbs_float::round_spread(&limbs, q, l, rm)
+            }
+        }
+    };
+    (Natural::from_owned_limbs_asc(limbs), carry, o)
+}
+
+impl BigExponentFloat {
+    /// Whether `m · 2^(e - w)` is an integer, for a significand `m` of precision `precision` and `w`
+    /// bits: whether its bits below the point are 0.
+    #[total]
+    pub fn is_whole_parts(e: u64, precision: u64, significand: &Natural) -> bool
+        requires exponent_pos { 1 ≤ e }
+        requires aligned { specs.Value.Aligned precision significand.now }
+        ensures { (sign : _) → (result ≡ true) ↔ specs.Whole.IsInteger (specs.Value.finite_value sign (pos e) precision significand.now) }
+    {
+        let width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+        width <= e as u128 || significand.divisible_by_power_of_two(width - e as u128)
+    }
+
+    /// `±m · 2^(e - w)`, for `e ≥ 1`, rounded by `rm` to an integer of precision `prec`: the
+    /// significand, whether the exponent goes up by one, and how the result compares. One pass over
+    /// the bits kept, and one allocation.
+    pub fn whole_round_parts<level l>(sign: bool, e: u64, precision: u64, significand: &Natural, prec: u64, rm: RoundingMode)
+        -> (Natural, bool, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exponent_pos { 1 ≤ e }
+        requires aligned { specs.Value.Aligned precision significand.now }
+        requires exact { rm ≡ Exact → is_whole_float {R = ℝ} prec (fin (rat (specs.Value.finite_value sign (pos e) precision significand.now))) }
+        ensures rounds {
+            specs.Whole.RoundsWhole {R = ℝ} prec rm (specs.Value.to_val (specs.Value.finite sign (pos e) precision significand.now))
+                (specs.Value.finite sign (cond result.1 (pos e +ℤ pos 1) (pos e)) prec result.0, result.2)
+        }
+        ensures aligned { specs.Value.Aligned prec result.0 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let q = if prec <= e { prec } else { e };
+        let old_width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+        let new_width = prec as u128 + ((64 - prec % 64) % 64) as u128;
+        if old_width <= q as u128 {
+            // No bits below the point, and all of them fit.
+            return (significand << (new_width - old_width), false, Ordering::Equal);
+        }
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        prove! { rm ≡ Exact → significand.now % 2 ^ (old_width - q) ≡ 0 };
+        let (m, carry, o) = whole_significand(significand, old_width, q, prec, y_rm);
+        (m, carry, if sign { o } else { o.reverse() })
+    }
+
+    /// `whole_round_parts` for a significand it may consume: rounded in its own buffer if the result
+    /// has as many limbs.
+    pub fn whole_round_parts_owned<level l>(sign: bool, e: u64, precision: u64, significand: Natural, prec: u64, rm: RoundingMode)
+        -> (Natural, bool, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exponent_pos { 1 ≤ e }
+        requires aligned { specs.Value.Aligned precision significand }
+        requires exact { rm ≡ Exact → is_whole_float {R = ℝ} prec (fin (rat (specs.Value.finite_value sign (pos e) precision significand))) }
+        ensures rounds {
+            specs.Whole.RoundsWhole {R = ℝ} prec rm (specs.Value.to_val (specs.Value.finite sign (pos e) precision significand))
+                (specs.Value.finite sign (cond result.1 (pos e +ℤ pos 1) (pos e)) prec result.0, result.2)
+        }
+        ensures aligned { specs.Value.Aligned prec result.0 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let q = if prec <= e { prec } else { e };
+        let old_width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+        let new_width = prec as u128 + ((64 - prec % 64) % 64) as u128;
+        if old_width <= q as u128 {
+            // No bits below the point, and all of them fit.
+            return (significand << (new_width - old_width), false, Ordering::Equal);
+        }
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        prove! { rm ≡ Exact → significand % 2 ^ (old_width - q) ≡ 0 };
+        let (m, carry, o) = whole_significand_owned(significand, old_width, q, prec, y_rm);
+        (m, carry, if sign { o } else { o.reverse() })
+    }
+}

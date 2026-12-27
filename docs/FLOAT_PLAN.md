@@ -340,7 +340,11 @@ Next, in order:
    `Rational`, `u64`, `i64`, `u128`, `i128`, `f64` and `f32`. Rattle's `PartialOrd` compares values of one
    type only, so these are methods (`partial_cmp_natural`, …). `benches/float_cmp_numbers` agrees with
    Malachite 0.14 on all of them. Absolute comparisons with other types aren't there yet.
-21. **Next**. To be chosen.
+21. (done 2026-12-27) `is_integer` and Malachite's `round_to_integer_prec_round` family: a float rounded
+   once to an integer that a precision holds. `benches/float_whole` agrees with Malachite 0.14 in value,
+   precision, ordering and flag.
+22. **Next**: `Float` to `Integer` and `Natural`, rounded and exact; then
+   `round_to_integer_then_prec_round` (two roundings) and ties away from zero.
 
 ## Against MPFR
 

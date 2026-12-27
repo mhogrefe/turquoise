@@ -1,0 +1,267 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rounding into a significand of another length (`spread.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Spread ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.core.specs.Traits.Clone use all_equal
+from Rattle.limbs_float.crate.needs use spread-floor_spread-returns-goal, spread-floor_spread_owned-returns-goal,
+    spread-add_unit-set_top-requires-clause-zero-goal, spread-add_unit-returns-clause-carry-goal, spread-add_unit-returns-goal,
+    spread-round_spread-returns-clause-carry-goal, spread-round_spread_owned-returns-clause-carry-goal
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-append, value-lt, value-replicate-zero, value-take-drop, value-take-lt
+from Rattle.base.specs.Rounding use round_div
+from Rattle.limbs_float.crate.proofs use small-pow
+from native.Bits use two-pow-pos
+from native.Bool use eqb, eqb-eq-true_iff, eqb-eq-false_iff
+from native.List use drop, length, length-drop, length-replicate, length-take_of_le, length-append, take_left, drop_left, replicate, take, take-nil
+from native.Nat use mul-add, mul-le-mul_right, div-lt_iff_lt-mul, add-mul, div-add-mod', div-div-eq-div-mul, div-eq_of_lt-le, mod-lt, mul-le-mul_left, mul-lt-mul_of_pos_left, mul_assoc, mul_comm, pow-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The limbs from limb `j` on are the quotient by `2^(64j)`.
+drop-div : (j : ℕ) (xs : List ℕ) → AreLimbs xs → value xs / 2 ^ (64 * j) ≡ value (drop j xs)
+drop-div j xs al =
+    let W = 2 ^ (64 * j) in
+    let s = value-take-drop j xs in
+    let lt = value-take-lt j xs al in
+    let H = value (drop j xs) in
+    let a : suc H * W ≡ H * W + 1 * W = ap (λ t. t * W) {x = suc H} {y = H + 1} omega ∙ add-mul H 1 W in
+    div-eq_of_lt-le W (omega (s, mul_comm W H)) (omega (s, lt, mul_comm W H, a))
+
+-- Zeros below the limbs from `j` on, the lowest of them cleared below `pad`.
+spread-value : (j z pad : ℕ) (xs L H : List ℕ) → AreLimbs xs → length L ≡ z → value L ≡ 0
+    → value H ≡ value (drop j xs) / 2 ^ pad * 2 ^ pad → value (L ++ H) ≡ value xs / 2 ^ (64 * j + pad) * 2 ^ (64 * z + pad)
+spread-value j z pad xs L H al ll l0 h =
+    let D = value (drop j xs) in
+    let Z = 2 ^ (64 * z) in
+    let P = 2 ^ pad in
+    let q : value xs / 2 ^ (64 * j + pad) ≡ D / P =
+        ap (λ t. value xs / t) (pow-add 2 (64 * j) pad) ∙ sym (div-div-eq-div-mul (value xs) (2 ^ (64 * j)) P) ∙ ap (λ t. t / P) (drop-div j xs al) in
+    value-append L H ∙ ap (λ t. t + 2 ^ (64 * length L) * value H) l0 ∙ omega ∙ ap (λ t. 2 ^ (64 * t) * value H) ll
+      ∙ ap (λ t. Z * t) h ∙ mul_comm Z (D / P * P) ∙ mul_assoc (D / P) P Z
+      ∙ ap (λ t. D / P * t) (mul_comm P Z ∙ sym (pow-add 2 (64 * z) pad)) ∙ ap (λ t. t * 2 ^ (64 * z + pad)) (sym q)
+
+zeros-padded : (n : ℕ) (xs : List ℕ) → xs ≡ [] → take n xs ++ replicate (n - length xs) 0 ≡ replicate n 0
+zeros-padded n xs e =
+    let z : n - length {A = ℕ} [] ≡ n = omega in
+    ap (λ t. take n t ++ replicate (n - length t) 0) e ∙ ap (λ t. t ++ replicate (n - length {A = ℕ} []) 0) (take-nil n) ∙ ap (λ i. replicate i 0) z
+
+pub spread-floor_spread-returns {𝓁} : spread-floor_spread-returns-goal {𝓁}
+spread-floor_spread-returns known =
+    let g = known.args in
+    let xs = g.xs.now in
+    let z = g.z in
+    let al = limbs-of-items xs known.ranges.xs-items in
+    let e1 : known.borrow-resize_with_copies.new ≡ replicate z 0 =
+        known.resize_with_copies.ensures.value ∙ zeros-padded z known.with_capacity-ys.result known.with_capacity-ys.ensures.value in
+    let tail : known.index.result.now ≡ drop g.j xs = grind_qf (known.index.ensures.value) in
+    let ys = known.borrow-extend_from_slice.new in
+    let e2 : ys ≡ replicate z 0 ++ drop g.j xs = equal_appends known.extend_from_slice.ensures.value ∙ ap (λ t. t ++ known.index.result.now) e1 ∙ ap (λ t. replicate z 0 ++ t) tail in
+    let S = known.split_at_mut-high in
+    let before : known.deref_mut.result.old ≡ ys = grind_qf (known.deref_mut.ensures.before) in
+    let after : known.borrow-deref_mut.new ≡ known.deref_mut.result.new = grind_qf (known.deref_mut.ensures.after) in
+    let lz : length {A = ℕ} (replicate z 0) ≡ z = length-replicate z 0 in
+    let front : S.result.0.old ≡ replicate z 0 = S.ensures.front ∙ ap (λ t. take z t) (before ∙ e2) ∙ ap (λ n. take n (replicate z 0 ++ drop g.j xs)) (sym lz) ∙ take_left (replicate z 0) (drop g.j xs) in
+    let back : S.result.1.old ≡ drop g.j xs = S.ensures.rest ∙ ap (λ t. drop z t) (before ∙ e2) ∙ ap (λ n. drop n (replicate z 0 ++ drop g.j xs)) (sym lz) ∙ drop_left (replicate z 0) (drop g.j xs) in
+    let H = known.borrow-clear_low_bits.new in
+    let out : known.borrow-deref_mut.new ≡ replicate z 0 ++ H =
+        after ∙ S.ensures.writes_back ∙ ap (λ t. t ++ S.result.1.new) (known.end-value-field-0 ∙ front) ∙ ap (λ t. replicate z 0 ++ t) known.end-high in
+    ap value out ∙ spread-value g.j z g.pad xs (replicate z 0) H al lz (value-replicate-zero z)
+      (known.clear_low_bits.ensures.value ∙ ap (λ t. value t / 2 ^ g.pad * 2 ^ g.pad) back)
+
+pub spread-floor_spread_owned-returns {𝓁} : spread-floor_spread_owned-returns-goal {𝓁}
+spread-floor_spread_owned-returns known =
+    let g = known.args in
+    let xs : List ℕ = g.xs in
+    let z = g.z in
+    let al = limbs-of-items xs known.ranges.xs-facts.1 in
+    let S = known.split_at_mut-low in
+    let before : known.deref_mut.result.old ≡ xs = grind_qf (known.deref_mut.ensures.before) in
+    let after : known.borrow-deref_mut.new ≡ known.deref_mut.result.new = grind_qf (known.deref_mut.ensures.after) in
+    let L = known.borrow-fill.new in
+    let H = known.borrow-clear_low_bits.new in
+    let front : length S.result.0.old ≡ z = ap length (S.ensures.front ∙ ap (λ t. take z t) before) ∙ length-take_of_le z xs (omega known.requires.some) in
+    let lz : L ≡ replicate z 0 = all_equal (λ x y e. elim e [ inl h ↦ h | inr h ↦ h ]) (replicate (length S.result.0.old) 0) L known.fill.ensures.value ∙ ap (λ n. replicate n 0) front in
+    let back : S.result.1.old ≡ drop z xs = S.ensures.rest ∙ ap (λ t. drop z t) before in
+    let out : known.borrow-deref_mut.new ≡ L ++ H =
+        after ∙ S.ensures.writes_back ∙ ap (λ t. t ++ S.result.1.new) known.end-low ∙ ap (λ t. L ++ t) known.end-high in
+    ap value out ∙ spread-value z z g.pad xs L H al (ap length lz ∙ length-replicate z 0) (ap value lz ∙ value-replicate-zero z)
+      (known.clear_low_bits.ensures.value ∙ ap (λ t. value t / 2 ^ g.pad * 2 ^ g.pad) back)
+
+-- Adding `D` to a multiple `V` of it below a multiple `W` of it passes `W` only by reaching it.
+unit-step : (V V' D a w : ℕ) (c : Bool) → 0 < D → V ≡ a * D → V < w * D → V' < w * D → V' + w * D * cond c 1 0 ≡ V + D
+    → (c ≡ eqb (V + D) (w * D)) × (c ≡ true → V' ≡ 0) × (c ≡ false → V' ≡ V + D)
+unit-step V V' D a w true dp v lt lt' e =
+    let cases : (a < w) ⊎ (w ≤ a) = omega in
+    let aw : a < w = elim cases [ inl h ↦ h | inr h ↦ omega (v, lt, mul-le-mul_right D h) ] in
+    let le : V + D ≤ w * D = omega (v, mul-le-mul_right D aw, add-mul a 1 D) in
+    let eq : V + D ≡ w * D = omega (e, le) in
+    (sym ((eqb-eq-true_iff (V + D) (w * D)).1 eq), λ _. omega (e, eq), λ f. grind_qf (f))
+unit-step V V' D a w false dp v lt lt' e =
+    let eq : V' ≡ V + D = omega e in
+    (sym ((eqb-eq-false_iff (V + D) (w * D)).1 (λ h. omega (h, eq, lt'))), λ f. grind_qf (f), λ _. eq)
+
+-- What the addition in the high limbs does to the whole number, and `unit-step` for it.
+add-high : (z pad : ℕ) (xs lo hi hi' ys : List ℕ) (c : Bool) → z < length xs → pad < 64 → value xs % 2 ^ (64 * z + pad) ≡ 0
+    → AreLimbs xs → AreLimbs ys → lo ≡ take z xs → hi ≡ drop z xs → ys ≡ lo ++ hi' → length hi' ≡ length hi
+    → value hi' + 2 ^ (64 * length hi) * cond c 1 0 ≡ value hi + 2 ^ pad
+    → (c ≡ eqb (value xs + 2 ^ (64 * z + pad)) (2 ^ (64 * length xs))) × (c ≡ true → value ys ≡ 0) × (c ≡ false → value ys ≡ value xs + 2 ^ (64 * z + pad))
+add-high z pad xs lo hi hi' ys c zl short mult al al' lo-e hi-e ys-e len e =
+    let n = length xs in
+    let Z = 2 ^ (64 * z) in
+    let D = 2 ^ (64 * z + pad) in
+    let w = 2 ^ (64 * n - (64 * z + pad)) in
+    let ll : length lo ≡ z = ap length lo-e ∙ length-take_of_le z xs (omega zl) in
+    let lh : length hi ≡ n - z = ap length hi-e ∙ length-drop z xs in
+    let W-is : 2 ^ (64 * n) ≡ w * D = ap (λ t. 2 ^ t) {x = 64 * n} {y = 64 * n - (64 * z + pad) + (64 * z + pad)} (omega (zl, short)) ∙ pow-add 2 (64 * n - (64 * z + pad)) (64 * z + pad) in
+    let W2 : Z * 2 ^ (64 * length hi) ≡ 2 ^ (64 * n) = sym (pow-add 2 (64 * z) (64 * length hi)) ∙ ap (λ t. 2 ^ t) {x = 64 * z + 64 * length hi} {y = 64 * n} (omega (lh, zl)) in
+    let D-is : D ≡ Z * 2 ^ pad = pow-add 2 (64 * z) pad in
+    let v : value xs ≡ value lo + Z * value hi = value-take-drop z xs ∙ ap (λ t. value t + Z * value (drop z xs)) (sym lo-e) ∙ ap (λ t. value lo + Z * value t) (sym hi-e) in
+    let v' : value ys ≡ value lo + Z * value hi' = ap value ys-e ∙ value-append lo hi' ∙ ap (λ t. value lo + 2 ^ (64 * t) * value hi') ll in
+    let ly : length ys ≡ n = ap length ys-e ∙ length-append lo hi' ∙ omega (ll, len, lh, zl) in
+    let lt' : value ys < w * D = subst (λ t. value ys < t) (ap (λ t. 2 ^ (64 * t)) ly ∙ W-is) (value-lt ys al') in
+    let lt : value xs < w * D = subst (λ t. value xs < t) W-is (value-lt xs al) in
+    let a = value xs / D in
+    let ae : value xs ≡ a * D = omega (div-add-mod' (value xs) D, mult) in
+    let sum : value ys + w * D * cond c 1 0 ≡ value xs + D = carried c (value hi) (value hi') (2 ^ (64 * length hi)) e v v' (W2 ∙ W-is) D-is in
+    let st = unit-step (value xs) (value ys) D a w c (two-pow-pos (64 * z + pad)) ae lt lt' sum in
+    (st.0 ∙ ap (λ t. eqb (value xs + D) t) (sym W-is), st.1, st.2)
+  where
+    carried : (c : Bool) (h h' B : ℕ) {l Z P V V' W D : ℕ} → h' + B * cond c 1 0 ≡ h + P → V ≡ l + Z * h → V' ≡ l + Z * h' → Z * B ≡ W → D ≡ Z * P
+        → V' + W * cond c 1 0 ≡ V + D
+    carried true h h' B {l} {Z} {P} e v v' w d = omega (e, v, v', w, d, ap (λ t. Z * t) e, mul-add Z h' (B * 1), mul-add Z h P, mul_assoc Z B 1)
+    carried false h h' B {l} {Z} {P} e v v' w d = omega (e, v, v', w, d, ap (λ t. Z * t) e, mul-add Z h' (B * 0), mul-add Z h P)
+
+pub spread-add_unit-set_top-requires-clause-zero {𝓁} : spread-add_unit-set_top-requires-clause-zero-goal {𝓁}
+spread-add_unit-set_top-requires-clause-zero known = (add-high known.args.z known.args.pad known.args.xs.old known.split_at_mut-high.result.0.old known.split_at_mut-high.result.1.old
+      known.borrow-add_limb_in_place.new known.borrow-split_at_mut.new known.add_limb_in_place-carry.result known.requires.some known.requires.short
+      known.requires.multiple (limbs-of-items known.args.xs.old known.ranges.xs-items) (limbs-of-items known.borrow-split_at_mut.new known.ranges-returned-xs.xs-items)
+      known.split_at_mut-high.ensures.front known.split_at_mut-high.ensures.rest
+      (known.split_at_mut-high.ensures.writes_back ∙ ap (λ t. t ++ known.split_at_mut-high.result.1.new) known.end-value-field-0
+        ∙ ap (λ t. known.split_at_mut-high.result.0.old ++ t) known.end-high)
+      known.add_limb_in_place-carry.ensures.length
+      (known.add_limb_in_place-carry.ensures.value ∙ ap (λ t. value known.split_at_mut-high.result.1.old + t) (small-pow known.args.pad known.requires.short))).1 known.if-carry.is
+
+pub spread-add_unit-returns-clause-carry {𝓁} : spread-add_unit-returns-clause-carry-goal {𝓁}
+spread-add_unit-returns-clause-carry known = (add-high known.args.z known.args.pad known.args.xs.old known.split_at_mut-high.result.0.old known.split_at_mut-high.result.1.old
+      known.borrow-add_limb_in_place.new known.borrow-split_at_mut.new known.add_limb_in_place-carry.result known.requires.some known.requires.short
+      known.requires.multiple (limbs-of-items known.args.xs.old known.ranges.xs-items) (limbs-of-items known.borrow-split_at_mut.new known.ranges-returned-xs.xs-items)
+      known.split_at_mut-high.ensures.front known.split_at_mut-high.ensures.rest
+      (known.split_at_mut-high.ensures.writes_back ∙ ap (λ t. t ++ known.split_at_mut-high.result.1.new) known.end-value-field-0
+        ∙ ap (λ t. known.split_at_mut-high.result.0.old ++ t) known.end-high)
+      known.add_limb_in_place-carry.ensures.length
+      (known.add_limb_in_place-carry.ensures.value ∙ ap (λ t. value known.split_at_mut-high.result.1.old + t) (small-pow known.args.pad known.requires.short))).0
+
+pub spread-add_unit-returns {𝓁} : spread-add_unit-returns-goal {𝓁}
+spread-add_unit-returns known =
+    let xs = known.args.xs.old in
+    let c = known.add_limb_in_place-carry.result in
+    let D = 2 ^ (64 * known.args.z + known.args.pad) in
+    let W1 = 2 ^ (64 * length xs - 1) in
+    let r = add-high known.args.z known.args.pad known.args.xs.old known.split_at_mut-high.result.0.old known.split_at_mut-high.result.1.old
+      known.borrow-add_limb_in_place.new known.borrow-split_at_mut.new known.add_limb_in_place-carry.result known.requires.some known.requires.short
+      known.requires.multiple (limbs-of-items known.args.xs.old known.ranges.xs-items) (limbs-of-items known.borrow-split_at_mut.new known.ranges-returned-xs.xs-items)
+      known.split_at_mut-high.ensures.front known.split_at_mut-high.ensures.rest
+      (known.split_at_mut-high.ensures.writes_back ∙ ap (λ t. t ++ known.split_at_mut-high.result.1.new) known.end-value-field-0
+        ∙ ap (λ t. known.split_at_mut-high.result.0.old ++ t) known.end-high)
+      known.add_limb_in_place-carry.ensures.length
+      (known.add_limb_in_place-carry.ensures.value ∙ ap (λ t. value known.split_at_mut-high.result.1.old + t) (small-pow known.args.pad known.requires.short)) in
+    elim known.if-carry.branch [
+      inl w ↦
+        ap value (known.end-xs ∙ w.xs-is) ∙ w.set_top.ensures.value ∙ ap (λ n. 2 ^ (64 * n - 1)) known.borrow-split_at_mut.length
+          ∙ ap (λ b. cond b W1 (value xs + D)) (sym w.if-carry.is)
+    | inr w ↦
+        ap value (known.end-xs ∙ w.xs-is) ∙ r.2 w.if-carry.is ∙ ap (λ b. cond b W1 (value xs + D)) (sym w.if-carry.is)
+    ]
+
+-- The rounding: `Q` or `Q + 1` for the quotient `Q`, against `2^q`.
+unit-carry : (Q q R B D W : ℕ) (up c : Bool) → R ≡ Q + cond up 1 0 → W ≡ 2 ^ q * D → 0 < D → Q < 2 ^ q
+    → (up ≡ true → c ≡ eqb (Q * D + D) W) → (up ≡ false → c ≡ false) → c ≡ eqb R (2 ^ q)
+unit-carry Q q R B D W true c r w dp lt h k =
+    let s : (Q + 1) * D ≡ Q * D + 1 * D = add-mul Q 1 D in
+    let cases : (Q + 1 ≡ 2 ^ q) ⊎ (suc (Q + 1) ≤ 2 ^ q) = omega lt in
+    h refl ∙ elim cases [
+      inl e ↦ (eqb-eq-true_iff (Q * D + D) W).1 (omega (ap (λ t. t * D) e, s, w)) ∙ sym ((eqb-eq-true_iff R (2 ^ q)).1 (omega (r, e)))
+    | inr l ↦
+        let m : suc (Q + 1) * D ≤ 2 ^ q * D = mul-le-mul_right D l in
+        let s2 : suc (Q + 1) * D ≡ (Q + 1) * D + 1 * D = ap (λ t. t * D) {x = suc (Q + 1)} {y = Q + 1 + 1} omega ∙ add-mul (Q + 1) 1 D in
+        (eqb-eq-false_iff (Q * D + D) W).1 (λ e. omega (e, m, s2, s, w, dp)) ∙ sym ((eqb-eq-false_iff R (2 ^ q)).1 (λ e. omega (e, r, l)))
+    ]
+unit-carry Q q R B D W false c r w dp lt h k = k refl ∙ sym ((eqb-eq-false_iff R (2 ^ q)).1 (λ e. omega (e, r, lt)))
+
+-- The quotient of `n` limbs by all but their top `q` bits has `q` bits.
+quotient-lt : (N n q T : ℕ) → q ≤ 64 * n → N < 2 ^ (64 * n) → T ≡ 64 * n - q → N / 2 ^ T < 2 ^ q
+quotient-lt N n q T le lt t =
+    (div-lt_iff_lt-mul {k = 2 ^ T} {x = N} {y = 2 ^ q} (two-pow-pos T)).1
+      (subst (λ u. N < u) (ap (λ u. 2 ^ u) {x = 64 * n} {y = q + T} (omega (le, t)) ∙ pow-add 2 q T) lt)
+
+pub spread-round_spread-returns-clause-carry {𝓁} : spread-round_spread-returns-clause-carry-goal {𝓁}
+spread-round_spread-returns-clause-carry known =
+    let xs : List ℕ = known.args.xs.now in
+    let N = value xs in
+    let n = length xs in
+    let q = known.args.q in
+    let rm = known.args.rm in
+    let pad = known.pad.result in
+    let lr : known.len-n.result ≡ length xs = known.len-n.ensures.value in
+    let bitsE : 64 * (known.len-n.result - known.k.result) + pad ≡ 64 * n - q = omega (lr, known.k.is, known.pad.is, known.requires.at_least, known.requires.prec_pos) in
+    let bitsD : 64 * (known.args.l - known.k.result) + pad ≡ 64 * known.args.l - q = omega (known.k.is, known.pad.is, known.requires.room, known.requires.prec_pos) in
+    let ud = known.round_up-exact.ensures.up in
+    let T = 64 * (known.len-n.result - known.k.result) + pad in
+    let D = 2 ^ (64 * (known.args.l - known.k.result) + pad) in
+    let Q = N / 2 ^ T in
+    let W-is : 2 ^ (64 * known.args.l) ≡ 2 ^ q * D =
+        ap (λ u. 2 ^ u) {x = 64 * known.args.l} {y = q + (64 * (known.args.l - known.k.result) + pad)} (omega (bitsD, known.requires.at_least, known.requires.room)) ∙ pow-add 2 q (64 * (known.args.l - known.k.result) + pad) in
+    let lt = quotient-lt N n q T known.requires.at_least (value-lt xs (limbs-of-items xs known.ranges.xs-items)) bitsE in
+    let F = known.floor_spread-ys in
+    (unit-carry Q q (round_div rm N (2 ^ T)) 0 D (2 ^ (64 * known.args.l)) known.round_up-exact.result.1 known.if-up.carry ud W-is (two-pow-pos (64 * (known.args.l - known.k.result) + pad)) lt
+      (λ u. elim known.if-up.branch [
+          inl w ↦
+            let before : w.deref_mut.result.old ≡ F.result = grind_qf (w.deref_mut.ensures.before) in
+            let le : length w.deref_mut.result.old ≡ known.args.l = ap length before ∙ F.ensures.length ∙ omega (lr, known.k.is, known.requires.room, known.requires.at_least, known.requires.prec_pos) in
+            w.carry-is ∙ w.add_unit-carry.ensures.carry ∙ ap (λ t. eqb (value t + D) (2 ^ (64 * length w.deref_mut.result.old))) before
+              ∙ ap (λ t. eqb (t + D) (2 ^ (64 * length w.deref_mut.result.old))) F.ensures.value ∙ ap (λ t. eqb (Q * D + D) (2 ^ (64 * t))) le
+        | inr w ↦ absurd (grind_qf only (u, w.if-up.is))
+        ])
+      (λ u. elim known.if-up.branch [ inl w ↦ absurd (grind_qf only (u, w.if-up.is)) | inr w ↦ w.carry-is ]))
+      ∙ ap (λ t. eqb (round_div rm N (2 ^ t)) (2 ^ q)) bitsE
+
+pub spread-round_spread_owned-returns-clause-carry {𝓁} : spread-round_spread_owned-returns-clause-carry-goal {𝓁}
+spread-round_spread_owned-returns-clause-carry known =
+    let xs : List ℕ = known.args.xs in
+    let N = value xs in
+    let n = length xs in
+    let q = known.args.q in
+    let rm = known.args.rm in
+    let pad = known.pad.result in
+    let der : known.deref.result.now ≡ xs = grind_qf (known.deref.ensures.value) in
+    let lr : known.len.result ≡ length xs = grind_qf (known.len.ensures.value) in
+    let bitsE : 64 * known.z.result + pad ≡ 64 * n - q = omega (known.z.is, lr, known.k.is, known.pad.is, known.requires.at_least, known.requires.prec_pos) in
+    let bitsD : 64 * known.z.result + pad ≡ 64 * n - q = bitsE in
+    let ud = ap (λ t. round_div rm (value t) (2 ^ (64 * known.z.result + pad))) (sym der) ∙ known.round_up-exact.ensures.up
+        ∙ ap (λ t. value t / 2 ^ (64 * known.z.result + pad) + cond known.round_up-exact.result.1 1 0) der in
+    let T = 64 * known.z.result + pad in
+    let D = 2 ^ (64 * known.z.result + pad) in
+    let Q = N / 2 ^ T in
+    let W-is : 2 ^ (64 * n) ≡ 2 ^ q * D =
+        ap (λ u. 2 ^ u) {x = 64 * n} {y = q + (64 * known.z.result + pad)} (omega (bitsD, known.requires.at_least)) ∙ pow-add 2 q (64 * known.z.result + pad) in
+    let lt = quotient-lt N n q T known.requires.at_least (value-lt xs (limbs-of-items xs known.ranges.xs-facts.1)) bitsE in
+    let F = known.floor_spread_owned-ys in
+    (unit-carry Q q (round_div rm N (2 ^ T)) 0 D (2 ^ (64 * n)) known.round_up-exact.result.1 known.if-up.carry ud W-is (two-pow-pos (64 * known.z.result + pad)) lt
+      (λ u. elim known.if-up.branch [
+          inl w ↦
+            let before : w.deref_mut.result.old ≡ F.result = grind_qf (w.deref_mut.ensures.before) in
+            let le : length w.deref_mut.result.old ≡ n = ap length before ∙ F.ensures.length in
+            w.carry-is ∙ w.add_unit-carry.ensures.carry ∙ ap (λ t. eqb (value t + D) (2 ^ (64 * length w.deref_mut.result.old))) before
+              ∙ ap (λ t. eqb (t + D) (2 ^ (64 * length w.deref_mut.result.old))) F.ensures.value ∙ ap (λ t. eqb (Q * D + D) (2 ^ (64 * t))) le
+        | inr w ↦ absurd (grind_qf only (u, w.if-up.is))
+        ])
+      (λ u. elim known.if-up.branch [ inl w ↦ absurd (grind_qf only (u, w.if-up.is)) | inr w ↦ w.carry-is ]))
+      ∙ ap (λ t. eqb (round_div rm N (2 ^ t)) (2 ^ q)) bitsE

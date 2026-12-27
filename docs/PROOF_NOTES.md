@@ -2273,3 +2273,18 @@ the Toom-3 notes:
 - **`unfolding` can't stand under a `where` helper.** It unfolds what its enclosing definition does.
 - **Time the shapes that a random test misses.** The first bench used numbers that fill their top limb, which
   need no shift. There the loop that shifts lost to Malachite; 17 bits shorter, it won. Both now have their path.
+
+## Rounding floats to integers (2026-12-27)
+
+- **An integer of `p` bits near `x` is a float of `min(p, e)` bits.** With `2^(e−1) ≤ |x| < 2^e`, that turns
+  one rounding to integers into a rounding that was already proved (`whole-of-rounds`).
+- **State a limb function's result as one relation on numbers.** `Spread N b q l rm v c o` holds what
+  `round_spread` ensures; `spread-of` moves it along equations, so each branch that calls it is one line.
+- **Measure before calling it done.** The first proved version was up to 5 times slower than Malachite: it
+  cloned, shifted into a second buffer and shifted back into a third. Its contract served the one-pass version.
+- **`carry ≡ false` in Exact is a lemma to have** (`exact-no-carry`): it spares `fit_range` its Exact condition.
+- **`{:#x}` of Malachite's `Float` leaves out the precision.** Compare by `ComparableFloatRef`, or every hash of
+  results with precisions differs for no real reason.
+- `ap (λ t. …) omega` needs both ends, `{x = …} {y = …}`. `omega` takes no braces inside parentheses: use a
+  typed `let`. A `where` helper takes no `unfolding`.
+- `fill(0)` ensures `AreClones`: `all_equal` (`Rattle.core.specs.Traits.Clone`) makes it `≡ replicate …`.
