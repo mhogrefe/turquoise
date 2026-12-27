@@ -2051,3 +2051,6 @@ the Toom-3 notes:
 - **A buffer can hold both results.** Returning the buffer and an index, with contracts on
   `take n` and `drop n`, let the quotient's limbs stay above the remainder until one
   `shr_in_place` moves them down; its contract, `value xs / 2^bits`, needs only `from-limb`.
+- **A special case can call the general helper with a literal.** The reciprocal is `div_finite` at
+  1, and its proof is one equation of rationals, `2^63 // 1 · 1 // 2^63 ≡ 1`. `refl` does not
+  prove that: ℚ's fractions are not reduced by computing. `frac-mul` and then `frac-eq` do.

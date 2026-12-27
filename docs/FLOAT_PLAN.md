@@ -264,7 +264,13 @@ Next, in order:
    quotient (`limbs_div::div_mod_in_place`, also the base case of `limbs_quotient::div_dc`). To
    the operands' precision: 139 ns to 71 at 2 limbs, 168 to 96 at 4, 287 to 193 at 8, 6% to 21%
    less above. The rounding helpers are inlined, which took 4 to 8 ns off a sum of 2 to 16 limbs.
-11. **Next**: `reciprocal`.
+11. **The reciprocal**, done (2026-12-26): `reciprocal_prec_round_ref` and its `_prec`, `_round`,
+   by-value and `_assign` forms, and `Reciprocal`/`ReciprocalAssign` (`src/reciprocal.rt`,
+   `reciprocal` in `specs/Div.antt`). It is `div_finite` with the dividend 1, so it needs only a proof that
+   `2^63 · 2^(1 − 64)` is 1. The same results as Malachite on 252,630 reciprocals
+   (`benches/float_recip`), 1.1× to 2.4× faster than it from 2 limbs, and slower at one limb to 64
+   bits. Newton's reciprocal would be faster from about 1000 limbs (ALGORITHMS).
+12. **Next**: the square root (step 7 above).
    `partial_cmp_abs`, comparisons with primitive floats and integers, `Clone`, and a `Float`
    `cmp` by total order (Malachite's `ComparableFloat`) are still to come.
 
@@ -298,6 +304,21 @@ second operand is smaller by half the width; `word` is a one-limb operand.
 | 32 | 419 / 296 / 318 / 701 | 214 / 122 / 148 / 256 | 1613 / 855 / 881 / 1980 | 609 / 305 / 342 / 625 | 246 / 170 / 190 / 206 | 3178 / 2543 / 2566 / 4998 |
 | 64 | 1291 / 833 / 862 / 2005 | 494 / 291 / 311 / 444 | 4751 / 2538 / 2567 / 6726 | 1712 / 841 / 862 / 2220 | 440 / 303 / 322 / 357 | 9394 / 7414 / 7429 / 16947 |
 | 256 | 11781 / 7584 / 7650 / 19220 | 4100 / 2437 / 2488 / 3780 | 39179 / 22826 / 22893 / 58802 | 13666 / 7426 / 7462 / 19411 | 1622 / 1129 / 1157 / 1947 | 77744 / 66575 / 66655 / 152408 |
+
+The reciprocal (`benches/float_recip`, against `mpfr_ui_div`), in the same order:
+
+| limbs | reciprocal | to half | to double |
+|---|---|---|---|
+| 1 | 25 / 25 / 52 / 17 | 20 / 58 / 79 / 38 | 65 / 62 / 82 / 43 |
+| 2 | 66 / 53 / 78 / 114 | 57 / 49 / 78 / 117 | 80 / 64 / 88 / 114 |
+| 4 | 91 / 96 / 121 / 148 | 72 / 84 / 110 / 138 | 131 / 152 / 174 / 208 |
+| 8 | 183 / 156 / 183 / 252 | 106 / 81 / 105 / 150 | 309 / 318 / 340 / 387 |
+| 16 | 501 / 318 / 341 / 572 | 205 / 142 / 167 / 258 | 969 / 845 / 867 / 1001 |
+| 32 | 1584 / 843 / 865 / 2910 | 577 / 302 / 325 / 624 | 3164 / 2518 / 2533 / 6886 |
+| 64 | 4616 / 2516 / 2534 / 8883 | 1666 / 829 / 850 / 2892 | 9175 / 7311 / 7342 / 21203 |
+| 256 | 39067 / 22615 / 22654 / 83243 | 13698 / 7310 / 7374 / 27707 | 77835 / 66204 / 66392 / 201191 |
+| 1024 | 332555 / 197985 / 197271 / 789384 | 112459 / 66927 / 67006 / 255392 | 664630 / 560526 / 559826 / 1773668 |
+| 4096 | 2013995 / 1414189 / 1416656 / 4356651 | 867363 / 559471 / 559478 / 1922136 | 2856351 / 3816346 / 3824544 / 8555242 |
 
 - **MPFR is faster than Turquoise nearly everywhere.** Into a preallocated result: 1.1× to 5.2×
   for sums, 1.3× to 2.9× for products, 1.1× to 1.9× for quotients to the operands' precision.
