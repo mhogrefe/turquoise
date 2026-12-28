@@ -1,0 +1,280 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `ln 2` (`src/ln_2.rt`) and what the retry loops share (`src/ziv.rt`). The numbers are in `lemmas/Ln2Digits.antt`, and why the
+-- loop ends is in `lemmas/Settles.antt`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ln2 ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌, ◌<◌ as ◌<ₙ◌, ◌^◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use neg_ℤ, negative, pos, ℤ, ◌+ℤ◌
+from Rattle.float.crate.needs use
+    ln_2-ln_2_approx-at-div-allowed,
+    ln_2-ln_2_approx-at-returns,
+    ln_2-ln_2_approx-div-allowed-goal,
+    ln_2-ln_2_approx-returns-goal,
+    ziv-cell-returns-then-significant_bits-guard-clause-yes-goal,
+    ziv-cell-returns-clause-no-goal,
+    ziv-impl-Float-round_cell-returns-goal,
+    ln_2-impl-Float-ln_2_prec_round-overflow_sub-guard-goal,
+    ln_2-impl-Float-ln_2_prec_round-at-round_cell-requires-clause-low,
+    ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-low-goal,
+    ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-high-goal,
+    ln_2-impl-Float-ln_2_prec_round-returns-in-Some-goal,
+    ln_2-impl-Float-ln_2_prec_round-at-attempt-preserved,
+    ln_2-impl-Float-ln_2_prec_round-attempt-preserved-goal,
+    ln_2-impl-Float-ln_2_prec_round-attempt-smaller-goal
+from Rattle.float.crate.proofs.Add use fits-finite
+from Rattle.float.specs.Constants use ln_2, ln_2_approx, ln_2_count, ln_2_cut, ln_2_passes
+from Rattle.float.specs.Lemmas.Ln2Digits use ln_2-cell-size, ln_2-denominator, ln_2-divisor, ln_2-near, ln_2-some_try
+from Rattle.float.specs.Lemmas.ExpApart use ln_2-rat_apart
+from Rattle.float.specs.Lemmas.Settles use Inside, Near, inside, least
+from Rattle.float.specs.Ziv use guard, settled
+from Rattle.natural.specs.Splitting use ln_2_terms, range
+from Rattle.big_exponent_float.specs.Convert use brackets, scaled_value
+from Rattle.big_exponent_float.specs.Lemmas.Binade use scaled-is
+from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell, cell-rounds
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use pow2-add, pow2-pos
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.big_exponent_float.specs.Target use scaled
+use Rattle.big_exponent_float.specs.Value as Big
+from native.Bits use log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.Bool use leb, ltb
+from native.Decide use dec_lt
+from native.Rat use nat, ◌*◌ as ◌*ℚ◌, ◌//◌
+use native.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_gap, mul-pos, rat-mul, rat-pos
+from reals.Field.Size use whole-add, whole-mul, whole-suc, ½, ½-pos
+from reals.Field.Solve use algebra, fold-rat, follows, lin, of_≡, over, con, reify, multiple, var, ◌&◌, ◌⊗◌, ⊖
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- the number of bits
+bits-is : (q b : ℕ) → 0 <ₙ q → q <ₙ 2 ^ b → (0 <ₙ b → 2 ^ (b -ₙ 1) ≤ₙ q) → b ≡ log2 q +ₙ 1
+bits-is q b qp hi lo =
+    let a = log2_self-le q qp in
+    let c = lt-log2_self q in
+    let l = log2 q in
+    let cases : (b ≤ₙ l) ⊎ (l +ₙ 2 ≤ₙ b) ⊎ (b ≡ l +ₙ 1) = omega in
+    elim cases [
+      inl h ↦ absurd (omega (a, hi, two-pow-le-two-pow b l h))
+    | inr (inl h) ↦ absurd (omega (c, lo omega, two-pow-le-two-pow (suc l) (b -ₙ 1) omega))
+    | inr (inr h) ↦ h
+    ]
+
+-- The code's cut is the spec's.
+cut-is : (w b k c : ℕ) → let q = (range ln_2_terms 0 (ln_2_count w)).1 in b ≡ log2 q +ₙ 1 → k ≡ w +ₙ 64
+    → ((k <ₙ b) × (c ≡ (b -ₙ k) / 64 *ₙ 64)) ⊎ ((b ≤ₙ k) × (c ≡ 0)) → c ≡ ln_2_cut w q
+cut-is w b k c be ke (inl (h, e)) = e ∙ ap (λ x. x / 64 *ₙ 64) (let o : b -ₙ k ≡ log2 (range ln_2_terms 0 (ln_2_count w)).1 +ₙ 1 -ₙ (w +ₙ 64) = omega (be, ke) in o)
+cut-is w b k c be ke (inr (h, e)) =
+    let z : log2 (range ln_2_terms 0 (ln_2_count w)).1 +ₙ 1 -ₙ (w +ₙ 64) ≡ 0 = omega (be, ke, h) in
+    e ∙ sym (ap (λ x. x / 64 *ₙ 64) z)
+
+approx-cut {𝓁} : (known : ln_2-ln_2_approx-at-div-allowed {𝓁})
+    → known.if-bits-kept.cut ≡ ln_2_cut known.args.w (range ln_2_terms 0 (ln_2_count known.args.w)).1
+approx-cut known =
+    let q = (range ln_2_terms 0 (ln_2_count known.args.w)).1 in
+    let e : known.ln_2_split-q.result.0 ≡ q = known.ln_2_split-q.ensures.denominator in
+    let b = known.significant_bits-bits in
+    cut-is known.args.w b.result known.kept.result known.if-bits-kept.cut
+      (bits-is q b.result (ln_2-denominator (ln_2_count known.args.w)) (subst (λ x. x <ₙ 2 ^ b.result) e b.ensures.below)
+        (λ h. subst (λ x. 2 ^ (b.result -ₙ 1) ≤ₙ x) e (b.ensures.needed h)))
+      known.kept.is
+      (elim known.if-bits-kept.branch [ inl w ↦ inl (w.if-bits-kept.is, w.cut-is ∙ w.cut.is) | inr w ↦ inr (w.if-bits-kept.is, w.cut-is) ])
+
+approx-divisor {𝓁} : (known : ln_2-ln_2_approx-at-div-allowed {𝓁})
+    → known.shr-q.result ≡ (range ln_2_terms 0 (ln_2_count known.args.w)).1 / 2 ^ ln_2_cut known.args.w (range ln_2_terms 0 (ln_2_count known.args.w)).1
+approx-divisor known =
+    known.shr-q.ensures.value ∙ ap (λ x. x / 2 ^ known.if-bits-kept.cut) known.ln_2_split-q.ensures.denominator
+      ∙ ap (λ s. (range ln_2_terms 0 (ln_2_count known.args.w)).1 / 2 ^ s) (approx-cut known)
+
+-- The same at the end.
+approx-cut-r {𝓁} : (known : ln_2-ln_2_approx-at-returns {𝓁})
+    → known.if-bits-kept.cut ≡ ln_2_cut known.args.w (range ln_2_terms 0 (ln_2_count known.args.w)).1
+approx-cut-r known =
+    let q = (range ln_2_terms 0 (ln_2_count known.args.w)).1 in
+    let e : known.ln_2_split-q.result.0 ≡ q = known.ln_2_split-q.ensures.denominator in
+    let b = known.significant_bits-bits in
+    cut-is known.args.w b.result known.kept.result known.if-bits-kept.cut
+      (bits-is q b.result (ln_2-denominator (ln_2_count known.args.w)) (subst (λ x. x <ₙ 2 ^ b.result) e b.ensures.below)
+        (λ h. subst (λ x. 2 ^ (b.result -ₙ 1) ≤ₙ x) e (b.ensures.needed h)))
+      known.kept.is
+      (elim known.if-bits-kept.branch [ inl w ↦ inl (w.if-bits-kept.is, w.cut-is ∙ w.cut.is) | inr w ↦ inr (w.if-bits-kept.is, w.cut-is) ])
+
+approx-divisor-r {𝓁} : (known : ln_2-ln_2_approx-at-returns {𝓁})
+    → known.shr-q.result ≡ (range ln_2_terms 0 (ln_2_count known.args.w)).1 / 2 ^ ln_2_cut known.args.w (range ln_2_terms 0 (ln_2_count known.args.w)).1
+approx-divisor-r known =
+    known.shr-q.ensures.value ∙ ap (λ x. x / 2 ^ known.if-bits-kept.cut) known.ln_2_split-q.ensures.denominator
+      ∙ ap (λ s. (range ln_2_terms 0 (ln_2_count known.args.w)).1 / 2 ^ s) (approx-cut-r known)
+
+pub ln_2-ln_2_approx-div-allowed {𝓁} : ln_2-ln_2_approx-div-allowed-goal {𝓁}
+ln_2-ln_2_approx-div-allowed known h = absurd (omega (h, approx-divisor known, ln_2-divisor known.args.w known.requires.some))
+
+pub ln_2-ln_2_approx-returns {𝓁} : ln_2-ln_2_approx-returns-goal {𝓁}
+ln_2-ln_2_approx-returns known =
+    let w = known.args.w in
+    let r = range ln_2_terms 0 (ln_2_count w) in
+    let s = ln_2_cut w r.1 in
+    let te : known.shr-t.result ≡ r.2 / 2 ^ s =
+        known.shr-t.ensures.value ∙ ap (λ x. x / 2 ^ known.if-bits-kept.cut) known.ln_2_split-q.ensures.numerator ∙ ap (λ s. r.2 / 2 ^ s) (approx-cut-r known) in
+    known.div.ensures.value.1 ∙ ap (λ x. x / known.shr-q.result) (known.shl.ensures.value ∙ ap (λ x. x *ₙ 2 ^ (w -ₙ 1)) te)
+      ∙ ap (λ x. r.2 / 2 ^ s *ₙ 2 ^ (w -ₙ 1) / x) (approx-divisor-r known)
+
+-- ---- the test
+pub ziv-cell-returns-then-significant_bits-guard-clause-yes {𝓁} : ziv-cell-returns-then-significant_bits-guard-clause-yes-goal {𝓁}
+ziv-cell-returns-then-significant_bits-guard-clause-yes known h =
+    let a = known.args in
+    let b = known.significant_bits in
+    let l = known.add.ensures.value in
+    let room : known.mod_power_of_two-low.result +ₙ a.above <ₙ 2 ^ a.guard = grind only (h, known.mod_power_of_two-low.ensures.value) in
+    absurd (omega (l, room, b.ensures.needed omega, two-pow-le-two-pow a.guard (b.result -ₙ 1) omega))
+
+pub ziv-cell-returns-clause-no {𝓁} : ziv-cell-returns-clause-no-goal {𝓁}
+ziv-cell-returns-clause-no known h =
+    let a = known.args in
+    let b = known.significant_bits in
+    let e = known.mod_power_of_two-low.ensures.value in
+    let l = known.add.ensures.value in
+    let low : a.below ≤ₙ known.mod_power_of_two-low.result = grind_qf in
+    let room : known.add.result <ₙ 2 ^ a.guard = omega (b.ensures.below, two-pow-le-two-pow b.result a.guard omega) in
+    absurd (clash (sym (passed a.below (a.n.now % 2 ^ a.guard) a.above (2 ^ a.guard) (omega (low, e)) (omega (room, l, e))) ∙ h))
+  where
+    passed : (x r y G : ℕ) → x ≤ₙ r → r +ₙ y <ₙ G → leb x r && ltb (r +ₙ y) G ≡ true
+    passed x r y G h k = grind only (h, k)
+    clash : true ≡ false → ⊥
+    clash e = grind only (e)
+
+-- ---- rounding in a cell
+-- The middle of a cell, as `round_guarded` has it.
+middle : (c : ℕ) (k : ℤ) → InCell {R = ℝ} c k (rat (scaled_value true (2 *ₙ c +ₙ 1) 4 (k +ℤ pos 1)))
+middle c k = subst⁻¹ (InCell {R = ℝ} c k) value-is
+    (subst⁻¹ (λ t. t < V * (P * whole 2)) (scaled-is c k) (<_of_gap _ _ (½ * P) half (low _ _ _ four)),
+      subst⁻¹ (λ t. V * (P * whole 2) < t) (scaled-is (suc c) k) (<_of_gap _ _ (½ * P) half (high _ _ _ _ four (whole-suc c))))
+  where
+    P : ℝ
+    P = rat (pow2 k)
+    V : ℝ
+    V = rat ((2 *ₙ c +ₙ 1) // 4)
+    half : 𝟘 < ½ * P
+    half = mul-pos _ _ (½-pos ℝ) (rat-pos ℝ (pow2 k) (pow2-pos k))
+    value-is : rat (scaled_value true (2 *ₙ c +ₙ 1) 4 (k +ℤ pos 1)) ≡ V * (P * whole 2)
+    value-is = rat-mul _ _ ∙ ap (λ t. V * t) (ap rat (pow2-add k (pos 1)) ∙ rat-mul _ _)
+    four : V * whole 4 ≡ whole 2 * whole c + whole 1
+    four = sym (rat-mul _ _) ∙ ap rat (Q.//-mul (2 *ₙ c +ₙ 1) 4 omega) ∙ whole-add _ 1 ∙ ap (λ t. t + whole 1) (whole-mul 2 c)
+    low : (v c p : ℝ) → v * whole 4 ≡ whole 2 * c + whole 1 → c * p + ½ * p ≤ v * (p * whole 2)
+    low = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. lin (multiple (con (1 // 2) ⊗ var 2) (of_≡ e)) unfold follows in tt
+    high : (v c p s : ℝ) → v * whole 4 ≡ whole 2 * c + whole 1 → s ≡ c + 𝟙 → v * (p * whole 2) + ½ * p ≤ s * p
+    high = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ e f. lin (multiple (⊖ (con (1 // 2) ⊗ var 2)) (of_≡ e) & multiple (⊖ (var 2)) (of_≡ f)) unfold follows in tt
+
+pub ziv-impl-Float-round_cell-returns {𝓁} : ziv-impl-Float-round_cell-returns-goal {𝓁}
+ziv-impl-Float-round_cell-returns known x zs h =
+    let a = known.args in
+    let r = known.round_guarded-e.result in
+    fits-finite a.prec a.rm zs x true r.0 r.1 r.2 _
+      (cell-rounds a.prec a.c a.k (rat (scaled_value true (2 *ₙ a.c +ₙ 1) 4 (a.k +ℤ pos 1))) x a.rm (Big.finite true r.0 a.prec r.1) r.2
+        known.requires.prec_pos known.requires.low (middle a.c a.k) h
+        (known.round_guarded-e.ensures.rounds (2 *ₙ a.c +ₙ 1) 4 omega (omega, omega)))
+      known.round_guarded-e.ensures.aligned known.from_rounded_parts.ensures.value
+
+-- ---- the loop
+guard-is : (t g : ℕ) → t ≤ₙ 50 → g ≡ 64 *ₙ 2 ^ t % 2 ^ 64 -ₙ 1 → g ≡ guard t
+guard-is t g h e =
+    let p : 2 ^ t ≤ₙ 2 ^ 50 = two-pow-le-two-pow t 50 h in
+    let m : 64 *ₙ 2 ^ t % 2 ^ 64 ≡ 64 *ₙ 2 ^ t = omega p in
+    e ∙ ap (λ x. x -ₙ 1) m
+
+pub ln_2-impl-Float-ln_2_prec_round-overflow_sub-guard {𝓁} : ln_2-impl-Float-ln_2_prec_round-overflow_sub-guard-goal {𝓁}
+ln_2-impl-Float-ln_2_prec_round-overflow_sub-guard known =
+    omega (two-pow-le-two-pow known.attempt.tries 50 known.if-tries-gt50.is, two-pow-pos known.attempt.tries)
+
+-- The code's test is the spec's.
+passes-is : (p t g w n : ℕ) → t ≤ₙ 50 → g ≡ 64 *ₙ 2 ^ t % 2 ^ 64 -ₙ 1 → w ≡ (p +ₙ 1) +ₙ g → n ≡ ln_2_approx w
+    → settled 1 3 n g ≡ ln_2_passes p t
+passes-is p t g w n h ge we ne =
+    let g2 = guard-is t g h ge in
+    ap (λ x. settled 1 3 x g) (ne ∙ ap ln_2_approx (we ∙ ap (λ x. (p +ₙ 1) +ₙ x) g2)) ∙ ap (λ x. settled 1 3 (ln_2_approx (p +ₙ 1 +ₙ guard t)) x) g2
+
+negated : (m : ℕ) → pow2 (negative m) ≡ 1 // 2 ^ m
+negated zero = refl
+negated (suc n) = refl
+
+inside-cell : (p c : ℕ) (x : ℝ) → Inside (1 // 2 ^ (p +ₙ 1)) c x → InCell {R = ℝ} c (neg_ℤ (pos p +ℤ pos 1)) x
+inside-cell p c x h =
+    (subst⁻¹ (λ t. t < x) (at c) h.0, subst⁻¹ (λ t. x < t) (at (suc c)) h.1)
+  where
+    at : (n : ℕ) → scaled {R = ℝ} n (neg_ℤ (pos p +ℤ pos 1)) ≡ whole n * rat (1 // 2 ^ (p +ₙ 1))
+    at n = scaled-is n _ ∙ ap (λ t. whole n * rat t) (power p)
+      where
+        power : (p : ℕ) → pow2 (neg_ℤ (pos p +ℤ pos 1)) ≡ 1 // 2 ^ (p +ₙ 1)
+        power p = negated (p +ₙ 1)
+
+-- What a try that passes has.
+found : (p t g w n c : ℕ) → t ≤ₙ 50 → g ≡ 64 *ₙ 2 ^ t % 2 ^ 64 -ₙ 1 → w ≡ (p +ₙ 1) +ₙ g → n ≡ ln_2_approx w
+    → (settled 1 3 n g ≡ true → some c ≡ some (n / 2 ^ g)) → (settled 1 3 n g ≡ false → some c ≡ none) → Inside (1 // 2 ^ (p +ₙ 1)) c ln_2
+found p t g w n c h ge we ne pass fail =
+    let s : settled 1 3 n g ≡ true = grind only (fail) in
+    let e : c ≡ n / 2 ^ g = grind only (pass s) in
+    subst⁻¹ (λ k. Inside (1 // 2 ^ (p +ₙ 1)) k ln_2) e
+      (inside ln_2 1 3 (p +ₙ 1) g n ln_2-rat_apart (subst⁻¹ (λ x. Near ln_2 1 3 (p +ₙ 1 +ₙ g) x) (ne ∙ ap ln_2_approx we) (ln_2-near (p +ₙ 1 +ₙ g) omega)) s)
+
+here {𝓁} : (known : ln_2-impl-Float-ln_2_prec_round-at-round_cell-requires-clause-low {𝓁}) → Inside (1 // 2 ^ (known.args.prec +ₙ 1)) known.in-Some.field-0 ln_2
+here known =
+    found known.args.prec known.attempt.tries known.guard.result known.w.result known.ln_2_approx-n.result known.in-Some.field-0
+      known.if-tries-gt50.is known.guard.is known.w.is known.ln_2_approx-n.ensures.value
+      (λ h. sym known.in-Some.is ∙ known.cell.ensures.yes h) (λ h. sym known.in-Some.is ∙ known.cell.ensures.no h)
+
+pub ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-low {𝓁} : ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-low-goal {𝓁}
+ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-low known = (ln_2-cell-size known.args.prec known.in-Some.field-0 (here {1 ⊔ 𝓁} known)).0
+
+pub ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-high {𝓁} : ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-high-goal {𝓁}
+ln_2-impl-Float-ln_2_prec_round-round_cell-requires-clause-high known = (ln_2-cell-size known.args.prec known.in-Some.field-0 (here {1 ⊔ 𝓁} known)).1
+
+pub ln_2-impl-Float-ln_2_prec_round-returns-in-Some {𝓁} : ln_2-impl-Float-ln_2_prec_round-returns-in-Some-goal {𝓁}
+ln_2-impl-Float-ln_2_prec_round-returns-in-Some known =
+    known.round_cell.ensures.value ln_2 true (inside-cell known.args.prec known.in-Some.field-0 ln_2 (
+      found known.args.prec known.attempt.tries known.guard.result known.w.result known.ln_2_approx-n.result known.in-Some.field-0
+        known.if-tries-gt50.is known.guard.is known.w.is known.ln_2_approx-n.ensures.value
+        (λ h. sym known.in-Some.is ∙ known.cell.ensures.yes h) (λ h. sym known.in-Some.is ∙ known.cell.ensures.no h)))
+
+-- A try that didn't pass.
+missed {𝓁} : (known : ln_2-impl-Float-ln_2_prec_round-at-attempt-preserved {𝓁}) → ln_2_passes known.args.prec known.attempt.tries ≡ false
+missed known =
+    let e = passes-is known.args.prec known.attempt.tries known.guard.result known.w.result known.ln_2_approx-n.result
+        known.if-tries-gt50.is known.guard.is known.w.is known.ln_2_approx-n.ensures.value in
+    sym e ∙ not-yes _ (λ h. sym known.in-None.is ∙ known.cell.ensures.yes h)
+  where
+    not-yes : (b : Bool) {m : ℕ} → (b ≡ true → none ≡ some m) → b ≡ false
+    not-yes b h = grind only (h)
+
+all-missed : (f : ℕ → Bool) (t s : ℕ) → s ≡ t +ₙ 1 → ((i : ℕ) → i <ₙ t → f i ≡ false) → f t ≡ false → (i : ℕ) → i <ₙ s → f i ≡ false
+all-missed f t s e before last i h = elim (dec_lt i t) [
+  | yes k ↦ before i k
+  | no k ↦ subst (λ j. f j ≡ false) {x = t} {y = i} omega last
+]
+
+pub ln_2-impl-Float-ln_2_prec_round-attempt-preserved {𝓁} : ln_2-impl-Float-ln_2_prec_round-attempt-preserved-goal {𝓁}
+ln_2-impl-Float-ln_2_prec_round-attempt-preserved known =
+    all-missed (ln_2_passes known.args.prec) known.attempt.tries known.tries.result known.tries.is known.attempt.invariant (missed {1 ⊔ 𝓁} known)
+
+-- The first try that passes is still to come.
+pub ln_2-impl-Float-ln_2_prec_round-attempt-smaller {𝓁} : ln_2-impl-Float-ln_2_prec_round-attempt-smaller-goal {𝓁}
+ln_2-impl-Float-ln_2_prec_round-attempt-smaller known _ =
+    let p = known.args.prec in
+    let f = least (ln_2_passes p) (ln_2-some_try p) in
+    let t = known.attempt.tries in
+    let later : t <ₙ f.0 = elim (dec_lt t f.0) [
+      | yes h ↦ h
+      | no h ↦ absurd (clash (sym f.1.0 ∙ all-missed (ln_2_passes p) t (t +ₙ 1) refl known.attempt.invariant (missed {1 ⊔ 𝓁} known) f.0 omega))
+    ] in
+    omega (known.tries.is, later)
+  where
+    clash : true ≡ false → ⊥
+    clash e = grind only (e)

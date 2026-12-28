@@ -2438,3 +2438,16 @@ the Toom-3 notes:
 - **`∥ (n : ℕ) × P n ∥₁` gives a number when `P` is a test.** The first `n` that passes is unique, so `∥∥₁_elim` applies
   (`least`). That number is the loop's measure.
 - **`unfold … in e` needs all of `e`'s implicits.** Where they come from the goal, state the unfolded fact as a lemma.
+
+## The retry loop of `ln 2` (2026-12-28)
+
+- **Write the code's number as a function in the specs.** `ln_2_approx w` is the integer that the code computes, cut and all.
+  The code is proved equal to it, the error bound is about it, and the loop's measure can speak of tries not yet made.
+- **Compute the top bits, then round those.** All numbers in a cell of `p + 1` bits round alike, so the real number, the
+  integer and the middle of the cell never have to be compared. `round_cell` needs only the cell.
+- **Make guard bits few to test a retry.** With 63 guard bits a second try has a chance of about `2^−61`, so no test meets one.
+  With 64 changed to 2 in the code, the spec and the proof, the first try never passes, the proofs still hold, and the
+  hash is the same. That run is the only one that has exercised the retry.
+- **A helper on `known` works for one goal's record.** Each goal has its own type of facts. State the lemma about plain
+  numbers, and pass it the fields.
+- **`return` early instead of `a && b`.** The facts of the second test are then in reach by name, without a split.

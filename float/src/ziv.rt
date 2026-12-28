@@ -1,0 +1,73 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the functions whose values are not computed exactly share (`specs/Ziv.antt`): Ziv's retry loop, after Brent and
+//! Zimmermann, *Modern Computer Arithmetic*, §3.1.10. Each try has an integer `n` that is `2^w` times the value within a
+//! known error. `cell` says whether the bits that decide the rounding are certain, and `round_cell` rounds them. If they
+//! are not certain, the caller tries again with twice as many guard bits.
+
+use core::cmp::Ordering;
+use std::alloc::{Layout, handle_alloc_error};
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::Float;
+
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell };
+ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+
+/// Numbers of `2^56` bits take `2^53` bytes, which no machine has.
+pub(crate) const TOO_MANY_BITS: u128 = 1 << 56;
+
+/// Stops as a failed allocation does.
+#[total]
+pub(crate) fn out_of_memory() -> !
+    ensures { ⊥ }
+{
+    match Layout::from_size_align(1 << 53, 8) {
+        Ok(layout) => handle_alloc_error(layout),
+        Err(_) => handle_alloc_error(Layout::new::<u64>()),
+    }
+}
+
+/// `n` without its lowest `guard` bits, if every number from `n − below` to `n + above` has the same bits there and
+/// some bit below them.
+#[total]
+pub(crate) fn cell(n: &Natural, guard: u64, below: u64, above: u64) -> Option<Natural>
+    ensures yes { specs.Ziv.settled below above n.now guard ≡ true → result ≡ Some (n.now / 2 ^ guard) }
+    ensures no { specs.Ziv.settled below above n.now guard ≡ false → result ≡ None }
+{
+    let low = n.mod_power_of_two(guard as u128);
+    if low < Natural::Small(below) {
+        return None;
+    }
+    if (low + Natural::Small(above)).significant_bits() > guard as u128 {
+        return None;
+    }
+    Some(n >> guard)
+}
+
+impl Float {
+    /// A number strictly between `c · 2^k` and `(c + 1) · 2^k`, rounded to `prec` bits by `rm`.
+    pub(crate) fn round_cell<level l>(c: Natural, k: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires low { 2 ^ prec ≤ c }
+        requires high { c < 2 ^ (prec + 2) }
+        requires k_small { (negsuc (2 ^ 98) <ℤ k) × (k <ℤ pos (2 ^ 98)) }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (x : ℝ) (zs : Bool) → InCell {R = ℝ} c k x → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin x)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (e, m, o) = BigExponentFloat::round_guarded(true, c, true, k + 1, prec, rm);
+        Float::from_rounded_parts(true, e, m, o, prec, rm)
+    }
+}

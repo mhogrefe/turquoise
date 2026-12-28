@@ -377,7 +377,9 @@ Next, in order:
      exact fraction (`natural::splitting::ln_2_split`), 2.5 to 8 times as fast as Malachite's `ln 2` with the
      division, before the rounding; and that `n` terms, `T / Q`, fall short of `2 · ln 2` by at most `(3/2) / 3888ⁿ`
      (`ln_2-bracket` in `float/lemmas/Ln2.antt`); and that `ln 2` is apart from each rational (`ln_2-rat_apart` in
-     `float/lemmas/ExpApart.antt`). To do: the bracket in code; the loop.
+     `float/lemmas/ExpApart.antt`); and the
+     function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
+     fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
    - **`exp`**: argument reduction, and a Taylor series that shares its products at low precision; bit-burst binary
      splitting above that.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,

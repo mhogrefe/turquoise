@@ -1,0 +1,79 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `ln 2`, correctly rounded (`specs/Constants.antt`), from a series of 11.9 bits a term by binary splitting
+//! (`natural::splitting::ln_2_split`), with the retry loop of `ziv.rt`. That the loop ends is proved, not assumed: `ln 2`
+//! is apart from every rational number (`lemmas/ExpApart.antt`), so with enough guard bits no boundary is too near.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use natural::Natural;
+use natural::splitting::ln_2_split;
+
+use crate::Float;
+use crate::ziv::{TOO_MANY_BITS, cell, out_of_memory};
+
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+
+/// `2^w · ln 2`, less 1 at most and plus 3 at most. `T` and `Q` are far longer than `w` bits, so the bits that the
+/// quotient doesn't need are cut off before the division.
+#[total]
+fn ln_2_approx(w: u64) -> Natural
+    requires some { 1 ≤ w }
+    requires small { w < 2 ^ 56 }
+    ensures { result ≡ specs.Constants.ln_2_approx w }
+{
+    let (q, t) = ln_2_split(10 * w / 119 + 1);
+    let bits = q.significant_bits();
+    let kept = w as u128 + 64;
+    let cut = if bits > kept { (bits - kept) / 64 * 64 } else { 0 };
+    let q = q >> cut;
+    let t = t >> cut;
+    (t << (w - 1)) / q
+}
+
+impl Float {
+    /// `ln 2` rounded to `prec` bits by `rm`, and how the result compares with it (Malachite's
+    /// `Float::ln_2_prec_round`). `ln 2` is no float, so the caller may not ask for `Exact`.
+    pub fn ln_2_prec_round<level l>(prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin specs.Constants.ln_2)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let w = prec as u128 + 1 + guard as u128;
+            if w >= TOO_MANY_BITS {
+                out_of_memory();
+            }
+            let n = ln_2_approx(w as u64);
+            if let Some(c) = cell(&n, guard, 1, 3) {
+                return Float::round_cell(c, -(prec as i128 + 1), prec, rm);
+            }
+            tries += 1;
+        }
+    }
+
+    /// `ln 2` to the nearest float of precision `prec`, and how it compares with `ln 2` (Malachite's `Float::ln_2_prec`).
+    pub fn ln_2_prec<level l>(prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (some (fin specs.Constants.ln_2)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::ln_2_prec_round(prec, RoundingMode::Nearest)
+    }
+}
