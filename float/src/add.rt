@@ -33,7 +33,7 @@ ghost { from Rattle.base.types use Exact, Nearest };
 ghost { from std.Option use some };
 ghost { from std.Bool use Bool };
 ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
-ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { from RattleIntegers.Integer use negsuc, pos, positive_part, ◌-ℤ◌ };
 ghost { use Rattle.big_exponent_float.specs.Value as Big };
 ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
 ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
@@ -69,10 +69,10 @@ fn add_words<level l>(
     sign: bool,
     add: bool,
     eb: i64,
-    pb: u64,
+    pb: u128,
     x: u64,
     ec: i64,
-    pc: u64,
+    pc: u128,
     y: u64,
     prec: u64,
     rm: RoundingMode,
@@ -80,8 +80,10 @@ fn add_words<level l>(
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
     requires one_word { prec ≤ 64 }
-    requires b_range { specs.Value.InRange eb }
-    requires c_range { specs.Value.InRange ec }
+    requires b_range { specs.Add.Wide eb }
+    requires c_range { specs.Add.Wide ec }
+    requires b_prec { pb ≤ 2 ^ 68 }
+    requires c_prec { pc ≤ 2 ^ 68 }
     requires b_aligned { Big.Aligned pb x }
     requires c_aligned { Big.Aligned pc y }
     requires order { ec ≤ℤ eb }
@@ -129,19 +131,76 @@ fn add_words<level l>(
     (e, Natural::Small(significand), o)
 }
 
-/// `m · 2^k` for any `k` below `1.5 · 2^64`: a gap and a width together can pass the `2^64` that one shift
-/// takes, and then two shifts do it.
+/// `m · 2^k` for any `k` below `2^70`: a gap and a width together can pass the `2^64` that one shift takes,
+/// and then more than one shift do it.
 fn shl_wide(m: &Natural, k: u128) -> Natural
-    requires { k < 2 ^ 64 + 2 ^ 63 }
+    requires { k < 2 ^ 70 }
     ensures value { result ≡ m.now * 2 ^ k }
     panics_only_if { ⊥ }
     total_if { ⊤ }
 {
     if k < 1u128 << 64 {
-        m << k
-    } else {
-        (m << (k / 2)) << (k - k / 2)
+        return m << k;
     }
+    let mut x = m << (1u128 << 63);
+    let mut left = k - (1u128 << 63);
+    'rest: while left >= 1u128 << 64 {
+        x = x << (1u128 << 63);
+        left -= 1u128 << 63;
+    }
+    x << left
+}
+
+/// `±(|b| + |c|)` (`add`) or `±(|b| − |c|)`, rounded to `prec` bits by `rm`, for every `c ≠ 0` whose exponent is
+/// below `b`'s by more than one bit past both `b`'s width and the precision. Such a `c` only says to which side of
+/// `b` the sum is, so it isn't an argument. The sum is never a float of precision `prec`.
+#[inline]
+pub(crate) fn add_far<level l>(sign: bool, add: bool, eb: i64, pb: u128, mb: &Natural, prec: u64, rm: RoundingMode) -> (i128, Natural, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires b_range { specs.Add.Wide eb }
+    requires b_prec { pb ≤ 2 ^ 68 }
+    requires b_aligned { Big.Aligned pb mb.now }
+    requires inexact_mode { rm ≡ Exact → ⊥ }
+    ensures rounds {
+        (ec : ℤ) (pc mc : ℕ) → Big.Aligned pc mc → ec ≤ℤ eb → Big.width pb + 2 ≤ positive_part (eb -ℤ ec) → prec + 2 ≤ positive_part (eb -ℤ ec)
+            → BigLift.RoundsNum {R = ℝ} prec rm
+                (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb mb.now) (specs.Add.magnitude ec pc mc))))
+                (Big.finite sign result.0 prec result.1) result.2
+    }
+    ensures aligned { Big.Aligned prec result.1 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let wb = pb + (64 - pb % 64) % 64;
+    let p = prec as u128;
+    let k = eb as i128 - prec as i128;
+    if wb >= p && (add || (wb > p + 1 && !mb.divisible_by_power_of_two(wb - p - 1))) {
+        // The sum is inexact with `b`'s top `prec + 1` bits: round them without forming them.
+        return BigExponentFloat::round_above(sign, mb, wb, k, prec, rm);
+    }
+    let (c, dropped) = if wb > p + 1 {
+        let s = wb - p - 1;
+        (mb >> s, !mb.divisible_by_power_of_two(s))
+    } else {
+        (mb << (p + 1 - wb), false)
+    };
+    prove! {
+        (pc mc d : ℕ) → Big.Aligned pc mc → Big.width pb + 2 ≤ d → prec + 2 ≤ d
+            → AddLemmas.FarCase prec wb (Big.width pc) mb.now mc d c dropped
+    };
+    if add || dropped {
+        return BigExponentFloat::round_guarded(sign, c, true, k, prec, rm);
+    }
+    // A difference that drops nothing of `b` is just below `c`; for `c = 2^prec`, take one more bit so that the
+    // floor stays at least `2^prec`.
+    let c1 = c - Natural::Small(1);
+    if c1.significant_bits() > p {
+        return BigExponentFloat::round_guarded(sign, c1, true, k, prec, rm);
+    }
+    let c2 = (c1 << 1u128) + Natural::Small(1);
+    let k2 = eb as i128 - (prec as i128 + 1);
+    BigExponentFloat::round_guarded(sign, c2, true, k2, prec, rm)
 }
 
 /// `±(|b| + |c|)` (`add`) or `±(|b| − |c|)`, for finite `b` and `c` with `e_c ≤ e_b` (and
@@ -151,18 +210,20 @@ fn add_magnitudes<level l>(
     sign: bool,
     add: bool,
     eb: i64,
-    pb: u64,
+    pb: u128,
     mb: &Natural,
     ec: i64,
-    pc: u64,
+    pc: u128,
     mc: &Natural,
     prec: u64,
     rm: RoundingMode,
 ) -> (i128, Natural, Ordering)
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
-    requires b_range { specs.Value.InRange eb }
-    requires c_range { specs.Value.InRange ec }
+    requires b_range { specs.Add.Wide eb }
+    requires c_range { specs.Add.Wide ec }
+    requires b_prec { pb ≤ 2 ^ 68 }
+    requires c_prec { pc ≤ 2 ^ 68 }
     requires b_aligned { Big.Aligned pb mb.now }
     requires c_aligned { Big.Aligned pc mc.now }
     requires order { ec ≤ℤ eb }
@@ -186,42 +247,14 @@ fn add_magnitudes<level l>(
             }
         }
     }
-    let wb = pb as u128 + ((64 - pb % 64) % 64) as u128;
-    let wc = pc as u128 + ((64 - pc % 64) % 64) as u128;
+    let wb = pb + (64 - pb % 64) % 64;
+    let wc = pc + (64 - pc % 64) % 64;
     let p = prec as u128;
     let d = (eb - ec) as u128;
     let t = if wb > p { wb } else { p };
     if d >= t + 2 {
         // Far: `c` is below half an ulp of `b` at `t` bits.
-        if wb >= p && (add || (wb > p + 1 && !mb.divisible_by_power_of_two(wb - p - 1))) {
-            // The sum is inexact with `b`'s top `prec + 1` bits: round them without forming them.
-            prove! {
-                AddLemmas.FarCase prec wb wc mb.now mc.now d (BigConvert.top_bits mb.now wb prec)
-                    (not (eqb (mb.now % 2 ^ (wb - prec - 1)) 0))
-            };
-            let k = eb as i128 - prec as i128;
-            return BigExponentFloat::round_above(sign, mb, wb, k, prec, rm);
-        }
-        let (c, dropped) = if wb > p + 1 {
-            let s = wb - p - 1;
-            (mb >> s, !mb.divisible_by_power_of_two(s))
-        } else {
-            (mb << (p + 1 - wb), false)
-        };
-        prove! { AddLemmas.FarCase prec wb wc mb.now mc.now d c dropped };
-        let k = eb as i128 - prec as i128;
-        if add || dropped {
-            return BigExponentFloat::round_guarded(sign, c, true, k, prec, rm);
-        }
-        // A difference that drops nothing of `b` is just below `c`; for `c = 2^prec`, take one
-        // more bit so that the floor stays at least `2^prec`.
-        let c1 = c - Natural::Small(1);
-        if c1.significant_bits() > p {
-            return BigExponentFloat::round_guarded(sign, c1, true, k, prec, rm);
-        }
-        let c2 = (c1 << 1u128) + Natural::Small(1);
-        let k2 = eb as i128 - (prec as i128 + 1);
-        return BigExponentFloat::round_guarded(sign, c2, true, k2, prec, rm);
+        return add_far(sign, add, eb, pb, mb, prec, rm);
     }
     // Near: the exact result on the common scale `2^(eb - w)`, `w` the wider of `b`'s width and
     // `c`'s width plus the gap.
@@ -313,22 +346,24 @@ impl Float {
 
     /// The sum of two finite nonzero floats, rounded to `prec` bits by `rm` and fitted into the
     /// range; an exact zero is `+0`, or `-0` in `Floor`.
-    fn add_finite<level l>(
+    pub(crate) fn add_finite<level l>(
         sx: bool,
         ex: i64,
-        px: u64,
+        px: u128,
         mx: &Natural,
         sy: bool,
         ey: i64,
-        py: u64,
+        py: u128,
         my: &Natural,
         prec: u64,
         rm: RoundingMode,
     ) -> (Float, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
-        requires x_range { specs.Value.InRange ex }
-        requires y_range { specs.Value.InRange ey }
+        requires x_range { specs.Add.Wide ex }
+        requires y_range { specs.Add.Wide ey }
+        requires x_prec { px ≤ 2 ^ 68 }
+        requires y_prec { py ≤ 2 ^ 68 }
         requires x_aligned { Big.Aligned px mx.now }
         requires y_aligned { Big.Aligned py my.now }
         requires exact { specs.Range.allows_exact prec rm (specs.Add.finite_sum sx ex px mx.now sy ey py my.now) }
@@ -374,7 +409,7 @@ impl Float {
 }
 
 /// `x + y`, or `x - y` if `negate`, rounded to `prec` bits by `rm` and fitted into the range.
-fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+pub(crate) fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
     requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.now)) }
@@ -421,7 +456,7 @@ fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: Roundi
             Float::Infinity(b) => (Float::Infinity(*b != negate), Ordering::Equal),
             Float::Zero(_) => Float::round_finite(*sx, *ex, *px, mx, prec, rm),
             Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } => {
-                Float::add_finite(*sx, *ex, *px, mx, *sy != negate, *ey, *py, my, prec, rm)
+                Float::add_finite(*sx, *ex, *px as u128, mx, *sy != negate, *ey, *py as u128, my, prec, rm)
             }
         },
     }

@@ -2364,3 +2364,19 @@ the Toom-3 notes:
 - **In place isn't always faster.** The by-value form first cut and shifted the old limbs: 562 ns at 1024 limbs,
   against 230 for a new buffer of half the size and a free. Time both before proving the second one.
 - **`some` in a pattern is `Option`'s constructor.** As the name of a hypothesis it is refused.
+
+## Fused multiply and add (2026-12-28)
+
+- **Widen the callee before writing a second one.** The product's exponent and width pass a float's, so `add_finite`
+  took exponents up to `2^40` and `u128` precisions. The proofs needed small changes, and the times of plain addition
+  didn't move (`benches/float_ops`, before and after).
+- **An argument that a branch never reads can go into the `ensures`.** The far branch of addition uses only the smaller
+  operand's sign and a bound on its exponent. `add_far` promises its rounding for every `c` far enough below, so
+  the caller needs no product, only a `prove!` that one exists. 256 limbs went from 16.7 µs to 70 ns.
+- **Moving a branch out renames the steps that stay.** `prove-then-g0-le64-2` became `prove-then-g0-le64`, and
+  `if-add-then-wb-lc` became `if-add`. The answers moved by a script, from a copy of the file, in four runs.
+- **A sum that loses bits can be made odd.** `sum_two_words` sets the low bit of the floor when anything was dropped, and
+  every rounding to 64 bits or fewer comes out as from the exact sum. One lemma covers sum, difference and carry.
+- **`omega` that broke off is no refusal.** One planted bug only made `omega` run out of steps. With `omega only` and the
+  same two facts, it gave numbers that break the goal. Read the message before counting a plant as refused.
+- A tuple of proofs needs a typed `let`. A list written twice in calls of `omega` is shorter than its type.

@@ -1,0 +1,76 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Fused multiplication and addition (Malachite's `add_mul_prec_round` and `sub_mul_prec_round`): the exact
+-- `x + y · z`, correctly rounded once and fitted into the range. The product isn't rounded and doesn't
+-- overflow by itself. `x − y · z` is `x + (−y) · z`, with its zeros' signs.
+
+from Prim.Native.Nat use ℕ
+from native.Bool use leb
+from native.Rat use ℚ
+from Rattle.base.types use Nearest, rounding-RoundingMode
+from Rattle.base.specs.RoundingTarget use Ext, fin
+from Rattle.big_exponent_float.specs.Arith use spec_add
+from Rattle.big_exponent_float.specs.Lift use obind
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.float.specs.Add use add_zero_sign, max_prec, not_floor, prec_or_one
+from Rattle.float.specs.Mul use mul_zero_sign, product
+from Rattle.float.specs.Range use FitsVal
+from Rattle.float.specs.Value use FloatModel, finite, infinity, nan, negate, to_val, zero
+from RattleIntegers.Integer use ℤ
+from reals.Field.CompleteField use OrderedField, rat, ◌*◌, ◌+◌
+from reals.Field.RatField use ℚ_field
+from std.Bool use Bool, cond, false, true
+from std.Option use Option, some
+
+-- Whether both are finite and nonzero.
+abbrev pub both_finite : FloatModel → FloatModel → Bool
+both_finite (finite _ _ _ _) (finite _ _ _ _) = true
+both_finite (finite _ _ _ _) nan = false
+both_finite (finite _ _ _ _) (infinity _) = false
+both_finite (finite _ _ _ _) (zero _) = false
+both_finite nan _ = false
+both_finite (infinity _) _ = false
+both_finite (zero _) _ = false
+
+-- Whether the exact product is zero: one operand is, and the other is zero or finite.
+abbrev pub zero_product : FloatModel → FloatModel → Bool
+zero_product (zero _) (zero _) = true
+zero_product (zero _) (finite _ _ _ _) = true
+zero_product (zero _) nan = false
+zero_product (zero _) (infinity _) = false
+zero_product (finite _ _ _ _) (zero _) = true
+zero_product (finite _ _ _ _) (finite _ _ _ _) = false
+zero_product (finite _ _ _ _) nan = false
+zero_product (finite _ _ _ _) (infinity _) = false
+zero_product nan _ = false
+zero_product (infinity _) _ = false
+
+-- **The sign of a zero `x + y · z`** (`true` for `+0`): that of the sum of two zeros, if `x` and the product are
+-- zeros; any other zero, such as `x + y · z` with `x = −y · z`, is `+0`, or `−0` in Floor.
+abbrev pub add_mul_zero_sign : FloatModel → FloatModel → FloatModel → rounding-RoundingMode → Bool
+add_mul_zero_sign x y z mode = cond (zero_product y z) (add_zero_sign x (zero (mul_zero_sign y z)) mode) (not_floor mode)
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- **The exact `x + y · z`**: `NaN` (`none`) for a `NaN`, for `∞ · 0`, and for infinities of different signs.
+  abbrev pub product_sum : FloatModel → FloatModel → FloatModel → Option (Ext R)
+  product_sum x y z = obind (to_val x) (λ u. obind (product y z) (λ w. spec_add u w))
+
+  -- The same for finite nonzero floats.
+  abbrev pub finite_product_sum : Bool → ℤ → ℕ → ℕ → Bool → ℤ → ℕ → ℕ → Bool → ℤ → ℕ → ℕ → Option (Ext R)
+  finite_product_sum sx ex px mx sy ey py my sz ez pz mz =
+      some (fin (rat (Big.finite_value sx ex px mx) + rat (Big.finite_value sy ey py my) * rat (Big.finite_value sz ez pz mz)))
+
+-- The largest of three precisions, that of a result by `add_mul` or `add_mul_round`.
+abbrev pub max_prec_3 : FloatModel → FloatModel → FloatModel → ℕ
+max_prec_3 x y z = cond (leb (prec_or_one z) (max_prec x y)) (max_prec x y) (prec_or_one z)
+
+-- **What `x.add_mul(y, z)` gives**: rounded to the nearest float of the largest precision, over the rationals as
+-- `AddGives` is (`lemmas/Transfer.antt`).
+abbrev pub AddMulGives : FloatModel → FloatModel → FloatModel → FloatModel → Type 0
+AddMulGives x y z r = (o : Ordering) × FitsVal {R = ℚ} (max_prec_3 x y z) Nearest (add_mul_zero_sign x y z Nearest) (product_sum {R = ℚ} x y z) (r, o)
+
+-- **What `x.sub_mul(y, z)` gives**: `x + (−y) · z`.
+abbrev pub SubMulGives : FloatModel → FloatModel → FloatModel → FloatModel → Type 0
+SubMulGives x y z r = AddMulGives x (negate y) z r
