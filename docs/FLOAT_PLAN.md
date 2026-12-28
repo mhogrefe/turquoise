@@ -361,9 +361,10 @@ Next, in order:
 27. Fused operations, rounded once. (done 2026-12-28) `add_mul` and `sub_mul`: the exact product, then `add_finite`,
    whose exponents may now pass the range of a float (`specs.Add.Wide`) and whose precisions are `u128`; words
    without allocation, and a product far below the first operand isn't formed (`specs/AddMul.antt`).
-   `benches/float_fused` agrees with Malachite 0.14 in value, precision and ordering. **Next**: `mul_add_mul` and
-   `mul_sub_mul`. Malachite also has `add_mul_rational` and `sub_mul_rational`, which aren't planned yet.
-28. Small helpers: `ulp`, `increment`, `decrement`, `min`, `max`, `is_power_of_2` and the like.
+   `benches/float_fused` agrees with Malachite 0.14 in value, precision and ordering. `mul_add_mul` and
+   `mul_sub_mul`: one product is formed, and the other added as in `add_mul`, so only one is formed if the other is
+   negligible (`specs/MulAddMul.antt`); `benches/float_products` agrees too. Malachite also has `add_mul_rational` and `sub_mul_rational`, which aren't planned yet.
+28. **Next**: Small helpers: `ulp`, `increment`, `decrement`, `min`, `max`, `is_power_of_2` and the like.
 29. Elementary functions: `π` and `ln 2`, then `exp` and `ln`, in Azurite's order. Each works at some
    precision, brackets the value, and tries again with more bits if the bracket doesn't decide the rounding.
    That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from

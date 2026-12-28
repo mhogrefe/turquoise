@@ -23,7 +23,7 @@ ghost { use Rattle.big_exponent_float.specs.Value as Big };
 
 /// The exact product of two finite magnitudes: its exponent, its width and its significand with the top bit
 /// set.
-fn exact_product(ey: i64, py: u64, my: &Natural, ez: i64, pz: u64, mz: &Natural) -> (i64, u128, Natural)
+pub(crate) fn exact_product(ey: i64, py: u64, my: &Natural, ez: i64, pz: u64, mz: &Natural) -> (i64, u128, Natural)
     requires y_range { specs.Value.InRange ey }
     requires z_range { specs.Value.InRange ez }
     requires y_aligned { Big.Aligned py my.now }
@@ -48,6 +48,56 @@ fn exact_product(ey: i64, py: u64, my: &Natural, ez: i64, pz: u64, mz: &Natural)
         // Two top bits make a product of `w` bits or one less.
         (ey + ez - 1, w, m << 1u128)
     }
+}
+
+/// `x + y·z` for finite nonzero numbers, rounded to `prec` bits by `rm` and fitted into the range. `x` may itself
+/// be an exact product, past a float's range.
+pub(crate) fn add_product<level l>(
+    sx: bool,
+    ex: i64,
+    px: u128,
+    mx: &Natural,
+    sy: bool,
+    ey: i64,
+    py: u64,
+    my: &Natural,
+    sz: bool,
+    ez: i64,
+    pz: u64,
+    mz: &Natural,
+    prec: u64,
+    rm: RoundingMode,
+) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires x_range { specs.Add.Wide ex }
+    requires x_prec { px ≤ 2 ^ 68 }
+    requires y_range { specs.Value.InRange ey }
+    requires z_range { specs.Value.InRange ez }
+    requires x_aligned { Big.Aligned px mx.now }
+    requires y_aligned { Big.Aligned py my.now }
+    requires z_aligned { Big.Aligned pz mz.now }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.finite_product_sum sx ex px mx.now sy ey py my.now sz ez pz mz.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm) (specs.AddMul.finite_product_sum sx ex px mx.now sy ey py my.now sz ez pz mz.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    // The product is below `2^(ey + ez)`.
+    let wx = px + (64 - px % 64) % 64;
+    let t = if wx > prec as u128 { wx } else { prec as u128 };
+    if ex as i128 - (ey as i128 + ez as i128) >= t as i128 + 2 {
+        // Far below `x`: the product's sign is all that rounding needs, so it isn't formed.
+        prove! {
+            (e : ℤ) × (w : ℕ) × (m : ℕ) × Big.Aligned w m × (e ≤ℤ ey +ℤ ez)
+                × (specs.Add.magnitude e w m ≡ nat (my.now * mz.now) *ℚ Big.pow2 ((ey -ℤ pos (Big.width py)) +ℤ (ez -ℤ pos (Big.width pz))))
+        };
+        let (e, m, o) = add_far(sx, sx == (sy == sz), ex, px, mx, prec, rm);
+        return Float::from_rounded_parts(sx, e, m, o, prec, rm);
+    }
+    let (e, w, m) = exact_product(ey, py, my, ez, pz, mz);
+    Float::add_finite(sx, ex, px, mx, sy == sz, e, w, &m, prec, rm)
 }
 
 /// `x + y·z` for finite nonzero floats, rounded to `prec` bits by `rm` and fitted into the range.
@@ -93,25 +143,12 @@ fn add_mul_finite<level l>(
             }
         }
     }
-    // The product is below `2^(ey + ez)`.
-    let wx = px as u128 + ((64 - px % 64) % 64) as u128;
-    let t = if wx > prec as u128 { wx } else { prec as u128 };
-    if ex as i128 - (ey as i128 + ez as i128) >= t as i128 + 2 {
-        // Far below `x`: the product's sign is all that rounding needs, so it isn't formed.
-        prove! {
-            (e : ℤ) × (w : ℕ) × (m : ℕ) × Big.Aligned w m × (e ≤ℤ ey +ℤ ez)
-                × (specs.Add.magnitude e w m ≡ nat (my.now * mz.now) *ℚ Big.pow2 ((ey -ℤ pos (Big.width py)) +ℤ (ez -ℤ pos (Big.width pz))))
-        };
-        let (e, m, o) = add_far(sx, sx == (sy == sz), ex, px as u128, mx, prec, rm);
-        return Float::from_rounded_parts(sx, e, m, o, prec, rm);
-    }
-    let (e, w, m) = exact_product(ey, py, my, ez, pz, mz);
-    Float::add_finite(sx, ex, px as u128, mx, sy == sz, e, w, &m, prec, rm)
+    add_product(sx, ex, px as u128, mx, sy, ey, py, my, sz, ez, pz, mz, prec, rm)
 }
 
 /// The exact product `y·z`, or `(−y)·z` if `negate`, of two floats that aren't both finite and nonzero.
 #[total]
-fn special_product<level l>(y: &Float, z: &Float, negate: bool) -> Float
+pub(crate) fn special_product<level l>(y: &Float, z: &Float, negate: bool) -> Float
     where l >= 1, logic l
     requires { specs.AddMul.both_finite y.now z.now ≡ false }
     ensures value { specs.Value.to_val {R = ℝ} result ≡ specs.Mul.product (specs.Add.flipped negate y.now) z.now }

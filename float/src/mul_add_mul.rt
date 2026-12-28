@@ -1,0 +1,1248 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `x·y + z·w` and `x·y − z·w`, rounded once (`specs/MulAddMul.antt`). One product is formed exactly, as a float
+//! of a wider range, and the other is added to it as in `add_mul` (`add_mul.rt`).
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{MulAddMul, MulAddMulAssign};
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::add_mul::{add_or_sub_mul, add_product, exact_product, max_prec_3, special_product};
+use crate::Float;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from native.Rat use nat, ◌*◌ as ◌*ℚ◌ };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌, ◌-ℤ◌ };
+ghost { from Rattle.base.types use Nearest };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+
+/// `±y·z` of two one-word significands with their top bits set, in 128 bits: the exponent and the significand.
+#[inline]
+fn word_product(ey: i64, y: u64, ez: i64, z: u64) -> (i64, u128)
+    requires y_range { specs.Value.InRange ey }
+    requires z_range { specs.Value.InRange ez }
+    requires y_top { 2 ^ 63 ≤ y }
+    requires z_top { 2 ^ 63 ≤ z }
+    ensures wide { specs.Add.Wide result.0 }
+    ensures top { 2 ^ 127 ≤ result.1 }
+    ensures value { specs.Add.magnitude result.0 128 result.1 ≡ nat (y * z) *ℚ Big.pow2 ((ey -ℤ pos 64) +ℤ (ez -ℤ pos 64)) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let m = (y as u128) * (z as u128);
+    if m >> 127 != 0 { (ey + ez, m) } else { (ey + ez - 1, m << 1) }
+}
+
+/// `x·y + z·w` for finite nonzero floats, rounded to `prec` bits by `rm` and fitted into the range.
+fn add_products_finite<level l>(
+    sx: bool,
+    ex: i64,
+    px: u64,
+    mx: &Natural,
+    sy: bool,
+    ey: i64,
+    py: u64,
+    my: &Natural,
+    sz: bool,
+    ez: i64,
+    pz: u64,
+    mz: &Natural,
+    sw: bool,
+    ew: i64,
+    pw: u64,
+    mw: &Natural,
+    prec: u64,
+    rm: RoundingMode,
+) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires x_range { specs.Value.InRange ex }
+    requires y_range { specs.Value.InRange ey }
+    requires z_range { specs.Value.InRange ez }
+    requires w_range { specs.Value.InRange ew }
+    requires x_aligned { Big.Aligned px mx.now }
+    requires y_aligned { Big.Aligned py my.now }
+    requires z_aligned { Big.Aligned pz mz.now }
+    requires w_aligned { Big.Aligned pw mw.now }
+    requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.finite_products_sum sx ex px mx.now sy ey py my.now sz ez pz mz.now sw ew pw mw.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm) (specs.MulAddMul.finite_products_sum sx ex px mx.now sy ey py my.now sz ez pz mz.now sw ew pw mw.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        if let Natural::Small(x) = mx {
+            if let Natural::Small(y) = my {
+                if let Natural::Small(z) = mz {
+                    if let Natural::Small(w) = mw {
+                        let (e, m) = word_product(ex, *x, ey, *y);
+                        let (f, n) = word_product(ez, *z, ew, *w);
+                        return Float::add_two_words(sx == sy, e, m, sz == sw, f, n, prec, rm);
+                    }
+                }
+            }
+        }
+    }
+    // The product with the larger exponent is formed. The other one may be negligible.
+    if ex + ey >= ez + ew {
+        let (e, u, m) = exact_product(ex, px, mx, ey, py, my);
+        add_product(sx == sy, e, u, &m, sz, ez, pz, mz, sw, ew, pw, mw, prec, rm)
+    } else {
+        let (e, u, m) = exact_product(ez, pz, mz, ew, pw, mw);
+        add_product(sz == sw, e, u, &m, sx, ex, px, mx, sy, ey, py, my, prec, rm)
+    }
+}
+
+/// `x·y + z·w`, or `x·y − z·w` if `negate`, where `x·y` is NaN, infinite or zero.
+fn first_special<level l>(x: &Float, y: &Float, z: &Float, w: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires special { specs.AddMul.both_finite x.now y.now ≡ false }
+    requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} x.now y.now (specs.Add.flipped negate z.now) w.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign x.now y.now (specs.Add.flipped negate z.now) w.now rm)
+            (specs.MulAddMul.products_sum x.now y.now (specs.Add.flipped negate z.now) w.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let product = special_product(x, y, false);
+    add_or_sub_mul(&product, z, w, negate, prec, rm)
+}
+
+/// `x·y + z·w`, or `x·y − z·w` if `negate`, where only `z·w` is NaN, infinite or zero.
+fn second_special<level l>(x: &Float, y: &Float, z: &Float, w: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires finite { specs.AddMul.both_finite x.now y.now ≡ true }
+    requires special { specs.AddMul.both_finite z.now w.now ≡ false }
+    requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} x.now y.now (specs.Add.flipped negate z.now) w.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign x.now y.now (specs.Add.flipped negate z.now) w.now rm)
+            (specs.MulAddMul.products_sum x.now y.now (specs.Add.flipped negate z.now) w.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let product = special_product(z, w, negate);
+    add_or_sub_mul(&product, x, y, false, prec, rm)
+}
+
+/// `x·y + z·w`, or `x·y − z·w` if `negate`, rounded once to `prec` bits by `rm` and fitted into the range.
+pub(crate) fn add_or_sub_products<level l>(x: &Float, y: &Float, z: &Float, w: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} x.now y.now (specs.Add.flipped negate z.now) w.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign x.now y.now (specs.Add.flipped negate z.now) w.now rm)
+            (specs.MulAddMul.products_sum x.now y.now (specs.Add.flipped negate z.now) w.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x {
+        Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } => match y {
+            Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } => match z {
+                Float::Finite { sign: sz, exponent: ez, precision: pz, significand: mz, .. } => match w {
+                    Float::Finite { sign: sw, exponent: ew, precision: pw, significand: mw, .. } => add_products_finite(
+                        *sx, *ex, *px, mx, *sy, *ey, *py, my, *sz != negate, *ez, *pz, mz, *sw, *ew, *pw, mw, prec, rm,
+                    ),
+                    _ => second_special(x, y, z, w, negate, prec, rm),
+                },
+                _ => second_special(x, y, z, w, negate, prec, rm),
+            },
+            _ => first_special(x, y, z, w, negate, prec, rm),
+        },
+        _ => first_special(x, y, z, w, negate, prec, rm),
+    }
+}
+
+/// The largest of four floats' precisions.
+#[total]
+pub(crate) fn max_prec_4(x: &Float, y: &Float, z: &Float, w: &Float) -> u64
+    ensures value { result ≡ specs.MulAddMul.max_prec_4 x.now y.now z.now w.now }
+    ensures pos { 1 ≤ result }
+{
+    let p = max_prec_3(x, y, z);
+    let q = w.prec_or_one();
+    if p >= q { p } else { q }
+}
+
+impl Float {
+    /// `self·y + z·w`, rounded once to `prec` bits by `rm` and fitted into the range, and how the
+    /// result compares with the exact value (Malachite's `Float::mul_add_mul_prec_round_ref_ref_ref_ref`). Both products
+    /// are exact: only the sum is rounded, and only it can overflow or underflow. `∞ · 0` and `∞ − ∞` are
+    /// NaN; an exact zero is `+0`, or `-0` in `Floor`, unless both products are zeros. In `Exact`, the caller
+    /// proves that the result is a float of precision `prec`.
+    pub fn mul_add_mul_prec_round_ref_ref_ref_ref<level l>(&self, y: &Float, z: &Float, w: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.now y.now z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.now y.now z.now w.now rm)
+                (specs.MulAddMul.products_sum self.now y.now z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        add_or_sub_products(self, y, z, w, false, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by value and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec_round`).
+    pub fn mul_add_mul_prec_round<level l>(self, y: Float, z: Float, w: Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y z w rm)
+                (specs.MulAddMul.products_sum self y z w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(&y, &z, &w, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by value and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_round_val_val_val_ref`).
+    pub fn mul_add_mul_prec_round_val_val_val_ref<level l>(self, y: Float, z: Float, w: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y z w.now rm)
+                (specs.MulAddMul.products_sum self y z w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(&y, &z, w, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by reference and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec_round_val_val_ref_val`).
+    pub fn mul_add_mul_prec_round_val_val_ref_val<level l>(self, y: Float, z: &Float, w: Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y z.now w rm)
+                (specs.MulAddMul.products_sum self y z.now w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(&y, z, &w, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by reference and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_round_val_val_ref_ref`).
+    pub fn mul_add_mul_prec_round_val_val_ref_ref<level l>(self, y: Float, z: &Float, w: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y z.now w.now rm)
+                (specs.MulAddMul.products_sum self y z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(&y, z, w, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by value and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec_round_val_ref_val_val`).
+    pub fn mul_add_mul_prec_round_val_ref_val_val<level l>(self, y: &Float, z: Float, w: Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z w rm)
+                (specs.MulAddMul.products_sum self y.now z w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(y, &z, &w, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by value and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_round_val_ref_val_ref`).
+    pub fn mul_add_mul_prec_round_val_ref_val_ref<level l>(self, y: &Float, z: Float, w: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z w.now rm)
+                (specs.MulAddMul.products_sum self y.now z w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(y, &z, w, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by reference and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec_round_val_ref_ref_val`).
+    pub fn mul_add_mul_prec_round_val_ref_ref_val<level l>(self, y: &Float, z: &Float, w: Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z.now w rm)
+                (specs.MulAddMul.products_sum self y.now z.now w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(y, z, &w, prec, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by reference and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_round_val_ref_ref_ref`).
+    pub fn mul_add_mul_prec_round_val_ref_ref_ref<level l>(self, y: &Float, z: &Float, w: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z.now w.now rm)
+                (specs.MulAddMul.products_sum self y.now z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_round_ref_ref_ref_ref(y, z, w, prec, rm)
+    }
+
+    /// The same in place, taking `y` by value, `z` by value and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign`).
+    pub fn mul_add_mul_prec_round_assign<level l>(&mut self, y: Float, z: Float, w: Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z w rm)
+                (specs.MulAddMul.products_sum self.old y z w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(&y, &z, &w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by value and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign_val_val_ref`).
+    pub fn mul_add_mul_prec_round_assign_val_val_ref<level l>(&mut self, y: Float, z: Float, w: &Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z w.now rm)
+                (specs.MulAddMul.products_sum self.old y z w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(&y, &z, w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by reference and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign_val_ref_val`).
+    pub fn mul_add_mul_prec_round_assign_val_ref_val<level l>(&mut self, y: Float, z: &Float, w: Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z.now w rm)
+                (specs.MulAddMul.products_sum self.old y z.now w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(&y, z, &w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by reference and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign_val_ref_ref`).
+    pub fn mul_add_mul_prec_round_assign_val_ref_ref<level l>(&mut self, y: Float, z: &Float, w: &Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z.now w.now rm)
+                (specs.MulAddMul.products_sum self.old y z.now w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(&y, z, w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by value and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign_ref_val_val`).
+    pub fn mul_add_mul_prec_round_assign_ref_val_val<level l>(&mut self, y: &Float, z: Float, w: Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z w rm)
+                (specs.MulAddMul.products_sum self.old y.now z w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(y, &z, &w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by value and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign_ref_val_ref`).
+    pub fn mul_add_mul_prec_round_assign_ref_val_ref<level l>(&mut self, y: &Float, z: Float, w: &Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z w.now rm)
+                (specs.MulAddMul.products_sum self.old y.now z w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(y, &z, w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by reference and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign_ref_ref_val`).
+    pub fn mul_add_mul_prec_round_assign_ref_ref_val<level l>(&mut self, y: &Float, z: &Float, w: Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z.now w rm)
+                (specs.MulAddMul.products_sum self.old y.now z.now w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(y, z, &w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by reference and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_round_assign_ref_ref_ref`).
+    pub fn mul_add_mul_prec_round_assign_ref_ref_ref<level l>(&mut self, y: &Float, z: &Float, w: &Float, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z.now w.now rm)
+                (specs.MulAddMul.products_sum self.old y.now z.now w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_round_ref_ref_ref_ref(y, z, w, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// `self·y + z·w`, to the nearest float of precision `prec`, and how the
+    /// result compares with the exact value (Malachite's `Float::mul_add_mul_prec_ref_ref_ref_ref`).
+    pub fn mul_add_mul_prec_ref_ref_ref_ref<level l>(&self, y: &Float, z: &Float, w: &Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.now y.now z.now w.now Nearest)
+                (specs.MulAddMul.products_sum self.now y.now z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        add_or_sub_products(self, y, z, w, false, prec, RoundingMode::Nearest)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by value and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec`).
+    pub fn mul_add_mul_prec<level l>(self, y: Float, z: Float, w: Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y z w Nearest)
+                (specs.MulAddMul.products_sum self y z w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(&y, &z, &w, prec)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by value and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_val_val_val_ref`).
+    pub fn mul_add_mul_prec_val_val_val_ref<level l>(self, y: Float, z: Float, w: &Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y z w.now Nearest)
+                (specs.MulAddMul.products_sum self y z w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(&y, &z, w, prec)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by reference and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec_val_val_ref_val`).
+    pub fn mul_add_mul_prec_val_val_ref_val<level l>(self, y: Float, z: &Float, w: Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y z.now w Nearest)
+                (specs.MulAddMul.products_sum self y z.now w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(&y, z, &w, prec)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by reference and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_val_val_ref_ref`).
+    pub fn mul_add_mul_prec_val_val_ref_ref<level l>(self, y: Float, z: &Float, w: &Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y z.now w.now Nearest)
+                (specs.MulAddMul.products_sum self y z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(&y, z, w, prec)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by value and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec_val_ref_val_val`).
+    pub fn mul_add_mul_prec_val_ref_val_val<level l>(self, y: &Float, z: Float, w: Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y.now z w Nearest)
+                (specs.MulAddMul.products_sum self y.now z w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(y, &z, &w, prec)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by value and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_val_ref_val_ref`).
+    pub fn mul_add_mul_prec_val_ref_val_ref<level l>(self, y: &Float, z: Float, w: &Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y.now z w.now Nearest)
+                (specs.MulAddMul.products_sum self y.now z w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(y, &z, w, prec)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by reference and `w` by value (Malachite's
+    /// `Float::mul_add_mul_prec_val_ref_ref_val`).
+    pub fn mul_add_mul_prec_val_ref_ref_val<level l>(self, y: &Float, z: &Float, w: Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y.now z.now w Nearest)
+                (specs.MulAddMul.products_sum self y.now z.now w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(y, z, &w, prec)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by reference and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_prec_val_ref_ref_ref`).
+    pub fn mul_add_mul_prec_val_ref_ref_ref<level l>(self, y: &Float, z: &Float, w: &Float, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self y.now z.now w.now Nearest)
+                (specs.MulAddMul.products_sum self y.now z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_prec_ref_ref_ref_ref(y, z, w, prec)
+    }
+
+    /// The same in place, taking `y` by value, `z` by value and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign`).
+    pub fn mul_add_mul_prec_assign<level l>(&mut self, y: Float, z: Float, w: Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y z w Nearest)
+                (specs.MulAddMul.products_sum self.old y z w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(&y, &z, &w, prec);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by value and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign_val_val_ref`).
+    pub fn mul_add_mul_prec_assign_val_val_ref<level l>(&mut self, y: Float, z: Float, w: &Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y z w.now Nearest)
+                (specs.MulAddMul.products_sum self.old y z w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(&y, &z, w, prec);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by reference and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign_val_ref_val`).
+    pub fn mul_add_mul_prec_assign_val_ref_val<level l>(&mut self, y: Float, z: &Float, w: Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y z.now w Nearest)
+                (specs.MulAddMul.products_sum self.old y z.now w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(&y, z, &w, prec);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by reference and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign_val_ref_ref`).
+    pub fn mul_add_mul_prec_assign_val_ref_ref<level l>(&mut self, y: Float, z: &Float, w: &Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y z.now w.now Nearest)
+                (specs.MulAddMul.products_sum self.old y z.now w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(&y, z, w, prec);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by value and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign_ref_val_val`).
+    pub fn mul_add_mul_prec_assign_ref_val_val<level l>(&mut self, y: &Float, z: Float, w: Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z w Nearest)
+                (specs.MulAddMul.products_sum self.old y.now z w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(y, &z, &w, prec);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by value and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign_ref_val_ref`).
+    pub fn mul_add_mul_prec_assign_ref_val_ref<level l>(&mut self, y: &Float, z: Float, w: &Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z w.now Nearest)
+                (specs.MulAddMul.products_sum self.old y.now z w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(y, &z, w, prec);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by reference and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign_ref_ref_val`).
+    pub fn mul_add_mul_prec_assign_ref_ref_val<level l>(&mut self, y: &Float, z: &Float, w: Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z.now w Nearest)
+                (specs.MulAddMul.products_sum self.old y.now z.now w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(y, z, &w, prec);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by reference and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_prec_assign_ref_ref_ref`).
+    pub fn mul_add_mul_prec_assign_ref_ref_ref<level l>(&mut self, y: &Float, z: &Float, w: &Float, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec Nearest (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z.now w.now Nearest)
+                (specs.MulAddMul.products_sum self.old y.now z.now w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_prec_ref_ref_ref_ref(y, z, w, prec);
+        *self = r;
+        o
+    }
+
+    /// `self·y + z·w`, rounded once by `rm` to the largest of the four precisions, and how the
+    /// result compares with the exact value (Malachite's `Float::mul_add_mul_round_ref_ref_ref_ref`).
+    pub fn mul_add_mul_round_ref_ref_ref_ref<level l>(&self, y: &Float, z: &Float, w: &Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.now y.now z.now w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self.now y.now z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.now y.now z.now w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self.now y.now z.now w.now rm)
+                (specs.MulAddMul.products_sum self.now y.now z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        add_or_sub_products(self, y, z, w, false, max_prec_4(self, y, z, w), rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by value and `w` by value (Malachite's
+    /// `Float::mul_add_mul_round`).
+    pub fn mul_add_mul_round<level l>(self, y: Float, z: Float, w: Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y z w) rm (specs.MulAddMul.products_sum {R = ℝ} self y z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y z w) rm (specs.MulAddMul.mul_add_mul_zero_sign self y z w rm)
+                (specs.MulAddMul.products_sum self y z w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(&y, &z, &w, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by value and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_round_val_val_val_ref`).
+    pub fn mul_add_mul_round_val_val_val_ref<level l>(self, y: Float, z: Float, w: &Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y z w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self y z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y z w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self y z w.now rm)
+                (specs.MulAddMul.products_sum self y z w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(&y, &z, w, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by reference and `w` by value (Malachite's
+    /// `Float::mul_add_mul_round_val_val_ref_val`).
+    pub fn mul_add_mul_round_val_val_ref_val<level l>(self, y: Float, z: &Float, w: Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y z.now w) rm (specs.MulAddMul.products_sum {R = ℝ} self y z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y z.now w) rm (specs.MulAddMul.mul_add_mul_zero_sign self y z.now w rm)
+                (specs.MulAddMul.products_sum self y z.now w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(&y, z, &w, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by value, `z` by reference and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_round_val_val_ref_ref`).
+    pub fn mul_add_mul_round_val_val_ref_ref<level l>(self, y: Float, z: &Float, w: &Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y z.now w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self y z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y z.now w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self y z.now w.now rm)
+                (specs.MulAddMul.products_sum self y z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(&y, z, w, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by value and `w` by value (Malachite's
+    /// `Float::mul_add_mul_round_val_ref_val_val`).
+    pub fn mul_add_mul_round_val_ref_val_val<level l>(self, y: &Float, z: Float, w: Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y.now z w) rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y.now z w) rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z w rm)
+                (specs.MulAddMul.products_sum self y.now z w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(y, &z, &w, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by value and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_round_val_ref_val_ref`).
+    pub fn mul_add_mul_round_val_ref_val_ref<level l>(self, y: &Float, z: Float, w: &Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y.now z w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y.now z w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z w.now rm)
+                (specs.MulAddMul.products_sum self y.now z w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(y, &z, w, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by reference and `w` by value (Malachite's
+    /// `Float::mul_add_mul_round_val_ref_ref_val`).
+    pub fn mul_add_mul_round_val_ref_ref_val<level l>(self, y: &Float, z: &Float, w: Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y.now z.now w) rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y.now z.now w) rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z.now w rm)
+                (specs.MulAddMul.products_sum self y.now z.now w) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(y, z, &w, rm)
+    }
+
+    /// The same, taking `self` by value, `y` by reference, `z` by reference and `w` by reference (Malachite's
+    /// `Float::mul_add_mul_round_val_ref_ref_ref`).
+    pub fn mul_add_mul_round_val_ref_ref_ref<level l>(self, y: &Float, z: &Float, w: &Float, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self y.now z.now w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self y.now z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self y.now z.now w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self y.now z.now w.now rm)
+                (specs.MulAddMul.products_sum self y.now z.now w.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).mul_add_mul_round_ref_ref_ref_ref(y, z, w, rm)
+    }
+
+    /// The same in place, taking `y` by value, `z` by value and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign`).
+    pub fn mul_add_mul_round_assign<level l>(&mut self, y: Float, z: Float, w: Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y z w) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y z w) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z w rm)
+                (specs.MulAddMul.products_sum self.old y z w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(&y, &z, &w, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by value and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign_val_val_ref`).
+    pub fn mul_add_mul_round_assign_val_val_ref<level l>(&mut self, y: Float, z: Float, w: &Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y z w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y z w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z w.now rm)
+                (specs.MulAddMul.products_sum self.old y z w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(&y, &z, w, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by reference and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign_val_ref_val`).
+    pub fn mul_add_mul_round_assign_val_ref_val<level l>(&mut self, y: Float, z: &Float, w: Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y z.now w) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y z.now w) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z.now w rm)
+                (specs.MulAddMul.products_sum self.old y z.now w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(&y, z, &w, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by value, `z` by reference and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign_val_ref_ref`).
+    pub fn mul_add_mul_round_assign_val_ref_ref<level l>(&mut self, y: Float, z: &Float, w: &Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y z.now w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y z.now w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y z.now w.now rm)
+                (specs.MulAddMul.products_sum self.old y z.now w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(&y, z, w, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by value and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign_ref_val_val`).
+    pub fn mul_add_mul_round_assign_ref_val_val<level l>(&mut self, y: &Float, z: Float, w: Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y.now z w) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y.now z w) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z w rm)
+                (specs.MulAddMul.products_sum self.old y.now z w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(y, &z, &w, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by value and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign_ref_val_ref`).
+    pub fn mul_add_mul_round_assign_ref_val_ref<level l>(&mut self, y: &Float, z: Float, w: &Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y.now z w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y.now z w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z w.now rm)
+                (specs.MulAddMul.products_sum self.old y.now z w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(y, &z, w, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by reference and `w` by value; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign_ref_ref_val`).
+    pub fn mul_add_mul_round_assign_ref_ref_val<level l>(&mut self, y: &Float, z: &Float, w: Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y.now z.now w) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z.now w) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y.now z.now w) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z.now w rm)
+                (specs.MulAddMul.products_sum self.old y.now z.now w) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(y, z, &w, rm);
+        *self = r;
+        o
+    }
+
+    /// The same in place, taking `y` by reference, `z` by reference and `w` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::mul_add_mul_round_assign_ref_ref_ref`).
+    pub fn mul_add_mul_round_assign_ref_ref_ref<level l>(&mut self, y: &Float, z: &Float, w: &Float, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.MulAddMul.max_prec_4 self.old y.now z.now w.now) rm (specs.MulAddMul.products_sum {R = ℝ} self.old y.now z.now w.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} (specs.MulAddMul.max_prec_4 self.old y.now z.now w.now) rm (specs.MulAddMul.mul_add_mul_zero_sign self.old y.now z.now w.now rm)
+                (specs.MulAddMul.products_sum self.old y.now z.now w.now) (self.new, result)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.mul_add_mul_round_ref_ref_ref_ref(y, z, w, rm);
+        *self = r;
+        o
+    }
+}
+
+impl<level l> MulAddMul<Float, Float, Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y z w result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: Float, z: Float, w: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(&y, &z, &w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'d, level l> MulAddMul<Float, Float, &'d Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y z w.now result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: Float, z: Float, w: &'d Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(&y, &z, w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'c, level l> MulAddMul<Float, &'c Float, Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y z.now w result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: Float, z: &'c Float, w: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(&y, z, &w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'c, 'd, level l> MulAddMul<Float, &'c Float, &'d Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y z.now w.now result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: Float, z: &'c Float, w: &'d Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(&y, z, w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'b, level l> MulAddMul<&'b Float, Float, Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y.now z w result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: &'b Float, z: Float, w: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(y, &z, &w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'b, 'd, level l> MulAddMul<&'b Float, Float, &'d Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y.now z w.now result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: &'b Float, z: Float, w: &'d Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(y, &z, w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'b, 'c, level l> MulAddMul<&'b Float, &'c Float, Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y.now z.now w result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: &'b Float, z: &'c Float, w: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(y, z, &w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'b, 'c, 'd, level l> MulAddMul<&'b Float, &'c Float, &'d Float> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x y.now z.now w.now result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: &'b Float, z: &'c Float, w: &'d Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).mul_add_mul_round_ref_ref_ref_ref(y, z, w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, 'b, 'c, 'd, level l> MulAddMul<&'b Float, &'c Float, &'d Float> for &'a Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost mul_add_mul_gives = { λ x y z w result. specs.MulAddMul.MulAddMulGives x.now y.now z.now w.now result };
+
+    /// `self·y + z·w` to the nearest float of the largest precision (Malachite's `Float::mul_add_mul`).
+    fn mul_add_mul(self, y: &'b Float, z: &'c Float, w: &'d Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.mul_add_mul_round_ref_ref_ref_ref(y, z, w, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> MulAddMulAssign<Float, Float, Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y z w after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: Float, z: Float, w: Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign(y, z, w, RoundingMode::Nearest);
+    }
+}
+
+impl<'d, level l> MulAddMulAssign<Float, Float, &'d Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y z w.now after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: Float, z: Float, w: &'d Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign_val_val_ref(y, z, w, RoundingMode::Nearest);
+    }
+}
+
+impl<'c, level l> MulAddMulAssign<Float, &'c Float, Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y z.now w after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: Float, z: &'c Float, w: Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign_val_ref_val(y, z, w, RoundingMode::Nearest);
+    }
+}
+
+impl<'c, 'd, level l> MulAddMulAssign<Float, &'c Float, &'d Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y z.now w.now after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: Float, z: &'c Float, w: &'d Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign_val_ref_ref(y, z, w, RoundingMode::Nearest);
+    }
+}
+
+impl<'b, level l> MulAddMulAssign<&'b Float, Float, Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y.now z w after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: &'b Float, z: Float, w: Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign_ref_val_val(y, z, w, RoundingMode::Nearest);
+    }
+}
+
+impl<'b, 'd, level l> MulAddMulAssign<&'b Float, Float, &'d Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y.now z w.now after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: &'b Float, z: Float, w: &'d Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign_ref_val_ref(y, z, w, RoundingMode::Nearest);
+    }
+}
+
+impl<'b, 'c, level l> MulAddMulAssign<&'b Float, &'c Float, Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y.now z.now w after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: &'b Float, z: &'c Float, w: Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign_ref_ref_val(y, z, w, RoundingMode::Nearest);
+    }
+}
+
+impl<'b, 'c, 'd, level l> MulAddMulAssign<&'b Float, &'c Float, &'d Float> for Float where l >= 1, logic l {
+    ghost mul_add_mul_assign_gives = { λ x y z w after. specs.MulAddMul.MulAddMulGives x y.now z.now w.now after };
+
+    /// `self = self·y + z·w`, to the nearest float of the largest precision (Malachite's
+    /// `Float::mul_add_mul_assign`).
+    fn mul_add_mul_assign(&mut self, y: &'b Float, z: &'c Float, w: &'d Float)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.mul_add_mul_round_assign_ref_ref_ref(y, z, w, RoundingMode::Nearest);
+    }
+}

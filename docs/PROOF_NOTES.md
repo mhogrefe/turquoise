@@ -2380,3 +2380,13 @@ the Toom-3 notes:
 - **`omega` that broke off is no refusal.** One planted bug only made `omega` run out of steps. With `omega only` and the
   same two facts, it gave numbers that break the goal. Read the message before counting a plant as refused.
 - A tuple of proofs needs a typed `let`. A list written twice in calls of `omega` is shorter than its type.
+
+## Sums of two products (2026-12-28)
+
+- **Four operands needed no case table.** A special product is itself a float, with the sign of its zero, so
+  `x·y + z·w` with one special product is `add_mul`. What was left is that signs of zeros and sums commute.
+- **Swap the operands, not the proof.** The product with the larger exponent goes first. The second arm's proof is the
+  first's with the names swapped and `add_comm` at the end.
+- **In `rw v.value-is (subst (λ v. …))` the `λ` hides the arm.** The refusal says that `ℝ` has no field.
+- **An `if` whose value is a tuple** has `value-field-0` only when the code takes the tuple apart by `let`. Returned
+  directly, it has `value`, and each arm's `value-is` is the whole tuple.
