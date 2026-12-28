@@ -1,0 +1,71 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! One step up or down of a number that fills whole limbs, as a float's significand does: its top bit is the top bit
+//! of its last limb, and stays so. The limbs change in place, up to where the carry or borrow stops.
+
+use crate::Natural;
+
+impl Natural {
+    /// Adds `word` to a number of exactly `width` bits, a multiple of 64. A sum of `2^width`, the largest allowed, is
+    /// halved, and then the result is true.
+    #[total]
+    pub fn add_in_width(&mut self, word: u64, width: u128) -> bool
+        requires whole { width % 64 ≡ 0 }
+        requires pos { 1 ≤ width }
+        requires low { 2 ^ (width - 1) ≤ self.old }
+        requires high { self.old < 2 ^ width }
+        requires fits { self.old + word ≤ 2 ^ width }
+        ensures carry { result ≡ leb (2 ^ width) (self.old + word) }
+        ensures value { self.new ≡ cond result (2 ^ (width - 1)) (self.old + word) }
+    {
+        match self {
+            Natural::Small(x) => {
+                let (sum, carry) = x.overflowing_add(word);
+                *x = if carry { 1 << 63 } else { sum };
+                carry
+            }
+            Natural::Large { limbs, .. } => {
+                let carry = limbs_add::add_limb_in_place(limbs, word);
+                if carry {
+                    // Every limb is 0.
+                    let n = limbs.len();
+                    limbs[n - 1] = 1 << 63;
+                }
+                carry
+            }
+        }
+    }
+
+    /// Subtracts `word` from a number of exactly `width` bits, a multiple of 64. If the top bit was borrowed from, it is
+    /// set again, and then the result is true.
+    #[total]
+    pub fn sub_in_width(&mut self, word: u64, width: u128) -> bool
+        requires whole { width % 64 ≡ 0 }
+        requires pos { 1 ≤ width }
+        requires low { 2 ^ (width - 1) ≤ self.old }
+        requires high { self.old < 2 ^ width }
+        requires word { word ≤ 2 ^ 63 }
+        ensures borrow { result ≡ ltb (self.old - word) (2 ^ (width - 1)) }
+        ensures value { self.new ≡ self.old - word + cond result (2 ^ (width - 1)) 0 }
+    {
+        match self {
+            Natural::Small(x) => {
+                let y = *x - word;
+                let borrow = y < 1 << 63;
+                *x = if borrow { y + (1 << 63) } else { y };
+                borrow
+            }
+            Natural::Large { limbs, .. } => {
+                limbs_sub::sub_in_place(limbs, &[word]);
+                let n = limbs.len();
+                let top = limbs[n - 1];
+                let borrow = top < 1 << 63;
+                if borrow {
+                    limbs[n - 1] = top + (1 << 63);
+                }
+                borrow
+            }
+        }
+    }
+}

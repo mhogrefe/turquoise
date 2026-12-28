@@ -1,0 +1,137 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The floats beside a float (`specs/Neighbor.antt`): `increment`, `decrement` and `ulp`. The significand moves by
+//! one in its last place, in its own limbs, so only a run of carries or borrows is touched.
+
+use natural::Natural;
+
+use crate::{Float, MAX_EXPONENT};
+
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+
+/// One place up in magnitude, in place. True, with the exponent kept, if that is past the largest exponent.
+fn step_away(exponent: &mut i64, precision: u64, significand: &mut Natural) -> bool
+    requires in_range { specs.Value.InRange exponent.old }
+    requires aligned { Big.Aligned precision significand.old }
+    ensures near { result ≡ false → (s : _) → specs.Value.finite s exponent.new precision significand.new ≡ specs.Neighbor.away s exponent.old precision significand.old }
+    ensures out { result ≡ true → (s : _) → specs.Value.infinity s ≡ specs.Neighbor.away s exponent.old precision significand.old }
+    ensures in_range { specs.Value.InRange exponent.new }
+    ensures aligned { Big.Aligned precision significand.new }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let pad = (64 - precision % 64) % 64;
+    if !significand.add_in_width(1 << pad, precision as u128 + pad as u128) {
+        return false;
+    }
+    if *exponent == MAX_EXPONENT as i64 {
+        return true;
+    }
+    *exponent += 1;
+    false
+}
+
+/// One place down in magnitude, in place. True, with the exponent kept, if that is past the smallest exponent.
+fn step_toward(exponent: &mut i64, precision: u64, significand: &mut Natural) -> bool
+    requires in_range { specs.Value.InRange exponent.old }
+    requires aligned { Big.Aligned precision significand.old }
+    ensures near { result ≡ false → (s : _) → specs.Value.finite s exponent.new precision significand.new ≡ specs.Neighbor.toward s exponent.old precision significand.old }
+    ensures out { result ≡ true → (s : _) → specs.Value.zero s ≡ specs.Neighbor.toward s exponent.old precision significand.old }
+    ensures in_range { specs.Value.InRange exponent.new }
+    ensures aligned { Big.Aligned precision significand.new }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let pad = (64 - precision % 64) % 64;
+    if !significand.sub_in_width(1 << pad, precision as u128 + pad as u128) {
+        return false;
+    }
+    // The significand was a power of 2, and one below it is all ones.
+    if *exponent == -(MAX_EXPONENT as i64) {
+        return true;
+    }
+    *exponent -= 1;
+    false
+}
+
+impl Float {
+    /// Replaces a finite nonzero float with the next float of its precision above it (Malachite's
+    /// `Float::increment`): `∞` after the largest, and `-0` after the negative one closest to zero. The caller
+    /// proves that the float is finite and nonzero, where Malachite panics.
+    pub fn increment(&mut self)
+        requires normal { specs.Neighbor.is_normal self.old ≡ true }
+        ensures value { self.new ≡ specs.Neighbor.increment self.old }
+        ensures next { specs.Neighbor.NextAbove self.old self.new }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let positive = match self {
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                let positive = *sign;
+                let out = if positive { step_away(exponent, *precision, significand) } else { step_toward(exponent, *precision, significand) };
+                if !out {
+                    return;
+                }
+                positive
+            }
+            _ => return,
+        };
+        *self = if positive { Float::Infinity(true) } else { Float::Zero(false) };
+    }
+
+    /// Replaces a finite nonzero float with the next float of its precision below it (Malachite's
+    /// `Float::decrement`): `-∞` after the most negative, and `+0` after the positive one closest to zero. The
+    /// caller proves that the float is finite and nonzero, where Malachite panics.
+    pub fn decrement(&mut self)
+        requires normal { specs.Neighbor.is_normal self.old ≡ true }
+        ensures value { self.new ≡ specs.Neighbor.decrement self.old }
+        ensures next { specs.Neighbor.NextBelow self.old self.new }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let positive = match self {
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                let positive = *sign;
+                let out = if positive { step_toward(exponent, *precision, significand) } else { step_away(exponent, *precision, significand) };
+                if !out {
+                    return;
+                }
+                positive
+            }
+            _ => return,
+        };
+        *self = if positive { Float::Zero(true) } else { Float::Infinity(false) };
+    }
+
+    /// The unit in the last place, `2^(exponent − precision)`, at precision 1 (Malachite's `Float::ulp`);
+    /// `None` if it is below the range, and for a zero, an infinity or NaN.
+    pub fn ulp(&self) -> Option<Float>
+        ensures { result ≡ specs.Neighbor.ulp self.now }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { exponent, precision, .. } => {
+                let e = *exponent as i128 - *precision as i128 + 1;
+                if e >= -(MAX_EXPONENT as i128) {
+                    Some(Float::Finite { sign: true, exponent: e as i64, precision: 1, significand: Natural::Small(1 << 63) })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this is finite and nonzero (Malachite's `Float::is_normal`).
+    #[total]
+    pub fn is_normal(&self) -> bool
+        ensures { result ≡ specs.Neighbor.is_normal self.now }
+    {
+        match self {
+            Float::Finite { .. } => true,
+            _ => false,
+        }
+    }
+}

@@ -2390,3 +2390,16 @@ the Toom-3 notes:
 - **In `rw v.value-is (subst (λ v. …))` the `λ` hides the arm.** The refusal says that `ℝ` has no field.
 - **An `if` whose value is a tuple** has `value-field-0` only when the code takes the tuple apart by `let`. Returned
   directly, it has `value`, and each arm's `value-is` is the whole tuple.
+
+## Neighbours, powers of 2, and the larger of two (2026-12-28)
+
+- **Prove what the formula means, not only that the code computes it.** `away` and `toward` are case tables. The `ensures`
+  also says that no float of the precision lies between `x` and the result, and that proof found every case.
+- **The mirror image needs one lemma.** `decrement` is `increment` between two negations. With `value_cmp (−x) (−y)`
+  equal to `value_cmp y x`, "greatest below" follows from "least above".
+- **Match on `&mut self` to work in place.** Taking the float out with `mem::replace` and putting it back cost more than the
+  step itself: `increment` went from 13 to 5 ns. The invariant has to hold again where the borrow ends.
+- **A carry that leaves zeros needs no new buffer.** Adding with a limb pushed for the carry, then building `2^(w − 1)`, cost
+  two allocations. `add_in_width` sets the top bit of the zeros, and `sub_in_width` that of the borrowed number.
+- **A field's bound is known only if the pattern binds the field.** `get_min_prec` needs `precision < 2^64`, so its pattern has
+  `precision: _precision`, and the fact is `ranges-_precision._precision`.

@@ -1,0 +1,220 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Powers of 2 as floats, a few constants at any precision, and the parts of a float (`specs/Power.antt`).
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{IsPowerOf2, PowerOf2};
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::{Float, MAX_EXPONENT};
+
+ghost { from Rattle.base.types use Nearest };
+ghost { from Rattle.big_exponent_float.specs.Value use width };
+
+/// `2^(w − 1)`, the least significand of precision `prec`, of width `w`.
+#[inline]
+fn least_significand(prec: u64) -> Natural
+    requires { 1 ≤ prec }
+    ensures { result ≡ 2 ^ (width prec - 1) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return Natural::Small(1 << 63);
+    }
+    let w = prec as u128 + ((64 - prec % 64) % 64) as u128;
+    Natural::Small(1) << (w - 1)
+}
+
+impl Float {
+    /// `±2^(e − 1)`, of exponent `e`.
+    fn power(sign: bool, e: i64, prec: u64) -> Float
+        requires prec_pos { 1 ≤ prec }
+        requires in_range { specs.Value.InRange e }
+        ensures { result ≡ specs.Value.finite sign e prec (2 ^ (width prec - 1)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::Finite { sign, exponent: e, precision: prec, significand: least_significand(prec) }
+    }
+
+    /// `2^e` at precision `prec`, fitted into the range by `rm`, and how the result compares with it
+    /// (Malachite's `Float::power_of_2_prec_round`). In `Exact`, the caller proves that it is in range.
+    pub fn power_of_2_prec_round(e: i64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Power.allows_power e prec rm }
+        ensures { result ≡ specs.Power.power_of_2 e prec rm }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::from_rounded_parts(true, e as i128 + 1, least_significand(prec), Ordering::Equal, prec, rm)
+    }
+
+    /// `2^e` at precision `prec`: `∞` above the range, and `+0` below it (Malachite's
+    /// `Float::power_of_2_prec`).
+    pub fn power_of_2_prec(e: i64, prec: u64) -> (Float, Ordering)
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Power.power_of_2 e prec Nearest }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::power_of_2_prec_round(e, prec, RoundingMode::Nearest)
+    }
+
+    /// 1 at precision `prec` (Malachite's `Float::one_prec`).
+    pub fn one_prec(prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Value.finite true (pos 1) prec (2 ^ (width prec - 1)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::power(true, 1, prec)
+    }
+
+    /// 2 at precision `prec` (Malachite's `Float::two_prec`).
+    pub fn two_prec(prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Value.finite true (pos 2) prec (2 ^ (width prec - 1)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::power(true, 2, prec)
+    }
+
+    /// 1/2 at precision `prec` (Malachite's `Float::one_half_prec`).
+    pub fn one_half_prec(prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Value.finite true (pos 0) prec (2 ^ (width prec - 1)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::power(true, 0, prec)
+    }
+
+    /// −1 at precision `prec` (Malachite's `Float::negative_one_prec`).
+    pub fn negative_one_prec(prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Value.finite false (pos 1) prec (2 ^ (width prec - 1)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::power(false, 1, prec)
+    }
+
+    /// The largest finite float of precision `prec` (Malachite's `Float::max_finite_value_with_prec`).
+    #[total]
+    pub fn max_finite_value_with_prec(prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Range.max_finite true prec }
+    {
+        Float::max_finite(true, prec)
+    }
+
+    /// The smallest positive float, at precision `prec` (Malachite's `Float::min_positive_value_prec`).
+    #[total]
+    pub fn min_positive_value_prec(prec: u64) -> Float
+        requires { 1 ≤ prec }
+        ensures { result ≡ specs.Range.min_positive true prec }
+    {
+        Float::min_positive(true, prec)
+    }
+
+    /// The least precision that holds a finite nonzero float's value exactly (Malachite's
+    /// `Float::get_min_prec`); `None` for the others.
+    pub fn get_min_prec(&self) -> Option<u64>
+        ensures { result ≡ specs.Power.min_prec self.now }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { precision: _precision, significand, .. } => match significand.trailing_zeros() {
+                Some(t) => Some((significand.significant_bits() - t) as u64),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The significand of a finite nonzero float, its top bit at the top of its last limb (Malachite's
+    /// `Float::significand_ref`); `None` for the others.
+    #[total]
+    pub fn significand_ref(&self) -> Option<&Natural>
+        ensures some { (m : _) → result ≡ Some m → specs.Power.significand self.now ≡ Some m.now }
+        ensures none { result ≡ None → specs.Power.significand self.now ≡ None }
+    {
+        match self {
+            Float::Finite { significand, .. } => Some(significand),
+            _ => None,
+        }
+    }
+
+    /// A copy of the significand of a finite nonzero float (Malachite's `Float::to_significand`); `None` for
+    /// the others.
+    #[total]
+    pub fn to_significand(&self) -> Option<Natural>
+        ensures { result ≡ specs.Power.significand self.now }
+    {
+        match self {
+            Float::Finite { significand, .. } => Some(significand.clone()),
+            _ => None,
+        }
+    }
+
+    /// The significand of a finite nonzero float (Malachite's `Float::into_significand`); `None` for the
+    /// others.
+    #[total]
+    pub fn into_significand(self) -> Option<Natural>
+        ensures { result ≡ specs.Power.significand self }
+    {
+        match self {
+            Float::Finite { significand, .. } => Some(significand),
+            _ => None,
+        }
+    }
+}
+
+impl IsPowerOf2 for Float {
+    ghost is_power_of_2_gives = { λ x result. (result ≡ true) ↔ (specs.Power.IsPowerOf2 x) };
+
+    /// Whether this is `2^k` for an integer `k`; false for a negative float (Malachite's
+    /// `Float::is_power_of_2`). The low limbs are read up to the first that isn't zero.
+    fn is_power_of_2(&self) -> bool
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { sign: true, precision, significand, .. } => {
+                let w = *precision as u128 + ((64 - *precision % 64) % 64) as u128;
+                significand.divisible_by_power_of_two(w - 1)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl PowerOf2<i64> for Float {
+    ghost power_of_2_gives = { λ e result. result ≡ (specs.Power.power_of_2 e 1 Nearest).0 };
+
+    /// `2^e` at precision 1: `∞` above the range, and `+0` below it (Malachite's `Float::power_of_2`).
+    fn power_of_2(e: i64) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::power_of_2_prec(e, 1).0
+    }
+}
+
+impl PowerOf2<u64> for Float {
+    ghost power_of_2_gives = { λ e result. result ≡ (specs.Power.power_of_2 (pos e) 1 Nearest).0 };
+
+    /// `2^e` at precision 1, or `∞` above the range (Malachite's `Float::power_of_2`).
+    fn power_of_2(e: u64) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::from_rounded_parts(true, e as i128 + 1, Natural::Small(1 << 63), Ordering::Equal, 1, RoundingMode::Nearest).0
+    }
+}

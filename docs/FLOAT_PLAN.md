@@ -364,8 +364,11 @@ Next, in order:
    `benches/float_fused` agrees with Malachite 0.14 in value, precision and ordering. `mul_add_mul` and
    `mul_sub_mul`: one product is formed, and the other added as in `add_mul`, so only one is formed if the other is
    negligible (`specs/MulAddMul.antt`); `benches/float_products` agrees too. Malachite also has `add_mul_rational` and `sub_mul_rational`, which aren't planned yet.
-28. **Next**: Small helpers: `ulp`, `increment`, `decrement`, `min`, `max`, `is_power_of_2` and the like.
-29. Elementary functions: `π` and `ln 2`, then `exp` and `ln`, in Azurite's order. Each works at some
+28. (done 2026-12-28) Small helpers: `ulp`, `increment` and `decrement`, `min` and `max` in every form, `is_power_of_2`,
+    `power_of_2` at any precision, `get_min_prec`, the significand, and constants at any precision. `increment` and
+    `decrement` ask for a finite nonzero float, where Malachite panics. Left out: `classify`, `complexity`,
+    `to_non_nan`, `to_finite` and their like.
+29. **Next**: Elementary functions: `π` and `ln 2`, then `exp` and `ln`, in Azurite's order. Each works at some
    precision, brackets the value, and tries again with more bits if the bracket doesn't decide the rounding.
    That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
    irrationality, by classical logic. AnTT's reals are constructive, so here the fact has to be apartness from

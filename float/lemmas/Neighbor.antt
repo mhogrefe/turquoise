@@ -1,0 +1,638 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `away` and `toward` give the floats beside a float (`src/neighbor.rt`), and the value of a power of 2. Magnitudes
+-- of one precision are ordered by exponent, then by significand (`exp-lt`, `scale-lt`), and significands are
+-- multiples of the last place, so nothing lies between one and the next.
+
+from Prim.Native.Nat use suc, zero as nzero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use negQ-neg, negQ-zero, pow2-add
+from Rattle.big_exponent_float.specs.Lemmas.Precision use sub-add-sub
+from Rattle.big_exponent_float.specs.Lemmas.Significand use pad-width
+from Rattle.big_exponent_float.specs.Value use Aligned, pow2, signed, width
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, reversed
+from Rattle.float.specs.Compare use finite_magnitude, q_cmp, value, value_cmp
+from Rattle.float.specs.Lemmas.Compare use exp-lt, mag-pos, magnitude-same, q-gt, q-less, q-lt, q-same, q-view, scale-le, scale-lt, neg-le, neg-lt, q-antisymm, signed-cmp, signs-differ, vs-zero, zero-vs
+from Rattle.float.specs.Neighbor use Alike, NextAbove, NextBelow, away, decrement, increment, is_normal, toward, unit
+from Rattle.float.specs.Power use IsPowerOf2
+from Rattle.float.specs.Value use FloatModel, InRange, Valid, finite, infinity, max_exponent, nan, negate, zero
+from RattleIntegers.Integer use ltb_ℤ, neg_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Bool use eqb, ltb
+from native.Nat use div-add-mod, mod-eq_of_lt, mod_self, mul-le-mul_left, mul-mod_left, pow-add, pow-suc
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from std.Bool use Bool, beq, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Significands
+
+-- The next multiple of `u`.
+multiple-step : (u m n : ℕ) → 0 < u → m % u ≡ 0 → n % u ≡ 0 → m < n → m + u ≤ n
+multiple-step u m n up zm zn lt =
+    let a = div-add-mod m u in
+    let b = div-add-mod n u in
+    let c : (m / u + 1 ≤ n / u) ⊎ (n / u ≤ m / u) = omega in
+    elim c [
+      inl h ↦ let k = mul-le-mul_left u h in omega (a, b, zm, zn, k)
+    | inr h ↦ let k = mul-le-mul_left u h in absurd (omega (a, b, zm, zn, k, lt))
+    ]
+
+-- The least significand of a precision.
+pub power-aligned : (p : ℕ) → 1 ≤ p → Aligned p (2 ^ (width p - 1))
+power-aligned p one =
+    let w = width p in
+    let o1 : w - 1 ≡ (p - 1) + (w - p) = omega in
+    let e1 : 2 ^ (w - 1) ≡ 2 ^ (p - 1) * 2 ^ (w - p) = ap (λ x. 2 ^ x) o1 ∙ pow-add 2 (p - 1) (w - p) in
+    let o2 : w ≡ suc (w - 1) = omega in
+    let e2 : 2 ^ w ≡ 2 ^ (w - 1) * 2 = ap (λ x. 2 ^ x) o2 ∙ pow-suc 2 (w - 1) in
+    let low : 2 ^ (w - 1) % 2 ^ (w - p) ≡ 0 = ap (λ t. t % 2 ^ (w - p)) e1 ∙ mul-mod_left (2 ^ (p - 1)) (2 ^ (w - p)) in
+    (one, omega, omega (e2, two-pow-pos (w - 1)), low)
+
+-- `2^w`, `2^(w - 1)` and the last place.
+pub places : (p : ℕ) → 1 ≤ p → (2 ^ width p ≡ 2 ^ (width p - 1) * 2) × (2 ^ width p % unit p ≡ 0) × (2 ^ (width p - 1) % unit p ≡ 0) × (0 < unit p) × (unit p ≤ 2 ^ (width p - 1))
+places p one =
+    let w = width p in
+    let o2 : w ≡ suc (w - 1) = omega in
+    let e2 : 2 ^ w ≡ 2 ^ (w - 1) * 2 = ap (λ x. 2 ^ x) o2 ∙ pow-suc 2 (w - 1) in
+    let o3 : w ≡ p + (w - p) = omega in
+    let e3 : 2 ^ w ≡ 2 ^ p * 2 ^ (w - p) = ap (λ x. 2 ^ x) o3 ∙ pow-add 2 p (w - p) in
+    let A = power-aligned p one in
+    let up = two-pow-pos (w - p) in
+    (e2, ap (λ t. t % 2 ^ (w - p)) e3 ∙ mul-mod_left (2 ^ p) (2 ^ (w - p)), A.3, up,
+      omega (multiple-step (2 ^ (w - p)) 0 (2 ^ (w - 1)) up omega A.3 (two-pow-pos (w - 1))))
+
+add-multiple : (u m : ℕ) → 0 < u → m % u ≡ 0 → (m + u) % u ≡ 0
+add-multiple u m up h =
+    let e : m + u ≡ (m / u + 1) * u = omega (div-add-mod m u, h) in
+    ap (λ t. t % u) e ∙ mul-mod_left (m / u + 1) u
+
+sub-multiple : (u m : ℕ) → 0 < u → u ≤ m → m % u ≡ 0 → (m - u) % u ≡ 0
+sub-multiple u m up le h =
+    let one : (1 ≤ m / u) ⊎ (m / u ≡ 0) = omega in
+    let k : 1 ≤ m / u = elim one [ inl g ↦ g | inr g ↦ absurd (omega (div-add-mod m u, h, ap (λ t. u * t) g, le, up)) ] in
+    let s : u * (m / u) ≡ u * (m / u - 1) + u = ap (λ t. u * t) {y = (m / u - 1) + 1} omega ∙ omega in
+    let e : m - u ≡ (m / u - 1) * u = omega (div-add-mod m u, h, s) in
+    ap (λ t. t % u) e ∙ mul-mod_left (m / u - 1) u
+
+-- One place up and down, still of the width.
+pub up-aligned : (p m : ℕ) → Aligned p m → m + unit p < 2 ^ width p → Aligned p (m + unit p)
+up-aligned p m a h = (a.0, omega (a.1), h, add-multiple (unit p) m (two-pow-pos (width p - p)) a.3)
+
+pub down-aligned : (p m : ℕ) → Aligned p m → m ≢ 2 ^ (width p - 1) → Aligned p (m - unit p)
+down-aligned p m a h =
+    let P = places p a.0 in
+    let lt : 2 ^ (width p - 1) < m = omega (a.1, h) in
+    let s = multiple-step (unit p) (2 ^ (width p - 1)) m P.3 P.2 a.3 lt in
+    (a.0, omega s, omega (a.2), sub-multiple (unit p) m P.3 omega a.3)
+
+-- All ones.
+pub ones-aligned : (p : ℕ) → 1 ≤ p → Aligned p (2 ^ width p - unit p)
+ones-aligned p one =
+    let P = places p one in
+    (one, omega (P.0, P.4), omega (P.3, two-pow-pos (width p)), sub-multiple (unit p) (2 ^ width p) P.3 (omega (P.0, P.4)) P.1)
+
+-- ---- Magnitudes of one precision
+
+signed-negate : (s : Bool) (q : ℚ) → signed (cond s false true) q ≡ Q.neg (signed s q)
+signed-negate true q = refl
+signed-negate false q = sym (negQ-neg q)
+
+abbrev mag : ℤ → ℕ → ℕ → ℚ
+mag e p m = finite_magnitude e p m
+
+-- `a < b` is `¬ (b ≤ a)`.
+weaken : (a b : ℚ) → a <ℚ b → a ≤ℚ b
+weaken a b h = Q.total b a h
+
+clash : {X : Type 0} (a b : ℚ) → a <ℚ b → b <ℚ a → X
+clash a b h k = absurd (h (weaken b a k))
+
+trichotomy : (a b : ℤ) → (a <ℤ b) ⊎ (a ≡ b) ⊎ (b <ℤ a)
+trichotomy a b = grind
+
+next-up : (e : ℤ) → e <ℤ e +ℤ pos 1
+next-up e = grind
+
+next-down : (e : ℤ) → e -ℤ pos 1 <ℤ e
+next-down e = grind
+
+
+-- What `away` gives: the same exponent, the next one, or an infinity.
+pub away-view : (s : Bool) (e : ℤ) (p m : ℕ) → Aligned p m → InRange e
+    → ((m + unit p < 2 ^ width p) × (away s e p m ≡ finite s e p (m + unit p)) × Aligned p (m + unit p))
+      ⊎ ((2 ^ width p ≤ m + unit p) × (away s e p m ≡ finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) × InRange (e +ℤ pos 1))
+      ⊎ ((2 ^ width p ≤ m + unit p) × (away s e p m ≡ infinity s) × (pos max_exponent ≤ℤ e))
+away-view s e p m a r =
+    let W = 2 ^ width p in
+    let c : (m + unit p < W) ⊎ (W ≤ m + unit p) = omega in
+    let d : (e <ℤ pos max_exponent) ⊎ (pos max_exponent ≤ℤ e) = grind in
+    elim c [
+      inl h ↦
+        let t : ltb (m + unit p) W ≡ true = grind only (h) in
+        inl (h, ap (λ b. cond b (finite s e p (m + unit p)) (cond (ltb_ℤ e (pos max_exponent)) (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s))) t, up-aligned p m a h)
+    | inr h ↦
+        let t : ltb (m + unit p) W ≡ false = grind only (h) in
+        let o : away s e p m ≡ cond (ltb_ℤ e (pos max_exponent)) (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s) =
+            ap (λ b. cond b (finite s e p (m + unit p)) (cond (ltb_ℤ e (pos max_exponent)) (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s))) t in
+        elim d [
+          inl k ↦
+            let u : ltb_ℤ e (pos max_exponent) ≡ true = grind only (k) in
+            let g : InRange (e +ℤ pos 1) = (grind only (r.0), grind only (k)) in
+            inr (inl (h, o ∙ ap (λ b. cond b (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s)) u, g))
+        | inr k ↦
+            let u : ltb_ℤ e (pos max_exponent) ≡ false = grind only (k) in
+            inr (inr (h, o ∙ ap (λ b. cond b (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s)) u, k))
+        ]
+    ]
+
+-- What `toward` gives.
+pub toward-view : (s : Bool) (e : ℤ) (p m : ℕ) → Aligned p m → InRange e
+    → ((m ≢ 2 ^ (width p - 1)) × (toward s e p m ≡ finite s e p (m - unit p)) × Aligned p (m - unit p))
+      ⊎ ((m ≡ 2 ^ (width p - 1)) × (toward s e p m ≡ finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) × InRange (e -ℤ pos 1))
+      ⊎ ((m ≡ 2 ^ (width p - 1)) × (toward s e p m ≡ zero s) × (e ≤ℤ negsuc (max_exponent - 1)))
+toward-view s e p m a r =
+    let T = 2 ^ (width p - 1) in
+    let c : (m ≡ T) ⊎ (m ≢ T) = grind in
+    let d : (negsuc (max_exponent - 1) <ℤ e) ⊎ (e ≤ℤ negsuc (max_exponent - 1)) = grind in
+    let F : Bool → FloatModel = λ b. cond b (finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero s) in
+    elim c [
+      inl h ↦
+        let t : eqb m T ≡ true = grind only (h) in
+        let o : toward s e p m ≡ F (ltb_ℤ (negsuc (max_exponent - 1)) e) =
+            ap (λ b. cond b (F (ltb_ℤ (negsuc (max_exponent - 1)) e)) (finite s e p (m - unit p))) t in
+        elim d [
+          inl k ↦
+            let u : ltb_ℤ (negsuc (max_exponent - 1)) e ≡ true = grind only (k) in
+            let g : InRange (e -ℤ pos 1) = (grind only (k), grind only (r.1)) in
+            inr (inl (h, o ∙ ap F u, g))
+        | inr k ↦
+            let u : ltb_ℤ (negsuc (max_exponent - 1)) e ≡ false = grind only (k) in
+            inr (inr (h, o ∙ ap F u, k))
+        ]
+    | inr h ↦
+        let t : eqb m T ≡ false = grind only (h) in
+        inl (h, ap (λ b. cond b (F (ltb_ℤ (negsuc (max_exponent - 1)) e)) (finite s e p (m - unit p))) t, down-aligned p m a h)
+    ]
+
+-- Two floats of one precision, the first smaller: by exponent, or by significand.
+order : (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n → mag e p m <ℚ mag f p n
+    → (e <ℤ f) ⊎ ((e ≡ f) × (m + unit p ≤ n))
+order e f p m n am an h = elim (trichotomy e f) [
+    inl l ↦ inl l
+  | inr c ↦ elim c [
+      inl q ↦
+        let k : mag f p m <ℚ mag f p n = subst (λ z. mag z p m <ℚ mag f p n) q h in
+        let d : (m < n) ⊎ (n ≤ m) = omega in
+        elim d [
+          inl lt ↦ inr (q, multiple-step (unit p) m n (two-pow-pos (width p - p)) am.3 an.3 lt)
+        | inr le ↦ absurd (k (scale-le n m (f -ℤ pos (width p)) le))
+        ]
+    | inr g ↦ clash _ _ h (exp-lt f e p p n m an am g)
+    ]
+  ]
+
+exp-split : (e f : ℤ) → e <ℤ f → (e +ℤ pos 1 ≡ f) ⊎ (e +ℤ pos 1 <ℤ f)
+exp-split e f h = grind
+
+exp-split' : (f e : ℤ) → f <ℤ e → (f ≡ e -ℤ pos 1) ⊎ (f <ℤ e -ℤ pos 1)
+exp-split' f e h = grind
+
+-- **Nothing of the precision lies between a magnitude and the next**, in either direction.
+up-same : (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n → Aligned p (m + unit p) → mag e p m <ℚ mag f p n → mag e p (m + unit p) ≤ℚ mag f p n
+up-same e f p m n am an au h = elim (order e f p m n am an h) [
+    inl l ↦ weaken _ _ (exp-lt e f p p (m + unit p) n au an l)
+  | inr q ↦ subst (λ z. mag e p (m + unit p) ≤ℚ mag z p n) q.0 (scale-le (m + unit p) n (e -ℤ pos (width p)) q.1)
+  ]
+
+up-next : (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n → 2 ^ width p ≤ m + unit p → mag e p m <ℚ mag f p n
+    → mag (e +ℤ pos 1) p (2 ^ (width p - 1)) ≤ℚ mag f p n
+up-next e f p m n am an big h = elim (order e f p m n am an h) [
+    inl l ↦ elim (exp-split e f l) [
+        inl q ↦ subst (λ z. mag z p (2 ^ (width p - 1)) ≤ℚ mag f p n) (sym q) (scale-le (2 ^ (width p - 1)) n (f -ℤ pos (width p)) an.1)
+      | inr g ↦ weaken _ _ (exp-lt (e +ℤ pos 1) f p p (2 ^ (width p - 1)) n (power-aligned p am.0) an g)
+      ]
+  | inr q ↦ absurd (omega (big, q.1, an.2))
+  ]
+
+up-none : (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n → 2 ^ width p ≤ m + unit p → pos max_exponent ≤ℤ e → InRange f → mag e p m <ℚ mag f p n → ⊥
+up-none e f p m n am an big high r h = elim (order e f p m n am an h) [
+    inl l ↦ grind (l, high, r.1)
+  | inr q ↦ omega (big, q.1, an.2)
+  ]
+
+down-same : (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n → Aligned p (m - unit p) → mag f p n <ℚ mag e p m → mag f p n ≤ℚ mag e p (m - unit p)
+down-same e f p m n am an ad h = elim (order f e p n m an am h) [
+    inl l ↦ weaken _ _ (exp-lt f e p p n (m - unit p) an ad l)
+  | inr q ↦ subst (λ z. mag f p n ≤ℚ mag z p (m - unit p)) q.0 (scale-le n (m - unit p) (f -ℤ pos (width p)) (omega q.1))
+  ]
+
+down-next : (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n → m ≡ 2 ^ (width p - 1) → mag f p n <ℚ mag e p m
+    → mag f p n ≤ℚ mag (e -ℤ pos 1) p (2 ^ width p - unit p)
+down-next e f p m n am an me h = elim (order f e p n m an am h) [
+    inl l ↦ elim (exp-split' f e l) [
+        inl q ↦
+          let P = places p am.0 in
+          let k = multiple-step (unit p) n (2 ^ width p) P.3 an.3 P.1 an.2 in
+          subst (λ z. mag f p n ≤ℚ mag z p (2 ^ width p - unit p)) q (scale-le n (2 ^ width p - unit p) (f -ℤ pos (width p)) (omega k))
+      | inr g ↦ weaken _ _ (exp-lt f (e -ℤ pos 1) p p n (2 ^ width p - unit p) an (ones-aligned p am.0) g)
+      ]
+  | inr q ↦ absurd (omega (me, q.1, an.1, two-pow-pos (width p - p)))
+  ]
+
+down-none : (e f : ℤ) (p m n : ℕ) → Aligned p m → Aligned p n → m ≡ 2 ^ (width p - 1) → e ≤ℤ negsuc (max_exponent - 1) → InRange f → mag f p n <ℚ mag e p m → ⊥
+down-none e f p m n am an me low r h = elim (order f e p n m an am h) [
+    inl l ↦ grind (l, low, r.0)
+  | inr q ↦ omega (me, q.1, an.1, two-pow-pos (width p - p))
+  ]
+
+-- ---- Floats
+
+positive : (e : ℤ) (p m : ℕ) → Aligned p m → Q.𝟘 <ℚ mag e p m
+positive e p m a = mag-pos m (e -ℤ pos (width p)) (omega (a.1, two-pow-pos (width p - 1)))
+
+unwrap : Option Ordering → Ordering
+unwrap none = Equal
+unwrap (some o) = o
+
+unsome : (a b : Ordering) → some a ≡ some b → a ≡ b
+unfolding unwrap
+unsome a b h = ap unwrap h
+
+other : (a b : Ordering) → a ≡ b → b ≢ Less → some a ≢ some Less
+other a b e n h = n (sym e ∙ unsome a Less h)
+
+greater-less : Greater ≢ Less
+greater-less h = cc h
+
+equal-less : Equal ≢ Less
+equal-less h = cc h
+
+not-less : (a b : ℚ) → b ≤ℚ a → some (q_cmp a b) ≢ some Less
+not-less a b h k = q-less a b (unsome _ _ k) h
+
+top-not-less : (s : Bool) (r : FloatModel) → s ≡ true → value_cmp (infinity s) r ≢ some Less
+top-not-less true nan _ h = cc h
+top-not-less true (infinity true) _ h = equal-less (unsome _ _ h)
+top-not-less true (infinity false) _ h = greater-less (unsome _ _ h)
+top-not-less true (zero _) _ h = greater-less (unsome _ _ h)
+top-not-less true (finite _ _ _ _) _ h = greater-less (unsome _ _ h)
+top-not-less false r e h = cc e
+
+-- `y` is above a positive `x`: it is positive, or `∞`.
+above-positive : (e : ℤ) (p m : ℕ) (r : FloatModel) → Aligned p m
+    → ((f : ℤ) (n : ℕ) → InRange f → Aligned p n → mag e p m <ℚ mag f p n → value_cmp (finite true f p n) r ≢ some Less)
+    → (y : FloatModel) → Valid y → Alike (finite true e p m) y → value_cmp (finite true e p m) y ≡ some Less → value_cmp y r ≢ some Less
+above-positive e p m r a k nan v l h = absurd (cc h)
+above-positive e p m r a k (infinity true) v l h = top-not-less true r refl
+above-positive e p m r a k (infinity false) v l h = absurd (greater-less (unsome _ _ h))
+above-positive e p m r a k (zero _) v l h = absurd (other _ _ (vs-zero true (mag e p m) (positive e p m a)) greater-less h)
+above-positive e p m r a k (finite true f q n) v l h =
+    let d : Aligned p n = subst (λ i. Aligned i n) l v.1 in
+    let g : mag e p m <ℚ mag f q n = q-less _ _ (unsome _ _ h) in
+    subst (λ i. value_cmp (finite true f i n) r ≢ some Less) (sym l) (k f n v.0 d (subst (λ i. mag e p m <ℚ mag f i n) l g))
+above-positive e p m r a k (finite false f q n) v l h =
+    absurd (other _ _ (signs-differ true false (mag e p m) (mag f q n) (positive e p m a) (positive f q n v.1) refl) greater-less h)
+
+-- `y` is above a negative `x`: it is negative and closer to 0, or nonnegative.
+above-negative : (e : ℤ) (p m : ℕ) (r : FloatModel) → Aligned p m
+    → ((t : Bool) → value_cmp (zero t) r ≢ some Less)
+    → ((f : ℤ) (q n : ℕ) → Aligned q n → value_cmp (finite true f q n) r ≢ some Less)
+    → ((f : ℤ) (n : ℕ) → InRange f → Aligned p n → mag f p n <ℚ mag e p m → value_cmp (finite false f p n) r ≢ some Less)
+    → (y : FloatModel) → Valid y → Alike (finite false e p m) y → value_cmp (finite false e p m) y ≡ some Less → value_cmp y r ≢ some Less
+above-negative e p m r a z g k nan v l h = absurd (cc h)
+above-negative e p m r a z g k (infinity true) v l h = top-not-less true r refl
+above-negative e p m r a z g k (infinity false) v l h = absurd (greater-less (unsome _ _ h))
+above-negative e p m r a z g k (zero t) v l h = z t
+above-negative e p m r a z g k (finite true f q n) v l h = g f q n v.1
+above-negative e p m r a z g k (finite false f q n) v l h =
+    let d : Aligned p n = subst (λ i. Aligned i n) l v.1 in
+    let c : mag f q n <ℚ mag e p m = negated _ _ (unsome _ _ h) in
+    subst (λ i. value_cmp (finite false f i n) r ≢ some Less) (sym l) (k f n v.0 d (subst (λ i. mag f i n <ℚ mag e p m) l c))
+  where
+    negated : (u w : ℚ) → q_cmp (Q.neg u) (Q.neg w) ≡ Less → w <ℚ u
+    negated u w t = subst (λ i. w <ℚ i) (negQ-neg u) (subst (λ i. i <ℚ Q.neg (Q.neg u)) (negQ-neg w) (flip (Q.neg u) (Q.neg w) (q-less _ _ t)))
+      where
+        flip : (a b : ℚ) → a <ℚ b → Q.neg b <ℚ Q.neg a
+        flip a b i = neg-lt a b i
+
+negate-le : (u w : ℚ) → u ≤ℚ w → some (q_cmp (Q.neg u) (Q.neg w)) ≢ some Less
+negate-le u w h = not-less (Q.neg u) (Q.neg w) (neg-le u w h)
+
+negate-less : (u w : ℚ) → u <ℚ w → some (q_cmp (Q.neg w) (Q.neg u)) ≡ some Less
+negate-less u w h = ap some (q-lt _ _ (neg-lt u w h))
+
+-- **The next float above a positive one is the next away from zero.**
+above-away : (e : ℤ) (p m : ℕ) → Aligned p m → InRange e → NextAbove (finite true e p m) (away true e p m)
+above-away e p m a r = elim (away-view true e p m a r) [
+    inl c ↦ subst (NextAbove (finite true e p m)) (sym c.1)
+      ( ap some (q-lt _ _ (scale-lt m (m + unit p) (e -ℤ pos (width p)) (omega (two-pow-pos (width p - p)))))
+      , above-positive e p m (finite true e p (m + unit p)) a (λ f n g an h. not-less _ _ (up-same e f p m n a an c.2 h)) )
+  | inr d ↦ elim d [
+      inl c ↦ subst (NextAbove (finite true e p m)) (sym c.1)
+        ( ap some (q-lt _ _ (exp-lt e (e +ℤ pos 1) p p m (2 ^ (width p - 1)) a (power-aligned p a.0) (next-up e)))
+        , above-positive e p m (finite true (e +ℤ pos 1) p (2 ^ (width p - 1))) a (λ f n g an h. not-less _ _ (up-next e f p m n a an c.0 h)) )
+    | inr c ↦ subst (NextAbove (finite true e p m)) (sym c.1)
+        (refl, above-positive e p m (infinity true) a (λ f n g an h. absurd (up-none e f p m n a an c.0 c.2 g h)))
+    ]
+  ]
+
+-- **The next float above a negative one is the next toward zero.**
+above-toward : (e : ℤ) (p m : ℕ) → Aligned p m → InRange e → NextAbove (finite false e p m) (toward false e p m)
+above-toward e p m a r = elim (toward-view false e p m a r) [
+    inl c ↦ subst (NextAbove (finite false e p m)) (sym c.1)
+      ( negate-less _ _ (scale-lt (m - unit p) m (e -ℤ pos (width p)) (omega (two-pow-pos (width p - p), a.1, two-pow-pos (width p - 1))))
+      , above-negative e p m (finite false e p (m - unit p)) a
+          (λ t. other _ _ (zero-vs false _ (positive e p (m - unit p) c.2)) greater-less)
+          (λ f q n an. other _ _ (signs-differ true false _ _ (positive f q n an) (positive e p (m - unit p) c.2) refl) greater-less)
+          (λ f n g an h. negate-le _ _ (down-same e f p m n a an c.2 h)) )
+  | inr d ↦ elim d [
+      inl c ↦
+        let o = ones-aligned p a.0 in
+        subst (NextAbove (finite false e p m)) (sym c.1)
+        ( negate-less _ _ (exp-lt (e -ℤ pos 1) e p p (2 ^ width p - unit p) m o a (next-down e))
+        , above-negative e p m (finite false (e -ℤ pos 1) p (2 ^ width p - unit p)) a
+            (λ t. other _ _ (zero-vs false _ (positive (e -ℤ pos 1) p _ o)) greater-less)
+            (λ f q n an. other _ _ (signs-differ true false _ _ (positive f q n an) (positive (e -ℤ pos 1) p _ o) refl) greater-less)
+            (λ f n g an h. negate-le _ _ (down-next e f p m n a an c.0 h)) )
+    | inr c ↦ subst (NextAbove (finite false e p m)) (sym c.1)
+        ( ap some (vs-zero false _ (positive e p m a))
+        , above-negative e p m (zero false) a
+            (λ t. other _ _ (q-same Q.𝟘) equal-less)
+            (λ f q n an. other _ _ (vs-zero true _ (positive f q n an)) greater-less)
+            (λ f n g an h. absurd (down-none e f p m n a an c.0 c.2 g h)) )
+    ]
+  ]
+
+pub increment-next : (x : FloatModel) → Valid x → is_normal x ≡ true → NextAbove x (increment x)
+increment-next (finite true e p m) v _ = above-away e p m v.1 v.0
+increment-next (finite false e p m) v _ = above-toward e p m v.1 v.0
+increment-next nan v h = absurd (cc h)
+increment-next (infinity _) v h = absurd (cc h)
+increment-next (zero _) v h = absurd (cc h)
+
+-- ---- Below: the mirror image
+
+q-negate : (a b : ℚ) → q_cmp (Q.neg a) (Q.neg b) ≡ q_cmp b a
+q-negate a b = signed-cmp false a b ∙ sym (q-antisymm b a)
+
+cmp-negate : (x y : FloatModel) → value_cmp (negate x) (negate y) ≡ value_cmp y x
+cmp-negate nan nan = refl
+cmp-negate nan (infinity _) = refl
+cmp-negate nan (zero _) = refl
+cmp-negate nan (finite _ _ _ _) = refl
+cmp-negate (infinity _) nan = refl
+cmp-negate (infinity true) (infinity true) = refl
+cmp-negate (infinity true) (infinity false) = refl
+cmp-negate (infinity false) (infinity true) = refl
+cmp-negate (infinity false) (infinity false) = refl
+cmp-negate (infinity true) (zero _) = refl
+cmp-negate (infinity false) (zero _) = refl
+cmp-negate (infinity true) (finite _ _ _ _) = refl
+cmp-negate (infinity false) (finite _ _ _ _) = refl
+cmp-negate (zero _) nan = refl
+cmp-negate (zero _) (infinity true) = refl
+cmp-negate (zero _) (infinity false) = refl
+cmp-negate (zero _) (zero _) = refl
+cmp-negate (zero s) (finite t f q n) =
+    let w = signed t (mag f q n) in
+    ap (λ z. some (q_cmp z (signed (cond t false true) (mag f q n)))) (sym negQ-zero) ∙ ap (λ z. some (q_cmp (Q.neg Q.𝟘) z)) (signed-negate t (mag f q n)) ∙ ap some (q-negate Q.𝟘 w)
+cmp-negate (finite _ _ _ _) nan = refl
+cmp-negate (finite _ _ _ _) (infinity true) = refl
+cmp-negate (finite _ _ _ _) (infinity false) = refl
+cmp-negate (finite s e p m) (zero _) =
+    let u = signed s (mag e p m) in
+    ap (λ z. some (q_cmp z Q.𝟘)) (signed-negate s (mag e p m)) ∙ ap (λ z. some (q_cmp (Q.neg u) z)) (sym negQ-zero) ∙ ap some (q-negate u Q.𝟘)
+cmp-negate (finite s e p m) (finite t f q n) =
+    let u = signed s (mag e p m) in
+    let w = signed t (mag f q n) in
+    ap (λ z. some (q_cmp z (signed (cond t false true) (mag f q n)))) (signed-negate s (mag e p m))
+      ∙ ap (λ z. some (q_cmp (Q.neg u) z)) (signed-negate t (mag f q n)) ∙ ap some (q-negate u w)
+
+negate-negate : (x : FloatModel) → negate (negate x) ≡ x
+negate-negate nan = refl
+negate-negate (infinity true) = refl
+negate-negate (infinity false) = refl
+negate-negate (zero true) = refl
+negate-negate (zero false) = refl
+negate-negate (finite true _ _ _) = refl
+negate-negate (finite false _ _ _) = refl
+
+valid-negate : (x : FloatModel) → Valid x → Valid (negate x)
+valid-negate nan v = v
+valid-negate (infinity _) v = v
+valid-negate (zero _) v = v
+valid-negate (finite _ _ _ _) v = v
+
+alike-negate : (x y : FloatModel) → Alike x y → Alike (negate x) (negate y)
+alike-negate nan y l = tt
+alike-negate (infinity _) y l = tt
+alike-negate (zero _) y l = tt
+alike-negate (finite _ _ _ _) nan l = tt
+alike-negate (finite _ _ _ _) (infinity _) l = tt
+alike-negate (finite _ _ _ _) (zero _) l = tt
+alike-negate (finite _ _ _ _) (finite _ _ _ _) l = l
+
+below-above : (x r : FloatModel) → NextAbove (negate x) (negate r) → NextBelow x r
+below-above x r h =
+    ( sym (cmp-negate x r) ∙ h.0
+    , λ y v l k j. h.1 (negate y) (valid-negate y v) (alike-negate x y l) (cmp-negate x y ∙ k) (cmp-negate y r ∙ j) )
+
+away-negate : (s : Bool) (e : ℤ) (p m : ℕ) → negate (away s e p m) ≡ away (cond s false true) e p m
+away-negate s e p m = push (ltb (m + unit p) (2 ^ width p)) (ltb_ℤ e (pos max_exponent))
+  where
+    push : (b c : Bool) → negate (cond b (finite s e p (m + unit p)) (cond c (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s)))
+        ≡ cond b (finite (cond s false true) e p (m + unit p)) (cond c (finite (cond s false true) (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity (cond s false true)))
+    push true c = refl
+    push false true = refl
+    push false false = refl
+
+toward-negate : (s : Bool) (e : ℤ) (p m : ℕ) → negate (toward s e p m) ≡ toward (cond s false true) e p m
+toward-negate s e p m = push (eqb m (2 ^ (width p - 1))) (ltb_ℤ (negsuc (max_exponent - 1)) e)
+  where
+    push : (b c : Bool) → negate (cond b (cond c (finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero s)) (finite s e p (m - unit p)))
+        ≡ cond b (cond c (finite (cond s false true) (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero (cond s false true))) (finite (cond s false true) e p (m - unit p))
+    push true true = refl
+    push true false = refl
+    push false c = refl
+
+pub decrement-next : (x : FloatModel) → Valid x → is_normal x ≡ true → NextBelow x (decrement x)
+decrement-next (finite true e p m) v _ =
+    below-above (finite true e p m) (toward true e p m) (subst (NextAbove (finite false e p m)) (sym (toward-negate true e p m)) (above-toward e p m v.1 v.0))
+decrement-next (finite false e p m) v _ =
+    below-above (finite false e p m) (away false e p m) (subst (NextAbove (finite true e p m)) (sym (away-negate false e p m)) (above-away e p m v.1 v.0))
+decrement-next nan v h = absurd (cc h)
+decrement-next (infinity _) v h = absurd (cc h)
+decrement-next (zero _) v h = absurd (cc h)
+
+-- ---- Powers of 2
+
+-- **The least significand of a precision stands for `2^(e − 1)`.**
+pub power-value : (e : ℤ) (p : ℕ) → 1 ≤ p → finite_magnitude e p (2 ^ (width p - 1)) ≡ pow2 (e -ℤ pos 1)
+power-value e p one =
+    let w = width p in
+    Q.mul_comm (pow2 (pos (w - 1))) (pow2 (e -ℤ pos w)) ∙ sym (pow2-add (e -ℤ pos w) (pos (w - 1))) ∙ ap pow2 (sub-add-sub e w 1 omega)
+
+plus-minus : (k : ℤ) → (k +ℤ pos 1) -ℤ pos 1 ≡ k
+plus-minus k = grind
+
+pub power-of : (k : ℤ) (p : ℕ) → 1 ≤ p → finite_magnitude (k +ℤ pos 1) p (2 ^ (width p - 1)) ≡ pow2 k
+power-of k p one = power-value (k +ℤ pos 1) p one ∙ ap pow2 (plus-minus k)
+
+rational : Option (Ext ℚ) → ℚ
+rational (some (fin q)) = q
+rational (some bot) = Q.𝟘
+rational (some top) = Q.𝟘
+rational none = Q.𝟘
+
+kind_of : Option (Ext ℚ) → ℕ
+kind_of (some (fin q)) = 1
+kind_of (some bot) = 0
+kind_of (some top) = 0
+kind_of none = 0
+
+pow2-positive : (k : ℤ) → Q.𝟘 <ℚ pow2 k
+pow2-positive k = subst (λ t. Q.𝟘 <ℚ t) (power-of k 1 omega) (positive (k +ℤ pos 1) 1 (2 ^ (width 1 - 1)) (power-aligned 1 omega))
+
+pub is-power : (e : ℤ) (p m : ℕ) → 1 ≤ p → m ≡ 2 ^ (width p - 1) → IsPowerOf2 (finite true e p m)
+is-power e p m one h = (e -ℤ pos 1, ap (λ t. some (fin (finite_magnitude e p t))) h ∙ ap (λ t. some (fin t)) (power-value e p one))
+
+-- Only a positive float with the least significand is a power of 2.
+pub power-only : (x : FloatModel) → Valid x → IsPowerOf2 x → (e : ℤ) × (p : ℕ) × (x ≡ finite true e p (2 ^ (width p - 1)))
+unfolding rational kind_of
+power-only nan v h = absurd (omega (ap kind_of h.1))
+power-only (infinity true) v h = absurd (omega (ap kind_of h.1))
+power-only (infinity false) v h = absurd (omega (ap kind_of h.1))
+power-only (zero _) v h = absurd (subst (λ t. Q.𝟘 <ℚ t) (sym (ap rational h.1)) (pow2-positive h.0) (Q.≤_refl Q.𝟘))
+power-only (finite true e p m) v h =
+    let q : finite_magnitude e p m ≡ finite_magnitude (h.0 +ℤ pos 1) p (2 ^ (width p - 1)) = ap rational h.1 ∙ sym (power-of h.0 p v.1.0) in
+    let t = magnitude-same e (h.0 +ℤ pos 1) p m (2 ^ (width p - 1)) v.1 (power-aligned p v.1.0) q in
+    (e, p, ap (λ i. finite true e p i) t.1)
+power-only (finite false e p m) v h =
+    absurd (clash _ _ (subst (λ t. Q.𝟘 <ℚ t) (sym (ap rational h.1)) (pow2-positive h.0)) (subst (λ t. Q.neg (mag e p m) <ℚ t) negQ-zero (neg-lt _ _ (positive e p m v.1))))
+
+-- ---- What the code computes (`src/neighbor.rt`, `src/power_of_2.rt`)
+
+-- One in the last place, as a word.
+pub unit-word : (p pad : ℕ) → pad ≡ (64 - p % 64) % 64 → (1 * 2 ^ pad) % 2 ^ 64 ≡ unit p
+unit-word p pad e =
+    let d : pad ≡ width p - p = e ∙ pad-width p in
+    let l : pad < 64 = omega e in
+    let o : 1 * 2 ^ pad ≡ 2 ^ pad = omega in
+    ap (λ t. t % 2 ^ 64) o ∙ mod-eq_of_lt (two-pow-lt-two-pow pad 64 l) ∙ ap (λ t. 2 ^ t) d
+
+-- A bit length against a width.
+pub bits-fit : (M b w : ℕ) → M < 2 ^ b → b ≤ w → M < 2 ^ w
+bits-fit M b w h l = omega (two-pow-le-two-pow b w l, h)
+
+pub bits-over : (M b w : ℕ) → (0 < b → 2 ^ (b - 1) ≤ M) → w < b → 2 ^ w ≤ M
+bits-over M b w h l = omega (two-pow-le-two-pow w (b - 1) omega, h omega)
+
+pub away-same : (s : Bool) (e : ℤ) (p m : ℕ) → m + unit p < 2 ^ width p → away s e p m ≡ finite s e p (m + unit p)
+away-same s e p m h =
+    let t : ltb (m + unit p) (2 ^ width p) ≡ true = grind only (h) in
+    ap (λ b. cond b (finite s e p (m + unit p)) (cond (ltb_ℤ e (pos max_exponent)) (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s))) t
+
+away-carried : (s : Bool) (e : ℤ) (p m : ℕ) → 2 ^ width p ≤ m + unit p
+    → away s e p m ≡ cond (ltb_ℤ e (pos max_exponent)) (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s)
+away-carried s e p m h =
+    let t : ltb (m + unit p) (2 ^ width p) ≡ false = grind only (h) in
+    ap (λ b. cond b (finite s e p (m + unit p)) (cond (ltb_ℤ e (pos max_exponent)) (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s))) t
+
+pub away-carry : (s : Bool) (e : ℤ) (p m : ℕ) → 2 ^ width p ≤ m + unit p → e <ℤ pos max_exponent
+    → away s e p m ≡ finite s (e +ℤ pos 1) p (2 ^ (width p - 1))
+away-carry s e p m h k =
+    let u : ltb_ℤ e (pos max_exponent) ≡ true = grind only (k) in
+    away-carried s e p m h ∙ ap (λ b. cond b (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s)) u
+
+pub away-out : (s : Bool) (e : ℤ) (p m : ℕ) → 2 ^ width p ≤ m + unit p → pos max_exponent ≤ℤ e → away s e p m ≡ infinity s
+away-out s e p m h k =
+    let u : ltb_ℤ e (pos max_exponent) ≡ false = grind only (k) in
+    away-carried s e p m h ∙ ap (λ b. cond b (finite s (e +ℤ pos 1) p (2 ^ (width p - 1))) (infinity s)) u
+
+-- The top bit stays unless the significand is a power of 2.
+pub kept : (p m : ℕ) → Aligned p m → 2 ^ (width p - 1) ≤ m - unit p → m ≢ 2 ^ (width p - 1)
+kept p m a h e = omega (e, h, two-pow-pos (width p - p), two-pow-pos (width p - 1))
+
+pub borrowed : (p m : ℕ) → Aligned p m → m - unit p < 2 ^ (width p - 1) → m ≡ 2 ^ (width p - 1)
+borrowed p m a h =
+    let P = places p a.0 in
+    let c : (m ≡ 2 ^ (width p - 1)) ⊎ (2 ^ (width p - 1) < m) = omega (a.1) in
+    elim c [
+      inl e ↦ e
+    | inr l ↦ absurd (omega (multiple-step (unit p) (2 ^ (width p - 1)) m P.3 P.2 a.3 l, h))
+    ]
+
+pub toward-same : (s : Bool) (e : ℤ) (p m : ℕ) → m ≢ 2 ^ (width p - 1) → toward s e p m ≡ finite s e p (m - unit p)
+toward-same s e p m h =
+    let t : eqb m (2 ^ (width p - 1)) ≡ false = grind only (h) in
+    ap (λ b. cond b (cond (ltb_ℤ (negsuc (max_exponent - 1)) e) (finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero s)) (finite s e p (m - unit p))) t
+
+toward-borrowed : (s : Bool) (e : ℤ) (p m : ℕ) → m ≡ 2 ^ (width p - 1)
+    → toward s e p m ≡ cond (ltb_ℤ (negsuc (max_exponent - 1)) e) (finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero s)
+toward-borrowed s e p m h =
+    let t : eqb m (2 ^ (width p - 1)) ≡ true = grind only (h) in
+    ap (λ b. cond b (cond (ltb_ℤ (negsuc (max_exponent - 1)) e) (finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero s)) (finite s e p (m - unit p))) t
+
+pub toward-borrow : (s : Bool) (e : ℤ) (p m : ℕ) → m ≡ 2 ^ (width p - 1) → negsuc (max_exponent - 1) <ℤ e
+    → toward s e p m ≡ finite s (e -ℤ pos 1) p (2 ^ width p - unit p)
+toward-borrow s e p m h k =
+    let u : ltb_ℤ (negsuc (max_exponent - 1)) e ≡ true = grind only (k) in
+    toward-borrowed s e p m h ∙ ap (λ b. cond b (finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero s)) u
+
+pub toward-out : (s : Bool) (e : ℤ) (p m : ℕ) → m ≡ 2 ^ (width p - 1) → e ≤ℤ negsuc (max_exponent - 1) → toward s e p m ≡ zero s
+toward-out s e p m h k =
+    let u : ltb_ℤ (negsuc (max_exponent - 1)) e ≡ false = grind only (k) in
+    toward-borrowed s e p m h ∙ ap (λ b. cond b (finite s (e -ℤ pos 1) p (2 ^ width p - unit p)) (zero s)) u
+
+-- All ones, from the borrowed significand.
+pub ones-value : (p m : ℕ) → Aligned p m → m ≡ 2 ^ (width p - 1) → (m - unit p) + 1 * 2 ^ (width p - 1) ≡ 2 ^ width p - unit p
+ones-value p m a e = let P = places p a.0 in omega (P.0, P.4, e)
+
+-- A significand that `2^(w - 1)` divides is that number.
+pub least-divides : (p m : ℕ) → Aligned p m → m % 2 ^ (width p - 1) ≡ 0 → m ≡ 2 ^ (width p - 1)
+least-divides p m a h =
+    let T = 2 ^ (width p - 1) in
+    let P = places p a.0 in
+    let tp = two-pow-pos (width p - 1) in
+    let c : (m ≡ T) ⊎ (T < m) = omega (a.1) in
+    elim c [
+      inl e ↦ e
+    | inr l ↦ absurd (omega (multiple-step T T m tp (mod_self T) h l, a.2, P.0))
+    ]
+
+-- The least precision that holds a significand is a word.
+pub least-word : (p m b t : ℕ) → Aligned p m → p < 2 ^ 64 → 0 < b → 2 ^ (b - 1) ≤ m → m / 2 ^ t % 2 ≡ 1 → b - t < 2 ^ 64
+least-word p m b t a lp bp lo odd =
+    let w = width p in
+    let bw : b ≤ w = fits in
+    let c : (w < 2 ^ 64) ⊎ (1 ≤ w - p) = omega lp in
+    elim c [
+      inl l ↦ omega (bw, l)
+    | inr d ↦
+        let s : w - p ≡ suc (w - p - 1) = omega d in
+        let h : 2 ^ (w - p) ≡ 2 ^ (w - p - 1) * 2 = ap (λ x. 2 ^ x) s ∙ pow-suc 2 (w - p - 1) in
+        let k = m / 2 ^ (w - p) in
+        let e1 : m ≡ 2 ^ (w - p) * k = omega (div-add-mod m (2 ^ (w - p)), a.3) in
+        let e2 : (2 ^ (w - p - 1) * 2) * k ≡ (2 ^ (w - p - 1) * k) * 2 = grind in
+        let e : m ≡ (2 ^ (w - p - 1) * k) * 2 =
+            e1 ∙ ap (λ x. x * k) h ∙ e2 in
+        let even : m % 2 ≡ 0 = ap (λ x. x % 2) e ∙ mul-mod_left (2 ^ (w - p - 1) * k) 2 in
+        let tc : (t ≡ 0) ⊎ (1 ≤ t) = omega in
+        elim tc [
+          inl z ↦
+            let y : m / 2 ^ t ≡ m = ap (λ x. m / 2 ^ x) z ∙ omega in
+            absurd (omega (even, ap (λ x. x % 2) (sym y) ∙ odd))
+        | inr g ↦ omega (bw, g, wide)
+        ]
+    ]
+  where
+    fits : b ≤ width p
+    fits =
+        let c : (b ≤ width p) ⊎ (width p ≤ b - 1) = omega in
+        elim c [ inl l ↦ l | inr g ↦ absurd (omega (two-pow-le-two-pow (width p) (b - 1) g, a.2, lo)) ]
+    wide : width p ≤ 2 ^ 64
+    wide = omega lp
