@@ -2511,3 +2511,11 @@ the Toom-3 notes:
 - **Compute the multipliers, don't search for them.** With `i² g = 1` for a polynomial `g`, an identity holds if it does after each power of `i` is raised to
   the highest one by factors `i² g`. That also gives the multiplier of the equation as an exact polynomial. The three identities of `PeriodSeries.antt`
   were written by a script in this way, and the checker takes a fraction of a second for them.
+
+## Chudnovsky's formula (2026-12-28)
+
+- **Keep a sharp bound beside a tidy one.** `Ω-series` drops a factor `h ≈ 2554` to read well, and the last step needs it back, so it uses `first`,
+  the same bound before that step.
+- **Coefficients from a root of a cubic.** `163 p h² / K − (326 r + 790876)` is the rational `163 · 13591409 / 53360` because the difference is a multiple
+  of the cubic that `r` satisfies. `lin` proves it with the quotient as multiplier. Find the constant numerically first.
+- **`(6k)!` by six steps of the recursion.** `omega` proves `6 · suc k ≡ suc⁶ (6 · k)`, and `F-three` twice unfolds the factorial. The rest is one polynomial identity.

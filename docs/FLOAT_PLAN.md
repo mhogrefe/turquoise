@@ -396,13 +396,15 @@ Next, in order:
         with `n³ (α n) Xⁿ⁻¹`, where `α k = (6k)! / ((3k)! k!³)`. `Contraction.antt`: three functions with those equations that are 0 at `c = 1` are as small as
         that term, since the curve's `c` is only `1.2 · 10⁻¹⁶` from 1. `PeriodSquare.antt` joins the two. `ChudnovskySeries.antt` is the result for
         the curve, with `γ = (π/2)²`, `K = 6523260`, `h² = 3r² + 10212r + 6515992`, `p = 3r + 5106` and `ε = n³ (α n) / 640320³ⁿ`: `Ω²` is `γ s₀ / √K` up to `66 γ ε` (`Ω-series`),
-        and `Ω Ξ` is `− γ p (h² s₀ + 2 (3 h² − 2 K) s₁) / (2 K √K)` up to `132 γ ε` (`Ξ-series`). To do: `α` is defined by its recursion, so relate it
-        to the numbers that the splitting sums.
-     4. The three together give the series with its `13591409` and `545140134`; the sum of the poles of `φ` is where they come from. To do: only algebra with `r` is left,
-        and the bound on the remainder.
+        and `Ω Ξ` is `− γ p (h² s₀ + 2 (3 h² − 2 K) s₁) / (2 K √K)` up to `132 γ ε` (`Ξ-series`).
+     4. The three together. **Done**: `chudnovsky` in `ChudnovskyFormula.antt` says that `426880 √10005 / π` is the sum over `k < n` of
+        `(−1)ᵏ (6k)! (13591409 + 545140134 k) / ((3k)! k!³ 640320³ᵏ)`, up to `2³⁶ ε`, for each `n ≥ 1`. `ε` is at most `n³ / 151931373056000ⁿ`
+        (`ε-size`), so a term gives 47 bits. The true remainder is smaller by a factor of about `126 n²`,
+        measured up to `n = 20`; if that goes on, the slack costs at most two terms up to `n = 10¹²`. The two coefficients come out of `r` by its cubic equation (`coefficient₀`, `coefficient₁`),
+        and `α k = (6k)! / ((3k)! k!³)` is `α-is`. The proof uses no axiom, no modular form and no infinite series.
 
      Then the code, `T/Q` by `splitting`, one square root and one division, with the retry loop of `ziv.rt`. `π` stays out of `main`
-     until the identity is proved, with no axiom.
+     until the code is proved too. The identity is, with no axiom.
    - **`ln 2`: Zuniga's series by binary splitting**, 11.9 bits a term, one series where Azurite sums three. Done: the sum as an
      exact fraction (`natural::splitting::ln_2_split`), 2.5 to 8 times as fast as Malachite's `ln 2` with the
      division, before the rounding; and that `n` terms, `T / Q`, fall short of `2 · ln 2` by at most `(3/2) / 3888ⁿ`
