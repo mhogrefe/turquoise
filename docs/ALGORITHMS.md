@@ -200,6 +200,15 @@ behaviour, such as measured speed.
 | `trailing_zeros` | `Small`: hardware; `Large`: `limbs_shift::trailing_zeros`; `None` for zero | O(zero limbs + 1) | 0 | — |
 | `shl_parts` (internal) | Shift by `bits < 64`, then put `limbs` zero limbs underneath with `Vec::append` | O(n + limbs) | 2 | Two buffers where one would do. It exists so a shift by `2 ^ 64` bits or more can be expressed for a number already in memory. |
 
+## `natural`: series by binary splitting
+
+`N` is the number of terms and `w = 11.9·N` the bits of the sum. `specs/Splitting.antt` has the series; that its sum is
+`2 · ln 2` isn't proved yet.
+
+| Function | Algorithm | Time | Alloc | Known costs |
+|---|---|---|---|---|
+| `splitting::ln_2_split` | `Q` and `T` with `T / Q` the first `N` terms of a series of `2 · ln 2` with 11.9 bits a term (J. Zuniga, Fast Ramanujan-type Series for Logarithms, Part I, 2025, equation 18), by halves: `(P₁P₂, Q₁Q₂, T₁Q₂ + P₁T₂)`. 8 terms or fewer are summed one by one, one pass over the limbs each. The last range on the right leaves out its `P`. Machin's formula in three `atanh` series, as in Azurite, took 1.5 times as long at 1 Mbit and 3 times at 64 bits (prototypes of both). | O(M(w) log² w) | the products of each level | `P`, `Q` and `T` are kept in full: near the top they are longer than `w`, and rounding them there would save work. `P` and `Q` share small primes that a sieve could take out. A join transforms `Q₂` and `P₁` twice each at lengths where products go by number-theoretic transforms. |
+
 ## `natural`: square roots
 
 | Function | Algorithm | Time | Alloc | Known costs |

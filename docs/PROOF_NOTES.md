@@ -2403,3 +2403,12 @@ the Toom-3 notes:
   two allocations. `add_in_width` sets the top bit of the zeros, and `sub_in_width` that of the borrowed number.
 - **A field's bound is known only if the pattern binds the field.** `get_min_prec` needs `precision < 2^64`, so its pattern has
   `precision: _precision`, and the fact is `ranges-_precision._precision`.
+
+## Binary splitting (2026-12-28)
+
+- **One lemma for every series.** `range` adds one term at the end, `join` is associative, so any split of a range is right
+  (`range-join`). `omega` proves the associativity by multiplying out. A new series needs only its terms.
+- **Look for a better series before proving one.** The three `atanh` series were proved first. A paper of 2025 had a single
+  series that is faster at every size, and the proofs were written again.
+- **Don't let a bound on machine words become a bound on the precision.** With `(2n + 1) · q < 2^64` as a precondition the
+  engine would have stopped at sums that some machine can hold. A second path that multiplies by each factor alone took it away.

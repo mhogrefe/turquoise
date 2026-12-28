@@ -368,9 +368,22 @@ Next, in order:
     `power_of_2` at any precision, `get_min_prec`, the significand, and constants at any precision. `increment` and
     `decrement` ask for a finite nonzero float, where Malachite panics. Left out: `classify`, `complexity`,
     `to_non_nan`, `to_finite` and their like.
-29. **Next**: Elementary functions: `π` and `ln 2`, then `exp` and `ln`, in Azurite's order. Each works at some
-   precision, brackets the value, and tries again with more bits if the bracket doesn't decide the rounding.
-   That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
+29. **Next**: Elementary functions: `π`, `ln 2`, `exp`, `ln`, each by the fastest algorithm known, not Azurite's where that
+   is slower, however hard the proof is:
+   - **`π`: Chudnovsky's series by binary splitting**, about 47 bits a term. Azurite sums Machin's formula (4.6 bits a
+     term for `arctan(1/5)`) and doesn't prove Chudnovsky's identity (its `Theory/Chudnovsky` is another theorem, on algebraic
+     independence). The identity over the constructive reals is the hardest proof here.
+   - **`ln 2`: Zuniga's series by binary splitting**, 11.9 bits a term, one series where Azurite sums three. Done: the sum as an
+     exact fraction (`natural::splitting::ln_2_split`), 2.5 to 8 times as fast as Malachite's `ln 2` with the
+     division, before the rounding. To do: that the sum is `2 · ln 2`, by the paper's Wilf–Zeilberger pair, which needs only
+     algebra and bounds; the bracket; the loop; termination.
+   - **`exp`**: argument reduction, and a Taylor series that shares its products at low precision; bit-burst binary
+     splitting above that.
+   - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
+     its convergence and its link to `ln` in the logic. The AGM is a public function too.
+   The precisions where one method overtakes another are measured, not guessed.
+   Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
+   rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
    irrationality, by classical logic. AnTT's reals are constructive, so here the fact has to be apartness from
    each rational (`x # rat q`, a positive distance), which gives a working precision that suffices.
    `Analysis/Pi.antt` of AnTT's reals has it for `π`; for `exp q` and `ln q` it is still to be proved.
