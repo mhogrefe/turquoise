@@ -2494,3 +2494,20 @@ the Toom-3 notes:
   and the integral of that is at most `5t`. A power of the small parameter (`2κ = t⁴`) keeps square roots out.
 - **`∫₀¹ 2/(1 + v²) = π/2` by `v = sin θ / (1 + cos θ)`.** The denominator is at least 1 from 0 to `π/2`, and only the values at the ends are needed, so
   neither `π/4` nor `atan` comes in.
+
+## The periods by Chudnovsky's series (2026-12-28)
+
+- **Compare with the partial sum, not with the series.** A partial sum satisfies the differential equation up to one term, which is known. So a bound
+  for solutions of the equation gives the identity and its remainder in one theorem, and no convergence, no derivative of a series and no
+  exchange of limits comes in. The code needs that theorem and not the identity.
+- **Products in place of a formula for squares.** `a`, `b = a + e` have a linear system, so `a²`, `ab`, `b²` have one too. What the first two equations make
+  of the sum gives the other two combinations, and the third equation is the recursion of the coefficients. Clausen's formula isn't needed.
+- **Choose the basis that is 0 at the singular point.** With `b = a + e` for `e`, the factor `1 − c` cancels, and each equation divided by `1 − c` is
+  bounded. In the basis `a`, `e` it is not.
+- **A short interval makes uniqueness easy.** If a bound `M` gives the bound `(2 M + W) τ` and `τ ≤ 1/100`, then `2 W τ` is a bound: halve
+  `M` again and again (`contracted`). Any first bound will do, and a uniformly continuous function has one.
+- **Equations that say nothing at an endpoint.** `(1 − t²) u′ = …` gives `u′` only for `t < 1`. `fall` bounds a function by its derivative on `t < 1`,
+  with the derivative at 1 used only to get close to it.
+- **Compute the multipliers, don't search for them.** With `i² g = 1` for a polynomial `g`, an identity holds if it does after each power of `i` is raised to
+  the highest one by factors `i² g`. That also gives the multiplier of the equation as an exact polynomial. The three identities of `PeriodSeries.antt`
+  were written by a script in this way, and the checker takes a fraction of a second for them.

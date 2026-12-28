@@ -390,10 +390,16 @@ Next, in order:
         `2(1 − c²) e′ = − (a + c e)`. By those, `a c · e (−c) + a (−c) · e c` is constant. `Legendre.antt` shows that it is `− π`, its limit
         for `c → 1`. `ChudnovskyLegendre.antt` scales this to the curve and its twist, and with step 1 gets `periods-π`:
         `326 · Ω · Ξ + (326 r + 790876) · Ω² = − √163 · π`, where `Ω = A` and `Ξ` is the curve's `excess`.
-     3. `A² √(12 g₂) = π² Σ (6k)! (−1)ᵏ / ((3k)! k!³ 640320³ᵏ)`, and `A · C_A` as a combination of that sum and
-        the one with a factor `k`. To do: the
-        series of `A`, and Clausen's formula for its square, by their differential equations. Step 2 has the equations of `a` and `e`, up to and including `c = 1`.
-     4. The three together give the series with its `13591409` and `545140134`; the sum of the poles of `φ` is where they come from.
+     3. `A²` and `A · C_A` by the series, `A² √(12 g₂) = π² Σ (6k)! (−1)ᵏ / ((3k)! k!³ 640320³ᵏ)`. **Done**, for partial sums and with an
+        explicit remainder, so there is no infinite series in it, and no Clausen's formula. `PeriodSeries.antt`: three combinations of the partial sums with the
+        factors 1, `k` and `k²`, as functions of `c`, have the same linear differential equations as `a²`, `a (a + e)` and `(a + e)²`, but for one term
+        with `n³ (α n) Xⁿ⁻¹`, where `α k = (6k)! / ((3k)! k!³)`. `Contraction.antt`: three functions with those equations that are 0 at `c = 1` are as small as
+        that term, since the curve's `c` is only `1.2 · 10⁻¹⁶` from 1. `PeriodSquare.antt` joins the two. `ChudnovskySeries.antt` is the result for
+        the curve, with `γ = (π/2)²`, `K = 6523260`, `h² = 3r² + 10212r + 6515992`, `p = 3r + 5106` and `ε = n³ (α n) / 640320³ⁿ`: `Ω²` is `γ s₀ / √K` up to `66 γ ε` (`Ω-series`),
+        and `Ω Ξ` is `− γ p (h² s₀ + 2 (3 h² − 2 K) s₁) / (2 K √K)` up to `132 γ ε` (`Ξ-series`). To do: `α` is defined by its recursion, so relate it
+        to the numbers that the splitting sums.
+     4. The three together give the series with its `13591409` and `545140134`; the sum of the poles of `φ` is where they come from. To do: only algebra with `r` is left,
+        and the bound on the remainder.
 
      Then the code, `T/Q` by `splitting`, one square root and one division, with the retry loop of `ziv.rt`. `π` stays out of `main`
      until the identity is proved, with no axiom.
