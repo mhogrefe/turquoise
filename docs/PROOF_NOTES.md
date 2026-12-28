@@ -2480,3 +2480,17 @@ the Toom-3 notes:
 - **`_` for an argument that nothing uses is never solved.** Drop the binder.
 - **To test a statement, plant the error everywhere.** An error in one definition often clashes only with text repeated in the
   proof. Changed consistently, it is refused by the arithmetic itself, or it isn't an error.
+
+## Legendre's relation (2026-12-28)
+
+- **A derivative under the integral sign is one inequality.** A `Deriv` record of the integrand's outer function has a bound of the
+  remainder that serves all points. Integrated, it is the remainder of the integral (`K₀-deriv`), so no limits are exchanged.
+- **One lemma for all integrals from 0 to 1.** `gauge` compares a combination of three integrals with a function whose derivative is known,
+  up to an error `B`. With `B = 0` it is an equation (`balance`). It gives the recurrences, the bounds, and that equal integrands have equal integrals.
+- **Multiply a differential equation out.** `2(1 − c²) a′ = c a + e` needs no quotient, and it holds at `c = 1` too.
+- **Make a parameter total by `max`.** With `max (κ − 1) c` for `c`, the integrand is defined and positive for each `c`, so functions of `c`
+  need no proof as an argument. That the result doesn't depend on `κ` is a lemma (`a-same`).
+- **Bound a logarithm by a rational function.** `∫ s/(s + 1 − v)` is a logarithm. The integrand is at most `t + 4t²/(t + 1 − v)²` for `s = t²`, by two cases,
+  and the integral of that is at most `5t`. A power of the small parameter (`2κ = t⁴`) keeps square roots out.
+- **`∫₀¹ 2/(1 + v²) = π/2` by `v = sin θ / (1 + cos θ)`.** The denominator is at least 1 from 0 to `π/2`, and only the values at the ends are needed, so
+  neither `π/4` nor `atan` comes in.

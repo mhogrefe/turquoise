@@ -384,11 +384,15 @@ Next, in order:
         `first_kind` and `second_kind`, as equations between real numbers. There is no integral up to `∞`: with `x = e + s²`, `f` is
         `4 s² (s⁴ + p s² + h²)`, and `s ↦ h / s` folds the far half onto the near one, so `A` is twice an integral from 0 to `√h`
         (`EllipticIntegral.antt`). `excess` is the integral of the second kind less its infinite part, so `C_A = e · A + excess`. The twist is
-        scaled by 163: `whole′ = whole` and `excess′ = 163 · excess + (326 r + 790876) · whole`, where `r = e − 1702`. To do: undo that scaling, which step 2 needs.
-     2. Legendre's relation, `A · C_B − B · C_A = π`. To do: a proof that varies the curve down to one with a double point.
+        scaled by 163: `whole′ = whole` and `excess′ = 163 · excess + (326 r + 790876) · whole`, where `r = e − 1702`.
+     2. Legendre's relation, `A · C_B − B · C_A = π`. **Done**. `PeriodFamily.antt` has the integrals of `y² = v⁴ + 2c v² + 1` as functions
+        of `c`, `a c = 2 ∫₀¹ dv/y` and `e c = 2 ∫₀¹ v² dv/y − √(2 + 2c)`, and their equations `2(1 − c²) a′ = c a + e` and
+        `2(1 − c²) e′ = − (a + c e)`. By those, `a c · e (−c) + a (−c) · e c` is constant. `Legendre.antt` shows that it is `− π`, its limit
+        for `c → 1`. `ChudnovskyLegendre.antt` scales this to the curve and its twist, and with step 1 gets `periods-π`:
+        `326 · Ω · Ξ + (326 r + 790876) · Ω² = − √163 · π`, where `Ω = A` and `Ξ` is the curve's `excess`.
      3. `A² √(12 g₂) = π² Σ (6k)! (−1)ᵏ / ((3k)! k!³ 640320³ᵏ)`, and `A · C_A` as a combination of that sum and
         the one with a factor `k`. To do: the
-        series of `A`, and Clausen's formula for its square, by their differential equations.
+        series of `A`, and Clausen's formula for its square, by their differential equations. Step 2 has the equations of `a` and `e`, up to and including `c = 1`.
      4. The three together give the series with its `13591409` and `545140134`; the sum of the poles of `φ` is where they come from.
 
      Then the code, `T/Q` by `splitting`, one square root and one division, with the retry loop of `ziv.rt`. `π` stays out of `main`
