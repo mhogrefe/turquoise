@@ -2463,3 +2463,20 @@ the Toom-3 notes:
   rounded. The identity proves them, so how they were found doesn't matter.
 - **Bound degrees by lemmas with the degrees as arguments.** `of_product 81 80 161 omega p q` leaves `f` and `g` to be read off the goal.
   A script wrote those terms from the formulas.
+
+## Integrals up to infinity, without them (2026-12-28)
+
+- **Fold the far half onto the near one.** `s ↦ h / s` maps `1/√(s⁴ + p s² + h²)` to itself, so the integral up to infinity is twice the
+  one up to `√h`. For the second kind the fold leaves `√q / s`, and its divergence is an equation (`second-fold`), not a limit.
+- **To show that two numbers are equal, bound `|c| s`.** `vanishes_far` takes `|c| s ≤ C` for all large `s`, and `vanishes_near` takes
+  `|c| ≤ C s` for all small `s`. With them no limit is ever named.
+- **Same derivative, so a constant difference**, on `[a, b]` with `a > 0` (`constant_on`). The value of the constant comes from
+  `vanishes_near`, so nothing has to be differentiable at 0, where `√(φ − R)` isn't known to be.
+- **State a change of variable without quotients.** `S · √(q′ S) = φ′ · s · √(q s)` follows from squares, as both sides are positive. Each `1/y`
+  is a variable `j` with `y · j ≡ 𝟙`, and `lin` takes `multiple e (of_≡ …)`.
+- **Asymptotics by lists of coefficients.** `|163 N − x N′| ≤ 10⁸ ψ²` for all `x ≥ 0` says that the leading terms cancel, and it is
+  two comparisons of lists of ℕ (`below`), by `refl`. Products of lists of 82 and 163 numbers are well within the step limit.
+- **A name for each constant.** `r`, `p`, `h` and the bounds are shut definitions, so terms stay small. A lemma opens only what it needs.
+- **`_` for an argument that nothing uses is never solved.** Drop the binder.
+- **To test a statement, plant the error everywhere.** An error in one definition often clashes only with text repeated in the
+  proof. Changed consistently, it is refused by the arithmetic itself, or it isn't an error.

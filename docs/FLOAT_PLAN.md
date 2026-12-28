@@ -378,11 +378,13 @@ Next, in order:
      `1/√f` from `e` to `∞`, `B` that of `1/√(−f)` from `−∞` to `e`, and `C_A`, `C_B` those of `x/√(±f)` without their infinite
      parts, `C_A = lim (∫ − √R)` and `C_B = lim (∫ + √R)`. The steps, each checked numerically first (`B`, `A²` and the final series to 10⁻⁶⁶ or better, the relations with `C_A` and `C_B` to 10⁻⁹ or better):
      1. `B = √163 · A` and `C_B + √163 · C_A = − 1448 · √163 · A`, by the substitution `X = φ x`, the multiplication by `√−163`. It
-        needs `(φ′)² f = g φ` for a rational function `φ` of degree 163. **Done**: `isogeny` in
-        `float/lemmas/ChudnovskyMap.antt`, an identity of degree 489 that the checker computes at 490 numbers. `ψ`, the root of
-        the denominator, has only positive coefficients, so `φ` has no pole. So does the numerator of `φ′`, by a computation in
-        Python that is still to be proved, so `φ` rises. The second equation needs no other identity: `φ/√f` is `(163x + 236024)/√f` less the derivative of `√f ψ′/ψ`.
-        To do: that `φ` rises, the integrals up to `∞` and the substitution.
+        needs `(φ′)² f = g φ` for a rational function `φ` of degree 163. **Done**, all of it: `isogeny` in
+        `float/lemmas/ChudnovskyMap.antt` is that equation, an identity of degree 489 that the checker computes at 490 numbers.
+        `ChudnovskyGrowth.antt` shows that `φ` rises and goes to infinity, by comparing lists of coefficients. `ChudnovskyPeriods.antt` has the two relations,
+        `first_kind` and `second_kind`, as equations between real numbers. There is no integral up to `∞`: with `x = e + s²`, `f` is
+        `4 s² (s⁴ + p s² + h²)`, and `s ↦ h / s` folds the far half onto the near one, so `A` is twice an integral from 0 to `√h`
+        (`EllipticIntegral.antt`). `excess` is the integral of the second kind less its infinite part, so `C_A = e · A + excess`. The twist is
+        scaled by 163: `whole′ = whole` and `excess′ = 163 · excess + (326 r + 790876) · whole`, where `r = e − 1702`. To do: undo that scaling, which step 2 needs.
      2. Legendre's relation, `A · C_B − B · C_A = π`. To do: a proof that varies the curve down to one with a double point.
      3. `A² √(12 g₂) = π² Σ (6k)! (−1)ᵏ / ((3k)! k!³ 640320³ᵏ)`, and `A · C_A` as a combination of that sum and
         the one with a factor `k`. To do: the
