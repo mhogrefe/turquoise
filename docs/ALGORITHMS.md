@@ -202,8 +202,8 @@ behaviour, such as measured speed.
 
 ## `natural`: series by binary splitting
 
-`N` is the number of terms and `w = 11.9·N` the bits of the sum. `specs/Splitting.antt` has the series; that its sum is
-`2 · ln 2` isn't proved yet.
+`N` is the number of terms and `w = 11.9·N` the bits of the sum. `specs/Splitting.antt` has the series; `float`'s
+`lemmas/Ln2.antt` proves that `N` terms fall short of `2 · ln 2` by at most `(3/2) / 3888^N`.
 
 | Function | Algorithm | Time | Alloc | Known costs |
 |---|---|---|---|---|

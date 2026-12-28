@@ -2412,3 +2412,17 @@ the Toom-3 notes:
   series that is faster at every size, and the proofs were written again.
 - **Don't let a bound on machine words become a bound on the precision.** With `(2n + 1) · q < 2^64` as a precondition the
   engine would have stopped at sums that some machine can hold. A second path that multiplies by each factor alone took it away.
+
+## The series of `ln 2` (2026-12-28)
+
+- **Give the antiderivative, not the integral.** The paper sums over two indices to infinity. Over the constructive reals each
+  limit is a proof. A polynomial defined by recursion, its derivative (`Deriv`) and its value at 1 gave the same identity with
+  only `ring`, and the rest of the series came with it.
+- **Test the recursion on exact fractions first.** The coefficients come from comparing powers of `y` by hand. Twenty lines
+  of Python checked them for seven `n`, and AnTT then accepted them the first time.
+- **Compare logarithms by one monotone function.** `exp (− sum) · ((3 + y) / (3 − y))²` needs no derivative of `log`.
+  For `1 / (3 − y)`, `inv_from` is total and `Deriv-inv` is its derivative.
+- **Proofs over the reals go faster outside the build.** A small AnTT project that mounts `native`, `std` and `reals` checks
+  a file in under a second. `Prim`-only specs can be copied in.
+- **Name a quotient and give its equation.** `1 / (2n + 1)` and `1 / (3 − y)` are variables for the solver, with
+  `multiple e (of_≡ equation)`, where `e` is what the equation has to be multiplied by.
