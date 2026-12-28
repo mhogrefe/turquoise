@@ -2426,3 +2426,15 @@ the Toom-3 notes:
   a file in under a second. `Prim`-only specs can be copied in.
 - **Name a quotient and give its equation.** `1 / (2n + 1)` and `1 / (3 − y)` are variables for the solver, with
   `multiple e (of_≡ equation)`, where `e` is what the equation has to be multiplied by.
+
+## Why a retry loop ends (2026-12-28)
+
+- **Prove the general theorem, not the constant.** `exp q` is apart from every rational for a rational `q ≠ 0`
+  (`exp-rat_apart`), which gives `ln r` for `r ≠ 1` in ten lines and `ln 2` in one. A proof for `ln 2` alone would be no shorter.
+- **A positive quantity replaces "not both 0".** The library's proof for the cosine has to show that two integers in a row aren't
+  both 0. With `exp x − exp (− x)` every integral is positive, so its whole number is too, and that step falls away.
+- **Being different isn't enough.** The loop needs a distance (`#`, not `≢`). `settles` turns apartness from the points of a
+  grid into a `δ` within which every number is in the same cell.
+- **`∥ (n : ℕ) × P n ∥₁` gives a number when `P` is a test.** The first `n` that passes is unique, so `∥∥₁_elim` applies
+  (`least`). That number is the loop's measure.
+- **`unfold … in e` needs all of `e`'s implicits.** Where they come from the goal, state the unfolded fact as a lemma.

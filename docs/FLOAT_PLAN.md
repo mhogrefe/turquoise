@@ -376,8 +376,8 @@ Next, in order:
    - **`ln 2`: Zuniga's series by binary splitting**, 11.9 bits a term, one series where Azurite sums three. Done: the sum as an
      exact fraction (`natural::splitting::ln_2_split`), 2.5 to 8 times as fast as Malachite's `ln 2` with the
      division, before the rounding; and that `n` terms, `T / Q`, fall short of `2 · ln 2` by at most `(3/2) / 3888ⁿ`
-     (`ln_2-bracket` in `float/lemmas/Ln2.antt`). To do: the bracket in code; the loop; termination, which needs `ln 2`
-     apart from each rational.
+     (`ln_2-bracket` in `float/lemmas/Ln2.antt`); and that `ln 2` is apart from each rational (`ln_2-rat_apart` in
+     `float/lemmas/ExpApart.antt`). To do: the bracket in code; the loop.
    - **`exp`**: argument reduction, and a Taylor series that shares its products at low precision; bit-burst binary
      splitting above that.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
@@ -387,7 +387,9 @@ Next, in order:
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
    irrationality, by classical logic. AnTT's reals are constructive, so here the fact has to be apartness from
    each rational (`x # rat q`, a positive distance), which gives a working precision that suffices.
-   `Analysis/Pi.antt` of AnTT's reals has it for `π`; for `exp q` and `ln q` it is still to be proved.
+   `Analysis/Pi.antt` of AnTT's reals has it for `π`. `float/lemmas/ExpApart.antt` proves it for `exp q` with `q ≠ 0` and `ln q` with `q ≠ 1`, by Hermite's method.
+   `float/lemmas/Settles.antt` makes a loop's measure of it: close enough to `x`, all numbers are in one cell of any grid
+   (`settles`), and the first try that passes is a number (`least`). That precision isn't computed in advance.
 
 ## Against MPFR
 
