@@ -372,7 +372,25 @@ Next, in order:
    is slower, however hard the proof is:
    - **`π`: Chudnovsky's series by binary splitting**, about 47 bits a term. Azurite sums Machin's formula (4.6 bits a
      term for `arctan(1/5)`) and doesn't prove Chudnovsky's identity (its `Theory/Chudnovsky` is another theorem, on algebraic
-     independence). The identity over the constructive reals is the hardest proof here.
+     independence). The identity is the hardest proof here. The published proofs use modular forms (L. Milla, arXiv
+     1809.00533) or modular equations of degree 41 (J. Guillera, arXiv 2003.06668). The proof here uses neither, only real integrals
+     of one curve `f x = 4x³ − g₂x − g₃`, `g₂ = 163 · 53360`, `g₃ = 163² · 185801`, whose real root is `e`. Let `A` be the integral of
+     `1/√f` from `e` to `∞`, `B` that of `1/√(−f)` from `−∞` to `e`, and `C_A`, `C_B` those of `x/√(±f)` without their infinite
+     parts, `C_A = lim (∫ − √R)` and `C_B = lim (∫ + √R)`. The steps, each checked numerically first (`B`, `A²` and the final series to 10⁻⁶⁶ or better, the relations with `C_A` and `C_B` to 10⁻⁹ or better):
+     1. `B = √163 · A` and `C_B + √163 · C_A = − 1448 · √163 · A`, by the substitution `X = φ x`, the multiplication by `√−163`. It
+        needs `(φ′)² f = g φ` for a rational function `φ` of degree 163. **Done**: `isogeny` in
+        `float/lemmas/ChudnovskyMap.antt`, an identity of degree 489 that the checker computes at 490 numbers. `ψ`, the root of
+        the denominator, has only positive coefficients, so `φ` has no pole. So does the numerator of `φ′`, by a computation in
+        Python that is still to be proved, so `φ` rises. The second equation needs no other identity: `φ/√f` is `(163x + 236024)/√f` less the derivative of `√f ψ′/ψ`.
+        To do: that `φ` rises, the integrals up to `∞` and the substitution.
+     2. Legendre's relation, `A · C_B − B · C_A = π`. To do: a proof that varies the curve down to one with a double point.
+     3. `A² √(12 g₂) = π² Σ (6k)! (−1)ᵏ / ((3k)! k!³ 640320³ᵏ)`, and `A · C_A` as a combination of that sum and
+        the one with a factor `k`. To do: the
+        series of `A`, and Clausen's formula for its square, by their differential equations.
+     4. The three together give the series with its `13591409` and `545140134`; the sum of the poles of `φ` is where they come from.
+
+     Then the code, `T/Q` by `splitting`, one square root and one division, with the retry loop of `ziv.rt`. `π` stays out of `main`
+     until the identity is proved, with no axiom.
    - **`ln 2`: Zuniga's series by binary splitting**, 11.9 bits a term, one series where Azurite sums three. Done: the sum as an
      exact fraction (`natural::splitting::ln_2_split`), 2.5 to 8 times as fast as Malachite's `ln 2` with the
      division, before the rounding; and that `n` terms, `T / Q`, fall short of `2 · ln 2` by at most `(3/2) / 3888ⁿ`

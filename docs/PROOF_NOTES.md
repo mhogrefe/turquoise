@@ -2451,3 +2451,15 @@ the Toom-3 notes:
 - **A helper on `known` works for one goal's record.** Each goal has its own type of facts. State the lemma about plain
   numbers, and pass it the fields.
 - **`return` early instead of `a && b`.** The facts of the second test are then in reach by name, without a split.
+
+## The map behind Chudnovsky's series (2026-12-28)
+
+- **Check a polynomial identity at many small numbers.** The kernel charges a product by the limbs of both factors. Lists of
+  coefficients and one huge number both met the step limit at degree 489; 490 numbers of about 1,500 bits take 0.2 s.
+  `zero_of_degree` turns the zeros into an identity.
+- **Move the variable until all coefficients are positive.** With `x` counted from 1702, just below the curve's root, the
+  polynomial and its derivatives are lists of ℕ, and that they are positive to the right needs no proof.
+- **Find the constants numerically first.** The 82 coefficients came from 1,600 digits of a product over the points of order 163,
+  rounded. The identity proves them, so how they were found doesn't matter.
+- **Bound degrees by lemmas with the degrees as arguments.** `of_product 81 80 161 omega p q` leaves `f` and `g` to be read off the goal.
+  A script wrote those terms from the formulas.
