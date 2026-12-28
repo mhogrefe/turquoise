@@ -1,0 +1,321 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The fractional part of a `Float`, alone and with the integer part, as Malachite's by its documentation
+//! (`specs/Fraction.antt`). The fraction is the significand's bits below the point, so only they are
+//! read, shifted up and rounded; the integer part comes from `twice.rt`, rounding toward zero first.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::Float;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Bool use not };
+ghost { from Rattle.core.specs.Traits.Cmp use Equal };
+ghost { from Rattle.base.types use Down, Exact, Nearest };
+ghost { from RattleIntegers.Integer use neg_ℤ, pos };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+
+impl Float {
+    /// The float with the parts that `BigExponentFloat::low_parts` gives for a unit of `2^k`; 0 bits are
+    /// a zero of sign `sign`.
+    fn low_float(sign: bool, k: i128, bits: u128, m: Natural, carry: bool, o: Ordering, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        requires prec_pos { 1 ≤ prec }
+        requires low { neg_ℤ (pos (2 ^ 70)) ≤ℤ k }
+        requires high { k ≤ℤ pos (2 ^ 70) }
+        requires bits { bits ≤ 2 ^ 70 }
+        requires aligned { 0 < bits → Big.Aligned prec m }
+        requires exact {
+            rm ≡ Exact → 0 < bits → specs.Range.out_of_range (Big.finite sign (cond carry ((k +ℤ pos bits) +ℤ pos 1) (k +ℤ pos bits)) prec m) ≡ false
+        }
+        ensures none { bits ≡ 0 → result ≡ (specs.Value.zero sign, Equal) }
+        ensures some {
+            0 < bits → result ≡ specs.Range.fit (Big.finite sign (cond carry ((k +ℤ pos bits) +ℤ pos 1) (k +ℤ pos bits)) prec m) o prec rm true
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if bits == 0 {
+            return (Float::Zero(sign), Ordering::Equal);
+        }
+        let e = if carry { k + bits as i128 + 1 } else { k + bits as i128 };
+        Float::from_rounded_parts(sign, e, m, o, prec, rm)
+    }
+
+    /// `self` less its integer part, rounded to `prec` bits by `rm` and fitted into the range; and how the
+    /// result compares with the exact fraction. It has the sign of `self`: -2.75 gives -0.75, and `rm`
+    /// rounds that number, so `Floor` goes down from it. An integer or an infinity gives a zero with the
+    /// sign of `self`, and `NaN` gives `NaN` (Malachite's `Float::fractional_part_prec_round_ref`). With
+    /// `rm` `Exact`, the caller proves that `prec` bits hold the fraction.
+    pub fn fractional_part_prec_round_ref<level l>(&self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Fraction.allows_fraction prec rm (specs.Value.to_val self.now) }
+        ensures { specs.Fraction.FitsFraction {R = ℝ} prec rm (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                if *exponent <= 0 {
+                    return Float::round_finite(*sign, *exponent, *precision, significand, prec, rm);
+                }
+                let width = *precision as u128 + ((64 - *precision % 64) % 64) as u128;
+                let e = *exponent as u128;
+                if e >= width {
+                    return (Float::Zero(*sign), Ordering::Equal);
+                }
+                let (bits, m, carry, o) = BigExponentFloat::low_parts(*sign, significand, width - e, prec, rm);
+                Float::low_float(*sign, *exponent as i128 - width as i128, bits, m, carry, o, prec, rm)
+            }
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => (Float::Zero(*s), Ordering::Equal),
+            Float::Zero(s) => (Float::Zero(*s), Ordering::Equal),
+        }
+    }
+
+    /// `fractional_part_prec_round_ref`, taking `self` by value. Below 1 the limbs of `self` are reused;
+    /// above it the fraction has fewer, and a new buffer for it is faster than cutting the old one
+    /// (Malachite's `Float::fractional_part_prec_round`).
+    pub fn fractional_part_prec_round<level l>(self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Fraction.allows_fraction prec rm (specs.Value.to_val self) }
+        ensures { specs.Fraction.FitsFraction {R = ℝ} prec rm (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::Finite { sign, exponent, precision, significand, .. } => {
+                if exponent <= 0 {
+                    return Float::round_finite_owned(sign, exponent, precision, significand, prec, rm);
+                }
+                let width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+                let e = exponent as u128;
+                if e >= width {
+                    return (Float::Zero(sign), Ordering::Equal);
+                }
+                let (bits, m, carry, o) = BigExponentFloat::low_parts(sign, &significand, width - e, prec, rm);
+                Float::low_float(sign, exponent as i128 - width as i128, bits, m, carry, o, prec, rm)
+            }
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => (Float::Zero(s), Ordering::Equal),
+            Float::Zero(s) => (Float::Zero(s), Ordering::Equal),
+        }
+    }
+
+    /// The fractional part of `self`, rounded to the nearest, with ties to even, at `prec` bits
+    /// (Malachite's `Float::fractional_part_prec_ref`).
+    pub fn fractional_part_prec_ref<level l>(&self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Fraction.FitsFraction {R = ℝ} (prec) Nearest (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.fractional_part_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// The fractional part of `self`, rounded by `rm` to the precision of `self`
+    /// (Malachite's `Float::fractional_part_round_ref`).
+    pub fn fractional_part_round_ref<level l>(&self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Fraction.allows_fraction (specs.Add.prec_or_one self.now) rm (specs.Value.to_val self.now) }
+        ensures { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self.now) rm (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.fractional_part_prec_round_ref(prec, rm)
+    }
+
+    /// The fractional part of `self`, at the precision of `self`, which holds it unless it underflows
+    /// (Malachite's `Float::fractional_part_ref`).
+    pub fn fractional_part_ref<level l>(&self) -> (Float, Ordering)
+        where l >= 1, logic l
+        ensures { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self.now) Nearest (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.fractional_part_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// The integer part of `self`, rounded toward zero and then by `rm` to `integer_prec` bits, and the
+    /// fractional part, rounded by `rm` to `fraction_prec` bits; each with how it compares with the exact
+    /// part
+    /// (Malachite's `Float::integer_and_fractional_parts_prec_round_ref`).
+    pub fn integer_and_fractional_parts_prec_round_ref<level l>(&self, integer_prec: u64, fraction_prec: u64, rm: RoundingMode) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        requires integer_prec_pos { 1 ≤ integer_prec }
+        requires fraction_prec_pos { 1 ≤ fraction_prec }
+        requires integer_exact { specs.Twice.allows_second Down (integer_prec) rm (specs.Value.to_val self.now) }
+        requires fraction_exact { specs.Fraction.allows_fraction (fraction_prec) rm (specs.Value.to_val self.now) }
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (integer_prec) rm (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (fraction_prec) rm (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, integer_prec, rm);
+        let fraction = self.fractional_part_prec_round_ref(fraction_prec, rm);
+        (integer, fraction)
+    }
+
+    /// The integer and fractional parts of `self`, each rounded to the nearest at its precision
+    /// (Malachite's `Float::integer_and_fractional_parts_prec_ref`).
+    pub fn integer_and_fractional_parts_prec_ref<level l>(&self, integer_prec: u64, fraction_prec: u64) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        requires integer_prec_pos { 1 ≤ integer_prec }
+        requires fraction_prec_pos { 1 ≤ fraction_prec }
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (integer_prec) Nearest (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (fraction_prec) Nearest (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, integer_prec, RoundingMode::Nearest);
+        let fraction = self.fractional_part_prec_round_ref(fraction_prec, RoundingMode::Nearest);
+        (integer, fraction)
+    }
+
+    /// The integer and fractional parts of `self`, each rounded by `rm` to the precision of `self`
+    /// (Malachite's `Float::integer_and_fractional_parts_round_ref`).
+    pub fn integer_and_fractional_parts_round_ref<level l>(&self, rm: RoundingMode) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        requires integer_exact { specs.Twice.allows_second Down (specs.Add.prec_or_one self.now) rm (specs.Value.to_val self.now) }
+        requires fraction_exact { specs.Fraction.allows_fraction (specs.Add.prec_or_one self.now) rm (specs.Value.to_val self.now) }
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (specs.Add.prec_or_one self.now) rm (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self.now) rm (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, prec, rm);
+        let fraction = self.fractional_part_prec_round_ref(prec, rm);
+        (integer, fraction)
+    }
+
+    /// The integer and fractional parts of `self`, at the precision of `self`
+    /// (Malachite's `Float::integer_and_fractional_parts_ref`).
+    pub fn integer_and_fractional_parts_ref<level l>(&self) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (specs.Add.prec_or_one self.now) Nearest (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self.now) Nearest (not (specs.Value.sign_negative self.now)) (specs.Value.to_val self.now) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, prec, RoundingMode::Nearest);
+        let fraction = self.fractional_part_prec_round_ref(prec, RoundingMode::Nearest);
+        (integer, fraction)
+    }
+
+    /// The fractional part of `self`, rounded to the nearest, with ties to even, at `prec` bits
+    /// (Malachite's `Float::fractional_part_prec`).
+    pub fn fractional_part_prec<level l>(self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Fraction.FitsFraction {R = ℝ} (prec) Nearest (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.fractional_part_prec_round(prec, RoundingMode::Nearest)
+    }
+
+    /// The fractional part of `self`, rounded by `rm` to the precision of `self`
+    /// (Malachite's `Float::fractional_part_round`).
+    pub fn fractional_part_round<level l>(self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Fraction.allows_fraction (specs.Add.prec_or_one self) rm (specs.Value.to_val self) }
+        ensures { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self) rm (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.fractional_part_prec_round(prec, rm)
+    }
+
+    /// The fractional part of `self`, at the precision of `self`, which holds it unless it underflows
+    /// (Malachite's `Float::fractional_part`).
+    pub fn fractional_part<level l>(self) -> (Float, Ordering)
+        where l >= 1, logic l
+        ensures { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self) Nearest (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.fractional_part_prec_round(prec, RoundingMode::Nearest)
+    }
+
+    /// The integer part of `self`, rounded toward zero and then by `rm` to `integer_prec` bits, and the
+    /// fractional part, rounded by `rm` to `fraction_prec` bits; each with how it compares with the exact
+    /// part
+    /// (Malachite's `Float::integer_and_fractional_parts_prec_round`).
+    pub fn integer_and_fractional_parts_prec_round<level l>(self, integer_prec: u64, fraction_prec: u64, rm: RoundingMode) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        requires integer_prec_pos { 1 ≤ integer_prec }
+        requires fraction_prec_pos { 1 ≤ fraction_prec }
+        requires integer_exact { specs.Twice.allows_second Down (integer_prec) rm (specs.Value.to_val self) }
+        requires fraction_exact { specs.Fraction.allows_fraction (fraction_prec) rm (specs.Value.to_val self) }
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (integer_prec) rm (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (fraction_prec) rm (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, integer_prec, rm);
+        let fraction = self.fractional_part_prec_round(fraction_prec, rm);
+        (integer, fraction)
+    }
+
+    /// The integer and fractional parts of `self`, each rounded to the nearest at its precision
+    /// (Malachite's `Float::integer_and_fractional_parts_prec`).
+    pub fn integer_and_fractional_parts_prec<level l>(self, integer_prec: u64, fraction_prec: u64) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        requires integer_prec_pos { 1 ≤ integer_prec }
+        requires fraction_prec_pos { 1 ≤ fraction_prec }
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (integer_prec) Nearest (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (fraction_prec) Nearest (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, integer_prec, RoundingMode::Nearest);
+        let fraction = self.fractional_part_prec_round(fraction_prec, RoundingMode::Nearest);
+        (integer, fraction)
+    }
+
+    /// The integer and fractional parts of `self`, each rounded by `rm` to the precision of `self`
+    /// (Malachite's `Float::integer_and_fractional_parts_round`).
+    pub fn integer_and_fractional_parts_round<level l>(self, rm: RoundingMode) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        requires integer_exact { specs.Twice.allows_second Down (specs.Add.prec_or_one self) rm (specs.Value.to_val self) }
+        requires fraction_exact { specs.Fraction.allows_fraction (specs.Add.prec_or_one self) rm (specs.Value.to_val self) }
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (specs.Add.prec_or_one self) rm (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self) rm (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, prec, rm);
+        let fraction = self.fractional_part_prec_round(prec, rm);
+        (integer, fraction)
+    }
+
+    /// The integer and fractional parts of `self`, at the precision of `self`
+    /// (Malachite's `Float::integer_and_fractional_parts`).
+    pub fn integer_and_fractional_parts<level l>(self) -> ((Float, Ordering), (Float, Ordering))
+        where l >= 1, logic l
+        ensures integer { specs.Twice.FitsThen {R = ℝ} Down (specs.Add.prec_or_one self) Nearest (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.0 }
+        ensures fraction { specs.Fraction.FitsFraction {R = ℝ} (specs.Add.prec_or_one self) Nearest (not (specs.Value.sign_negative self)) (specs.Value.to_val self) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        let integer = self.round_to_integer_then_prec_round_ref(RoundingMode::Down, prec, RoundingMode::Nearest);
+        let fraction = self.fractional_part_prec_round(prec, RoundingMode::Nearest);
+        (integer, fraction)
+    }
+}

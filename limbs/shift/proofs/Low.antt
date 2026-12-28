@@ -1,0 +1,205 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The low bits of a number (`low.rt`): whole limbs, and the low bits of the next.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Low ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, log2, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.limbs_shift.crate.needs use low-low_width-overflow_sub-x-goal, low-low_width-returns-then-x-ne0-2-clause-below-goal,
+    low-low_width-returns-then-x-ne0-2-clause-needed-goal, low-low_width-returns-then-x-ne0-clause-below-goal,
+    low-low_width-returns-then-x-ne0-clause-needed-goal, low-low_width-returns-then-x-ne0-clause-short-goal, low-low_width-scan-init-goal,
+    low-mod_power_of_two-overflow_sub-top-goal, low-mod_power_of_two-returns-goal, low-mod_power_of_two-returns-then-limbs-len-goal
+from Rattle.limbs_shift.crate.proofs use mod-split
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-drop-suc, value-lt, value-set, value-take-drop, value-take-lt, value-take-suc
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from native.Bits use bit_and-two-pow-sub-one, log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.List use drop, get_elem?, get_elem?-eq-get_or, get_or, length, length-take_of_le, set, take, take-length, get_or-take
+from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-le, mod-lt, mul-le-mul_left, pow-add
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The mask of fewer than 64 bits.
+mask-is : (b : ℕ) → 1 * 2 ^ (b % 64) % 2 ^ 64 ≡ 2 ^ (b % 64)
+mask-is b =
+    let l : 2 ^ (b % 64) ≤ 2 ^ 63 = two-pow-le-two-pow (b % 64) 63 (omega (mod-lt b {m = 64} omega)) in
+    mod-eq_of_lt {n = 1 * 2 ^ (b % 64)} {m = 2 ^ 64} (omega l) ∙ omega
+
+mask-pos : (b : ℕ) → 1 ≤ 1 * 2 ^ (b % 64) % 2 ^ 64
+mask-pos b = omega (mask-is b, two-pow-pos (b % 64))
+
+masked : (x b : ℕ) → bit_and x (1 * 2 ^ (b % 64) % 2 ^ 64 - 1) ≡ x % 2 ^ (b % 64)
+masked x b = ap (λ t. bit_and x (t - 1)) (mask-is b) ∙ bit_and-two-pow-sub-one (b % 64) x
+
+-- **The remainder by a power of 2.**
+low-mod : (xs : List ℕ) (bits : ℕ) → AreLimbs xs
+    → value xs % 2 ^ bits ≡ value (take (bits / 64) xs) + 2 ^ (64 * (bits / 64)) * (get_or xs (bits / 64) 0 % 2 ^ (bits % 64))
+low-mod xs bits fits =
+    let L = bits / 64 in
+    let b = bits % 64 in
+    let W = 2 ^ (64 * L) in
+    let x = get_or xs L 0 in
+    let R = value (drop (suc L) xs) in
+    let b64 : b < 64 = mod-lt bits {m = 64} omega in
+    let power : 2 ^ bits ≡ W * 2 ^ b = ap (λ k. 2 ^ k) {x = bits} {y = 64 * L + b} (omega (div-add-mod bits 64)) ∙ pow-add 2 (64 * L) b in
+    let word : 2 ^ 64 ≡ 2 ^ b * 2 ^ (64 - b) = ap (λ k. 2 ^ k) {x = 64} {y = b + (64 - b)} (omega b64) ∙ pow-add 2 b (64 - b) in
+    let split : value xs ≡ value (take L xs) + W * (x + 2 ^ 64 * R) = value-take-drop L xs ∙ ap (λ t. value (take L xs) + W * t) (value-drop-suc L xs) in
+    let regroup : x + 2 ^ 64 * R ≡ x + 2 ^ b * (2 ^ (64 - b) * R) = ap (λ w. x + w * R) word ∙ omega in
+    let inner : (x + 2 ^ 64 * R) % 2 ^ b ≡ x % 2 ^ b = ap (λ v. v % 2 ^ b) regroup ∙ add-mul-mod_self_left x (2 ^ b) (2 ^ (64 - b) * R) in
+    ap (λ v. v % 2 ^ bits) split ∙ ap (λ q. (value (take L xs) + W * (x + 2 ^ 64 * R)) % q) power
+      ∙ mod-split (value (take L xs)) W (2 ^ b) (x + 2 ^ 64 * R) (value-take-lt L xs fits) (two-pow-pos b)
+      ∙ ap (λ t. value (take L xs) + W * t) inner
+
+-- Nothing is cut off a number of few limbs.
+low-all : (xs : List ℕ) (bits : ℕ) → AreLimbs xs → length xs ≤ bits / 64 → value xs % 2 ^ bits ≡ value xs
+low-all xs bits fits h =
+    let le = two-pow-le-two-pow (64 * length xs) bits (omega (h, div-add-mod bits 64)) in
+    mod-eq_of_lt {n = value xs} {m = 2 ^ bits} (omega (value-lt xs fits, le))
+
+-- The limbs with the last one cut.
+cut-value : (xs ys : List ℕ) (bits x y : ℕ) → AreLimbs xs → bits / 64 < length xs → ys ≡ take (bits / 64 + 1) xs → get_or ys (bits / 64) 0 ≡ x
+    → y ≡ bit_and x (1 * 2 ^ (bits % 64) % 2 ^ 64 - 1) → value (set ys (bits / 64) y) ≡ value xs % 2 ^ bits
+cut-value xs ys bits x y fits inside ye xe e =
+    let L = bits / 64 in
+    let s1 : L + 1 ≡ suc L = omega in
+    let ye' : ys ≡ take (suc L) xs = ye ∙ ap (λ k. take k xs) s1 in
+    let len : length ys ≡ suc L = ap length ye' ∙ length-take_of_le (suc L) xs (omega inside) in
+    let old : value ys ≡ value (take L xs) + 2 ^ (64 * L) * get_or xs L 0 = ap value ye' ∙ value-take-suc L xs in
+    let same : get_or xs L 0 ≡ x = sym (ap (λ l. get_or l L 0) ye' ∙ get_or-take (suc L) xs L 0 (omega)) ∙ xe in
+    let new = value-set ys L y (omega len) in
+    let old' : value ys ≡ value (take L xs) + 2 ^ (64 * L) * x = old ∙ ap (λ t. value (take L xs) + 2 ^ (64 * L) * t) same in
+    let new' : value (set ys L y) + 2 ^ (64 * L) * x ≡ value ys + 2 ^ (64 * L) * y =
+        ap (λ t. value (set ys L y) + 2 ^ (64 * L) * t) (sym xe) ∙ new in
+    let cut : value (set ys L y) ≡ value (take L xs) + 2 ^ (64 * L) * y = omega (old', new') in
+    cut ∙ ap (λ t. value (take L xs) + 2 ^ (64 * L) * t) (e ∙ masked x bits ∙ ap (λ t. t % 2 ^ (bits % 64)) (sym same)) ∙ sym (low-mod xs bits fits)
+
+-- The bits of a number from its top limb `x`, which is limb `i`.
+top-bits : (T i x lz : ℕ) → T < 2 ^ (64 * i) → x ≢ 0 → LeadingZeros 64 x lz
+    → (T + 2 ^ (64 * i) * x < 2 ^ (i * 64 + (64 - lz))) × (2 ^ (i * 64 + (64 - lz) - 1) ≤ T + 2 ^ (64 * i) * x) × (1 ≤ 64 - lz)
+top-bits T i x lz low nz z =
+    let pos : 0 < x = omega nz in
+    let k : 64 - lz ≡ suc (log2 x) = omega (z.above_one pos) in
+    let W = 2 ^ (64 * i) in
+    let a : 2 ^ (i * 64 + (64 - lz)) ≡ W * 2 ^ suc (log2 x) = ap (λ t. 2 ^ t) {x = i * 64 + (64 - lz)} {y = 64 * i + suc (log2 x)} (omega k) ∙ pow-add 2 (64 * i) (suc (log2 x)) in
+    let b : 2 ^ (i * 64 + (64 - lz) - 1) ≡ W * 2 ^ log2 x = ap (λ t. 2 ^ t) {x = i * 64 + (64 - lz) - 1} {y = 64 * i + log2 x} (omega k) ∙ pow-add 2 (64 * i) (log2 x) in
+    let up : W * suc x ≤ W * 2 ^ suc (log2 x) = mul-le-mul_left W (lt-log2_self x) in
+    let dn : W * 2 ^ log2 x ≤ W * x = mul-le-mul_left W (log2_self-le x pos) in
+    (omega (a, up, low), omega (b, dn), omega k)
+
+pub low-mod_power_of_two-returns-then-limbs-len {𝓁} : low-mod_power_of_two-returns-then-limbs-len-goal {𝓁}
+low-mod_power_of_two-returns-then-limbs-len known =
+    let xs = known.args.xs.now in
+    let fits = limbs-of-items xs known.ranges.xs-items in
+    ap value (equal_clones _ _ known.to_vec.ensures.value) ∙ sym (low-all xs known.args.bits fits (omega (known.if-limbs-len.is, known.limbs.is, known.len.ensures.value)))
+
+pub low-mod_power_of_two-overflow_sub-top {𝓁} : low-mod_power_of_two-overflow_sub-top-goal {𝓁}
+low-mod_power_of_two-overflow_sub-top known = mask-pos known.args.bits
+
+pub low-mod_power_of_two-returns {𝓁} : low-mod_power_of_two-returns-goal {𝓁}
+low-mod_power_of_two-returns known =
+    let xs = known.args.xs.now in
+    let bits = known.args.bits in
+    let fits = limbs-of-items xs known.ranges.xs-items in
+    let n-is : known.n.result ≡ bits / 64 = known.n.is ∙ known.limbs.is in
+    let ys = known.to_vec-ys.result in
+    let inside : bits / 64 < length xs = omega (known.if-limbs-len.is, known.limbs.is, known.len.ensures.value) in
+    let ye : ys ≡ take (bits / 64 + 1) xs = equal_clones _ _ known.to_vec-ys.ensures.value ∙ known.index.ensures.value ∙ ap (λ t. take (t + 1) xs) n-is in
+    let len : length ys ≡ bits / 64 + 1 = ap length ye ∙ length-take_of_le (bits / 64 + 1) xs (omega inside) in
+    let at : get_or ys (bits / 64) 0 ≡ known.element-value.value =
+        cc (get_elem?-eq-get_or ys 0 {n = bits / 64} (omega len), known.element-value.is, known.deref.ensures.value, n-is) in
+    ap value (cc (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value, n-is))
+      ∙ cut-value xs ys bits known.element-value.value known.top.result fits inside ye at known.top.is
+
+pub low-low_width-overflow_sub-x {𝓁} : low-low_width-overflow_sub-x-goal {𝓁}
+low-low_width-overflow_sub-x known = mask-pos known.args.bits
+
+-- What cutting limb `bits / 64` gives, for the test of it.
+cut-top : (xs : List ℕ) (bits x y : ℕ) → AreLimbs xs → get_or xs (bits / 64) 0 ≡ x → y ≡ bit_and x (1 * 2 ^ (bits % 64) % 2 ^ 64 - 1)
+    → value xs % 2 ^ bits ≡ value (take (bits / 64) xs) + 2 ^ (64 * (bits / 64)) * y
+cut-top xs bits x y fits xe e =
+    low-mod xs bits fits ∙ ap (λ t. value (take (bits / 64) xs) + 2 ^ (64 * (bits / 64)) * t) (ap (λ t. t % 2 ^ (bits % 64)) xe ∙ sym (masked x bits) ∙ sym e)
+
+-- The first return: the bound, the top bit, and no more bits than were asked for.
+first : (xs : List ℕ) (bits L x y lz : ℕ) → AreLimbs xs → L ≡ bits / 64 → get_or xs L 0 ≡ x → y ≡ bit_and x (1 * 2 ^ (bits % 64) % 2 ^ 64 - 1)
+    → y ≢ 0 → LeadingZeros 64 y lz
+    → (value xs % 2 ^ bits < 2 ^ (L * 64 + (64 - lz))) × (2 ^ (L * 64 + (64 - lz) - 1) ≤ value xs % 2 ^ bits) × (L * 64 + (64 - lz) ≤ bits)
+first xs bits L x y lz fits le xe e nz z =
+    let xe' : get_or xs (bits / 64) 0 ≡ x = ap (λ t. get_or xs t 0) (sym le) ∙ xe in
+    let c : value xs % 2 ^ bits ≡ value (take L xs) + 2 ^ (64 * L) * y =
+        cut-top xs bits x y fits xe' e ∙ ap (λ t. value (take t xs) + 2 ^ (64 * t) * y) (sym le) in
+    let t = top-bits (value (take L xs)) L y lz (value-take-lt L xs fits) nz z in
+    let lo : 2 ^ (L * 64 + (64 - lz) - 1) ≤ value xs % 2 ^ bits = omega (c, t.1) in
+    let small : value xs % 2 ^ bits < 2 ^ bits = mod-lt (value xs) {m = 2 ^ bits} (two-pow-pos bits) in
+    let cases : (L * 64 + (64 - lz) ≤ bits) ⊎ (bits ≤ L * 64 + (64 - lz) - 1) = omega in
+    ( omega (c, t.0), lo
+    , elim cases [ inl h ↦ h | inr h ↦ absurd (omega (lo, small, two-pow-le-two-pow bits (L * 64 + (64 - lz) - 1) h)) ] )
+
+pub low-low_width-returns-then-x-ne0-clause-below {𝓁} : low-low_width-returns-then-x-ne0-clause-below-goal {𝓁}
+low-low_width-returns-then-x-ne0-clause-below known =
+    let xs = known.args.xs.now in
+    (first xs known.args.bits known.limbs.result known.element-xs.value known.x.result known.leading_zeros.result (limbs-of-items xs known.ranges.xs-items)
+      known.limbs.is (cc (get_elem?-eq-get_or xs 0 {n = known.limbs.result} (omega (known.if-limbs-i.is, known.len-i.ensures.value)), known.element-xs.is))
+      known.x.is known.if-x-ne0.is known.leading_zeros.ensures.value).0
+
+pub low-low_width-returns-then-x-ne0-clause-needed {𝓁} : low-low_width-returns-then-x-ne0-clause-needed-goal {𝓁}
+low-low_width-returns-then-x-ne0-clause-needed known _ =
+    let xs = known.args.xs.now in
+    (first xs known.args.bits known.limbs.result known.element-xs.value known.x.result known.leading_zeros.result (limbs-of-items xs known.ranges.xs-items)
+      known.limbs.is (cc (get_elem?-eq-get_or xs 0 {n = known.limbs.result} (omega (known.if-limbs-i.is, known.len-i.ensures.value)), known.element-xs.is))
+      known.x.is known.if-x-ne0.is known.leading_zeros.ensures.value).1
+
+pub low-low_width-returns-then-x-ne0-clause-short {𝓁} : low-low_width-returns-then-x-ne0-clause-short-goal {𝓁}
+low-low_width-returns-then-x-ne0-clause-short known =
+    let xs = known.args.xs.now in
+    (first xs known.args.bits known.limbs.result known.element-xs.value known.x.result known.leading_zeros.result (limbs-of-items xs known.ranges.xs-items)
+      known.limbs.is (cc (get_elem?-eq-get_or xs 0 {n = known.limbs.result} (omega (known.if-limbs-i.is, known.len-i.ensures.value)), known.element-xs.is))
+      known.x.is known.if-x-ne0.is known.leading_zeros.ensures.value).2
+
+pub low-low_width-scan-init {𝓁} : low-low_width-scan-init-goal {𝓁}
+low-low_width-scan-init known =
+    let xs = known.args.xs.now in
+    let bits = known.args.bits in
+    let fits = limbs-of-items xs known.ranges.xs-items in
+    let n = known.len-i.ensures.value in
+    elim known.if-limbs-i.branch [
+      inl w ↦
+        let L = known.limbs.result in
+        let i-is = w.i-is in
+        let xe : get_or xs L 0 ≡ w.element-xs.value = cc (get_elem?-eq-get_or xs 0 {n = L} (omega (w.if-limbs-i.is, n)), w.element-xs.is) in
+        let c = cut-top xs bits w.element-xs.value w.x.result fits (ap (λ t. get_or xs t 0) (sym known.limbs.is) ∙ xe) w.x.is in
+        let z : value xs % 2 ^ bits ≡ value (take (bits / 64) xs) = c ∙ ap (λ t. value (take (bits / 64) xs) + 2 ^ (64 * (bits / 64)) * t) w.if-x-ne0.is ∙ omega in
+        (omega (i-is, w.if-limbs-i.is, n), omega (i-is, known.limbs.is, div-add-mod bits 64), z ∙ ap (λ t. value (take t xs)) (sym (i-is ∙ known.limbs.is)))
+    | inr w ↦
+        let i-is : known.if-limbs-i.i ≡ length xs = w.i-is ∙ n in
+        ( omega i-is, omega (i-is, w.if-limbs-i.is, n, known.limbs.is, div-add-mod bits 64)
+        , low-all xs bits fits (omega (w.if-limbs-i.is, n, known.limbs.is)) ∙ ap value (sym (ap (λ t. take t xs) i-is ∙ take-length xs)) )
+    ]
+
+-- In the loop.
+second : (xs : List ℕ) (bits i x lz : ℕ) → AreLimbs xs → 0 < i → i ≤ length xs → value xs % 2 ^ bits ≡ value (take i xs) → get_elem? xs (i - 1) ≡ some x
+    → x ≢ 0 → LeadingZeros 64 x lz
+    → (value xs % 2 ^ bits < 2 ^ ((i - 1) * 64 + (64 - lz))) × (2 ^ ((i - 1) * 64 + (64 - lz) - 1) ≤ value xs % 2 ^ bits)
+second xs bits i x lz fits ip il inv xe nz z =
+    let e : i ≡ suc (i - 1) = omega ip in
+    let at : get_or xs (i - 1) 0 ≡ x = cc (get_elem?-eq-get_or xs 0 {n = i - 1} (omega (ip, il)), xe) in
+    let c : value xs % 2 ^ bits ≡ value (take (i - 1) xs) + 2 ^ (64 * (i - 1)) * x =
+        inv ∙ ap (λ t. value (take t xs)) e ∙ value-take-suc (i - 1) xs ∙ ap (λ t. value (take (i - 1) xs) + 2 ^ (64 * (i - 1)) * t) at in
+    let t = top-bits (value (take (i - 1) xs)) (i - 1) x lz (value-take-lt (i - 1) xs fits) nz z in
+    (omega (c, t.0), omega (c, t.1))
+
+pub low-low_width-returns-then-x-ne0-2-clause-below {𝓁} : low-low_width-returns-then-x-ne0-2-clause-below-goal {𝓁}
+low-low_width-returns-then-x-ne0-2-clause-below known =
+    let v = known.scan.invariant in
+    (second known.args.xs.now known.args.bits known.scan.i known.element-xs.value known.leading_zeros-then-x-ne0.result (limbs-of-items _ known.ranges.xs-items)
+      known.scan-test.is v.0 v.2 known.element-xs.is known.if-x-ne0-2.is known.leading_zeros-then-x-ne0.ensures.value).0
+
+pub low-low_width-returns-then-x-ne0-2-clause-needed {𝓁} : low-low_width-returns-then-x-ne0-2-clause-needed-goal {𝓁}
+low-low_width-returns-then-x-ne0-2-clause-needed known _ =
+    let v = known.scan.invariant in
+    (second known.args.xs.now known.args.bits known.scan.i known.element-xs.value known.leading_zeros-then-x-ne0.result (limbs-of-items _ known.ranges.xs-items)
+      known.scan-test.is v.0 v.2 known.element-xs.is known.if-x-ne0-2.is known.leading_zeros-then-x-ne0.ensures.value).1

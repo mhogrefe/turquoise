@@ -355,8 +355,10 @@ Next, in order:
 25. (done 2026-12-27) `round_to_integer_ties_away_prec` and `round_to_integer_ties_away`: one rounding to the
    nearest integer that a precision holds, with ties away from zero. `benches/float_whole` agrees with
    Malachite 0.14 on them too, in value, precision, ordering and flag.
-26. **Next**: `fractional_part` and `integer_and_fractional_parts`.
-27. Fused operations, rounded once: `add_mul` and `sub_mul`, then `mul_add_mul` and `mul_sub_mul`.
+26. (done 2026-12-27) `fractional_part` and `integer_and_fractional_parts`, at any precision and in any mode:
+   `x` less the integer that it rounds to toward zero, rounded once (`specs/Fraction.antt`).
+   `benches/float_fraction` agrees with Malachite 0.14 on both, in value, precision and ordering.
+27. **Next**: Fused operations, rounded once: `add_mul` and `sub_mul`, then `mul_add_mul` and `mul_sub_mul`.
 28. Small helpers: `ulp`, `increment`, `decrement`, `min`, `max`, `is_power_of_2` and the like.
 29. Elementary functions: `π` and `ln 2`, then `exp` and `ln`, in Azurite's order. Each works at some
    precision, brackets the value, and tries again with more bits if the bracket doesn't decide the rounding.

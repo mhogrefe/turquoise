@@ -2349,3 +2349,18 @@ the Toom-3 notes:
   as in Nearest. Proving that `Down` never overflows would have needed a bound on the result. A separate mode for
   the overflow (`fit`) needed no new lemma, only `fit ≡ Exact → rm ≡ Exact`.
 - **Several plants in one run**, if each is in its own function: the errors name the function.
+
+## Fractional parts (2026-12-27)
+
+- **State the part by the integer that it leaves out.** The contract gives a `z` that `x` rounds to toward zero, and
+  then speaks of `x − z`. It has no cases, and the code's three (below 1, past the bits, between) are three
+  short lemmas that end in one number: `x`, 0, or the low bits (`Leaves` in `float/proofs/Fraction.antt`).
+- **Work with `N / D` in the field, not with the rationals.** `x · D = N` gives `(x − ⌊N/D⌋) · D = N mod D` by the ring
+  solver, and `eq-cancel` drops the `D`. No rational was subtracted.
+- **A contract that holds for every `w` saves the exponents.** `low_parts` rounds an integer times `2^w`, for all
+  `w`. The caller picks `w = e − width` when it proves, and the code never computes it.
+- **Read the word's case into one helper.** `low_word` answers the remainder if it is sure to fit in two words. Its
+  own proof is short, and the function that uses it had no goal left for that branch.
+- **In place isn't always faster.** The by-value form first cut and shifted the old limbs: 562 ns at 1024 limbs,
+  against 230 for a new buffer of half the size and a free. Time both before proving the second one.
+- **`some` in a pattern is `Option`'s constructor.** As the name of a hypothesis it is refused.
