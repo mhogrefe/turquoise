@@ -2519,3 +2519,17 @@ the Toom-3 notes:
 - **Coefficients from a root of a cubic.** `163 p h² / K − (326 r + 790876)` is the rational `163 · 13591409 / 53360` because the difference is a multiple
   of the cubic that `r` satisfies. `lin` proves it with the quotient as multiplier. Find the constant numerically first.
 - **`(6k)!` by six steps of the recursion.** `omega` proves `6 · suc k ≡ suc⁶ (6 · k)`, and `F-three` twice unfolds the factorial. The rest is one polynomial identity.
+
+## The code for `π` (2026-12-28)
+
+- **Take an alternating series in pairs.** The splitting's specs are about natural numbers. A pair of terms is one positive term, so the general
+  `range` and `join` serve both series. Pairs that begin at the second term have no special case for index 0, in the code or in the proofs.
+- **State a left-out factor in the contract, not in the spec.** The code leaves `2^33` a pair out of `Q`. Its contract is about `with_twos count result`,
+  and the spec's series is the plain one.
+- **Bound the quotient with the cut as a number.** `PiDigits.antt` has one lemma for each bound, with `e` for what a cut takes off in units of `2^c`: 0 if
+  nothing was cut, else 1. So there is one case, and `lin` needs only the products `e w c` and `d c`, each compared once.
+- **A finite check below an induction.** `(2n + 1)³ · 2^(94 n) ≤ 4096 · D^(2n)` has an induction step only from `n = 20` on. A `Bool` function tests the
+  numbers below, `refl` evaluates it, and `one-below` reads one number off.
+- **An integer root for a spec.** A spec can't name a program's `floor_sqrt`. `floor_root` counts up while the square fits, never runs, and `floor_root-unique` says
+  that whatever satisfies the contract is that number.
+- **If `lin` refuses, look for a missing sign.** `upper` failed for want of `0 ≤ c d`, which followed from `0 ≤ b`, a hypothesis that hadn't been passed.

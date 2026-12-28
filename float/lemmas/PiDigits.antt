@@ -1,0 +1,433 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `π` to `w` bits as `src/pi.rt` computes it (`pi-near`): `426880 √10005 · Q / (13591409 Q − T)`, with the root cut to an
+-- integer and both numbers of the fraction to a few more than `w` bits. Some try passes (`pi-some_try`).
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from Rattle.float.specs.Constants use cut_bits, floor_root, pi_approx, pi_count, pi_passes, pi_sum, root_up
+from Rattle.float.specs.Ziv use guard
+from Rattle.float.specs.Lemmas.ChudnovskyFormula use chudnovsky, sum, √10005, √10005-square, √10005₀, π⁻¹, π⁻¹-is
+from Rattle.float.specs.Lemmas.ChudnovskySeries use ε, ε_nonneg
+from Rattle.float.specs.Lemmas.Ln2Digits use whole-<-reflects, whole-≤-reflects
+from Rattle.float.specs.Lemmas.PiSeries use Q-pos, S-whole, rest-small, whole-sub
+from Rattle.float.specs.Lemmas.Settles use Inside, Near, some_try, unit-pos, unit-power
+from Rattle.natural.specs.Splitting use pi_terms, range
+from native.Bits use log2_self-le, two-pow-le-two-pow, two-pow-pos
+from native.Bool use leb
+from native.Decide use dec_le, dec_lt
+from native.Nat use div-add-mod', mod-lt, mul-le-mul, mul-le-mul_right, mul-pos as mul-posₙ, pow-add
+from reals.Analysis.Pi use In-π, π, π_irrational
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, algebra, fold-rat, mul-pos, mul_nonneg, not-≤_of_<, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg, ≤_of_≡
+from reals.Field.Strict use whole-suc-pos
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use lin, multiple, of_≡, over, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Order use ≤_of_squares
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ap₂, ◌∙◌, ◌≡◌
+
+-- ---- the integer root
+root_up-is : (n k : ℕ) → let r = root_up n k in (r *ₙ r ≤ₙ n) × ((k ≤ₙ r) ⊎ (n <ₙ (r +ₙ 1) *ₙ (r +ₙ 1)))
+unfolding root_up
+root_up-is n zero = (omega, inl omega)
+root_up-is n (suc k) = go (root_up n k) (dec_le ((root_up n k +ₙ 1) *ₙ (root_up n k +ₙ 1)) n) (root_up-is n k)
+  where
+    go : (r : ℕ) → Dec ((r +ₙ 1) *ₙ (r +ₙ 1) ≤ₙ n) → (r *ₙ r ≤ₙ n) × ((k ≤ₙ r) ⊎ (n <ₙ (r +ₙ 1) *ₙ (r +ₙ 1)))
+        → let s = cond (leb ((r +ₙ 1) *ₙ (r +ₙ 1)) n) (r +ₙ 1) r in (s *ₙ s ≤ₙ n) × ((suc k ≤ₙ s) ⊎ (n <ₙ (s +ₙ 1) *ₙ (s +ₙ 1)))
+    go r (yes h) (a, b) =
+        let e : cond (leb ((r +ₙ 1) *ₙ (r +ₙ 1)) n) (r +ₙ 1) r ≡ r +ₙ 1 = grind only (h) in
+        subst⁻¹ (λ s. (s *ₙ s ≤ₙ n) × ((suc k ≤ₙ s) ⊎ (n <ₙ (s +ₙ 1) *ₙ (s +ₙ 1)))) e (h, elim b [ inl c ↦ inl omega | inr c ↦ absurd omega ])
+    go r (no h) (a, b) =
+        let e : cond (leb ((r +ₙ 1) *ₙ (r +ₙ 1)) n) (r +ₙ 1) r ≡ r = grind only (h) in
+        subst⁻¹ (λ s. (s *ₙ s ≤ₙ n) × ((suc k ≤ₙ s) ⊎ (n <ₙ (s +ₙ 1) *ₙ (s +ₙ 1)))) e (a, inr omega)
+
+pub floor_root-is : (n : ℕ) → (floor_root n *ₙ floor_root n ≤ₙ n) × (n <ₙ (floor_root n +ₙ 1) *ₙ (floor_root n +ₙ 1))
+unfolding floor_root
+floor_root-is n =
+    let (a, b) = root_up-is n n in
+    (a, elim b [ inl h ↦ over_square (root_up n n) h | inr h ↦ h ])
+  where
+    over_square : (r : ℕ) → n ≤ₙ r → n <ₙ (r +ₙ 1) *ₙ (r +ₙ 1)
+    over_square r h = omega
+
+-- There is one root.
+pub floor_root-unique : (n s : ℕ) → s *ₙ s ≤ₙ n → n <ₙ (s +ₙ 1) *ₙ (s +ₙ 1) → s ≡ floor_root n
+floor_root-unique n s a b =
+    let r = floor_root n in
+    let (c, d) = floor_root-is n in
+    let cases : (s +ₙ 1 ≤ₙ r) ⊎ (r +ₙ 1 ≤ₙ s) ⊎ (s ≡ r) = omega in
+    elim cases [
+      inl h ↦ absurd (omega (b, c, mul-le-mul h h))
+    | inr (inl h) ↦ absurd (omega (a, d, mul-le-mul h h))
+    | inr (inr h) ↦ h
+    ]
+
+-- ---- what is cut
+-- Nothing, or `d` keeps more than `w + 63` bits.
+enough-left : (w q : ℕ) → 0 <ₙ q → (cut_bits w q ≡ 0) ⊎ (2 ^ₙ (w +ₙ 63) ≤ₙ q /ₙ 2 ^ₙ cut_bits w q)
+enough-left w q qp = elim (zero-or (cut_bits w q)) [
+    inl e ↦ inl e
+  | inr h ↦
+      let s = cut_bits w q in
+      let a : 2 ^ₙ (w +ₙ 63 +ₙ s) ≤ₙ q = le (two-pow-le-two-pow (w +ₙ 63 +ₙ s) (log2 q) omega) (log2_self-le q qp) in
+      inr (fits (2 ^ₙ (w +ₙ 63)) q (2 ^ₙ s) (two-pow-pos s) (subst (λ t. t ≤ₙ q) (pow-add 2 (w +ₙ 63) s) a))
+  ]
+  where
+    zero-or : (s : ℕ) → (s ≡ 0) ⊎ (1 ≤ₙ s)
+    zero-or s = omega
+    le : {a b c : ℕ} → a ≤ₙ b → b ≤ₙ c → a ≤ₙ c
+    le h k = omega
+    fits : (a q s : ℕ) → 0 <ₙ s → a *ₙ s ≤ₙ q → a ≤ₙ q /ₙ s
+    fits a q s sp h =
+        let c : (a ≤ₙ q /ₙ s) ⊎ (q /ₙ s +ₙ 1 ≤ₙ a) = omega in
+        elim c [ inl k ↦ k | inr k ↦ absurd (omega (h, mul-le-mul_right s k, div-add-mod' q s, mod-lt q sp)) ]
+
+-- ---- the size of the numbers
+V : ℝ
+V = whole 426880 * √10005
+
+V-low : whole 42688000 ≤ V
+unfolding V
+V-low = go _ (≤_of_squares (algebra ℝ) (whole 100) √10005 √10005₀ (subst⁻¹ (λ t. whole 100 * whole 100 ≤ t) √10005-square (small 𝟘)))
+  where
+    small : (x : ℝ) → whole {R = ℝ} 100 * whole 100 ≤ whole 10005
+    small = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+    go : (s : ℝ) → whole 100 ≤ s → whole 42688000 ≤ whole 426880 * s
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+V-high : V ≤ whole 67108864
+unfolding V
+V-high = go _ (≤_of_squares (algebra ℝ) √10005 (whole 101) (whole_nonneg ℝ 101) (subst⁻¹ (λ t. t ≤ whole 101 * whole 101) √10005-square (small 𝟘)))
+  where
+    small : (x : ℝ) → whole {R = ℝ} 10005 ≤ whole 101 * whole 101
+    small = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+    go : (s : ℝ) → s ≤ whole 101 → whole 426880 * s ≤ whole 67108864
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+V-square : V * V ≡ whole 1823176476672000
+unfolding V
+V-square = go _ √10005-square
+  where
+    go : (s : ℝ) → s * s ≡ whole 10005 → whole 426880 * s * (whole 426880 * s) ≡ whole 1823176476672000
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (multiple (con (182226534400 // 1)) (of_≡ h)) unfold follows in tt)
+
+V₀ : 𝟘 ≤ V
+V₀ = ≤_trans _ _ _ (whole_nonneg ℝ 42688000) V-low
+
+-- ---- the quotient's error, from the numbers' alone
+-- `q` and `s` without `a` and `b`, that is `z` and `d` in units of `c`; `n` is the quotient of `z r` by `d`; `y` is what the
+-- root `r` was cut from, and `p` the number wanted, `y q / s` nearly. `e` is 0 or 1: how much a cut takes off, in units of `c`.
+mod _ (n d z r q s a b c e y w p : ℝ) (hq : q ≡ z * c + a) (hs : s ≡ d * c + b) (a₀ : 𝟘 ≤ a) (ac : a ≤ e * c) (b₀ : 𝟘 ≤ b)
+      (bc : b ≤ e * c) (r₀ : 𝟘 ≤ r) (l : whole 10000000 * q ≤ s) (g : e * (w * whole 1073741824) ≤ d) (c₀ : 𝟘 ≤ c)
+      (e₀ : 𝟘 ≤ e) (q₀ : 𝟘 ≤ q) (z₀ : 𝟘 ≤ z) (p₀ : 𝟘 ≤ p) (p₄ : p ≤ whole 4) (w₁ : 𝟙 ≤ w) (y₀ : 𝟘 ≤ y) (yw : y ≤ whole 67108864 * w) where
+  ec : 𝟘 ≤ e * c
+  ec = mul_nonneg _ _ e₀ c₀
+
+  w₀ : 𝟘 ≤ w
+  w₀ = go _ w₁
+    where
+      go : (w : ℝ) → 𝟙 ≤ w → 𝟘 ≤ w
+      go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  -- What the cuts take off is small beside what is left.
+  small : (e * w * c * whole 1073741824 ≤ d * c) × (e * c ≤ e * w * c)
+  small = (one _ _ _ _ g c₀, two _ _ _ ec w₁)
+    where
+      one : (e w c d : ℝ) → e * (w * whole 1073741824) ≤ d → 𝟘 ≤ c → e * w * c * whole 1073741824 ≤ d * c
+      one = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ g c. lin (g ✕ c) unfold follows in tt
+      two : (e w c : ℝ) → 𝟘 ≤ e * c → 𝟙 ≤ w → e * c ≤ e * w * c
+      two = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ g c. lin (g ✕ c) unfold follows in tt
+
+  upper : n * d ≤ z * r → r ≤ y → y * q - p * w * s ≤ whole 4 * q → c * d * n ≤ c * d * (w * p + whole 1)
+  upper h ry f = last _ _ _ _ _ _ _ _ _ _ (top _ _ _ _ _ _ _ _ h hq a₀ ry r₀ c₀ q₀) (off _ _ _ _ _ bc p₄ p₀ w₀ ec) small.0 small.1 hs b₀ bc f l
+    where
+      top : (n d z r q a c y : ℝ) → n * d ≤ z * r → q ≡ z * c + a → 𝟘 ≤ a → r ≤ y → 𝟘 ≤ r → 𝟘 ≤ c → 𝟘 ≤ q → c * (n * d) ≤ y * q
+      top = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ h e a ry r c q. lin (h ✕ c & multiple (var 3) (of_≡ e) & a ✕ r & ry ✕ q) unfold follows in tt
+      off : (p w b e c : ℝ) → b ≤ e * c → p ≤ whole 4 → 𝟘 ≤ p → 𝟘 ≤ w → 𝟘 ≤ e * c → p * w * b ≤ whole 4 * (e * w * c)
+      off = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ b p₄ p₀ w ec. lin (b ✕ p₀ ✕ w & p₄ ✕ w ✕ ec) unfold follows in tt
+      last : (n d q s b c e y w p : ℝ) → c * (n * d) ≤ y * q → p * w * b ≤ whole 4 * (e * w * c) → e * w * c * whole 1073741824 ≤ d * c
+          → e * c ≤ e * w * c → s ≡ d * c + b → 𝟘 ≤ b → b ≤ e * c → y * q - p * w * s ≤ whole 4 * q → whole 10000000 * q ≤ s → c * d * n ≤ c * d * (w * p + whole 1)
+      last = over (algebra ℝ) 10 _ λ ρ. simp (reify, fold-rat ρ) λ m1 m2 m3 m4 hs b₀ b f l.
+          lin (m1 & m2 & m3 & m4 & multiple (⊖ (var 9 ⊗ var 8)) (of_≡ hs) & multiple (⊖ (con (1 // 1))) (of_≡ hs) & b₀ & b & f & l) unfold follows in tt
+
+  lower : z * r ≤ n * d + d → y ≤ r + 𝟙 → p * w * s - y * q ≤ whole 4 * q → c * d * (w * p) ≤ c * d * (n + whole 2)
+  lower h yr f = last _ _ _ _ _ _ _ _ _ _ _ (top _ _ _ _ _ _ _ _ h hq a₀ yr z₀ c₀) (off _ _ _ _ _ ac y₀ yw ec) small.0 small.1 hs b₀ bc f l (mul_nonneg _ _ (mul_nonneg _ _ p₀ w₀) b₀)
+    where
+      top : (n d z r q a c y : ℝ) → z * r ≤ n * d + d → q ≡ z * c + a → 𝟘 ≤ a → y ≤ r + 𝟙 → 𝟘 ≤ z → 𝟘 ≤ c → y * q ≤ c * (n * d + d) + q + y * a
+      top = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ h e a yr z c. lin (h ✕ c & multiple (var 7) (of_≡ e) & multiple (con (1 // 1)) (of_≡ e) & a & yr ✕ z ✕ c) unfold follows in tt
+      off : (y w a e c : ℝ) → a ≤ e * c → 𝟘 ≤ y → y ≤ whole 67108864 * w → 𝟘 ≤ e * c → y * a ≤ whole 67108864 * (e * w * c)
+      off = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a y yw ec. lin (a ✕ y & yw ✕ ec) unfold follows in tt
+      last : (n d q s a b c e y w p : ℝ) → y * q ≤ c * (n * d + d) + q + y * a → y * a ≤ whole 67108864 * (e * w * c) → e * w * c * whole 1073741824 ≤ d * c
+          → e * c ≤ e * w * c → s ≡ d * c + b → 𝟘 ≤ b → b ≤ e * c → p * w * s - y * q ≤ whole 4 * q → whole 10000000 * q ≤ s → 𝟘 ≤ p * w * b
+          → c * d * (w * p) ≤ c * d * (n + whole 2)
+      last = over (algebra ℝ) 11 _ λ ρ. simp (reify, fold-rat ρ) λ m1 m2 m3 m4 hs b₀ b f l pb.
+          lin (m1 & m2 & m3 & m4 & multiple (⊖ (var 10 ⊗ var 9)) (of_≡ hs) & multiple (con (1 // 1)) (of_≡ hs) & b₀ & b & f & l & pb) unfold follows in tt
+
+-- ---- the numbers of the code
+mod _ (w : ℕ) where
+  n : ℕ
+  n = pi_count w
+
+  W : ℝ
+  W = whole (2 ^ₙ w)
+
+  W₁ : 𝟙 ≤ W
+  unfolding W
+  W₁ = ≤_trans _ _ _ (go 𝟘) (whole_mono ℝ 1 (2 ^ₙ w) (two-pow-pos w))
+    where
+      go : (x : ℝ) → 𝟙 {R = ℝ} ≤ whole 1
+      go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+
+  X : ℝ
+  X = sum (suc (2 *ₙ n))
+
+  δ : ℝ
+  δ = whole 68719476736 * ε (suc (2 *ₙ n))
+
+  δ₀ : 𝟘 ≤ δ
+  unfolding δ
+  δ₀ = mul_nonneg _ _ (whole_nonneg ℝ 68719476736) (ε_nonneg _)
+
+  Wδ : W * δ ≤ 𝟙
+  unfolding W δ n
+  Wδ = rest-small w
+
+  from-formula : V * π⁻¹ - X ≤± δ
+  unfolding V X δ
+  from-formula = chudnovsky (2 *ₙ n)
+
+  -- The formula, without its division.
+  formula : V * W - π * (X * W) ≤± whole 4
+  formula = go _ _ _ _ _ _ from-formula π⁻¹-is δ₀ Wδ (≤_trans _ _ _ (whole_nonneg ℝ 2) In-π.0) In-π.1 (≤_trans _ _ _ (zero-one 𝟘) W₁)
+    where
+      zero-one : (x : ℝ) → 𝟘 {R = ℝ} ≤ 𝟙
+      zero-one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+      go : (v x u d p w : ℝ) → v * u - x ≤± d → p * u ≡ 𝟙 → 𝟘 ≤ d → w * d ≤ 𝟙 → 𝟘 ≤ p → p ≤ whole 4 → 𝟘 ≤ w → v * w - p * (x * w) ≤± whole 4
+      go = over (algebra ℝ) 6 _ λ ρ.
+          simp (reify, fold-rat ρ)
+            λ a e d₀ s p₀ p₄ w₀. (lin (a.0 ✕ p₀ ✕ w₀ & multiple (var 0 ⊗ var 5) (of_≡ e) & d₀ ✕ p₄ ✕ w₀ & s) unfold follows in tt,
+              lin (a.1 ✕ p₀ ✕ w₀ & multiple (var 0 ⊗ var 5) (of_≡ e) & d₀ ✕ p₄ ✕ w₀ & s) unfold follows in tt)
+
+  -- `π⁻¹` is above 1/4, so the sum is about 13.6 million.
+  X-low : whole 10000000 ≤ X
+  X-low = go _ _ _ _ _ from-formula π⁻¹-is δ₀ (one _ _ W₁ δ₀ Wδ) (≤_trans _ _ _ (whole_nonneg ℝ 2) In-π.0) In-π.1 V-low
+    where
+      one : (w d : ℝ) → 𝟙 ≤ w → 𝟘 ≤ d → w * d ≤ 𝟙 → d ≤ 𝟙
+      one = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (a ✕ b & c) unfold follows in tt
+      go : (v x u d p : ℝ) → v * u - x ≤± d → p * u ≡ 𝟙 → 𝟘 ≤ d → d ≤ 𝟙 → 𝟘 ≤ p → p ≤ whole 4 → whole 42688000 ≤ v → whole 10000000 ≤ x
+      go v x u d p a e d₀ d₁ p₀ p₄ l = last v x u d a d₁ (quarter p u e p₄ (positive p u e p₀)) l
+        where
+          positive : (p u : ℝ) → p * u ≡ 𝟙 → 𝟘 ≤ p → 𝟘 ≤ u
+          positive = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e a. lin (a ✕ square (var 1) & multiple (var 1) (of_≡ e)) unfold follows in tt
+          quarter : (p u : ℝ) → p * u ≡ 𝟙 → p ≤ whole 4 → 𝟘 ≤ u → rat (1 // 4) ≤ u
+          quarter = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e a b. lin (a ✕ b & multiple (con (1 // 1)) (of_≡ e)) unfold follows in tt
+          last : (v x u d : ℝ) → v * u - x ≤± d → d ≤ 𝟙 → rat (1 // 4) ≤ u → whole 42688000 ≤ v → whole 10000000 ≤ x
+          last = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b c l. lin (a.0 & a.1 & b & c ✕ l & c & l) unfold follows in tt
+
+  Q : ℕ
+  Q = (range pi_terms 0 n).1
+
+  Q₀ : 𝟘 < whole {R = ℝ} Q
+  unfolding Q
+  Q₀ = Q-pos n
+
+  -- The first term is more than the pairs take off.
+  pub pairs-fit : (range pi_terms 0 (pi_count w)).2 ≤ₙ 13591409 *ₙ (range pi_terms 0 (pi_count w)).1
+  unfolding n Q X
+  pairs-fit = whole-≤-reflects _ _ (subst₂ ◌≤◌ (sym (S-whole n)) (sym (whole-mul 13591409 Q)) (go _ _ (≤_of_< _ _ Q₀) X-low))
+    where
+      go : (q x : ℝ) → 𝟘 ≤ q → whole 10000000 ≤ x → q * (whole 13591409 - x) ≤ whole 13591409 * q
+      go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a ✕ b & a) unfold follows in tt
+
+  S : ℕ
+  S = pi_sum n
+
+  S-is : whole S ≡ whole Q * X
+  unfolding n Q X S
+  S-is = whole-sub _ _ pairs-fit ∙ ap (λ t. t - whole (range pi_terms 0 n).2) (whole-mul 13591409 Q) ∙ ap (λ t. whole 13591409 * whole Q - t) (S-whole n) ∙ go _ _
+    where
+      go : (q x : ℝ) → whole 13591409 * q - q * (whole 13591409 - x) ≡ q * x
+      go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  S-large : whole {R = ℝ} 10000000 * whole Q ≤ whole S
+  S-large = subst⁻¹ (λ t. whole 10000000 * whole Q ≤ t) S-is (go _ _ (≤_of_< _ _ Q₀) X-low)
+    where
+      go : (q x : ℝ) → 𝟘 ≤ q → whole 10000000 ≤ x → whole 10000000 * q ≤ q * x
+      go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a ✕ b) unfold follows in tt
+
+  S₀ : 0 <ₙ S
+  S₀ = whole-<-reflects 0 S (<_of_<_of_≤ _ _ _ Q₀ (≤_trans _ _ _ (go _ (≤_of_< _ _ Q₀)) S-large))
+    where
+      go : (q : ℝ) → 𝟘 ≤ q → q ≤ whole 10000000 * q
+      go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ a. lin a unfold follows in tt
+
+  C : ℕ
+  C = 2 ^ₙ cut_bits w S
+
+  -- What is left to divide by is no zero.
+  d₀ : 0 <ₙ S /ₙ C
+  unfolding C
+  d₀ = elim (enough-left w S S₀) [
+      inl e ↦ subst⁻¹ (λ s. 0 <ₙ S /ₙ 2 ^ₙ s) e (omega S₀)
+    | inr h ↦ omega (h, two-pow-pos (w +ₙ 63))
+    ]
+
+  -- How much a cut takes off, in units of `C`: nothing, or up to one if `2^30 W` is less than what is left.
+  lost : (i : ℕ) × ((x : ℕ) → x %ₙ C ≤ₙ i *ₙ C) × (i *ₙ (2 ^ₙ w *ₙ 1073741824) ≤ₙ S /ₙ C)
+  unfolding C
+  lost = elim (enough-left w S S₀) [
+      inl e ↦ (0, (λ x. subst⁻¹ (λ s. x %ₙ 2 ^ₙ s ≤ₙ 0 *ₙ 2 ^ₙ s) e omega), omega)
+    | inr h ↦ (1, (λ x. omega (mod-lt x (two-pow-pos (cut_bits w S)))),
+        omega (h, pow-add 2 w 30, two-pow-le-two-pow (w +ₙ 30) (w +ₙ 63) omega))
+    ]
+
+  R : ℕ
+  R = floor_root (1823176476672000 *ₙ 2 ^ₙ (2 *ₙ w))
+
+  square-is : whole (1823176476672000 *ₙ 2 ^ₙ (2 *ₙ w)) ≡ V * W * (V * W)
+  unfolding W
+  square-is = whole-mul _ _ ∙ ap₂ (λ a b. a * b) (sym V-square) (ap whole (ap (λ i. 2 ^ₙ i) {x = 2 *ₙ w} {y = w +ₙ w} omega ∙ pow-add 2 w w) ∙ whole-mul _ _) ∙ go _ _
+    where
+      go : (v w : ℝ) → v * v * (w * w) ≡ v * w * (v * w)
+      go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  VW₀ : 𝟘 ≤ V * W
+  VW₀ = mul_nonneg _ _ V₀ (≤_trans _ _ _ (whole_nonneg ℝ 1) (≤_trans _ _ _ (go 𝟘) W₁))
+    where
+      go : (x : ℝ) → whole {R = ℝ} 1 ≤ 𝟙
+      go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+
+  R-low : whole R ≤ V * W
+  unfolding R
+  R-low = ≤_of_squares (algebra ℝ) _ _ VW₀ (subst₂ ◌≤◌ (whole-mul R R) square-is (whole_mono ℝ _ _ (floor_root-is _).0))
+
+  R-high : V * W ≤ whole R + 𝟙
+  unfolding R
+  R-high = subst (λ t. V * W ≤ t) (whole-suc R) (≤_of_squares (algebra ℝ) _ _ (whole_nonneg ℝ (suc R))
+      (subst₂ ◌≤◌ square-is (whole-mul (suc R) (suc R)) (whole_mono ℝ _ _ (weak R _ (floor_root-is _).1))))
+    where
+      weak : (r x : ℕ) → x <ₙ (r +ₙ 1) *ₙ (r +ₙ 1) → x ≤ₙ suc r *ₙ suc r
+      weak r x h = omega h
+
+  -- The parts of `Q` and `S` that are left, and the quotient.
+  z : ℕ
+  z = Q /ₙ C
+
+  d : ℕ
+  d = S /ₙ C
+
+  N : ℕ
+  N = z *ₙ R /ₙ d
+
+  quotient-low : whole {R = ℝ} N * whole d ≤ whole z * whole R
+  unfolding N z d
+  quotient-low = subst₂ ◌≤◌ (whole-mul N d) (whole-mul z R) (whole_mono ℝ _ _ (omega (div-add-mod' (z *ₙ R) d)))
+
+  quotient-high : whole {R = ℝ} z * whole R ≤ whole N * whole d + whole d
+  unfolding N z d
+  quotient-high = subst₂ ◌≤◌ (whole-mul z R) (whole-add _ d ∙ ap (λ t. t + whole d) (whole-mul N d))
+      (whole_mono ℝ _ _ (omega (div-add-mod' (z *ₙ R) d, mod-lt (z *ₙ R) d₀)))
+
+  cut-whole : (x : ℕ) → whole {R = ℝ} x ≡ whole (x /ₙ C) * whole C + whole (x %ₙ C)
+  cut-whole x = ap whole (sym (div-add-mod' x C)) ∙ whole-add _ _ ∙ ap (λ t. t + whole (x %ₙ C)) (whole-mul _ _)
+
+  cut-Q : whole {R = ℝ} Q ≡ whole z * whole C + whole (Q %ₙ C)
+  unfolding z
+  cut-Q = cut-whole Q
+
+  cut-S : whole {R = ℝ} S ≡ whole d * whole C + whole (S %ₙ C)
+  unfolding d
+  cut-S = cut-whole S
+
+  Cd : 𝟘 {R = ℝ} < whole C * whole d
+  unfolding C S d
+  Cd = mul-pos _ _ (above-zero C C-pos) (above-zero d d₀)
+    where
+      C-pos : 0 <ₙ C
+      C-pos = two-pow-pos (cut_bits w S)
+      above-zero : (x : ℕ) → 0 <ₙ x → 𝟘 < whole {R = ℝ} x
+      above-zero x h = <_of_<_of_≤ _ _ _ (whole-suc-pos ℝ 0) (whole_mono ℝ 1 x h)
+
+  -- Both bounds, times the divisor.
+  scaled : (whole C * whole d * whole N ≤ whole C * whole d * (W * π + whole 1))
+      × (whole C * whole d * (W * π) ≤ whole C * whole d * (whole N + whole 2))
+  unfolding W d
+  scaled = go lost.0 (≤_trans _ _ _ (≤_of_≡ _ _ (sym (whole-mul lost.0 _ ∙ ap (λ t. whole lost.0 * t) (whole-mul _ _)))) (whole_mono ℝ _ _ lost.2))
+        (subst (λ t. whole (Q %ₙ C) ≤ t) (whole-mul lost.0 C) (whole_mono ℝ _ _ (lost.1 Q)))
+        (subst (λ t. whole (S %ₙ C) ≤ t) (whole-mul lost.0 C) (whole_mono ℝ _ _ (lost.1 S)))
+    where
+      balanced : (v w p x q s : ℝ) → s ≡ q * x → v * w - p * (x * w) ≤± whole 4 → 𝟘 ≤ q
+          → (v * w * q - p * w * s ≤ whole 4 * q) × (p * w * s - v * w * q ≤ whole 4 * q)
+      balanced = over (algebra ℝ) 6 _ λ ρ.
+          simp (reify, fold-rat ρ)
+            λ e a b. (lin (a.0 ✕ b & a.1 ✕ b & multiple (var 2 ⊗ var 1) (of_≡ e)) unfold follows in tt, lin (a.0 ✕ b & a.1 ✕ b & multiple (⊖ (var 2 ⊗ var 1)) (of_≡ e)) unfold follows in tt)
+      wide : (v w : ℝ) → v ≤ whole 67108864 → 𝟙 ≤ w → v * w ≤ whole 67108864 * w
+      wide = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a ✕ b & a) unfold follows in tt
+      go : (i : ℕ) → whole i * (W * whole 1073741824) ≤ whole d → whole {R = ℝ} (Q %ₙ C) ≤ whole i * whole C → whole {R = ℝ} (S %ₙ C) ≤ whole i * whole C
+          → (whole C * whole d * whole N ≤ whole C * whole d * (W * π + whole 1)) × (whole C * whole d * (W * π) ≤ whole C * whole d * (whole N + whole 2))
+      go i large qs ss =
+          let b = balanced _ _ _ _ _ _ S-is formula (≤_of_< _ _ Q₀) in
+          let a₀ = whole_nonneg ℝ (Q %ₙ C) in
+          let b₀ = whole_nonneg ℝ (S %ₙ C) in
+          let r₀ = whole_nonneg ℝ R in
+          let c₀ = whole_nonneg ℝ C in
+          let e₀ = whole_nonneg ℝ i in
+          let z₀ = whole_nonneg ℝ z in
+          let q₀ = ≤_of_< _ _ Q₀ in
+          let p₀ = ≤_trans _ _ _ (whole_nonneg ℝ 2) In-π.0 in
+          let y = wide _ _ V-high W₁ in
+          (upper (whole N) (whole d) (whole z) (whole R) (whole Q) (whole S) (whole (Q %ₙ C)) (whole (S %ₙ C)) (whole C) (whole i) (V * W) W π
+              cut-Q cut-S a₀ qs b₀ ss r₀ S-large large c₀ e₀ q₀ z₀ p₀ In-π.1 W₁ VW₀ y quotient-low R-low b.0,
+            lower (whole N) (whole d) (whole z) (whole R) (whole Q) (whole S) (whole (Q %ₙ C)) (whole (S %ₙ C)) (whole C) (whole i) (V * W) W π
+              cut-Q cut-S a₀ qs b₀ ss r₀ S-large large c₀ e₀ q₀ z₀ p₀ In-π.1 W₁ VW₀ y quotient-high R-high b.1)
+
+  near : Near π 1 2 w N
+  unfolding W
+  near = (mul_cancel (whole C * whole d) _ _ (not-≤_of_< _ _ Cd) scaled.0, mul_cancel (whole C * whole d) _ _ (not-≤_of_< _ _ Cd) scaled.1)
+
+-- **`pi_approx w` is `2^w · π`**, less 2 at most and plus 1 at most.
+pub pi-near : (w : ℕ) → Near π 1 2 w (pi_approx w)
+unfolding n Q S C z d R N
+pi-near w = near w
+
+-- What is left to divide by is no zero.
+pub pi-divisor : (w : ℕ) → 0 <ₙ pi_sum (pi_count w) /ₙ 2 ^ₙ cut_bits w (pi_sum (pi_count w))
+unfolding n S C
+pi-divisor w = d₀ w
+
+pub pi-dividend : (w : ℕ) → 0 <ₙ pi_sum (pi_count w)
+unfolding n S
+pi-dividend w = S₀ w
+
+pub π-positive : 𝟘 < π
+π-positive = <_of_<_of_≤ _ _ _ (whole-suc-pos ℝ 1) In-π.0
+
+-- **Some try passes**, at any precision.
+pub pi-some_try : (m : ℕ) → ∥ ((j : ℕ) × (pi_passes m j ≡ true)) ∥₁
+pi-some_try m = some_try π 1 2 m (λ j. pi_approx (m +ₙ guard j)) π_irrational π-positive λ j. pi-near (m +ₙ guard j)
+
+-- The bits before the guard bits: `m + 2` of them, or with a larger bound on `π` one more.
+pub pi-cell-size : (m c : ℕ) → Inside (1 // 2 ^ₙ m) c π → (2 ^ₙ (m +ₙ 1) ≤ₙ c) × (c <ₙ 2 ^ₙ (m +ₙ 3))
+pi-cell-size m c (lo, hi) =
+    let up = not-≤_of_< _ _ hi in
+    let down = not-≤_of_< _ _ lo in
+    let two : 2 ^ₙ (m +ₙ 1) ≡ 2 ^ₙ m *ₙ 2 = pow-add 2 m 1 in
+    let four : 2 ^ₙ (m +ₙ 2) ≡ 2 ^ₙ m *ₙ 4 = pow-add 2 m 2 in
+    let low : ¬ (suc c ≤ₙ 2 ^ₙ m *ₙ 2) = λ h.
+        up (under _ _ _ _ (unit-power m) (≤_trans _ _ _ (whole_mono ℝ _ _ h) (≤_of_≡ _ _ (whole-mul _ 2))) (≤_of_< _ _ (unit-pos m)) In-π.0) in
+    let high : ¬ (2 ^ₙ m *ₙ 4 ≤ₙ c) = λ h.
+        down (above _ _ _ _ (unit-power m) (≤_trans _ _ _ (≤_of_≡ _ _ (sym (whole-mul _ 4))) (whole_mono ℝ _ _ h)) (≤_of_< _ _ (unit-pos m)) In-π.1) in
+    (omega (low, two), omega (high, four, two-pow-le-two-pow (m +ₙ 2) (m +ₙ 3) omega))
+  where
+    under : (M s u x : ℝ) → M * u ≡ 𝟙 → s ≤ M * whole 2 → 𝟘 ≤ u → whole 2 ≤ x → s * u ≤ x
+    under = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h p l. lin (multiple (con (2 // 1)) (of_≡ e) & h ✕ p & l) unfold follows in tt
+
+    above : (M c u x : ℝ) → M * u ≡ 𝟙 → M * whole 4 ≤ c → 𝟘 ≤ u → x ≤ whole 4 → x ≤ c * u
+    above = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h p l. lin (multiple (con (4 // 1)) (of_≡ e) & h ✕ p & l) unfold follows in tt

@@ -403,8 +403,10 @@ Next, in order:
         measured up to `n = 20`; if that goes on, the slack costs at most two terms up to `n = 10¹²`. The two coefficients come out of `r` by its cubic equation (`coefficient₀`, `coefficient₁`),
         and `α k = (6k)! / ((3k)! k!³)` is `α-is`. The proof uses no axiom, no modular form and no infinite series.
 
-     Then the code, `T/Q` by `splitting`, one square root and one division, with the retry loop of `ziv.rt`. `π` stays out of `main`
-     until the code is proved too. The identity is, with no axiom.
+     The code: **Done**. `natural::splitting::pi_split` sums pairs of terms, and `Float::pi_prec_round` (`float/src/pi.rt`) takes one square
+     root, one product and one division, with the retry loop of `ziv.rt`. `PiSeries.antt` joins the splitting to the series (`S-whole`) and shows that the
+     terms are enough (`rest-small`), `PiDigits.antt` has the error of the quotient (`pi-near`). 1.7 to 4.9 times as fast as Malachite, and
+     from 128 bits on 1.3 to 3.2 times as fast as MPFR, which is 15% faster at 64 bits.
    - **`ln 2`: Zuniga's series by binary splitting**, 11.9 bits a term, one series where Azurite sums three. Done: the sum as an
      exact fraction (`natural::splitting::ln_2_split`), 2.5 to 8 times as fast as Malachite's `ln 2` with the
      division, before the rounding; and that `n` terms, `T / Q`, fall short of `2 · ln 2` by at most `(3/2) / 3888ⁿ`

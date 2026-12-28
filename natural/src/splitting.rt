@@ -7,6 +7,10 @@
 use crate::Natural;
 
 const LN_2_LEAF: u64 = 8;
+const PI_LEAF: u64 = 8;
+
+/// `640320³ / 24` without its 15 factors of 2.
+const PI_ODD: u64 = 333833583375;
 
 /// The `count` terms of the series of `2 · ln 2` from `start` on, one by one, as `(P, Q, T)`.
 #[total]
@@ -80,4 +84,109 @@ pub fn ln_2_split(count: u64) -> (Natural, Natural)
     ensures numerator { result.1 ≡ (specs.Splitting.range specs.Splitting.ln_2_terms 0 count).2 }
 {
     ln_2_last(0, count)
+}
+
+/// `x · a · b · c`, by one limb if `a b c` is one.
+#[total]
+fn mul_three(x: &Natural, a: u64, b: u64, c: u64) -> Natural
+    requires { a ≤ c }
+    requires { b ≤ c }
+    ensures { result ≡ x.now * (a * b * c) }
+{
+    if c < 1 << 21 { x.mul_limb(a * b * c) } else { x.mul_limb(a).mul_limb(b).mul_limb(c) }
+}
+
+/// `t · c + p · (13591409 + 545140134 j)`, in one pass if the factor of `p` is one limb.
+#[total]
+fn pi_add(t: &Natural, c: u64, p: &Natural, j: u64) -> Natural
+    ensures { result ≡ t.now * c + p.now * specs.Splitting.pi_a j }
+{
+    if j < 1 << 32 {
+        Natural::mul_add_mul(t, c, p, 13591409 + 545140134 * j)
+    } else {
+        t.mul_limb(c) + Natural::mul_add_mul(&p.mul_limb(j), 545140134, p, 13591409)
+    }
+}
+
+/// `t · c − p · (13591409 + 545140134 j)`.
+#[total]
+fn pi_sub(t: &Natural, c: u64, p: &Natural, j: u64) -> Natural
+    requires { p.now * specs.Splitting.pi_a j ≤ t.now * c }
+    ensures { result ≡ t.now * c - p.now * specs.Splitting.pi_a j }
+{
+    if j < 1 << 32 {
+        Natural::mul_sub_mul(t, c, p, 13591409 + 545140134 * j)
+    } else {
+        Natural::difference(t.mul_limb(c), Natural::mul_add_mul(&p.mul_limb(j), 545140134, p, 13591409))
+    }
+}
+
+/// `count` pairs of terms of the series for `π` from `start` on, one term after the other, as `(P, Q, T)` with `Q`
+/// without `33 · count` of its factors of 2.
+#[total]
+fn pi_run(start: u64, count: u64) -> (Natural, Natural, Natural)
+    requires { start + count ≤ 2 ^ 50 }
+    ensures { specs.Splitting.with_twos count result ≡ specs.Splitting.range specs.Splitting.pi_terms start count }
+{
+    let mut p = Natural::Small(1);
+    let mut q = Natural::Small(1);
+    let mut t = Natural::Small(0);
+    let mut i = 0;
+    while i < count {
+        let k = start + i;
+        let j = 2 * k + 1;
+        let n = k + 1;
+        p = mul_three(&p, 4 * k + 1, 12 * k + 1, 12 * k + 5);
+        t = pi_add(&mul_three(&t, j, j, j), PI_ODD << 15, &p, j);
+        p = mul_three(&p, 4 * k + 3, 12 * k + 7, 12 * k + 11);
+        t = pi_sub(&mul_three(&t, n, n, n), PI_ODD << 18, &p, j + 1);
+        q = mul_three(&mul_three(&q, j, j, j), n, n, n).mul_limb(PI_ODD).mul_limb(PI_ODD);
+        i += 1;
+    }
+    (p, q, t)
+}
+
+/// As `pi_run`, by halves.
+#[total]
+fn pi_range(start: u64, count: u64) -> (Natural, Natural, Natural)
+    requires { start + count ≤ 2 ^ 50 }
+    ensures { specs.Splitting.with_twos count result ≡ specs.Splitting.range specs.Splitting.pi_terms start count }
+{
+    if count <= PI_LEAF {
+        return pi_run(start, count);
+    }
+    let half = count / 2;
+    let (p1, q1, t1) = pi_range(start, half);
+    let (p2, q2, t2) = pi_range(start + half, count - half);
+    let t = ((&t1 * &q2) << (33 * (count - half))) + &p1 * &t2;
+    (&p1 * &p2, &q1 * &q2, t)
+}
+
+/// `Q` and `T` as from `pi_range`, without `P`, which the last range on the right doesn't need.
+#[total]
+fn pi_last(start: u64, count: u64) -> (Natural, Natural)
+    requires { start + count ≤ 2 ^ 50 }
+    ensures denominator { result.0 * 2 ^ (33 * count) ≡ (specs.Splitting.range specs.Splitting.pi_terms start count).1 }
+    ensures numerator { result.1 ≡ (specs.Splitting.range specs.Splitting.pi_terms start count).2 }
+{
+    if count <= PI_LEAF {
+        let (_, q, t) = pi_run(start, count);
+        return (q, t);
+    }
+    let half = count / 2;
+    let (p1, q1, t1) = pi_range(start, half);
+    let (q2, t2) = pi_last(start + half, count - half);
+    let t = ((&t1 * &q2) << (33 * (count - half))) + &p1 * &t2;
+    (&q1 * &q2, t)
+}
+
+/// The first `count` pairs of terms of Chudnovsky's series, as `(Q, T)`: `426880 √10005 / π` is about
+/// `13591409 − T / (Q · 2^(33 · count))`.
+#[total]
+pub fn pi_split(count: u64) -> (Natural, Natural)
+    requires { count ≤ 2 ^ 50 }
+    ensures denominator { result.0 * 2 ^ (33 * count) ≡ (specs.Splitting.range specs.Splitting.pi_terms 0 count).1 }
+    ensures numerator { result.1 ≡ (specs.Splitting.range specs.Splitting.pi_terms 0 count).2 }
+{
+    pi_last(0, count)
 }

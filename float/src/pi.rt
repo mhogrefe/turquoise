@@ -1,0 +1,85 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `π`, correctly rounded, from Chudnovsky's series by binary splitting (`natural::splitting::pi_split`), with the retry
+//! loop of `ziv.rt`. The formula and its remainder are proved in `lemmas/ChudnovskyFormula.antt`, from the elliptic curve
+//! behind it. That the loop ends is proved too: `π` is apart from every rational number (`π_irrational` of the `reals`
+//! library), so with enough guard bits no boundary is too near.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::FloorSqrt;
+use base::rounding::RoundingMode;
+use natural::Natural;
+use natural::splitting::pi_split;
+
+use crate::Float;
+use crate::ziv::{TOO_MANY_BITS, cell, out_of_memory};
+
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from reals.Analysis.Pi use π };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+
+/// `2^w · π`, less 2 at most and plus 1 at most: `426880 √10005 · Q / S`, where `S / Q` is the sum of the series, less its
+/// remainder. `Q` and `S` are far longer than `w` bits, so the bits that the quotient doesn't need are cut off first.
+#[total]
+fn pi_approx(w: u64) -> Natural
+    requires { w < 2 ^ 56 }
+    ensures { result ≡ specs.Constants.pi_approx w }
+{
+    let count = w / 94 + 1;
+    let (q, t) = pi_split(count);
+    let twos = 33 * count;
+    let s = ((&q * &Natural::Small(13591409)) << twos) - t;
+    let bits = s.significant_bits();
+    let kept = w as u128 + 64;
+    let cut = if bits > kept { (bits - kept) / 64 * 64 } else { 0 };
+    let q = if cut >= twos as u128 { q >> (cut - twos as u128) } else { q << (twos as u128 - cut) };
+    let root = (Natural::Small(1823176476672000) << (2 * w)).floor_sqrt();
+    (&q * &root) / (s >> cut)
+}
+
+impl Float {
+    /// `π` rounded to `prec` bits by `rm`, and how the result compares with it (Malachite's `Float::pi_prec_round`). `π` is
+    /// no float, so the caller may not ask for `Exact`.
+    pub fn pi_prec_round<level l>(prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin π)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let places = prec - 1;
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let w = places as u128 + guard as u128;
+            if w >= TOO_MANY_BITS {
+                out_of_memory();
+            }
+            let n = pi_approx(w as u64);
+            if let Some(c) = cell(&n, guard, 1, 2) {
+                return Float::round_cell(c, -(places as i128), prec, rm);
+            }
+            tries += 1;
+        }
+    }
+
+    /// `π` to the nearest float of precision `prec`, and how it compares with `π` (Malachite's `Float::pi_prec`).
+    pub fn pi_prec<level l>(prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (some (fin π)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::pi_prec_round(prec, RoundingMode::Nearest)
+    }
+}
