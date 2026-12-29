@@ -2646,3 +2646,22 @@ the Toom-3 notes:
 - **A known record is one type per goal.** A helper that takes the facts at `round_cell`'s precondition can't take those at the
   return, which has more; state the core with explicit arguments (`settles`) and give each goal a short wrapper.
 
+## Schneider's theorem, and a large AnTT proof in a crate (2026-12-29)
+
+- **A long proof can be written outside Bazel and moved in.** `float/lemmas/Schneider/` was written as a plain AnTT project
+  (`antt-project.json` with `reals`, `native`, `std` mounted), where `antt check --allow-holes FILE` answers in a second, and
+  copied into `lemmas/Schneider/` with `from PROJECT.X` rewritten to `from Rattle.float.specs.Lemmas.Schneider.X`. `lemmas/` may
+  have folders: `lemmas/Schneider.antt` lists the children with `pub mod`, and `specs/Lemmas.antt` lists `Schneider`.
+- **Check the mounts before relying on a library.** A Rattle crate sees `std`, `native`, `text`, `reals`, `reals_classical` and
+  `collections` (`rattle/antt/BUILD.bazel`), not `solver`. The proof used `solver`'s `ring` and `ideal` in 116 places, some over
+  the ring of sequences `ℕ → R`, which `reals.Solver` can't do, so the 19 files that it needs were copied into the code-less
+  crate `//solver` (`docs/PROVENANCE.md`). The scratch project should have mounted only what a crate has.
+- **`ideal` finds the cofactors.** `ideal (given R & h & k) (reify atoms) found tt` proves an equation from equations with no
+  multipliers written; with `reals.Solver` each multiple has to be supplied (`multiple (var i) (of_≡ h)`). Keep the two solvers
+  in different files: their names clash.
+- **A build of 11,000 more lines of lemmas costs seconds.** `bazel build //float` took 28 s after the move with a warm cache,
+  and a planted false lemma in `Schneider/Wit.antt` and a hole in `proofs/Agm.antt` each made it exit 1.
+- **Don't guess how long a proof takes.** This one was first put at months; it took about five hours of agent time, the
+  last nine files in 25 minutes. Most files were accepted on the first or second check.
+- **A `total_if` hypothesis of a callee is a goal `-ends` at the call.** With `agm_finite` at `total_if { ⊤ }`, its two calls of
+  `agm_rounded` ask for `Apart (positive_mean …)`, which `mean-apart` gives from the two `Aligned` facts and the comparison.

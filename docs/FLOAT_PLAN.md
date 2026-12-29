@@ -493,12 +493,13 @@ Next, in order:
        a single fixed point would need as many more bits as the exponents differ.
      - Turquoise's prototype trails MPFR from 128 to 65,000 bits because `Natural`'s square and root are slower there (16,448 bits:
        square 11.9 µs against MPFR's 7.5, root 23.4 against 15.8), not because of the algorithm; it is ahead at 262,000 bits.
-     - **The retry loop's end is not proved.** It ends because the AGM of two different positive rationals is irrational, which is
-       Schneider's theorem on the periods of elliptic curves; Azurite proves it with Weierstrass's `℘`, complex analysis and Siegel's
-       lemma (2,700 lines of Lean on Mathlib), none of which AnTT's reals have. Unless that is ported, the functions promise to end
-       only if the AGM is apart from every rational (`total_if { AgmApart x y }`, `float/specs/Agm.antt`), and say what they return
-       whenever they do. The loop's measure comes from its cap of 50 tries, not from apartness, so `total_if { ⊤ }` would be as
-       easy to prove, at the cost of saying that a function that may give up as a failed allocation does is total.
+     - **The retry loop ends for all operands.** The AGM of two different positive rationals is apart from every rational:
+       Schneider's theorem on the periods of elliptic curves. Azurite proves it with Weierstrass's `℘`, complex analysis and Siegel's
+       lemma (2,700 lines of Lean on Mathlib). AnTT's reals have no complex analysis, so `float/lemmas/Schneider/` proves it from
+       the Fourier coefficients of theta functions instead (71 files, 11,100 lines, no axiom; outline in `docs/SCHNEIDER.md`), and
+       every function has `total_if { ⊤ }`. Until 2026-12-29 the functions promised to end only if the AGM was apart from every
+       rational. The loop's measure comes from its cap of 50 tries; the theorem is what `agm_rounded` asks of its
+       caller before it promises to end.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
      its convergence and its link to `ln` in the logic. The AGM is a public function too.
    The precisions where one method overtakes another are measured, not guessed.

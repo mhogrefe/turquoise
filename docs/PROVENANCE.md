@@ -11,7 +11,7 @@ entitled to release under it. These rules are binding on every contributor, huma
 | [Azurite](https://github.com/mhogrefe/azurite) | Apache-2.0, by the Turquoise author | **Allowed** as a reference for designs, algorithms, specifications, lemma structure and test vectors, and as the preferred test oracle. |
 | [Malachite](https://github.com/mhogrefe/malachite) | LGPL-3.0 | **Forbidden by default.** See below. |
 | GMP, MPFR, FLINT, and anything else copyleft | LGPL/GPL | **Forbidden.** Do not read their source while working on Turquoise, and do not reproduce it from memory. |
-| Rattle and AnTT (`anthropics/rattle`) | Apache-2.0 | Depend on it freely. Text copied out of it keeps its Anthropic copyright notice; the two skills under `.claude/skills/` are verbatim copies, with Rattle's notice in `.claude/skills/NOTICE`. |
+| Rattle and AnTT (`anthropics/rattle`) | Apache-2.0 | Depend on it freely. Text copied out of it keeps its Anthropic copyright notice; the two skills under `.claude/skills/` are verbatim copies, with Rattle's notice in `.claude/skills/NOTICE`. `solver/lemmas/` is a copy of 19 files of AnTT's `solver` library (`antt/lib/solver/src`, as of 2026-12-29), which a Rattle crate cannot mount; only the module names on their `from` and `use` lines were changed, from `solver.` to `Rattle.solver.specs.Lemmas.`. Delete the crate if Rattle comes to offer that library. |
 
 ## Malachite
 

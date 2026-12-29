@@ -42,6 +42,8 @@ and machine model (see Rattle's threat model).
 - `natural`, `integer`, `rational`, `modular`: the number types, on top of the limb crates.
 - `big_exponent_float`, `float`: binary floats with an unbounded exponent and with Malachite
   `Float`'s range.
+- `solver`: a copy of the ring and ideal solvers of AnTT's `solver` library, by Anthropic, for the proof of
+  Schneider's theorem in `float/lemmas/Schneider` ([docs/SCHNEIDER.md](docs/SCHNEIDER.md)).
 - `base`: traits and conversions shared by the number types (arithmetic, bits, conversions,
   digits, rounding, strings).
 - `benches`: timing harnesses, each a proved Rattle binary; `tests`: comparison and differential
