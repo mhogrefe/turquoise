@@ -2533,3 +2533,17 @@ the Toom-3 notes:
 - **An integer root for a spec.** A spec can't name a program's `floor_sqrt`. `floor_root` counts up while the square fits, never runs, and `floor_root-unique` says
   that whatever satisfies the contract is that number.
 - **If `lin` refuses, look for a missing sign.** `upper` failed for want of `0 ≤ c d`, which followed from `0 ≤ b`, a hypothesis that hadn't been passed.
+
+## Taylor series in fixed point (2026-12-29)
+
+- **Round everything down.** All terms are positive, so the integer is never above the truth, and only one side needs an error count.
+- **Count the error in final units.** A block that leaves out `c` bits has large errors in its own units, but it is multiplied by `tᵇ` in the end, and
+  `2^c tᵇ ≤ 1`. The invariant is about `a · 2^c · tᵇ` against `d · W · P`, so each step loses a constant (3, 1 and 10), whatever is left out.
+- **Multiply the divisor out.** `a / d` never appears: both sides carry `d`, and a division step cancels it with `mul_cancel`.
+- **Bound the state by itself too.** The product with `tᵐ` also needs `a · 2^c ≤ 3 d W`. That doesn't follow from the bound with `tᵇ`, since `t` may be 0.
+- **Separate the three kinds of work.** First inequalities on real variables only (`term-low`, `descend-low`, …), each one call of `lin` with the products it
+  needs; then the block numbers in ℕ; then the step, which passes one to the other. Hardly any call then needed a second try.
+- **A series summed from the front.** `tail k j` is the `j` terms from `k` on, divided by what came before. Horner's rule goes by its definition, and `front` ties it
+  to the library's `partial`, which adds at the back, by an induction with `k` left free.
+- **A planted error has to be planted in the proof as well.** With only the spec changed, most were refused because the text of a lemma no longer matched.
+

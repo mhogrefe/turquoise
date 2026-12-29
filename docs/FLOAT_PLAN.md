@@ -414,7 +414,7 @@ Next, in order:
      `float/lemmas/ExpApart.antt`); and the
      function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
      fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
-   - **`exp`**: the method is chosen by measurement, 2026-12-29; no code yet. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
+   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series are done. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
      working precision `w`:
      1. To about 2,200 bits, stored tables ([Johansson 2014](https://arxiv.org/abs/1410.7176)): `exp r` is the product of table entries
         `exp(i / 2^(b (j+1)))`, for the leading digits of `r` in base `2ᵇ`, and of the Taylor series of what is left, below `2⁻¹⁶` or `2⁻¹⁸`.
@@ -447,7 +447,8 @@ Next, in order:
      Reduction by the logarithms of several primes ([Johansson 2022](https://arxiv.org/abs/2207.02501)) is reported to halve the time at high
      precision, but it wants those logarithms kept between calls, and Turquoise keeps nothing; so it is left out.
 
-     The proof, in order: the two series are `Near` the truth; the tables, each entry by running the series' own specification at it in the checker, so
+     The proof, in order: the two series. **Done**: `natural::taylor::series`, with `series-near`, `exp-tail` and `sinh-tail` in
+     `float/lemmas/Taylor.antt` for its rounding and for the terms left out. Then the tables, each entry by running the series' own specification at it in the checker, so
      that no digit is taken on trust; halving, the root and the squarings; the bit-burst splitting; the reduction, with
      negative `x`; and the function, with overflow, underflow, tiny `x` (whose `exp` is next to 1, and which must not ask for `2³⁰` bits)
      and the retry loop, which ends by `exp-rat_apart`.

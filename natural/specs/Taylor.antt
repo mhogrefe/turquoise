@@ -1,0 +1,66 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The first `n` terms of `Σ tᵏ / k!`, or of `Σ tᵏ / (2k + 1)!` (`odd`), for `t = T / 2^w`, as the code computes them
+-- (`src/taylor.rt`): an integer, close to `2^w` times the sum. How close is in `float/lemmas/Taylor.antt`.
+--
+-- Horner's rule from the last term down, with `m` powers of `t` (Smith's method): the terms go in blocks of `m`, and only
+-- between two blocks is there a long product, by `tᵐ`. The divisors gather in a word. A block that will be multiplied by
+-- `tᵇ` is worked without its lowest `c ≤ r b` bits, for `t ≤ 2^(-r)`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- Term `k` over term `k − 1`, without the `t`: the terms' divisors are its products.
+abbrev pub factor : Bool → ℕ → ℕ
+factor odd zero = 1
+factor false (suc k) = suc k
+factor true (suc k) = 2 * suc k * (2 * suc k + 1)
+
+-- The power after the list `ps` of the powers from 0 on: the product of its middle two, or the square of its middle one.
+abbrev pub next_power : ℕ → ℕ → List ℕ → ℕ → ℕ
+next_power t w ps zero = t
+next_power t w ps (suc i) = get_or ps (suc (suc i) / 2) 0 * get_or ps (suc (suc i) - suc (suc i) / 2) 0 / 2 ^ w
+
+-- `2^w tⁱ` for `i ≤ m`, rounded down.
+unfoldable pub powers : ℕ → ℕ → ℕ → List ℕ
+powers t w zero = [ 2 ^ w ]
+powers t w (suc i) = powers t w i ++ [ next_power t w (powers t w i) i ]
+
+-- Bits that a block may leave out, if `bits` don't count: whole limbs, and none at a low precision, where it doesn't pay.
+unfoldable pub cut : ℕ → ℕ → ℕ
+cut w bits = cond (ltb w 1024) 0 (cond (ltb bits (w - 64)) bits (w - 64) / 64 * 64)
+
+-- `(a, d, c)`: the sum so far is `a / d`, with `w − c` bits after the point.
+abbrev pub State : Type 0
+State = ℕ × ℕ × ℕ
+
+-- The divisor `d` is kept if it and the next factor fit in a word. At the end (`k = 0`) it isn't.
+abbrev pub keep : Bool → ℕ → ℕ → Bool
+keep odd zero d = false
+keep odd (suc k) d = ltb (d * factor odd k) (2 ^ 64)
+
+abbrev pub settle : Bool → ℕ → ℕ → ℕ × ℕ
+settle b a d = cond b (a, d) (a / d, 1)
+
+-- From the lowest term of a block down to the block below, by a product with `tᵐ`.
+abbrev pub descend : ℕ → ℕ → ℕ → State → State
+descend p w next (a, d, c) = (a * (p / 2 ^ next) / 2 ^ (w - c), d, next)
+
+-- Term `k` is added.
+abbrev pub step : List ℕ → Bool → (w m r : ℕ) → ℕ → State → State
+step ps odd w m r k (a, d, c) =
+    let d1 = d * factor odd k in
+    let s = settle (keep odd k d1) (a + get_or ps (k % m) 0 / 2 ^ c * d) d1 in
+    cond (eqb (k % m) 0) (cond (eqb k 0) (s.0, s.1, c) (descend (get_or ps m 0) w (cut w ((k - m) * r)) (s.0, s.1, c))) (s.0, s.1, c)
+
+-- After the last `j` of the `n` terms.
+unfoldable pub steps : List ℕ → Bool → (w n m r : ℕ) → ℕ → State
+steps ps odd w n m r zero = (0, 1, cut w ((n - 1) / m * m * r))
+steps ps odd w n m r (suc j) = step ps odd w m r (n - suc j) (steps ps odd w n m r j)
+
+abbrev pub series : Bool → (t w n m r : ℕ) → ℕ
+series odd t w n m r = (steps (powers t w m) odd w n m r n).0
