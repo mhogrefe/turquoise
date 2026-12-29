@@ -414,8 +414,43 @@ Next, in order:
      `float/lemmas/ExpApart.antt`); and the
      function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
      fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
-   - **`exp`**: argument reduction, and a Taylor series that shares its products at low precision; bit-burst binary
-     splitting above that.
+   - **`exp`**: the method is chosen by measurement, 2026-12-29; no code yet. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
+     working precision `w`:
+     1. To about 2,200 bits, stored tables ([Johansson 2014](https://arxiv.org/abs/1410.7176)): `exp r` is the product of table entries
+        `exp(i / 2^(b (j+1)))`, for the leading digits of `r` in base `2ᵇ`, and of the Taylor series of what is left, below `2⁻¹⁶` or `2⁻¹⁸`.
+     2. To about 16,000 bits, `r` is halved `s` times (8 to 24), `sinh` is summed (half the terms), `exp = sinh + √(1 + sinh²)`,
+        and that is squared `s` times.
+     3. Above that, bit-burst binary splitting (MCA §4.9).
+
+     Both series share their products (Smith's splitting, `m` powers), divide by whole limbs of the factorials, and do each step of
+     Horner's rule only to the bits that count: that saves 10% to 20% from 2,000 to 16,000 bits, and costs time below 1,000,
+     where it is left out. Prototypes, unproved and without the rounding, `x` in `[1/2, 1)` at full length, µs; the best parameters found at each size. They
+     work at up to 64 bits more than MPFR 4.2.1's precision beside them (its `ln 2` cached):
+
+     | working bits | table 8 × 2 | table 6 × 3 | halvings and `sinh` | bit-burst | MPFR |
+     |---|---|---|---|---|---|
+     | 80 | 0.54 | 0.65 | 0.78 | | 0.92 (64) |
+     | 128 | 0.67 | 0.78 | 0.98 | | 1.37 (128) |
+     | 320 | 1.21 | 1.33 | 1.81 | | 2.11 (256) |
+     | 576 | 2.34 | 2.33 | 3.30 | | 3.85 (512) |
+     | 1088 | 6.06 | 6.07 | 8.05 | | 8.85 (1024) |
+     | 2112 | 18.0 | 17.5 | 23.7 | 44.4 | 27.7 (2048) |
+     | 4160 | 65.1 | 62.6 | 78.9 | | 94.8 (4096) |
+     | 8256 | 251 | 242 | 276 | 345 | 301 (8192) |
+     | 16448 | | | 1004 | 1044 | 1049 (16384) |
+     | 65600 | | | | 8022 | 9241 (65536) |
+     | 262208 | | | | 49265 | 71814 (262144) |
+     | 1048640 | | | | 293658 | 492056 (1048576) |
+
+     A `6 × 3` table (192 entries) to 2,240 bits takes 54 kB, an `8 × 2` one (512 entries) to 384 bits 25 kB. `ln 2` to as many bits is stored
+     beside them, since computing it takes as long as `exp` itself at 64 bits. Above the tables it is computed each time (103 ms at 1 Mbit).
+     Reduction by the logarithms of several primes ([Johansson 2022](https://arxiv.org/abs/2207.02501)) is reported to halve the time at high
+     precision, but it wants those logarithms kept between calls, and Turquoise keeps nothing; so it is left out.
+
+     The proof, in order: the two series are `Near` the truth; the tables, each entry by running the series' own specification at it in the checker, so
+     that no digit is taken on trust; halving, the root and the squarings; the bit-burst splitting; the reduction, with
+     negative `x`; and the function, with overflow, underflow, tiny `x` (whose `exp` is next to 1, and which must not ask for `2³⁰` bits)
+     and the retry loop, which ends by `exp-rat_apart`.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
      its convergence and its link to `ln` in the logic. The AGM is a public function too.
    The precisions where one method overtakes another are measured, not guessed.
