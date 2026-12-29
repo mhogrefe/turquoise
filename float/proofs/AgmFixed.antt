@@ -1,0 +1,238 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The AGM in fixed point (`src/agm_fixed.rt`): the code computes the spec. How close that is to the AGM is in
+-- `lemmas/AgmFixed.antt`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod AgmFixed ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.float.crate.needs use
+    agm_fixed-coefficient-returns-goal,
+    agm_fixed-horner-loop-j-init-goal,
+    agm_fixed-horner-loop-j-preserved-goal,
+    agm_fixed-horner-returns-goal,
+    agm_fixed-series_end-returns-goal,
+    agm_fixed-series_end-returns-then-eq-goal,
+    agm_fixed-series_end-returns-then-length-w-goal,
+    agm_fixed-near-loop-fuel-init-goal,
+    agm_fixed-near-loop-fuel-preserved-goal,
+    agm_fixed-near-returns-goal,
+    agm_fixed-near-returns-then-r-least-goal,
+    agm_fixed-agm_fixed-loop-s-preserved-goal,
+    agm_fixed-agm_fixed-returns-goal
+from Rattle.natural.specs.Root use floor_root, floor_root-unique
+from Rattle.float.specs.ExpFixed use bits
+from Rattle.float.specs.Lemmas.ExpFixed use bits-exact
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.float.specs.AgmFixed use agm_fixed, coefficient, far, horner, horner_from, least, near, near_from, series_end, terms, width_at
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+pub agm_fixed-coefficient-returns {𝓁} : agm_fixed-coefficient-returns-goal {𝓁}
+unfolding coefficient
+agm_fixed-coefficient-returns known = grind_qf
+
+-- ---- Horner's rule
+pub agm_fixed-horner-loop-j-init {𝓁} : agm_fixed-horner-loop-j-init-goal {𝓁}
+unfolding horner
+agm_fixed-horner-loop-j-init known =
+    let a = known.args in
+    ( omega
+    , ap (horner_from a.y.now a.r a.w a.k)
+        (sym (known.shl-h.ensures.value ∙ ap (λ c. c * 2 ^ (a.w + 8 - a.k * a.r)) known.coefficient.ensures.value)) )
+
+horner-step : (y r w j i h : ℕ) → j ≡ suc i
+    → horner_from y r w j h ≡ horner_from y r w i (coefficient i * 2 ^ width_at r w i + h * (y * 2 ^ width_at r w i / 2 ^ w) / 2 ^ (width_at r w i - r))
+unfolding horner_from
+horner-step y r w j i h e = subst⁻¹ (λ n. horner_from y r w n h ≡ horner_from y r w i (coefficient i * 2 ^ width_at r w i + h * (y * 2 ^ width_at r w i / 2 ^ w) / 2 ^ (width_at r w i - r))) e refl
+
+pub agm_fixed-horner-loop-j-preserved {𝓁} : agm_fixed-horner-loop-j-preserved-goal {𝓁}
+agm_fixed-horner-loop-j-preserved known =
+    let a = known.args in
+    let l = known.loop-j in
+    let j = known.j.result in
+    let v-is : known.v.result ≡ width_at a.r a.w j = known.v.is in
+    let sum : known.add-h.result ≡ coefficient j * 2 ^ width_at a.r a.w j + l.h * (a.y.now * 2 ^ width_at a.r a.w j / 2 ^ a.w) / 2 ^ (width_at a.r a.w j - a.r) =
+        rw (known.add-h.ensures.value, known.shl.ensures.value, known.shr.ensures.value, known.mul.ensures.value, known.scaled.ensures.value,
+            known.coefficient-2.ensures.value, v-is) refl in
+    (omega (l.invariant.0, known.j.is), l.invariant.1 ∙ horner-step a.y.now a.r a.w l.j j l.h (omega (known.j.is, known.loop-j-test.is)) ∙ ap (horner_from a.y.now a.r a.w j) (sym sum))
+
+pub agm_fixed-horner-returns {𝓁} : agm_fixed-horner-returns-goal {𝓁}
+unfolding horner_from
+agm_fixed-horner-returns known =
+    let a = known.args in
+    let l = known.loop-j in
+    sym (l.invariant.1 ∙ subst⁻¹ (λ n. horner_from a.y.now a.r a.w n l.h ≡ l.h) {x = l.j} {y = 0} (omega known.loop-j-test.is) refl)
+
+-- ---- the end
+-- The end returns `m` early.
+end-early : (m sq gap r w : ℕ) → (w ≤ r) ⊎ (2 * w + 8 < bits sq) → series_end m sq gap r w ≡ m
+unfolding series_end
+end-early m sq gap r w (inl h) = let e : leb w r ≡ true = grind in rw e refl
+end-early m sq gap r w (inr h) =
+    let e : ltb (2 * w + 8) (bits sq) ≡ true = grind in
+    let o : (leb w r || ltb (2 * w + 8) (bits sq)) ≡ true = rw e (grind_qf) in
+    rw o refl
+
+-- Past the early return.
+end-late : (m sq gap r w : ℕ) → r < w → bits sq ≤ 2 * w + 8
+    → series_end m sq gap r w
+      ≡ (let c = (bits sq - 1) - (w - r) in
+         let d = sq / 2 ^ c in
+         cond (eqb d 0) m
+           (let x = gap / 2 ^ (c - r) * 2 ^ (w - r) / d in
+            m - m / 2 ^ r * horner x r w (terms r w) / 2 ^ (w + 30 - r)))
+unfolding series_end
+end-late m sq gap r w h k =
+    let e : leb w r ≡ false = grind in
+    let f : ltb (2 * w + 8) (bits sq) ≡ false = grind in
+    rw (e, f) refl
+
+pub agm_fixed-series_end-returns-then-length-w {𝓁} : agm_fixed-series_end-returns-then-length-w-goal {𝓁}
+agm_fixed-series_end-returns-then-length-w known =
+    let a = known.args in
+    let L = bits-exact a.sq.now known.significant_bits-length.result known.significant_bits-length.ensures.below known.significant_bits-length.ensures.needed in
+    let c : known.clone.result ≡ a.m.now = grind_qf (known.clone.ensures.value) in
+    c ∙ sym (end-early a.m.now a.sq.now a.gap.now a.r a.w (elim known.after-if-r-w-2.branch [
+        inl way ↦ inl way.if-r-w.is
+      | inr way ↦ inr (omega (way.if-length-w.is, L))
+      ]))
+
+pub agm_fixed-series_end-returns-then-eq {𝓁} : agm_fixed-series_end-returns-then-eq-goal {𝓁}
+agm_fixed-series_end-returns-then-eq known =
+    let a = known.args in
+    let L = bits-exact a.sq.now known.significant_bits-length.result known.significant_bits-length.ensures.below known.significant_bits-length.ensures.needed in
+    let c : known.clone-then-eq.result ≡ a.m.now = grind_qf (known.clone-then-eq.ensures.value) in
+    let ce : known.saturating_sub-c.result ≡ (bits a.sq.now - 1) - (a.w - a.r) = rw (known.saturating_sub-c.ensures.value, known.saturating_sub.ensures.value, known.r.is, sym L) refl in
+    let zero : eqb (a.sq.now / 2 ^ ((bits a.sq.now - 1) - (a.w - a.r))) 0 ≡ true =
+        grind_qf (known.eq.ensures.value, known.if-eq.is, known.shr-d.ensures.value, ce) in
+    c ∙ sym (end-late a.m.now a.sq.now a.gap.now a.r a.w known.if-r-w.is (omega (known.if-length-w.is, L)) ∙ rw zero refl)
+
+pub agm_fixed-series_end-returns {𝓁} : agm_fixed-series_end-returns-goal {𝓁}
+agm_fixed-series_end-returns known =
+    let a = known.args in
+    let L = bits-exact a.sq.now known.significant_bits-length.result known.significant_bits-length.ensures.below known.significant_bits-length.ensures.needed in
+    let ce : known.saturating_sub-c.result ≡ (bits a.sq.now - 1) - (a.w - a.r) = rw (known.saturating_sub-c.ensures.value, known.saturating_sub.ensures.value, known.r.is, sym L) refl in
+    let D = a.sq.now / 2 ^ ((bits a.sq.now - 1) - (a.w - a.r)) in
+    let d : known.shr-d.result ≡ D = rw (known.shr-d.ensures.value, ce) refl in
+    let nonzero : eqb D 0 ≡ false = grind_qf (known.eq.ensures.value, known.if-eq.is, d) in
+    let k : known.min-k.result ≡ terms a.r a.w = grind (known.min-k.ensures.value, known.r.is) in
+    let X = a.gap.now / 2 ^ ((bits a.sq.now - 1) - (a.w - a.r) - a.r) * 2 ^ (a.w - a.r) / D in
+    let e1 : known.div-x.result ≡ known.shl.result / known.shr-d.result = known.div-x.ensures.value.1 in
+    let e2 : known.shl.result ≡ known.shr.result * 2 ^ (a.w - known.r.result) = known.shl.ensures.value in
+    let e3 : known.shr.result ≡ a.gap.now / 2 ^ known.saturating_sub-2.result = known.shr.ensures.value in
+    let e4 : known.saturating_sub-2.result ≡ known.saturating_sub-c.result - known.r.result = known.saturating_sub-2.ensures.value in
+    let x : known.div-x.result ≡ X = cc (e1, e2, e3, e4, ce, d, known.r.is) in
+    let h : known.horner-h.result ≡ horner X a.r a.w (terms a.r a.w) = rw (known.horner-h.ensures.value, x, k, known.r.is) refl in
+    let v : known.saturating_sub-3.result ≡ a.m.now - a.m.now / 2 ^ a.r * horner X a.r a.w (terms a.r a.w) / 2 ^ (a.w + 30 - a.r) =
+        rw (known.saturating_sub-3.ensures.value, known.shr-3.ensures.value, known.mul.ensures.value, known.shr-2.ensures.value, h, known.r.is) refl in
+    v ∙ sym (end-late a.m.now a.sq.now a.gap.now a.r a.w known.if-r-w.is (omega (known.if-length-w.is, L)) ∙ rw nonzero refl)
+
+-- ---- the near iteration
+near-go : (f fuel m sq s w : ℕ) → fuel ≡ suc f
+    → near_from fuel m sq s w
+      ≡ cond (leb (least w) (bits sq - 1 - bits (sq - s))) (series_end m sq (sq - s) (bits sq - 1 - bits (sq - s)) w)
+          (near_from f ((m + floor_root s) / 2) ((m + floor_root s) / 2 * ((m + floor_root s) / 2))
+            (((m + floor_root s) / 2 * ((m + floor_root s) / 2) - (sq + s + 3) / 4) * 2) w)
+unfolding near_from
+near-go f fuel m sq s w e =
+    subst⁻¹ (λ n. near_from n m sq s w
+      ≡ cond (leb (least w) (bits sq - 1 - bits (sq - s))) (series_end m sq (sq - s) (bits sq - 1 - bits (sq - s)) w)
+          (near_from f ((m + floor_root s) / 2) ((m + floor_root s) / 2 * ((m + floor_root s) / 2))
+            (((m + floor_root s) / 2 * ((m + floor_root s) / 2) - (sq + s + 3) / 4) * 2) w)) e refl
+
+pub agm_fixed-near-loop-fuel-init {𝓁} : agm_fixed-near-loop-fuel-init-goal {𝓁}
+unfolding near
+agm_fixed-near-loop-fuel-init known =
+    let a = known.args in
+    let L : known.least.result ≡ least a.w = grind (known.least.is, known.max.ensures.value) in
+    let m : known.shr-m.result ≡ (a.a.now + a.b.now) / 2 = rw (known.shr-m.ensures.value, known.add-2.ensures.value) refl in
+    let q : known.square-sq.result ≡ known.shr-m.result * known.shr-m.result = known.square-sq.ensures.value in
+    let t : known.saturating_sub-s.result ≡ a.a.now * a.b.now - (a.a.now + a.b.now) = rw (known.saturating_sub-s.ensures.value, known.mul.ensures.value, known.add.ensures.value) refl in
+    (L, rw (q, m, t) refl)
+
+-- The `r` of the code is that of the spec.
+r-is : (sq gap B1 B2 r : ℕ) → sq < 2 ^ B1 → (0 < B1 → 2 ^ (B1 - 1) ≤ sq) → gap < 2 ^ B2 → (0 < B2 → 2 ^ (B2 - 1) ≤ gap) → r ≡ B1 - 1 - B2
+    → r ≡ bits sq - 1 - bits gap
+r-is sq gap B1 B2 r a b c d e = e ∙ ap (λ x. x - 1 - B2) (bits-exact sq B1 a b) ∙ ap (λ x. bits sq - 1 - x) (bits-exact gap B2 c d)
+
+pub agm_fixed-near-returns-then-r-least {𝓁} : agm_fixed-near-returns-then-r-least-goal {𝓁}
+agm_fixed-near-returns-then-r-least known =
+    let a = known.args in
+    let l = known.loop-fuel in
+    let g : known.saturating_sub-gap.result ≡ l.sq - l.s = known.saturating_sub-gap.ensures.value in
+    let r : known.saturating_sub-r.result ≡ bits l.sq - 1 - bits (l.sq - l.s) =
+        r-is l.sq (l.sq - l.s) known.significant_bits.result known.significant_bits-2.result known.saturating_sub-r.result
+          known.significant_bits.ensures.below known.significant_bits.ensures.needed
+          (subst (λ x. x < 2 ^ known.significant_bits-2.result) g known.significant_bits-2.ensures.below)
+          (subst (λ x. 0 < known.significant_bits-2.result → 2 ^ (known.significant_bits-2.result - 1) ≤ x) g known.significant_bits-2.ensures.needed)
+          (known.saturating_sub-r.ensures.value ∙ ap (λ x. x - known.significant_bits-2.result) known.saturating_sub.ensures.value) in
+    let pass : leb (least a.w) (bits l.sq - 1 - bits (l.sq - l.s)) ≡ true = grind (l.invariant.0, known.if-r-least.is, r) in
+    known.series_end.ensures.value ∙ ap₂ (λ x y. series_end l.m l.sq x y a.w) g r
+      ∙ sym (l.invariant.1 ∙ near-go (l.fuel - 1) l.fuel l.m l.sq l.s a.w (omega known.loop-fuel-test.is) ∙ rw pass refl)
+
+pub agm_fixed-near-loop-fuel-preserved {𝓁} : agm_fixed-near-loop-fuel-preserved-goal {𝓁}
+agm_fixed-near-loop-fuel-preserved known =
+    let a = known.args in
+    let l = known.loop-fuel in
+    let g : known.saturating_sub-gap.result ≡ l.sq - l.s = known.saturating_sub-gap.ensures.value in
+    let r : known.saturating_sub-r.result ≡ bits l.sq - 1 - bits (l.sq - l.s) =
+        r-is l.sq (l.sq - l.s) known.significant_bits.result known.significant_bits-2.result known.saturating_sub-r.result
+          known.significant_bits.ensures.below known.significant_bits.ensures.needed
+          (subst (λ x. x < 2 ^ known.significant_bits-2.result) g known.significant_bits-2.ensures.below)
+          (subst (λ x. 0 < known.significant_bits-2.result → 2 ^ (known.significant_bits-2.result - 1) ≤ x) g known.significant_bits-2.ensures.needed)
+          (known.saturating_sub-r.ensures.value ∙ ap (λ x. x - known.significant_bits-2.result) known.saturating_sub.ensures.value) in
+    let fail : leb (least a.w) (bits l.sq - 1 - bits (l.sq - l.s)) ≡ false = grind (l.invariant.0, known.if-r-least.is, r) in
+    let root : known.floor_sqrt-root.result ≡ floor_root l.s =
+        floor_root-unique l.s known.floor_sqrt-root.result known.floor_sqrt-root.ensures.value.0 known.floor_sqrt-root.ensures.value.1 in
+    let M = (l.m + floor_root l.s) / 2 in
+    let m : known.shr-m-2.result ≡ M = rw (known.shr-m-2.ensures.value, known.add-5.ensures.value, root) refl in
+    let q : known.square-sq-2.result ≡ M * M = rw (known.square-sq-2.ensures.value, m) refl in
+    let t : known.shr-t.result ≡ (l.sq + l.s + 3) / 4 = rw (known.shr-t.ensures.value, known.add-4.ensures.value, known.add-3.ensures.value) refl in
+    let s : known.shl-s.result ≡ (M * M - (l.sq + l.s + 3) / 4) * 2 = rw (known.shl-s.ensures.value, known.saturating_sub-2.ensures.value, q, t) refl in
+    ( l.invariant.0
+    , l.invariant.1 ∙ near-go known.fuel.result l.fuel l.m l.sq l.s a.w (omega (known.fuel.is, known.loop-fuel-test.is)) ∙ rw fail (sym (rw (m, q, s) refl)) )
+
+pub agm_fixed-near-returns {𝓁} : agm_fixed-near-returns-goal {𝓁}
+unfolding near_from
+agm_fixed-near-returns known =
+    let a = known.args in
+    let l = known.loop-fuel in
+    sym (l.invariant.1 ∙ subst⁻¹ (λ n. near_from n l.m l.sq l.s a.w ≡ l.m) {x = l.fuel} {y = 0} (omega known.loop-fuel-test.is) refl)
+
+-- ---- operands far apart
+far-go : (f fuel a b s k : ℕ) → fuel ≡ suc f → 3 ≤ s
+    → far fuel a b s k ≡ far f (a + b / 2 ^ s) (floor_root (a * b * 2 ^ (s % 2))) ((s - 1) / 2) (k + 1)
+unfolding far
+far-go f fuel a b s k e h =
+    let t : leb 3 s ≡ true = grind in
+    subst⁻¹ (λ n. far n a b s k ≡ far f (a + b / 2 ^ s) (floor_root (a * b * 2 ^ (s % 2))) ((s - 1) / 2) (k + 1)) e (rw t refl)
+
+far-stop : (fuel a b s k : ℕ) → s < 3 → far fuel a b s k ≡ (a, b, s, k)
+unfolding far
+far-stop zero a b s k h = refl
+far-stop (suc f) a b s k h = let t : leb 3 s ≡ false = grind in rw t refl
+
+pub agm_fixed-agm_fixed-loop-s-preserved {𝓁} : agm_fixed-agm_fixed-loop-s-preserved-goal {𝓁}
+agm_fixed-agm_fixed-loop-s-preserved known =
+    let a = known.args in
+    let l = known.loop-s in
+    let b : known.floor_sqrt-b.result ≡ floor_root (l.a * l.b * 2 ^ (l.s % 2)) =
+        floor_root-unique _ known.floor_sqrt-b.result known.floor_sqrt-b.ensures.value.0 known.floor_sqrt-b.ensures.value.1
+          ∙ ap floor_root (rw (known.shl-p.ensures.value, known.mul.ensures.value) refl) in
+    let s : known.add-a.result ≡ l.a + l.b / 2 ^ l.s = rw (known.add-a.ensures.value, known.shr.ensures.value) refl in
+    ( omega (l.invariant.0, known.s.is, known.k.is, known.loop-s-test.is)
+    , l.invariant.1 ∙ far-go (a.d - known.k.result) (a.d - l.k) l.a l.b l.s l.k (omega (l.invariant.0, known.k.is, known.loop-s-test.is)) known.loop-s-test.is
+        ∙ sym (rw (s, b, known.s.is, known.k.is) refl) )
+
+pub agm_fixed-agm_fixed-returns {𝓁} : agm_fixed-agm_fixed-returns-goal {𝓁}
+unfolding agm_fixed
+agm_fixed-agm_fixed-returns known =
+    let a = known.args in
+    let l = known.loop-s in
+    let e : far a.d (a.mx.now * 2 ^ a.w / 2 ^ a.fx) (a.my.now * 2 ^ a.w / 2 ^ a.fy) a.d 0 ≡ (l.a, l.b, l.s, l.k) =
+        l.invariant.1 ∙ far-stop (a.d - l.k) l.a l.b l.s l.k known.loop-s-test.is in
+    sym (rw e (ap (λ n. (n, l.k + l.s)) (sym (known.near.ensures.value ∙ ap (λ x. near x l.b (a.w + l.s + 3)) known.shl.ensures.value))))

@@ -2628,3 +2628,21 @@ the Toom-3 notes:
 - **`lin` took every power fact at once**: the last bound (`total`) is one call with five hypotheses of degree 8 and 16, which `^_mono` gave; the constants are
   rationals like `(1089/4096)^8` and cost nothing.
 - **`½_nonneg`, `½-pos` and `max-eq_left` take the field explicitly** (`½_nonneg ℝ`), unlike most lemmas of `FieldLaws`.
+
+## The AGM as a function (2026-12-29)
+
+- **One unit spare in the test removes the need for apartness.** Asked for 16,385 units on each side when the error is 16,384,
+  `cell` finds a cell only if the number is strictly inside it (`strict-inside`), so the cell's proof needs nothing about the AGM;
+  apartness is needed only for the loop to end. `exp` asked for exactly its error and needed `exp-rat_apart` to rule out a number
+  on a boundary.
+- **Make the shift depend on the input only.** `agm_fixed`'s `q` comes from the far-apart steps, whose exponents follow `d` alone
+  (`far-same`), so every try approximates the same number and the cell's exponent is the same in every try (`agm_fixed-shift`).
+- **A measure from the cap.** Rattle's measure is a function of the loop's state and can't use a hypothesis such as apartness;
+  the cap of 50 tries, after which the code gives up as a failed allocation does, gives `51 − tries`.
+- **Split the finite case into its own function.** With the special values and the comparison of two finite operands in one
+  body, the tactic left nine goals across nested matches; with `agm_finite` apart, it proved every call's precondition, and the
+  special values came to one `elim` per match with `refl` lemmas such as `mean (infinity s) nan ≡ none` for the arms that don't fix
+  a sign.
+- **A known record is one type per goal.** A helper that takes the facts at `round_cell`'s precondition can't take those at the
+  return, which has more; state the core with explicit arguments (`settles`) and give each goal a short wrapper.
+

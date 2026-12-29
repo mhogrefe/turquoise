@@ -1,0 +1,137 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The arithmetic-geometric mean in fixed point, for operands `x = mx / 2^fx` and `y = my / 2^(fy + d)` from `1/2` to 1 before
+//! the shift by `d`.
+//!
+//! * **Far apart** (`d ≥ 3`): each operand keeps its own exponent, and each step takes `(a, b)` to `(a + b, 2 √(a b))`, twice
+//!   the AGM's step, so that the AGM doubles. The exponent of `b` goes from `s` to `⌈s / 2⌉ − 1`, which depends on `d` alone and
+//!   not on the working precision, so that every try of a retry loop comes close to one number.
+//! * **Near**: the iteration on `(m, s)`, with `m` the arithmetic mean and `s` the square of the geometric one. A step takes one
+//!   root and one square: `m' = (m + ⌊√s⌋) / 2`, and `s' = 2 (m'² − ⌈(m² + s) / 4⌉)`, which is `m ⌊√s⌋` less at most
+//!   `m + 2 ⌊√s⌋ + 2` (`m ⌊√s⌋` itself would take a product, or the root's remainder). All roundings make the numbers smaller.
+//! * **The end**: once `x = 1 − s / m² < 2^(−r)` with `8 r + 5 ≥ w`, the AGM is `m P(x)` within `m x⁸ / 32`, for seven terms of
+//!   its series (`lemmas/AgmSeries.antt`). Horner's rule computes them, each partial sum to the bits that it needs.
+//!
+//! `specs/AgmFixed.antt` says what is computed, and `lemmas/AgmEnd.antt`, `lemmas/AgmNear.antt` and `lemmas/AgmFar.antt` how close it
+//! comes.
+
+use base::arithmetic::{FloorSqrt, SaturatingSub, Square};
+use natural::Natural;
+
+use crate::exp_fixed::scaled;
+
+/// `2^22` times the coefficients of `1 − P(x)` (`lemmas/AgmSeries.antt`): `x / 4 + 5 x² / 64 + …`.
+#[total]
+fn coefficient(j: u64) -> u64
+    ensures { result ≡ specs.AgmFixed.coefficient j }
+{
+    if j == 1 {
+        1048576
+    } else if j == 2 {
+        327680
+    } else if j == 3 {
+        180224
+    } else if j == 4 {
+        120064
+    } else if j == 5 {
+        88256
+    } else if j == 6 {
+        68892
+    } else if j == 7 {
+        56001
+    } else {
+        0
+    }
+}
+
+/// `2^(w + 8)` times the sum of the terms from `j = 0` to `k` of `1 − P(x)`, for `x = y / 2^w`, by Horner's rule: the partial
+/// sum from `x^j` up is kept to `w + 8 − j r` bits, as it is multiplied by `x^j < 2^(−j r)` in the end.
+#[total]
+fn horner(y: &Natural, r: u64, w: u64, k: u64) -> Natural
+    requires { k ≤ 7 }
+    requires { 1 ≤ r }
+    requires { r ≤ w }
+    requires { k * r < w + 8 }
+    requires { w < 2 ^ 60 }
+    ensures { result ≡ specs.AgmFixed.horner y.now r w k }
+{
+    let mut h = Natural::Small(coefficient(k)) << (w + 8 - k * r);
+    let mut j = k;
+    while j > 0 {
+        j -= 1;
+        let v = w + 8 - j * r;
+        h = (Natural::Small(coefficient(j)) << v) + ((&h * &scaled(y, w, v)) >> (v - r));
+    }
+    h
+}
+
+/// The end: about `m P(x)` for `x = gap / sq < 2^(−r)`, with `sq = m²`.
+#[total]
+fn series_end(m: &Natural, sq: &Natural, gap: &Natural, r: u128, w: u64) -> Natural
+    requires { 1 ≤ r }
+    requires { w < 2 ^ 59 }
+    ensures { result ≡ specs.AgmFixed.series_end m.now sq.now gap.now r w }
+{
+    let length = sq.significant_bits();
+    if r >= w as u128 || length > (2 * w + 8) as u128 {
+        return m.clone();
+    }
+    let r = r as u64;
+    let k = ((w + 4) / r).min(7);
+    let c = (length as u64).saturating_sub(1).saturating_sub(w - r);
+    let d = sq >> c;
+    if d == Natural::Small(0) {
+        return m.clone();
+    }
+    let x = ((gap >> c.saturating_sub(r)) << (w - r)) / d;
+    let h = horner(&x, r, w, k);
+    m.saturating_sub(&((&(m >> r) * &h) >> (w + 30 - r)))
+}
+
+/// About the AGM of `a` and `b`, for `a < 2^w` and `b` at least `a / 16`.
+#[total]
+fn near(a: &Natural, b: &Natural, w: u64) -> Natural
+    requires { w < 2 ^ 59 }
+    ensures { result ≡ specs.AgmFixed.near a.now b.now w }
+{
+    let least = ((w + 2) / 8).max(5) as u128;
+    let mut s = (a * b).saturating_sub(a + b);
+    let mut m = (a + b) >> 1u64;
+    let mut sq = (&m).square();
+    let mut fuel: u64 = 100;
+    while fuel > 0 {
+        let gap = (&sq).saturating_sub(&s);
+        let r = sq.significant_bits().saturating_sub(1).saturating_sub(gap.significant_bits());
+        if r >= least {
+            return series_end(&m, &sq, &gap, r, w);
+        }
+        let root = (&s).floor_sqrt();
+        let t = (sq + s + Natural::Small(3)) >> 2u64;
+        m = (m + root) >> 1u64;
+        sq = (&m).square();
+        s = (&sq).saturating_sub(&t) << 1u64;
+        fuel -= 1;
+    }
+    m
+}
+
+/// About `2^(w + q) · agm(mx / 2^fx, my / 2^(fy + d))`, with `q` the second result, which depends on `d` alone.
+#[total]
+pub fn agm_fixed(mx: &Natural, fx: u64, my: &Natural, fy: u64, d: u64, w: u64) -> (Natural, u64)
+    requires { w < 2 ^ 55 }
+    ensures { result ≡ specs.AgmFixed.agm_fixed mx.now fx my.now fy d w }
+{
+    let mut a = scaled(mx, fx, w);
+    let mut b = scaled(my, fy, w);
+    let mut s = d;
+    let mut k: u64 = 0;
+    while s >= 3 {
+        let p = (&a * &b) << (s % 2);
+        a = a + (&b >> s);
+        b = p.floor_sqrt();
+        s = (s - 1) / 2;
+        k += 1;
+    }
+    (near(&(a << s), &b, w + s + 3), k + s)
+}

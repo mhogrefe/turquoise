@@ -461,7 +461,7 @@ Next, in order:
      `exp_fixed-near`, `exp-positive`, `exp-negative` and `rest-bounds` (`0 ≤ r ≤ 3/4`) in `float/lemmas/ExpFixed.antt`. `k` depends on `x` alone, so all tries come close to one
      number. **Done**: the function (`float/src/exp.rt`), with overflow, underflow and tiny `x` answered
      without computing, and the retry loop, which ends by `exp-rat_apart`. It agrees with Malachite in five rounding modes on 41,000 numbers (`benches/float_exp`).
-     **Next**: AGM as a public function, then `ln`.
+     **Next**: `ln`.
    - **AGM** (`agm`, with Malachite's forms for two operands). Malachite, run as a black box, gives NaN if either operand is NaN;
      `+0` if either is a zero and the other finite, even negative; NaN for a zero with an infinity and for a negative operand otherwise;
      `+∞` for `+∞` with a positive number; and `x` for `agm(x, x)`, rounded. **Done**: the definition in the logic
@@ -482,7 +482,13 @@ Next, in order:
        `1 + v`, plus the defect `P(x) − P(v²)/(1 + v)`, a rational function of `v` whose first terms vanish. Three such steps take the
        error from `x` to `O(x⁸)`: 7 terms. 15 terms (four steps) were 2% to 4% faster in the prototype. **Done**: `float/lemmas/AgmSeries.antt`,
        `series-near` (`|agm (1 + t) (1 − t) − P(t²)| ≤ t^16 / 32` for `t² ≤ 1/32`) and `agm-series`, its scaled form.
-     - **Next**: the fixed-point iteration with this ending, with its error proved, then the function.
+     - **Done**: the fixed-point iteration with this ending, `float::agm_fixed::agm_fixed`, with its error proved: `agm_fixed-near` in
+       `float/lemmas/AgmFar.antt` (within 16,384 units of `2^(w + q)` times the AGM), from `near-near` in `AgmNear.antt` (1,464 units) and
+       `series_end-near` in `AgmEnd.antt`.
+     - **Done**: the function (`float/src/agm.rt`), all of Malachite's forms and the `Agm` and `AgmAssign` traits, with the special values
+       above. It agrees with Malachite in five rounding modes on 26,000 pairs, among them equal values and exponents up to `2^31` apart
+       (`benches/float_agm`). The test asks for one unit more than the error on each side, so the cell it finds holds the AGM with no
+       claim about the AGM, and the cell is turned into the result with `float/lemmas/AgmFloat.antt` (`agm-try`).
      - Operands far apart in size (`b < a / 4`) take steps with two exponents first, while each step takes a square root of the ratio;
        a single fixed point would need as many more bits as the exponents differ.
      - Turquoise's prototype trails MPFR from 128 to 65,000 bits because `Natural`'s square and root are slower there (16,448 bits:
@@ -490,7 +496,9 @@ Next, in order:
      - **The retry loop's end is not proved.** It ends because the AGM of two different positive rationals is irrational, which is
        Schneider's theorem on the periods of elliptic curves; Azurite proves it with Weierstrass's `℘`, complex analysis and Siegel's
        lemma (2,700 lines of Lean on Mathlib), none of which AnTT's reals have. Unless that is ported, the functions promise to end
-       only if the AGM is apart from every rational (`total_if`), and say what they return whenever they do.
+       only if the AGM is apart from every rational (`total_if { AgmApart x y }`, `float/specs/Agm.antt`), and say what they return
+       whenever they do. The loop's measure comes from its cap of 50 tries, not from apartness, so `total_if { ⊤ }` would be as
+       easy to prove, at the cost of saying that a function that may give up as a failed allocation does is total.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
      its convergence and its link to `ln` in the logic. The AGM is a public function too.
    The precisions where one method overtakes another are measured, not guessed.
