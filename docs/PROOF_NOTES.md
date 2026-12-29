@@ -2608,3 +2608,23 @@ the Toom-3 notes:
   `cell`, and the loop's invariant says that each try so far was below the bound (`ExpMissed`). So the loop ends for a reason in the numbers, not because of the limit on tries.
 - **A measure may not see the function's `requires`.** `tries_needed` decides them itself and is 0 where they fail; `tries-left` is stated under them.
 - **`omega` proves `≤` and `<` between integers, but not `≡`, nor bounds under `+ℤ` unless given the parts.** `grind` does all of them, with the equation's ends written out (`{x = …} {y = …}`).
+
+## The AGM and its series (2026-12-29)
+
+- **A limit defined for every input.** `agm a b` is `lim` of the arithmetic means from `max a 0` and `max b 0`, whose Cauchy proof needs both nonnegative; the
+  lemmas then rewrite `max a 0` away (`agm-limit`). Cauchy-ness came from the means staying between those of any earlier step (`inside`, by `pair-add`) and the gap
+  halving (`gap-halves`), with `part` and `Converges-^ ½` for the `N`.
+- **Recur on the first step, not the last.** `pair a b (suc n) = pair (½(a + b)) (√(a b)) n` makes "a step leaves the AGM unchanged" a shift of the sequence, and lets
+  each induction generalise over the operands.
+- **Monotone and homogeneous is all the error analysis needs** (`agm-relative`): operands below the exact ones by a relative `δ` give a mean below by `δ` at most.
+- **A series' error without integrals.** For `G(t²) = agm (1 + t) (1 − t)` the step `t ↦ v = (1 − k)/(1 + k)`, `k = √(1 − t²)`, gives `(1 + v) G(t²) = G(v²)` from the
+  AGM's step and homogeneity alone. The error of the truncated series then moves from `t` to `v ≈ t²/4`, plus a defect that is a rational function of `v`. Three steps
+  take a crude bound (`|E| ≤ t²`) to `O(t^16)`. The standard route (Gauss's theorem, termwise integration of `K`) would have been several times longer.
+- **Polynomial identities as lists the checker computes**: the defect times `2^22 (1 + v)^14` is `A − B` for lists of naturals, with `below B A` and
+  `below A (B + v⁸ R)` by `refl`. Substituting `y (1 + v)² = 4v` into `Q(y)` is one lemma by Horner's rule (`real-hom`), so no identity in two variables is ever
+  normalised. The lists from `ChudnovskyGrowth` had to become `unfoldable pub` to compute in another module.
+- **A numeric bound on a polynomial without rationals**: Horner's rule rounding up, `hb (a ∷ r) = a + ⌈hb r / 64⌉`, bounds it on `[0, 1/64]` (`real-hb`), and the checker
+  computes `hb R`.
+- **`lin` took every power fact at once**: the last bound (`total`) is one call with five hypotheses of degree 8 and 16, which `^_mono` gave; the constants are
+  rationals like `(1089/4096)^8` and cost nothing.
+- **`½_nonneg`, `½-pos` and `max-eq_left` take the field explicitly** (`½_nonneg ℝ`), unlike most lemmas of `FieldLaws`.

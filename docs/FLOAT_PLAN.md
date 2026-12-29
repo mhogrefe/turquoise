@@ -462,6 +462,35 @@ Next, in order:
      number. **Done**: the function (`float/src/exp.rt`), with overflow, underflow and tiny `x` answered
      without computing, and the retry loop, which ends by `exp-rat_apart`. It agrees with Malachite in five rounding modes on 41,000 numbers (`benches/float_exp`).
      **Next**: AGM as a public function, then `ln`.
+   - **AGM** (`agm`, with Malachite's forms for two operands). Malachite, run as a black box, gives NaN if either operand is NaN;
+     `+0` if either is a zero and the other finite, even negative; NaN for a zero with an infinity and for a negative operand otherwise;
+     `+∞` for `+∞` with a positive number; and `x` for `agm(x, x)`, rounded. **Done**: the definition in the logic
+     (`float/lemmas/Agm.antt`): the limit of the arithmetic means, between both means from the first step on, unchanged by a step,
+     symmetric, homogeneous, increasing in each operand, positive, and `agm-relative`, which carries an error relative to the
+     operands over to the mean. That is all the error analysis of the iteration needs: every operation rounds down, so the computed
+     pair's mean is below the true one by a relative `4 · 2^(−w)` per step at most.
+     The algorithm (Brent and Zimmermann, *Modern Computer Arithmetic*, §4.8), measured with a prototype against Malachite and MPFR
+     (µs; Turquoise's prototype / MPFR / Malachite): 64 bits 0.57 / 0.43 / 0.86, 1088: 5.9 / 4.3 / 8.2, 16448: 393 / 288 / 557,
+     262208: 24148 / 25591 / 35907.
+     - In fixed point, each step is a root and a square, not a root and a product: with `M = a + b` and `b'² + ρ = S = a_prev b_prev`
+       (the root's remainder), `a b' = (M² − a² − S + ρ) / 2` exactly, and `(M / 2)²` follows from `M²`. That is the rounded-down step
+       exactly, so the proof is that of the plain step.
+     - The last steps are replaced by the series of `agm(1 + t, 1 − t) = G(t²)`, `G(x) = 1 − x/4 − 5x²/64 − 11x³/256 − …` (the inverse of
+       Gauss's hypergeometric series `₂F₁(½, ½; 1; x)`), in `x = ((a − b)/(a + b))²`, once `x < 2^(−w/8)`: it leaves out 3 or 4 roots of
+       about 11 at 16,000 bits, 7% of the time. Its error is proved without integrals: with `x = 4v / (1 + v)²` the AGM's step and
+       homogeneity give `G(x) = G(v²) / (1 + v)`, so the error of the truncated series `P` at `x` is that at `v² ≈ x²/16`, divided by
+       `1 + v`, plus the defect `P(x) − P(v²)/(1 + v)`, a rational function of `v` whose first terms vanish. Three such steps take the
+       error from `x` to `O(x⁸)`: 7 terms. 15 terms (four steps) were 2% to 4% faster in the prototype. **Done**: `float/lemmas/AgmSeries.antt`,
+       `series-near` (`|agm (1 + t) (1 − t) − P(t²)| ≤ t^16 / 32` for `t² ≤ 1/32`) and `agm-series`, its scaled form.
+     - **Next**: the fixed-point iteration with this ending, with its error proved, then the function.
+     - Operands far apart in size (`b < a / 4`) take steps with two exponents first, while each step takes a square root of the ratio;
+       a single fixed point would need as many more bits as the exponents differ.
+     - Turquoise's prototype trails MPFR from 128 to 65,000 bits because `Natural`'s square and root are slower there (16,448 bits:
+       square 11.9 µs against MPFR's 7.5, root 23.4 against 15.8), not because of the algorithm; it is ahead at 262,000 bits.
+     - **The retry loop's end is not proved.** It ends because the AGM of two different positive rationals is irrational, which is
+       Schneider's theorem on the periods of elliptic curves; Azurite proves it with Weierstrass's `℘`, complex analysis and Siegel's
+       lemma (2,700 lines of Lean on Mathlib), none of which AnTT's reals have. Unless that is ported, the functions promise to end
+       only if the AGM is apart from every rational (`total_if`), and say what they return whenever they do.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
      its convergence and its link to `ln` in the logic. The AGM is a public function too.
    The precisions where one method overtakes another are measured, not guessed.

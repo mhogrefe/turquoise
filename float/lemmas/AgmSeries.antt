@@ -1,0 +1,475 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The last steps of the AGM, replaced by a series: `agm (1 + t) (1 − t) = G (t²)` with `G x = 1 − x/4 − 5x²/64 − 11x³/256 − …`, the
+-- inverse of Gauss's series `₂F₁(½, ½; 1; x)`. Seven terms, `P`, are within `x⁸/32` of `G x` for `x ≤ 1/32` (`series-near`).
+--
+-- No integral is needed. Put `k = √(1 − t²)` and `v = (1 − k)/(1 + k)`; then `t² (1 + v)² = 4v`, and a step of the AGM and its
+-- homogeneity give `(1 + v) · agm (1 + t) (1 − t) = agm (1 + v) (1 − v)`. So the error `E` of `P` at `t` is that at `v ≈ t²/4`,
+-- divided by `1 + v`, less the defect `(1 + v) P(t²) − P(v²)`. Multiplied by `2^22 (1 + v)^14`, the defect is a polynomial in `v`
+-- whose coefficients below `v⁸` vanish and the others are positive: lists that the checker computes. Three such steps take the error
+-- from `t²` (`E` at any `t`) to `O(t^16)`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌/◌ as ◌/ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from Rattle.float.specs.Lemmas.ChudnovskyGrowth use add, axpy, below, both, is-le, mul, real-add, real-below, real-mul, real_nonneg
+from Rattle.float.specs.Lemmas.Agm use agm, agm-between, agm-scale, agm-step, lower-suc, lower-zero, upper-suc, upper-zero
+from Rattle.float.specs.Lemmas.ChudnovskyMap use real
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt_nonneg
+from native.Bool use leb
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, rat, whole, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, algebra, fold-rat, mul-inv, mul_nonneg, not-≤_of_<, reify, ≤_of_<, ≤_refl, ≤_trans
+from reals.Field.Size use ^_mono, ^_nonneg, ≤±-mul, ≤±_more, ≤±_nonneg, ≤±_self, whole-add, whole-mul, whole_mono, whole_nonneg, ≤±_cancel
+from reals.Field.Strict use inv-pos, zero-lt-one
+from reals.Solver.Order use ≤_of_squares
+from std.Logic use inr
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use lin, multiple, of_≡, over, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ap₂, refl, subst, subst₂, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- more on lists of coefficients
+unfoldable pub pow : List ℕ → ℕ → List ℕ
+pow p zero = 1 ∷ []
+pow p (suc n) = mul p (pow p n)
+
+pub real-pow : (p : List ℕ) (n : ℕ) (x : ℝ) → real (pow p n) x ≡ real p x ^ n
+unfolding pow real
+real-pow p zero x = go x
+  where
+    go : (x : ℝ) → whole 1 + x * 𝟘 ≡ 𝟙
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+real-pow p (suc n) x = real-mul p (pow p n) x ∙ ap (λ z. real p x * z) (real-pow p n x)
+
+-- The degree, for a list that ends in a coefficient other than 0.
+unfoldable pub deg : List ℕ → ℕ
+deg [] = 0
+deg (a ∷ []) = 0
+deg (a ∷ b ∷ r) = suc (deg (b ∷ r))
+
+-- `Σ qᵢ sⁱ c^(n − i)` for the degree `n`: what `cⁿ q(y)` is when `y c = s`.
+unfoldable pub hom : List ℕ → List ℕ → List ℕ → List ℕ
+hom [] s c = []
+hom (a ∷ []) s c = a ∷ []
+hom (a ∷ b ∷ r) s c = add (mul (a ∷ []) (pow c (suc (deg (b ∷ r))))) (mul s (hom (b ∷ r) s c))
+
+pub real-hom : (q s c : List ℕ) (y v : ℝ) → y * real c v ≡ real s v → real c v ^ deg q * real q y ≡ real (hom q s c) v
+unfolding deg hom real
+real-hom [] s c y v e = go 𝟘
+  where
+    go : (a : ℝ) → 𝟙 * a ≡ a
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+real-hom (a ∷ []) s c y v e = go _ _ _
+  where
+    go : (a y v : ℝ) → 𝟙 * (a + y * 𝟘) ≡ a + v * 𝟘
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+real-hom (a ∷ b ∷ r) s c y v e =
+    sym (real-add _ _ v
+      ∙ ap₂ (λ x z. x + z) (real-mul (a ∷ []) _ v ∙ ap (λ z. real (a ∷ []) v * z) (real-pow c _ v))
+          (real-mul s _ v ∙ ap₂ (λ x z. x * z) (sym e) (sym (real-hom (b ∷ r) s c y v e)))
+      ∙ go (whole a) y v (real c v) (real c v ^ deg (b ∷ r)) (real (b ∷ r) y))
+  where
+    go : (a y v c d u : ℝ) → (a + v * 𝟘) * (c * d) + y * c * (d * u) ≡ c * d * (a + y * u)
+    go = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- The coefficients of `q (v²)`.
+unfoldable pub spread : List ℕ → List ℕ
+spread [] = []
+spread (a ∷ r) = a ∷ 0 ∷ spread r
+
+pub real-spread : (q : List ℕ) (v : ℝ) → real (spread q) v ≡ real q (v * v)
+unfolding spread real
+real-spread [] v = refl
+real-spread (a ∷ r) v = ap (λ z. whole a + v * (whole 0 + v * z)) (real-spread r v) ∙ go _ _ _
+  where
+    go : (a v u : ℝ) → a + v * (whole 0 + v * u) ≡ a + v * v * u
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- A bound at any `x` from 0 to `1/64`: Horner's rule, rounding up.
+unfoldable pub hb : List ℕ → ℕ
+hb [] = 0
+hb (a ∷ r) = a +ₙ (hb r +ₙ 63) /ₙ 64
+
+pub real-hb : (p : List ℕ) (x : ℝ) → 𝟘 ≤ x → whole 64 * x ≤ 𝟙 → real p x ≤ whole (hb p)
+unfolding hb real
+real-hb [] x h k = ≤_refl 𝟘
+real-hb (a ∷ r) x h k =
+    subst⁻¹ (λ z. whole a + x * real r x ≤ z) (whole-add a _)
+      (go _ _ _ _ _ h k (real_nonneg r x h) (real-hb r x h k)
+        (subst (λ z. whole (hb r) ≤ z) (whole-mul 64 _) (whole_mono ℝ _ _ (up (hb r)))))
+  where
+    up : (n : ℕ) → n ≤ₙ 64 *ₙ ((n +ₙ 63) /ₙ 64)
+    up n = omega
+
+    go : (a x u h c : ℝ) → 𝟘 ≤ x → whole 64 * x ≤ 𝟙 → 𝟘 ≤ u → u ≤ h → h ≤ whole 64 * c → a + x * u ≤ a + c
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ i j k l m. lin (i ✕ l & j ✕ k & j ✕ (k & l) & m) unfold follows in tt
+
+-- ---- the series and the lists behind its defect
+-- `2^22` times the coefficients of `1 − P`.
+unfoldable pub Q : List ℕ
+Q = 0 ∷ 1048576 ∷ 327680 ∷ 180224 ∷ 120064 ∷ 88256 ∷ 68892 ∷ 56001 ∷ []
+
+-- `P x = 1 − Q(x) / 2^22`.
+pub P : ℝ → ℝ
+P x = 𝟙 - real Q x * rat (1 // 4194304)
+
+unfoldable one_v : List ℕ
+one_v = 1 ∷ 1 ∷ []
+
+unfoldable square_v : List ℕ
+square_v = 1 ∷ 2 ∷ 1 ∷ []
+
+unfoldable four_v : List ℕ
+four_v = 0 ∷ 4 ∷ []
+
+-- `2^22 (1 + v)^14 (1 + v) + (1 + v)^14 Q(v²)`
+unfoldable A : List ℕ
+A = add (mul (4194304 ∷ []) (mul (pow square_v 7) one_v)) (mul (pow square_v 7) (spread Q))
+
+-- `(1 + v) (1 + v)^14 Q(y) + 2^22 (1 + v)^14`
+unfoldable B : List ℕ
+B = add (mul one_v (hom Q four_v square_v)) (mul (4194304 ∷ []) (pow square_v 7))
+
+-- `A − B` has these coefficients from `v⁸` on.
+unfoldable R : List ℕ
+R = 3071710464 ∷ 7440885248 ∷ 8136544192 ∷ 6205617792 ∷ 3833509468 ∷ 2251596424 ∷ 1474388341 ∷ 1113567198 ∷ 910913623 ∷ 771757924
+    ∷ 664884573 ∷ 571466290 ∷ 474503983 ∷ 363923296 ∷ 245283255 ∷ 138426274 ∷ 62414429 ∷ 21348852 ∷ 5164983 ∷ 784014 ∷ 56001 ∷ []
+
+unfoldable R8 : List ℕ
+R8 = 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ 0 ∷ R
+
+low-lists : below B A ≡ true
+unfolding below add axpy mul pow hom deg spread Q one_v square_v four_v A B
+low-lists = refl
+
+high-lists : below A (add B R8) ≡ true
+unfolding below add axpy mul pow hom deg spread Q one_v square_v four_v A B R R8
+high-lists = refl
+
+R-bound : hb R ≡ 3189984661
+unfolding hb R
+R-bound = refl
+
+Q-tail : leb (hb (1048576 ∷ 327680 ∷ 180224 ∷ 120064 ∷ 88256 ∷ 68892 ∷ 56001 ∷ [])) 4194304 ≡ true
+unfolding hb
+Q-tail = refl
+
+-- ---- what the lists stand for
+deg-Q : deg Q ≡ 7
+unfolding deg Q
+deg-Q = refl
+
+square-is : (v : ℝ) → real square_v v ≡ (𝟙 + v) * (𝟙 + v)
+unfolding real square_v
+square-is = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+four-is : (v : ℝ) → real four_v v ≡ whole 4 * v
+unfolding real four_v
+four-is = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+one-is : (v : ℝ) → real one_v v ≡ 𝟙 + v
+unfolding real one_v
+one-is = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+big-is : (v : ℝ) → real (4194304 ∷ []) v ≡ whole 4194304
+unfolding real
+big-is = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+a-is : (v : ℝ) → real A v ≡ whole 4194304 * (real square_v v ^ 7 * (𝟙 + v)) + real square_v v ^ 7 * real Q (v * v)
+unfolding A
+a-is v = simp (real-add, real-mul, real-pow, real-spread, big-is, one-is) refl
+
+b-is : (v : ℝ) → real B v ≡ (𝟙 + v) * real (hom Q four_v square_v) v + whole 4194304 * real square_v v ^ 7
+unfolding B
+b-is v = simp (real-add, real-mul, real-pow, big-is, one-is) refl
+
+r8-is : (v r : ℝ) → whole 0 + v * (whole 0 + v * (whole 0 + v * (whole 0 + v * (whole 0 + v * (whole 0 + v * (whole 0 + v * (whole 0 + v * r))))))) ≡ v ^ 8 * r
+r8-is = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+real-R8 : (v : ℝ) → real R8 v ≡ v ^ 8 * real R v
+unfolding R8 real
+real-R8 v = r8-is v (real R v)
+
+-- ---- the defect
+pub defect : ℝ → ℝ → ℝ
+defect y v = (𝟙 + v) * P y - P (v * v)
+
+-- `(1 + v) P(y) − P(v²)` is between 0 and `hb R / 2^22 · v⁸` if `y (1 + v)² = 4v` and `0 ≤ v ≤ 1/64`.
+pub defect-near : (y v : ℝ) → 𝟘 ≤ v → whole 64 * v ≤ 𝟙 → y * ((𝟙 + v) * (𝟙 + v)) ≡ whole 4 * v
+    → defect y v ≤± whole 3189984661 * rat (1 // 4194304) * v ^ 8
+unfolding defect P
+defect-near y v h k e =
+    let c = real square_v v in
+    let c-is : c ≡ (𝟙 + v) * (𝟙 + v) = square-is v in
+    let rel : y * c ≡ real four_v v = ap (λ z. y * z) c-is ∙ e ∙ sym (four-is v) in
+    let hom-is : c ^ 7 * real Q y ≡ real (hom Q four_v square_v) v = subst (λ n. c ^ n * real Q y ≡ real (hom Q four_v square_v) v) deg-Q (real-hom Q four_v square_v y v rel) in
+    let c7 : 𝟙 ≤ c ^ 7 = one-le (c ^ 7) (^_mono 𝟙 c 7 (≤_of_< _ _ (zero-lt-one ℝ)) (subst⁻¹ (λ z. 𝟙 ≤ z) c-is (one-le-square v h))) in
+    let low = real-below B A v h low-lists in
+    let high = subst (λ z. real A v ≤ z) (real-add B R8 v) (real-below A (add B R8) v h high-lists) in
+    let r-top = subst (λ z. real R v ≤ whole z) R-bound (real-hb R v h k) in
+    ≤±_cancel (c ^ 7) _ _ (not-≤_of_< _ _ (<_of_<_of_≤ _ _ _ (zero-lt-one ℝ) c7))
+      (go (𝟙 + v) (c ^ 7) (real Q y) (real Q (v * v)) (real A v) (real B v) (v ^ 8) (real R v) (whole 3189984661)
+        (a-is v) (b-is v ∙ ap (λ z. (𝟙 + v) * z + whole 4194304 * c ^ 7) (sym hom-is))
+        low (subst (λ z. real A v ≤ real B v + z) (real-R8 v) high) r-top (^_nonneg v 8 h) (real_nonneg R v h) c7)
+  where
+    one-le-square : (v : ℝ) → 𝟘 ≤ v → 𝟙 ≤ (𝟙 + v) * (𝟙 + v)
+    one-le-square = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin (u & u ✕ u) unfold follows in tt
+
+    one-le : (x : ℝ) → 𝟙 ^ 7 ≤ x → 𝟙 ≤ x
+    one-le = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+    go : (o c qy qv a b w r h : ℝ) → a ≡ whole 4194304 * (c * o) + c * qv → b ≡ o * (c * qy) + whole 4194304 * c
+      → b ≤ a → a ≤ b + w * r → r ≤ h → 𝟘 ≤ w → 𝟘 ≤ r → 𝟙 ≤ c
+      → (o * (𝟙 - qy * rat (1 // 4194304)) - (𝟙 - qv * rat (1 // 4194304))) * c ≤± h * rat (1 // 4194304) * w * c
+    go = over (algebra ℝ) 9 _ λ ρ. simp (reify, fold-rat ρ) λ ea eb lo hi rh w₀ r₀ c₁.
+        let all = of_≡ ea & of_≡ eb & lo & hi & w₀ ✕ rh & w₀ ✕ r₀ ✕ c₁ & w₀ ✕ rh ✕ c₁ in
+        (lin all unfold follows in tt, lin all unfold follows in tt)
+
+defect-is : (y v : ℝ) → defect y v ≡ (𝟙 + v) * P y - P (v * v)
+unfolding defect
+defect-is y v = refl
+
+-- ---- one step: `t ↦ v`
+pub H : ℝ → ℝ
+H t = agm (𝟙 + t) (𝟙 - t)
+
+pub H-is : (t : ℝ) → H t ≡ agm (𝟙 + t) (𝟙 - t)
+unfolding H
+H-is t = refl
+
+-- The error of the series.
+pub E : ℝ → ℝ
+E t = H t - P (t * t)
+
+pub E-is : (t : ℝ) → E t ≡ H t - P (t * t)
+unfolding E
+E-is t = refl
+
+root : ℝ → ℝ
+root t = sqrt (𝟙 - t * t)
+
+root-pos : (t : ℝ) → 𝟘 < 𝟙 + root t
+unfolding root
+root-pos t = <_of_<_of_≤ _ _ _ (zero-lt-one ℝ) (go _ (sqrt_nonneg (𝟙 - t * t)))
+  where
+    go : (k : ℝ) → 𝟘 ≤ k → 𝟙 ≤ 𝟙 + k
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+-- `(1 − k)/(1 + k)` for `k = √(1 − t²)`.
+pub next : ℝ → ℝ
+next t = (𝟙 - root t) * inv (𝟙 + root t) (inr (root-pos t))
+
+mod _ (t : ℝ) (t₀ : 𝟘 ≤ t) (small : t * t ≤ rat (1 // 32)) where
+  root-square : root t * root t ≡ 𝟙 - t * t
+  unfolding root
+  root-square = sqrt-mul-sqrt_of_nonneg _ (go t small)
+    where
+      go : (t : ℝ) → t * t ≤ rat (1 // 32) → 𝟘 ≤ 𝟙 - t * t
+      go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+  root_nonneg : 𝟘 ≤ root t
+  unfolding root
+  root_nonneg = sqrt_nonneg _
+
+  root-le : root t ≤ 𝟙
+  root-le = ≤_of_squares (algebra ℝ) _ _ (≤_of_< _ _ (zero-lt-one ℝ)) (subst⁻¹ (λ z. z ≤ 𝟙 * 𝟙) root-square (go t))
+    where
+      go : (t : ℝ) → 𝟙 - t * t ≤ 𝟙 * 𝟙
+      go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (var 0)) unfold follows in tt)
+
+  next-eq : (𝟙 + root t) * next t ≡ 𝟙 - root t
+  unfolding next
+  next-eq = go _ _ _ (mul-inv _ (inr (root-pos t)))
+    where
+      go : (a b i : ℝ) → a * i ≡ 𝟙 → a * (b * i) ≡ b
+      go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 1) (of_≡ e)) unfold follows in tt)
+
+  pub next_nonneg : 𝟘 ≤ next t
+  unfolding next
+  next_nonneg = mul_nonneg _ _ (go _ root-le) (≤_of_< _ _ (inv-pos _ _ (root-pos t)))
+    where
+      go : (k : ℝ) → k ≤ 𝟙 → 𝟘 ≤ 𝟙 - k
+      go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+  -- `(1 + v) k = 1 − v`.
+  next-root : (𝟙 + next t) * root t ≡ 𝟙 - next t
+  next-root = go _ _ next-eq
+    where
+      go : (k v : ℝ) → (𝟙 + k) * v ≡ 𝟙 - k → (𝟙 + v) * k ≡ 𝟙 - v
+      go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (of_≡ e) unfold follows in tt)
+
+  pub next-rel : t * t * ((𝟙 + next t) * (𝟙 + next t)) ≡ whole 4 * next t
+  next-rel = go _ _ _ root-square next-root
+    where
+      go : (t k v : ℝ) → k * k ≡ 𝟙 - t * t → (𝟙 + v) * k ≡ 𝟙 - v → t * t * ((𝟙 + v) * (𝟙 + v)) ≡ whole 4 * v
+      go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e f.
+          to_≡ (lin (multiple ((con (1 // 1) ⊕ var 2) ⊗ (con (1 // 1) ⊕ var 2)) (of_≡ e) & multiple ((con (1 // 1) ⊕ var 2) ⊗ var 1 ⊕ con (1 // 1) ⊕ ⊖ (var 2)) (of_≡ f)) unfold follows in tt)
+
+  pub next-le : next t ≤ t * t
+  next-le = go _ _ _ next-eq next_nonneg root_nonneg root-le root-square
+    where
+      go : (k v t : ℝ) → (𝟙 + k) * v ≡ 𝟙 - k → 𝟘 ≤ v → 𝟘 ≤ k → k ≤ 𝟙 → k * k ≡ 𝟙 - t * t → v ≤ t * t
+      go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e v₀ k₀ k₁ f. lin (of_≡ e & of_≡ f & k₀ ✕ v₀ & k₀ ✕ k₁) unfold follows in tt
+
+  pub next-small : next t ≤ t * t * rat (1089 // 4096)
+  next-small = go _ _ next-rel next_nonneg next-le small
+    where
+      go : (t v : ℝ) → t * t * ((𝟙 + v) * (𝟙 + v)) ≡ whole 4 * v → 𝟘 ≤ v → v ≤ t * t → t * t ≤ rat (1 // 32) → v ≤ t * t * rat (1089 // 4096)
+      go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e v₀ v₁ s.
+          lin (of_≡ e & v₀ & v₁ & s & square (var 0) ✕ v₀ & square (var 0) ✕ (v₁ & s) & square (var 0) ✕ v₀ ✕ (v₁ & s)) unfold follows in tt
+
+  -- **A step of the AGM and its homogeneity**: `(1 + v) · agm (1 + t) (1 − t) = agm (1 + v) (1 − v)`.
+  pub functional : (𝟙 + next t) * H t ≡ H (next t)
+  unfolding H root
+  functional =
+      ap (λ z. (𝟙 + next t) * z)
+        (sym (agm-step (𝟙 + t) (𝟙 - t) (plus₀ t t₀) (minus₀ t t₀ small)) ∙ ap₂ agm (half t) (ap sqrt (product t) ∙ refl))
+        ∙ sym (agm-scale (𝟙 + next t) 𝟙 (root t) (plus₀ _ next_nonneg) (≤_of_< _ _ (zero-lt-one ℝ)) root_nonneg)
+        ∙ ap₂ agm (mul-one' _) next-root
+    where
+      plus₀ : (t : ℝ) → 𝟘 ≤ t → 𝟘 ≤ 𝟙 + t
+      plus₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+      minus₀ : (t : ℝ) → 𝟘 ≤ t → t * t ≤ rat (1 // 32) → 𝟘 ≤ 𝟙 - t
+      minus₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u w. lin (u & w & square (var 0 ⊕ ⊖ (con (1 // 1)))) unfold follows in tt
+
+      half : (t : ℝ) → ½ * (𝟙 + t + (𝟙 - t)) ≡ 𝟙
+      half = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+      product : (t : ℝ) → (𝟙 + t) * (𝟙 - t) ≡ 𝟙 - t * t
+      product = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+      mul-one' : (a : ℝ) → a * 𝟙 ≡ a
+      mul-one' = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  -- **The error at `t` is that at `v`, plus the defect.**
+  pub step-bound : (e : ℝ) → E (next t) ≤± e → E t ≤± e + whole 3189984661 * rat (1 // 4194304) * next t ^ 8
+  unfolding E
+  step-bound e h =
+      let d = defect-near (t * t) (next t) next_nonneg (sixty-four t (next t) small next-small) next-rel in
+      ≤±_cancel (𝟙 + next t) _ _ (not-≤_of_< _ _ (<_of_<_of_≤ _ _ _ (zero-lt-one ℝ) (one-le _ next_nonneg)))
+        (go _ _ _ _ _ _ _ _ functional (defect-is (t * t) (next t)) h d next_nonneg (≤±_nonneg _ _ h) (≤±_nonneg _ _ d))
+    where
+      sixty-four : (t v : ℝ) → t * t ≤ rat (1 // 32) → v ≤ t * t * rat (1089 // 4096) → whole 64 * v ≤ 𝟙
+      sixty-four = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ u w. lin (u & w) unfold follows in tt
+
+      one-le : (v : ℝ) → 𝟘 ≤ v → 𝟙 ≤ 𝟙 + v
+      one-le = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+      go : (ht hv pt pv v d e b : ℝ) → (𝟙 + v) * ht ≡ hv → d ≡ (𝟙 + v) * pt - pv → hv - pv ≤± e → d ≤± b → 𝟘 ≤ v → 𝟘 ≤ e → 𝟘 ≤ b
+        → (ht - pt) * (𝟙 + v) ≤± (e + b) * (𝟙 + v)
+      go = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ f g h k v₀ e₀ b₀.
+          let all = of_≡ f & of_≡ g & h.0 & h.1 & k.0 & k.1 & v₀ ✕ e₀ & v₀ ✕ b₀ in
+          (lin all unfold follows in tt, lin all unfold follows in tt)
+
+-- ---- from any `t` to the bound
+-- `E t` is at most `t²` in size: `agm (1 + t) (1 − t)` is between `√(1 − t²)` and 1, and `P(t²)` between `1 − t²` and 1.
+pub base : (t : ℝ) → 𝟘 ≤ t → whole 64 * (t * t) ≤ 𝟙 → E t ≤± t * t
+unfolding E H P Q real
+base t t₀ s =
+    let a₀ : 𝟘 ≤ 𝟙 + t = plus₀ t t₀ in
+    let b₀ : 𝟘 ≤ 𝟙 - t = minus₀ t t₀ s in
+    let br = agm-between (𝟙 + t) (𝟙 - t) a₀ b₀ zero in
+    let lo = subst (λ z. z ≤ agm (𝟙 + t) (𝟙 - t)) (lower-suc _ _ zero ∙ lower-zero _ _) br.0 in
+    let hi = subst (λ z. agm (𝟙 + t) (𝟙 - t) ≤ z) (upper-suc _ _ zero ∙ upper-zero _ _) br.1 in
+    let k-sq = sqrt-mul-sqrt_of_nonneg _ (mul_nonneg _ _ a₀ b₀) in
+    let k-le : sqrt ((𝟙 + t) * (𝟙 - t)) ≤ 𝟙 =
+      ≤_of_squares (algebra ℝ) _ _ (≤_of_< _ _ (zero-lt-one ℝ)) (subst⁻¹ (λ z. z ≤ 𝟙 * 𝟙) k-sq (below-one t)) in
+    let qt = 1048576 ∷ 327680 ∷ 180224 ∷ 120064 ∷ 88256 ∷ 68892 ∷ 56001 ∷ [] in
+    let q-top : real qt (t * t) ≤ whole 4194304 =
+      ≤_trans _ _ _ (real-hb qt (t * t) (square₀ t) s) (whole_mono ℝ _ _ (is-le _ _ Q-tail)) in
+    go t _ _ _ k-sq (sqrt_nonneg _) k-le lo hi (real_nonneg qt (t * t) (square₀ t)) q-top
+  where
+    plus₀ : (t : ℝ) → 𝟘 ≤ t → 𝟘 ≤ 𝟙 + t
+    plus₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+    minus₀ : (t : ℝ) → 𝟘 ≤ t → whole 64 * (t * t) ≤ 𝟙 → 𝟘 ≤ 𝟙 - t
+    minus₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u w. lin (u & w & square (var 0 ⊕ ⊖ (con (1 // 1)))) unfold follows in tt
+
+    square₀ : (t : ℝ) → 𝟘 ≤ t * t
+    square₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (var 0)) unfold follows in tt)
+
+    below-one : (t : ℝ) → (𝟙 + t) * (𝟙 - t) ≤ 𝟙 * 𝟙
+    below-one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (var 0)) unfold follows in tt)
+
+    go : (t k h q : ℝ) → k * k ≡ (𝟙 + t) * (𝟙 - t) → 𝟘 ≤ k → k ≤ 𝟙 → k ≤ h → h ≤ ½ * (𝟙 + t + (𝟙 - t)) → 𝟘 ≤ q → q ≤ whole 4194304
+      → h - (𝟙 - (whole 0 + t * t * q) * rat (1 // 4194304)) ≤± t * t
+    go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e k₀ k₁ lo hi q₀ q₁.
+        let all = of_≡ e & k₀ ✕ k₁ & lo & hi & square (var 0) ✕ q₀ & square (var 0) ✕ q₁ in
+        (lin all unfold follows in tt, lin all unfold follows in tt)
+
+
+-- **Seven terms of the series are within `x⁸/32` of the AGM**, for `x = t² ≤ 1/32`: three steps `t ↦ v`.
+pub series-near : (t : ℝ) → 𝟘 ≤ t → t * t ≤ rat (1 // 32) → E t ≤± (t * t) ^ 8 * rat (1 // 32)
+series-near t t₀ s =
+    let v₀ = next t in
+    let a₀ = next_nonneg t t₀ s in
+    let n₀ = next-small t t₀ s in
+    let s₀ = square-small v₀ (t * t) a₀ (next-le t t₀ s) s in
+    let v₁ = next v₀ in
+    let a₁ = next_nonneg v₀ a₀ s₀ in
+    let n₁ = next-small v₀ a₀ s₀ in
+    let s₁ = square-small v₁ (v₀ * v₀) a₁ (next-le v₀ a₀ s₀) s₀ in
+    let v₂ = next v₁ in
+    let a₂ = next_nonneg v₁ a₁ s₁ in
+    let n₂ = next-small v₁ a₁ s₁ in
+    let e₃ = base v₂ a₂ (tiny v₂ (v₁ * v₁) a₂ n₂ s₁) in
+    let e₂ = step-bound v₁ a₁ s₁ _ e₃ in
+    let e₁ = step-bound v₀ a₀ s₀ _ e₂ in
+    let e₀ = step-bound t t₀ s _ e₁ in
+    let h₁ = halved v₀ v₁ (t * t) a₀ n₁ n₀ s in
+    let h₂ = halved v₁ v₂ (v₀ * v₀) a₁ n₂ n₁ s₀ in
+    let q₁ = ^_mono v₁ (v₀ * v₀ * rat (1089 // 4096)) 2 a₁ n₁ in
+    ≤±_more _ _ _ e₀
+      (total _ _ _ _ a₀ a₁ a₂
+        (^_mono v₀ _ 8 a₀ n₀)
+        (^_mono v₁ _ 8 a₁ h₁)
+        (^_mono v₂ _ 8 a₂ (≤_trans _ _ _ h₂ (≤_trans _ _ _ (half-le v₁ a₁) h₁)))
+        (^_mono v₂ _ 2 a₂ (third v₁ v₂ v₀ n₂ q₁))
+        (^_nonneg t 16 t₀))
+  where
+    square-small : (v y : ℝ) → 𝟘 ≤ v → v ≤ y → y ≤ rat (1 // 32) → v * v ≤ rat (1 // 32)
+    square-small = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ u w x. lin (u & w & x & u ✕ (w & x)) unfold follows in tt
+
+    tiny : (v y : ℝ) → 𝟘 ≤ v → v ≤ y * rat (1089 // 4096) → y ≤ rat (1 // 32) → whole 64 * (v * v) ≤ 𝟙
+    tiny = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ u w x. lin (u & w & x & u ✕ (w & x)) unfold follows in tt
+
+    -- `v' ≤ α v² ≤ v/2`, since `v ≤ α y ≤ α/32`.
+    halved : (v v' y : ℝ) → 𝟘 ≤ v → v' ≤ v * v * rat (1089 // 4096) → v ≤ y * rat (1089 // 4096) → y ≤ rat (1 // 32) → v' ≤ v * ½
+    halved = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ u w x z. lin (u & w & x & z & u ✕ (x & z)) unfold follows in tt
+
+    half-le : (v : ℝ) → 𝟘 ≤ v → v * ½ ≤ v
+    half-le = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+    third : (v₁ v₂ v₀ : ℝ) → v₂ ≤ v₁ * v₁ * rat (1089 // 4096) → v₁ ^ 2 ≤ (v₀ * v₀ * rat (1089 // 4096)) ^ 2
+      → v₂ ≤ (v₀ * v₀ * rat (1089 // 4096)) ^ 2 * rat (1089 // 4096)
+    third = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ u w. lin (u & w) unfold follows in tt
+
+    total : (t v₀ v₁ v₂ : ℝ) → 𝟘 ≤ v₀ → 𝟘 ≤ v₁ → 𝟘 ≤ v₂
+      → v₀ ^ 8 ≤ (t * t * rat (1089 // 4096)) ^ 8 → v₁ ^ 8 ≤ (v₀ * ½) ^ 8 → v₂ ^ 8 ≤ (v₀ * ½) ^ 8
+      → v₂ ^ 2 ≤ ((v₀ * v₀ * rat (1089 // 4096)) ^ 2 * rat (1089 // 4096)) ^ 2 → 𝟘 ≤ t ^ 16
+      → v₂ * v₂ + whole 3189984661 * rat (1 // 4194304) * v₂ ^ 8 + whole 3189984661 * rat (1 // 4194304) * v₁ ^ 8
+          + whole 3189984661 * rat (1 // 4194304) * v₀ ^ 8 ≤ (t * t) ^ 8 * rat (1 // 32)
+    total = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b c p₀ p₁ p₂ q z.
+        lin (p₀ & p₁ & p₂ & q & z) unfold follows in tt
+
+-- In the AGM's own terms: `agm (m (1 + t)) (m (1 − t))` is within `m x⁸/32` of `m P(x)`.
+pub agm-series : (m t : ℝ) → 𝟘 ≤ m → 𝟘 ≤ t → t * t ≤ rat (1 // 32)
+    → agm (m * (𝟙 + t)) (m * (𝟙 - t)) - m * P (t * t) ≤± m * ((t * t) ^ 8 * rat (1 // 32))
+agm-series m t m₀ t₀ s =
+    subst (λ z. z ≤± m * ((t * t) ^ 8 * rat (1 // 32)))
+      (sym (go _ _ _ _ _ (agm-scale m (𝟙 + t) (𝟙 - t) m₀ (plus₀ t t₀) (minus₀ t t₀ s) ∙ ap (λ z. m * z) (sym (H-is t))) (E-is t)))
+      (≤±-mul _ _ _ _ (≤±_self m m₀) (series-near t t₀ s))
+  where
+    plus₀ : (t : ℝ) → 𝟘 ≤ t → 𝟘 ≤ 𝟙 + t
+    plus₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u. lin u unfold follows in tt
+
+    minus₀ : (t : ℝ) → 𝟘 ≤ t → t * t ≤ rat (1 // 32) → 𝟘 ≤ 𝟙 - t
+    minus₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ u w. lin (u & w & square (var 0 ⊕ ⊖ (con (1 // 1)))) unfold follows in tt
+
+    go : (m a h e p : ℝ) → a ≡ m * h → e ≡ h - p → a - m * p ≡ m * e
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ f g. to_≡ (lin (of_≡ f & multiple (var 0) (of_≡ g)) unfold follows in tt)
