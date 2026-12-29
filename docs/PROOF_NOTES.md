@@ -2559,3 +2559,16 @@ the Toom-3 notes:
   `14 n + …`) itself, and the last step only compares it with round numbers.
 - **`lin` with nine variables needs its products listed**, and nothing else: write the chain of inequalities on paper, and each step names one product.
 - **Measure before proving two of a thing.** The smaller table with larger digits looked better in the prototype and made no difference here, which halved the proof.
+
+## Halvings, a root and squarings (2026-12-29)
+
+- **Keep `sinh` and `cosh` doubled**, as `exp y − exp (− y)` and `exp y + exp (− y)`: no halves appear, and `exp y · exp (− y) = 1` is all that the root needs.
+- **A root is compared by its squares** (`≤_of_squares`), with the error put inside the square: `2 c ≤ W K + 1` from `4 c² ≤ (W K + 1)²`. The upper bound uses
+  `cosh ≥ sinh`, the lower one `⌊√(W² + h²)⌋ + 1 ≥ h`.
+- **Guess the invariant of the squarings with its lower-order term.** `e ≤ (W + 2ⁱ⁺¹) P` is not kept, because of `α² / W`; `e ≤ (W + 2ⁱ⁺¹ − 1) P` is, since the 1 is
+  doubled and pays for it. The same for the other side with `− 2`.
+- **An inequality with subtraction is best stated by moving terms over** (`e + P ≤ (W + 2 M) P`), so that every variable stays nonnegative and `lin` needs fewer hints.
+- **If `lin` refuses a chain that is right on paper**, a square is usually missing: here `P²` and `(M P)²`, to absorb what is left over.
+- **A sum is Lipschitz in its variable** (`tail-slope`): rounding `y²` costs one unit, by an induction with the coefficient `k + 1 ≤ f(k)`. This avoids square roots of the
+  rounded variable.
+- **Counting terms with fuel.** The definition recurs on fuel, the loop's invariant names the fuel left (`goal + 1 − k`), and `goal ≤ bits + fuel` shows that it lasts.
