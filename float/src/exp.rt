@@ -1,0 +1,277 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The exponential of a `Float` (`specs/Exp.antt`), correctly rounded to a precision in a mode, with the retry loop of
+//! `ziv.rt` around `exp_fixed`. That the loop ends is proved, not assumed: the exponential of a rational number other than 0
+//! is apart from every rational number (`lemmas/ExpApart.antt`), so with enough guard bits no boundary is too near.
+//!
+//! If `|x|` is less than half a unit of the last place of 1, the result is 1 or its neighbor, and nothing is computed. Nor is
+//! anything from `2^30` on, where the result is out of range.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{Exp, ExpAssign};
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::{Float, MAX_EXPONENT};
+use crate::exp_fixed::{exp_fixed, exponent};
+use crate::power_of_2::least_significand;
+use crate::ziv::{TOO_MANY_BITS, cell, out_of_memory};
+
+ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { from reals.Analysis.Exp use exp };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Option use some };
+
+impl Float {
+    /// `exp(± m / 2^f)`, for a number other than 0 below `2^30`, rounded to `prec` bits by `rm`.
+    fn exp_rounded<level l>(positive: bool, m: &Natural, f: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires some { 1 ≤ m.now }
+        requires below { m.now < 2 ^ (f + 30) }
+        requires places { f < 2 ^ 63 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (exp (specs.Exp.argument positive m.now f)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let k = exponent(positive, m, f) as i128;
+        let k = if positive { k } else { -k };
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let w = prec as u128 + guard as u128;
+            if w >= TOO_MANY_BITS / 2 {
+                out_of_memory();
+            }
+            let n = exp_fixed(positive, m, f, w as u64);
+            if let Some(c) = cell(&n, guard, 1 << 31, 1 << 31) {
+                return Float::round_cell(c, k - prec as i128, prec, rm);
+            }
+            tries += 1;
+        }
+    }
+
+    /// The exponential of a finite float other than 0.
+    fn exp_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (exp (rat (Big.finite_value sign e p m.now))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if e > 30 {
+            // `|x| ≥ 2^30`. Any float that is far enough out of range in this direction gives the same.
+            let out = if sign { MAX_EXPONENT as i128 + 1 } else { -(MAX_EXPONENT as i128) - 2 };
+            return Float::from_rounded_parts(true, out, least_significand(prec), Ordering::Less, prec, rm);
+        }
+        if (e as i128) < -(prec as i128) {
+            // `|x| < 2^(−prec − 1)`, so `exp x` is next to 1.
+            return if sign {
+                Float::round_cell(Natural::Small(1) << prec, -(prec as i128), prec, rm)
+            } else {
+                let places = prec as u128 + 1;
+                Float::round_cell((Natural::Small(1) << places) - Natural::Small(1), -(places as i128), prec, rm)
+            };
+        }
+        let width = p as u128 + ((64 - p % 64) % 64) as u128;
+        let places = (width as i128 - e as i128) as u128;
+        if places >= 1 << 63 {
+            out_of_memory();
+        }
+        let f = places as u64;
+        if prec > 8000 {
+            // At these lengths `exp_fixed` gains from a short `m`.
+            if let Some(zeros) = m.trailing_zeros() {
+                let z = if zeros < f as u128 { zeros as u64 } else { f };
+                if z > 0 {
+                    return Float::exp_rounded(sign, &(m >> z), f - z, prec, rm);
+                }
+            }
+        }
+        Float::exp_rounded(sign, m, f, prec, rm)
+    }
+
+    /// The exponential of `self`, rounded to `prec` bits by `rm`, and how the result compares with the exact value (Malachite's
+    /// `Float::exp_prec_round_ref`). That of `±0` is 1, that of `+∞` is `+∞`, and that of `-∞` is `+0`. In `Exact`, the caller
+    /// proves that the exponential is a float of precision `prec`, which that of a finite number other than 0 never is.
+    ///
+    /// If a try would need `2^55` bits (4 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn exp_prec_round_ref<level l>(&self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.Exp.exponential self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.Exp.exponential self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(sign) => {
+                if *sign {
+                    (Float::Infinity(true), Ordering::Equal)
+                } else {
+                    (Float::Zero(true), Ordering::Equal)
+                }
+            }
+            Float::Zero(_) => (Float::one_prec(prec), Ordering::Equal),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::exp_finite(*sign, *e, *p, m, prec, rm),
+        }
+    }
+
+    /// The exponential of `self` to the nearest float of precision `prec` (Malachite's
+    /// `Float::exp_prec_ref`).
+    pub fn exp_prec_ref<level l>(&self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.Exp.exponential self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// The exponential of `self` rounded by `rm` to `self`'s precision (Malachite's
+    /// `Float::exp_round_ref`).
+    pub fn exp_round_ref<level l>(&self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { BigConvert.allows_float (specs.Add.prec_or_one self.now) rm (specs.Exp.exponential self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm true (specs.Exp.exponential self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_prec_round_ref(self.prec_or_one(), rm)
+    }
+}
+
+impl Float {
+    /// The exponential of `self`, rounded to `prec` bits by `rm`, taking `self` by value (Malachite's `Float::exp_prec_round`).
+    pub fn exp_prec_round<level l>(self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.Exp.exponential self) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.Exp.exponential self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).exp_prec_round_ref(prec, rm)
+    }
+
+    /// Replaces `self` by its exponential, rounding to `prec` bits by `rm`; how the result compares with the exact value (Malachite's `Float::exp_prec_round_assign`).
+    pub fn exp_prec_round_assign<level l>(&mut self, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.Exp.exponential self.old) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.Exp.exponential self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.exp_prec_round_ref(prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The exponential of `self` to the nearest float of precision `prec`, taking `self` by value (Malachite's `Float::exp_prec`).
+    pub fn exp_prec<level l>(self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.Exp.exponential self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).exp_prec_ref(prec)
+    }
+
+    /// Replaces `self` by its exponential, to the nearest float of precision `prec`; how the result compares with the exact value (Malachite's `Float::exp_prec_assign`).
+    pub fn exp_prec_assign<level l>(&mut self, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.Exp.exponential self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.exp_prec_ref(prec);
+        *self = r;
+        o
+    }
+
+    /// The exponential of `self` rounded by `rm` to `self`'s precision, taking `self` by value (Malachite's `Float::exp_round`).
+    pub fn exp_round<level l>(self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { BigConvert.allows_float (specs.Add.prec_or_one self) rm (specs.Exp.exponential self) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm true (specs.Exp.exponential self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).exp_round_ref(rm)
+    }
+
+    /// Replaces `self` by its exponential, rounding by `rm` to its precision; how the result compares with the exact value (Malachite's `Float::exp_round_assign`).
+    pub fn exp_round_assign<level l>(&mut self, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { BigConvert.allows_float (specs.Add.prec_or_one self.old) rm (specs.Exp.exponential self.old) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm true (specs.Exp.exponential self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.exp_round_ref(rm);
+        *self = r;
+        o
+    }
+}
+
+impl<level l> Exp<l> for Float where l >= 1 {
+    type Output = Float;
+
+    ghost exp_gives = { λ a result. specs.Exp.ExpGives a result };
+
+    /// The exponential of `self` to the nearest float of `self`'s precision (Malachite's `Float::exp`).
+    fn exp(self) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).exp_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Exp<l> for &'a Float where l >= 1 {
+    type Output = Float;
+
+    ghost exp_gives = { λ a result. specs.Exp.ExpGives a.now result };
+
+    /// The exponential of `self` to the nearest float of `self`'s precision (Malachite's `(&Float)::exp`).
+    fn exp(self) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.exp_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> ExpAssign<l> for Float where l >= 1 {
+    ghost exp_assign_gives = { λ before after. specs.Exp.ExpGives before after };
+
+    /// Replaces `self` by its exponential, to the nearest float of its precision (Malachite's
+    /// `Float::exp_assign`).
+    fn exp_assign(&mut self)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_round_assign(RoundingMode::Nearest);
+    }
+}

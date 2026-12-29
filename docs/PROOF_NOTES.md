@@ -2596,3 +2596,15 @@ the Toom-3 notes:
 - **A stored constant costs little if the spec's own function computes it.** `value LN_2 ≡ ln_2_approx 32832` is `refl`, and the whole file still checks in under 4 s; no second definition of `ln 2` is needed.
 - **Some "requires" of code follow only from the reals**: that the reduced number is below 1, and that the divisor isn't 0. Prove the error bound first and derive them.
 - **A small function that picks the method should promise the ranges** where each method works, not only its value: then the calls' `requires` close by themselves.
+
+## The function `exp` (2026-12-29)
+
+- **A result out of range still needs its rounding to exist.** `FitsVal` asks for the correct rounding with an unbounded exponent, which for `|x| ≥ 2^30` nobody can compute. But
+  `exp x` is apart from every rational number, so its binade and its cell are found by an induction that only the proof runs (`binade`, `cell-of` in `lemmas/Cells.antt`), and
+  the middle of the cell is a rational number that rounds alike (`cell-rounds`). The same lemmas will serve any function that overflows.
+- **Keep the exponent a variable in such a proof.** `overflows` takes `k` with `max_exponent ≤ k` and `whole k ≤ x`; nothing then tries to write out `2^(2^30)`.
+- **`2^k ≤ exp k` is just too weak for the underflow**, by a factor of 4 at `−2^30`. `2^(5 j) ≤ exp (4 j)`, from `(5/4)^16 > 32`, has room to spare.
+- **An error bound that holds only up to some length** (`w ≤ 2^55`) doesn't fit `some_try`, which wants every length. Above it the proof uses an ideal approximation, again from
+  `cell`, and the loop's invariant says that each try so far was below the bound (`ExpMissed`). So the loop ends for a reason in the numbers, not because of the limit on tries.
+- **A measure may not see the function's `requires`.** `tries_needed` decides them itself and is 0 where they fail; `tries-left` is stated under them.
+- **`omega` proves `≤` and `<` between integers, but not `≡`, nor bounds under `+ℤ` unless given the parts.** `grind` does all of them, with the equation's ends written out (`{x = …} {y = …}`).

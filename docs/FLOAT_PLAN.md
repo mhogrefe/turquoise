@@ -414,7 +414,7 @@ Next, in order:
      `float/lemmas/ExpApart.antt`); and the
      function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
      fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
-   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series, the tables, the halvings, the bit-burst splitting and the reduction are done; the function itself is next. `x = k ln 2 + r`, and then by the
+   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series, the tables, the halvings, the bit-burst splitting, the reduction and the function itself are done. `x = k ln 2 + r`, and then by the
      working precision `w`:
      1. To about 2,200 bits, stored tables ([Johansson 2014](https://arxiv.org/abs/1410.7176)): `exp r` is the product of table entries
         `exp(i / 2^(b (j+1)))`, for the leading digits of `r` in base `2ᵇ`, and of the Taylor series of what is left, below `2⁻¹⁶` or `2⁻¹⁸`.
@@ -459,8 +459,9 @@ Next, in order:
      prototype too: 732 µs at 16448 bits, 6083 at 65600, 245589 at 1048640), which makes it the best from about 9,000 bits on instead of
      16,000. **Done**: the reduction, with negative `x`: `float::exp_fixed::exp_fixed` gives `2^w · exp r` for `exp x = 2^(± k) · exp r` and any `|x| < 2³⁰`, with
      `exp_fixed-near`, `exp-positive`, `exp-negative` and `rest-bounds` (`0 ≤ r ≤ 3/4`) in `float/lemmas/ExpFixed.antt`. `k` depends on `x` alone, so all tries come close to one
-     number. **Next**: the function, with overflow, underflow, tiny `x` (whose `exp` is next to 1, and which must not ask for `2³⁰` bits)
-     and the retry loop, which ends by `exp-rat_apart`.
+     number. **Done**: the function (`float/src/exp.rt`), with overflow, underflow and tiny `x` answered
+     without computing, and the retry loop, which ends by `exp-rat_apart`. It agrees with Malachite in five rounding modes on 41,000 numbers (`benches/float_exp`).
+     **Next**: AGM as a public function, then `ln`.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
      its convergence and its link to `ln` in the logic. The AGM is a public function too.
    The precisions where one method overtakes another are measured, not guessed.

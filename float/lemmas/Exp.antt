@@ -1,0 +1,492 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The exponential of a float (`src/exp.rt`), apart from the fixed-point part (`ExpFixed.antt`).
+--
+-- * That the retry loop ends: `exp r` of the reduced argument is apart from every rational number (`rest-apart`), since `exp x` is,
+--   so some try settles (`some_try` in `Settles.antt`). The tries that are longer than `exp_fixed` takes are given an ideal
+--   approximation, which exists but is not computed: the code never gets there (`tries-left`).
+-- * From the cell of `exp r` to that of `exp x` (`moved`).
+-- * `x` next to 0 (`tiny-above`, `tiny-below`), and out of range (`overflows`, `underflows`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use negative_part, negsuc, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.base.types use Exact, rounding-RoundingMode
+from Rattle.big_exponent_float.specs.Lemmas.Binade use scaled-is
+from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-le, frac-lt, pow2-add, pow2-frac, pow2-le, pow2-pos
+from Rattle.big_exponent_float.specs.Lemmas.TenPlace use pow-mul
+from Rattle.big_exponent_float.specs.Lemmas.Unique use finite-nonzero
+from Rattle.big_exponent_float.specs.Convert use IsFloatVal
+from Rattle.big_exponent_float.specs.Target use scaled
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.big_exponent_float.specs.Value use Aligned, pow2, width
+from Rattle.float.specs.Exp use ExpMissed, argument
+from Rattle.float.specs.ExpFixed use exp_fixed, exponent
+from Rattle.float.specs.Lemmas.Cells use far-over, far-under, inside-cell, negated, overflow, underflow
+from Rattle.float.specs.Lemmas.Clamp use binade-high, binade-low
+from Rattle.float.specs.Lemmas.ExpApart use exp-rat_apart
+from Rattle.float.specs.Lemmas.ExpFixed use exp-negative, exp-positive, exp_fixed-near, rest, rest-bounds, size
+from Rattle.float.specs.Lemmas.ExpTable use exp-≤-3, one-is, unit
+from Rattle.float.specs.Lemmas.Ln2Digits use whole-<-reflects
+from Rattle.float.specs.Lemmas.Settles use Apart, Inside, IsFirst, Near, cell, least, some_try, unit-pos, unit-power
+from Rattle.float.specs.Range use FitsVal
+from Rattle.float.specs.Value use max_exponent
+from Rattle.float.specs.Ziv use guard, settled
+from native.Bits use two-pow-le-two-pow, two-pow-lt-two-pow, two-pow-pos
+from native.Decide use dec_le, dec_lt
+from native.Nat use mul-le-mul_right, mul-mod_left, mul_assoc, pow-add, pow-suc
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+use native.Rat as Q
+from reals.Analysis.Exp use exp, exp-add, exp-neg, exp-pos, exp-whole-mul, exp_lower, exp_mono, exp_nonneg, exp_upper, one-≤-exp, two^-≤-exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, <_of_≤_of_<, <_of_gap, algebra, fold-rat, mul-pos, not-≤_of_<, rat-lt, rat-mul, rat-pos, rat_mono, reify, ≤_of_<, ≤_refl, ≤_trans
+from reals.Field.Size use ^_mono, ^_nonneg, whole-^, whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg, ◌≤±◌
+from reals.Field.Strict use pos_of_mul-pos, sub-pos
+from reals.Solver.Linear use lin, multiple, of_≡, over, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use rat-neg, ring
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- apart from the rational numbers
+-- `y` is, if `y q` is.
+apart-factor : (y z : ℝ) (q : ℚ) → Q.◌<◌ Q.𝟘 q → z ≡ y * rat q → Apart z → Apart y
+apart-factor y z q qp e a r = elim (a (r *ℚ q)) [
+      inl l ↦ inl (less _ _ _ up (subst (λ t. t < rat r * rat q) e (subst (λ t. z < t) (rat-mul r q) l)))
+    | inr l ↦ inr (less _ _ _ up (subst (λ t. rat r * rat q < t) e (subst (λ t. t < z) (rat-mul r q) l)))
+    ]
+  where
+    up : 𝟘 < rat {R = ℝ} q
+    up = rat-pos ℝ q qp
+    less : (a b u : ℝ) → 𝟘 < u → a * u < b * u → a < b
+    less a b u p h = <_of_gap a b (b - a) (pos_of_mul-pos u (b - a) (≤_of_< _ _ p) (<_of_gap _ _ _ (sub-pos _ _ h) (gap a b u))) (back a b)
+      where
+        gap : (a b u : ℝ) → 𝟘 + (b * u - a * u) ≤ u * (b - a)
+        gap = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+        back : (a b : ℝ) → a + (b - a) ≤ b
+        back = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+
+unit-is : (n : ℕ) → Q.◌<◌ Q.𝟘 (1 // 2 ^ₙ n)
+unit-is n = (rat-lt ℝ _ _).1 (unit-pos n)
+
+nat-pos : (n : ℕ) → Q.◌<◌ Q.𝟘 (nat (2 ^ₙ n))
+nat-pos n = pow2-pos (pos n)
+
+sign-of : (positive : Bool) (m f : ℕ) → ℚ
+sign-of positive m f = cond positive (nat m *ℚ 1 // 2 ^ₙ f) (Q.neg (nat m *ℚ 1 // 2 ^ₙ f))
+
+sign-of-is : (positive : Bool) (m f : ℕ) → rat (sign-of positive m f) ≡ argument positive m f
+unfolding sign-of
+sign-of-is true m f = rat-mul _ _
+sign-of-is false m f = rat-neg (algebra ℝ) _ ∙ ap neg (rat-mul _ _)
+
+size-pos : (m f : ℕ) → 1 ≤ₙ m → 𝟘 < size m f
+size-pos m f h = mul-pos _ _ (rat-pos ℝ _ (subst (λ t. Q.◌<◌ t (nat m)) refl ((rat-lt ℝ _ _).1 (<_of_<_of_≤ _ _ _ (rat-pos ℝ _ (nat-pos 0)) (whole_mono ℝ 1 m h))))) (unit-pos f)
+
+argument-nonzero : (positive : Bool) (m f : ℕ) → 1 ≤ₙ m → ¬ (sign-of positive m f ≡ Q.𝟘)
+argument-nonzero positive m f h e = go positive (sym (sign-of-is positive m f) ∙ ap rat e)
+  where
+    go : (positive : Bool) → argument positive m f ≡ rat Q.𝟘 → ⊥
+    go true z = not-≤_of_< _ _ (size-pos m f h) (subst (λ t. t ≤ 𝟘) (sym z) (≤_refl _))
+    go false z = not-≤_of_< _ _ (size-pos m f h) (flip _ z)
+      where
+        flip : (x : ℝ) → neg x ≡ 𝟘 → x ≤ 𝟘
+        flip = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ e. lin (of_≡ e) unfold follows in tt
+
+-- **The exponential of the number is apart from the rational ones.**
+pub argument-apart : (positive : Bool) (m f : ℕ) → 1 ≤ₙ m → Apart (exp (argument positive m f))
+argument-apart positive m f h r = subst (λ t. exp t # rat r) (sign-of-is positive m f) (exp-rat_apart (sign-of positive m f) r (argument-nonzero positive m f h))
+
+-- `y = z u` for `z = y w`, `w u = 1`.
+undo : (y z w u : ℝ) → w * u ≡ 𝟙 → z ≡ y * w → y ≡ z * u
+undo = over (algebra ℝ) 4 _ λ ρ.
+    simp (reify, fold-rat ρ) λ e f. to_≡ (lin (multiple (⊖ (var 3)) (of_≡ f) & multiple (⊖ (var 0)) (of_≡ e)) unfold follows in tt)
+
+-- The power of 2 between `exp x` and `exp r`.
+abbrev pub turned : (positive : Bool) (m f : ℕ) → ℤ
+turned positive m f = cond positive (pos (exponent positive m f)) (neg_ℤ (pos (exponent positive m f)))
+
+pub turned-back : (positive : Bool) (m f : ℕ) → exp (argument positive m f) ≡ exp (rest positive m f) * rat (pow2 (turned positive m f))
+turned-back true m f = exp-positive m f
+turned-back false m f = let k = exponent false m f in
+    undo _ _ (whole (2 ^ₙ k)) _ (unit-power k) (exp-negative m f) ∙ ap (λ t. exp (rest false m f) * rat t) (sym (negated k))
+
+pub rest-apart : (positive : Bool) (m f : ℕ) → 1 ≤ₙ m → Apart (exp (rest positive m f))
+rest-apart positive m f h =
+    apart-factor _ _ (pow2 (turned positive m f)) (pow2-pos _) (turned-back positive m f) (argument-apart positive m f h)
+
+-- ---- the loop ends
+-- One more than `2^w · y`, rounded down, for any `y` from 0 to 3.
+ideal : (y : ℝ) (w : ℕ) → Apart y → 𝟘 < y → y ≤ whole 3 → (n : ℕ) × Near y (2 ^ₙ 31) (2 ^ₙ 31) w n
+ideal y w a p h =
+    let (n, (l, u)) = cell y (1 // 2 ^ₙ w) a p (suc (3 *ₙ 2 ^ₙ w))
+        (room _ _ _ _ _ (whole-suc _) (whole-mul 3 (2 ^ₙ w)) (unit-power w) (unit-pos w) h) in
+    let B : 𝟙 ≤ whole {R = ℝ} (2 ^ₙ 31) = subst (λ t. t ≤ whole {R = ℝ} (2 ^ₙ 31)) one-is (whole_mono ℝ 1 (2 ^ₙ 31) omega) in
+    (n, (low _ _ _ _ _ (unit-power w) (≤_of_< _ _ l) B (whole_nonneg ℝ (2 ^ₙ w)), high _ _ _ _ _ _ (unit-power w) (whole-suc n) (≤_of_< _ _ u) B (whole_nonneg ℝ (2 ^ₙ w))))
+  where
+    room : (y W u n s : ℝ) → s ≡ n + 𝟙 → n ≡ whole 3 * W → W * u ≡ 𝟙 → 𝟘 < u → y ≤ whole 3 → y < s * u
+    room y W u n s e₁ e₂ e₃ up h = <_of_gap _ _ u up (go y W u n s e₁ e₂ e₃ h)
+      where
+        go : (y W u n s : ℝ) → s ≡ n + 𝟙 → n ≡ whole 3 * W → W * u ≡ 𝟙 → y ≤ whole 3 → y + u ≤ s * u
+        go = over (algebra ℝ) 5 _ λ ρ.
+            simp (reify, fold-rat ρ) λ a b c h.
+              lin (h & multiple (var 2) (of_≡ a) & multiple (var 2) (of_≡ b) & multiple (con (nat 3)) (of_≡ c)) unfold follows in tt
+    low : (y W u n B : ℝ) → W * u ≡ 𝟙 → n * u ≤ y → 𝟙 ≤ B → 𝟘 ≤ W → n ≤ W * y + B
+    low = over (algebra ℝ) 5 _ λ ρ.
+        simp (reify, fold-rat ρ) λ e h b w. lin (h ✕ w & multiple (⊖ (var 3)) (of_≡ e) & b) unfold follows in tt
+    high : (y W u n s B : ℝ) → W * u ≡ 𝟙 → s ≡ n + 𝟙 → y ≤ s * u → 𝟙 ≤ B → 𝟘 ≤ W → W * y ≤ n + B
+    high = over (algebra ℝ) 6 _ λ ρ.
+        simp (reify, fold-rat ρ) λ e f h b w. lin (h ✕ w & multiple (var 4) (of_≡ e) & of_≡ f & b) unfold follows in tt
+
+-- An approximation at every length: the code's, where it computes one.
+approximation : (positive : Bool) (m f w : ℕ) → 1 ≤ₙ m → m <ₙ 2 ^ₙ (f +ₙ 30) → 1 ≤ₙ w
+    → (n : ℕ) × Near (exp (rest positive m f)) (2 ^ₙ 31) (2 ^ₙ 31) w n × (w ≤ₙ 2 ^ₙ 55 → n ≡ exp_fixed positive m f w)
+approximation positive m f w h k o = elim (dec_le w (2 ^ₙ 55)) [
+      yes l ↦ (exp_fixed positive m f w, exp_fixed-near positive m f w k o l, λ _. refl)
+    | no l ↦
+        let r = rest-bounds positive m f k in
+        let i = ideal (exp (rest positive m f)) w (rest-apart positive m f h) (exp-pos _) (exp-≤-3 _ (≤_trans _ _ _ r.1 (rat_mono ℝ (3 // 4) Q.𝟙 three-quarters))) in
+        (i.0, i.1, λ a. absurd (l a))
+    ]
+  where
+    three-quarters : Q.◌≤◌ (3 // 4) Q.𝟙
+    three-quarters = frac-le 3 4 1 1 omega omega omega
+
+Settles-at : (positive : Bool) (m f p : ℕ) → 1 ≤ₙ m → m <ₙ 2 ^ₙ (f +ₙ 30) → 1 ≤ₙ p → ℕ → Bool
+Settles-at positive m f p a b c j = settled (2 ^ₙ 31) (2 ^ₙ 31) (approximation positive m f (p +ₙ guard j) a b omega).0 (guard j)
+
+first : (positive : Bool) (m f p : ℕ) (a : 1 ≤ₙ m) (b : m <ₙ 2 ^ₙ (f +ₙ 30)) (c : 1 ≤ₙ p) → (n : ℕ) × IsFirst (Settles-at positive m f p a b c) n
+unfolding Settles-at
+first positive m f p a b c = least (Settles-at positive m f p a b c)
+    (some_try (exp (rest positive m f)) (2 ^ₙ 31) (2 ^ₙ 31) p (λ j. (approximation positive m f (p +ₙ guard j) a b omega).0)
+      (rest-apart positive m f a) (exp-pos _) (λ j. (approximation positive m f (p +ₙ guard j) a b omega).1))
+
+needed-by : (positive : Bool) (m f p : ℕ) → Dec (1 ≤ₙ m) → Dec (m <ₙ 2 ^ₙ (f +ₙ 30)) → Dec (1 ≤ₙ p) → ℕ
+needed-by positive m f p (yes a) (yes b) (yes c) = (first positive m f p a b c).0
+needed-by positive m f p _ _ _ = 0
+
+-- The first try that settles, for the numbers that `exp_rounded` takes.
+pub tries_needed : (positive : Bool) (m f p : ℕ) → ℕ
+tries_needed positive m f p = needed-by positive m f p (dec_le 1 m) (dec_lt m (2 ^ₙ (f +ₙ 30))) (dec_le 1 p)
+
+left : (positive : Bool) (m f p t : ℕ) → 1 ≤ₙ m → m <ₙ 2 ^ₙ (f +ₙ 30) → 1 ≤ₙ p → ((i : ℕ) → i <ₙ t → ExpMissed positive m f p i)
+    → (a : Dec (1 ≤ₙ m)) (b : Dec (m <ₙ 2 ^ₙ (f +ₙ 30))) (c : Dec (1 ≤ₙ p)) → t ≤ₙ needed-by positive m f p a b c
+unfolding needed-by Settles-at
+left positive m f p t h k o missed (no a) _ _ = absurd (a h)
+left positive m f p t h k o missed (yes a) (no b) _ = absurd (b k)
+left positive m f p t h k o missed (yes a) (yes b) (no c) = absurd (c o)
+left positive m f p t h k o missed (yes a) (yes b) (yes c) =
+    let F = first positive m f p a b c in
+    let i = F.0 in
+    let A = approximation positive m f (p +ₙ guard i) a b omega in
+    elim (dec_lt i t) [
+      yes l ↦
+        let (fits, fails) = missed i l in
+        absurd (clash (sym F.1.0 ∙ ap (λ n. settled (2 ^ₙ 31) (2 ^ₙ 31) n (guard i)) (A.2 fits) ∙ fails))
+    | no l ↦ omega
+    ]
+  where
+    clash : true ≡ false → ⊥
+    clash e = grind only (e)
+
+-- **While all tries missed, the first that settles is still to come.**
+pub tries-left : (positive : Bool) (m f p t : ℕ) → 1 ≤ₙ m → m <ₙ 2 ^ₙ (f +ₙ 30) → 1 ≤ₙ p → ((i : ℕ) → i <ₙ t → ExpMissed positive m f p i) → t ≤ₙ tries_needed positive m f p
+unfolding tries_needed
+tries-left positive m f p t h k o missed = left positive m f p t h k o missed (dec_le 1 m) (dec_lt m (2 ^ₙ (f +ₙ 30))) (dec_le 1 p)
+
+-- ---- from `exp r` to `exp x`
+moved-end : (n : ℕ) (j K : ℤ) → scaled {R = ℝ} n (K +ℤ j) ≡ scaled n j * rat (pow2 K)
+moved-end n j K = scaled-is n _ ∙ ap (λ t. whole n * t) (ap rat (pow2-add K j) ∙ rat-mul _ _) ∙ go _ _ _ ∙ ap (λ t. t * rat (pow2 K)) (sym (scaled-is n j))
+  where
+    go : (n k j : ℝ) → n * (k * j) ≡ n * j * k
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+times-strict : (a b u : ℝ) → 𝟘 < u → a < b → a * u < b * u
+times-strict a b u p h = <_of_gap _ _ _ (mul-pos _ _ (sub-pos _ _ h) p) (go a b u)
+  where
+    go : (a b u : ℝ) → a * u + (b - a) * u ≤ b * u
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+
+-- **The cell of `exp x`**, from that of `exp r`.
+pub moved : (positive : Bool) (m f p c : ℕ) (j : ℤ) → j ≡ turned positive m f +ℤ neg_ℤ (pos p) → Inside (1 // 2 ^ₙ p) c (exp (rest positive m f))
+    → InCell {R = ℝ} c j (exp (argument positive m f))
+moved positive m f p c j e h =
+    let K = turned positive m f in
+    let U = rat-pos ℝ _ (pow2-pos K) in
+    let (l, u) = inside-cell p c _ h in
+    subst⁻¹ (λ i. InCell {R = ℝ} c i (exp (argument positive m f))) e
+      (subst⁻¹ (λ y. InCell {R = ℝ} c (K +ℤ neg_ℤ (pos p)) y) (turned-back positive m f)
+        ( subst⁻¹ (λ t. t < exp (rest positive m f) * rat (pow2 K)) (moved-end c _ K) (times-strict _ _ _ U l)
+        , subst⁻¹ (λ t. exp (rest positive m f) * rat (pow2 K) < t) (moved-end (suc c) _ K) (times-strict _ _ _ U u) ))
+
+-- `exp r` is from 1 to 3, so its cell has `p + 1` or `p + 2` bits.
+pub cell-size : (positive : Bool) (m f p c : ℕ) → m <ₙ 2 ^ₙ (f +ₙ 30) → Inside (1 // 2 ^ₙ p) c (exp (rest positive m f)) → (2 ^ₙ p ≤ₙ c) × (c <ₙ 2 ^ₙ (p +ₙ 2))
+cell-size positive m f p c k (l, u) =
+    let r = rest-bounds positive m f k in
+    let y₁ = one-≤-exp _ r.0 in
+    let y₃ = exp-≤-3 _ (≤_trans _ _ _ r.1 (rat_mono ℝ (3 // 4) Q.𝟙 (frac-le 3 4 1 1 omega omega omega))) in
+    let W = whole-power-pos p in
+    let a : 2 ^ₙ p <ₙ suc c = whole-<-reflects _ _ (<_of_gap _ _ _ (mul-pos _ _ W (sub-pos _ _ (<_of_≤_of_< _ _ _ y₁ u))) (low _ _ _ (unit-power p))) in
+    let b : c <ₙ 3 *ₙ 2 ^ₙ p = whole-<-reflects _ _ (subst⁻¹ (λ t. whole c < t) (whole-mul 3 (2 ^ₙ p))
+        (<_of_gap _ _ _ (mul-pos _ _ W (sub-pos _ _ (<_of_<_of_≤ _ _ _ l y₃))) (high _ _ _ (unit-power p)))) in
+    (omega a, omega (b, pow-add 2 p 2))
+  where
+    whole-power-pos : (p : ℕ) → 𝟘 < whole {R = ℝ} (2 ^ₙ p)
+    whole-power-pos p = rat-pos ℝ _ (nat-pos p)
+    low : (W u s : ℝ) → W * u ≡ 𝟙 → W + W * (s * u - 𝟙) ≤ s
+    low = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. lin (multiple (var 2) (of_≡ e) & multiple (⊖ (var 2)) (of_≡ e)) unfold follows in tt
+    high : (W u c : ℝ) → W * u ≡ 𝟙 → c + W * (whole 3 - c * u) ≤ whole 3 * W
+    high = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. lin (multiple (var 2) (of_≡ e) & multiple (⊖ (var 2)) (of_≡ e)) unfold follows in tt
+
+-- ---- next to 0
+half-unit : (p : ℕ) → unit p ≡ unit (p +ₙ 1) + unit (p +ₙ 1)
+half-unit p = go _ _ _ _ (unit-power p) (unit-power (p +ₙ 1)) (ap whole (pow-add 2 p 1) ∙ whole-mul _ _)
+  where
+    go : (W V u h : ℝ) → W * u ≡ 𝟙 → V * h ≡ 𝟙 → V ≡ W * whole 2 → u ≡ h + h
+    go = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) λ a b c.
+          to_≡ (lin (multiple (con (nat 2) ⊗ var 3) (of_≡ a) & multiple (⊖ (var 2)) (of_≡ b) & multiple (var 2 ⊗ var 3) (of_≡ c)) unfold follows in tt)
+
+half-small : (p : ℕ) → unit (p +ₙ 1) ≤ whole 1 * unit 1
+half-small p = go _ _ _ _ (unit-power (p +ₙ 1)) (unit-power 1) (whole_mono ℝ (2 ^ₙ 1) (2 ^ₙ (p +ₙ 1)) (two-pow-le-two-pow 1 (p +ₙ 1) omega)) (≤_of_< _ _ (unit-pos (p +ₙ 1))) (≤_of_< _ _ (unit-pos 1))
+  where
+    go : (W V u h : ℝ) → W * u ≡ 𝟙 → V * h ≡ 𝟙 → V ≤ W → 𝟘 ≤ u → 𝟘 ≤ h → u ≤ whole 1 * h
+    go = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) λ a b l p q. lin (multiple (var 3) (of_≡ a) & multiple (⊖ (var 2)) (of_≡ b) & l ✕ p ✕ q) unfold follows in tt
+
+-- **`1 < exp x < 1 + 2^(−p)`** for `0 < x < 2^(−p − 1)`.
+pub tiny-above : (p : ℕ) (x : ℝ) → 𝟘 < x → x < unit (p +ₙ 1) → InCell {R = ℝ} (2 ^ₙ p) (neg_ℤ (pos p)) (exp x)
+tiny-above p x h k =
+    let s = half-small p in
+    let up = exp_upper x (small _ _ (≤_of_< _ _ h) (≤_of_< _ _ k) s) in
+    inside-cell p (2 ^ₙ p) _
+      ( subst⁻¹ (λ t. t < exp x) (unit-power p) (<_of_gap _ _ _ h (exp_lower x))
+      , subst⁻¹ (λ t. exp x < t) (top _ _ _ (whole-suc (2 ^ₙ p)) (unit-power p) ∙ ap (λ t. 𝟙 + t) (half-unit p))
+          (<_of_gap _ _ _ (sub-pos _ _ k) (go _ _ _ up (≤_of_< _ _ h) (≤_of_< _ _ k) s)) )
+  where
+    small : (x h : ℝ) → 𝟘 ≤ x → x ≤ h → h ≤ whole 1 * unit 1 → x ≤± 𝟙
+    small x h a b c = (go x h a b c, go' x h a b c)
+      where
+        go : (x h : ℝ) → 𝟘 ≤ x → x ≤ h → h ≤ whole 1 * rat (1 // 2) → neg 𝟙 ≤ x
+        go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin a unfold follows in tt
+        go' : (x h : ℝ) → 𝟘 ≤ x → x ≤ h → h ≤ whole 1 * rat (1 // 2) → x ≤ 𝟙
+        go' = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (a & b & c) unfold follows in tt
+    top : (s W u : ℝ) → s ≡ W + 𝟙 → W * u ≡ 𝟙 → s * u ≡ 𝟙 + u
+    top = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b. to_≡ (lin (multiple (var 2) (of_≡ a) & of_≡ b) unfold follows in tt)
+    go : (e x h : ℝ) → e ≤ 𝟙 + x + x * x → 𝟘 ≤ x → x ≤ h → h ≤ whole 1 * rat (1 // 2) → e + (h - x) ≤ 𝟙 + (h + h)
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d. lin (a & b & c & d & c ✕ b & d ✕ b) unfold follows in tt
+
+-- **`1 − 2^(−p − 1) < exp x < 1`** for `−2^(−p − 1) < x < 0`.
+pub tiny-below : (p : ℕ) (x : ℝ) → 𝟘 < x → x < unit (p +ₙ 1) → InCell {R = ℝ} (2 ^ₙ (p +ₙ 1) -ₙ 1) (neg_ℤ (pos (p +ₙ 1))) (exp (neg x))
+tiny-below p x h k =
+    let q = p +ₙ 1 in
+    let c = 2 ^ₙ q -ₙ 1 in
+    let e : suc c ≡ 2 ^ₙ q = omega (two-pow-pos q) in
+    let y = exp (neg x) in
+    inside-cell q c _
+      ( <_of_gap _ _ _ (sub-pos _ _ k) (go _ _ _ _ _ (ap whole (sym e) ∙ whole-suc c) (unit-power q) (exp_lower (neg x)))
+      , subst⁻¹ (λ n. y < whole n * unit q) e (subst⁻¹ (λ t. y < t) (unit-power q)
+          (<_of_gap _ _ _ (mul-pos _ _ h (exp-pos (neg x))) (under _ _ _ (exp-neg x) (exp_lower x) (exp_nonneg (neg x))))) )
+  where
+    go : (W c u x y : ℝ) → W ≡ c + 𝟙 → W * u ≡ 𝟙 → 𝟙 + neg x ≤ y → c * u + (u - x) ≤ y
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b l. lin (multiple (⊖ (var 2)) (of_≡ a) & of_≡ b & l) unfold follows in tt
+    under : (e x y : ℝ) → e * y ≡ 𝟙 → 𝟙 + x ≤ e → 𝟘 ≤ y → y + x * y ≤ 𝟙
+    under = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a l p. lin (of_≡ a & l ✕ p) unfold follows in tt
+
+-- ---- out of range
+-- `2^(5 j) ≤ exp (4 j)`, since `(5/4)^16 > 32`.
+grows : (j : ℕ) → whole (2 ^ₙ (5 *ₙ j)) ≤ exp (whole j * whole {R = ℝ} 4)
+grows j =
+    let four : whole {R = ℝ} 32 ≤ exp (whole 4) =
+        subst₂' (≤_trans _ _ _ base (^_mono _ _ 16 (quarter-nonneg 𝟘) (exp_lower (rat (1 // 4))))) in
+    subst⁻¹ (λ t. t ≤ exp (whole j * whole {R = ℝ} 4)) (ap whole (Nat-pow j) ∙ whole-^ 32 j)
+      (subst⁻¹ (λ t. whole {R = ℝ} 32 ^ j ≤ t) (exp-whole-mul j (whole 4)) (^_mono _ _ j (whole_nonneg ℝ 32) four))
+  where
+    Nat-pow : (j : ℕ) → 2 ^ₙ (5 *ₙ j) ≡ 32 ^ₙ j
+    Nat-pow j = pow-mul 2 5 j
+    quarter-nonneg : (x : ℝ) → 𝟘 ≤ 𝟙 {R = ℝ} + rat (1 // 4)
+    quarter-nonneg = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+    base : whole {R = ℝ} 32 ≤ (𝟙 + rat (1 // 4)) ^ 16
+    base = go 𝟘
+      where
+        go : (x : ℝ) → whole {R = ℝ} 32 ≤ (𝟙 + rat (1 // 4)) ^ 16
+        go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+    subst₂' : whole {R = ℝ} 32 ≤ exp (rat (1 // 4)) ^ 16 → whole {R = ℝ} 32 ≤ exp (whole 4)
+    subst₂' h = subst (λ t. whole {R = ℝ} 32 ≤ t) (sym (exp-whole-mul 16 (rat (1 // 4))) ∙ ap exp (go 𝟘)) h
+      where
+        go : (x : ℝ) → whole {R = ℝ} 16 * rat (1 // 4) ≡ whole 4
+        go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- `exp N < 2^(2 N + 1)`.
+grows-below : (N : ℕ) → exp (whole N) ≤ whole {R = ℝ} (2 ^ₙ (2 *ₙ N))
+grows-below N =
+    subst (λ t. t ≤ whole {R = ℝ} (2 ^ₙ (2 *ₙ N))) (sym (exp-whole-mul N 𝟙) ∙ ap exp (one _))
+      (subst⁻¹ (λ t. exp {R = ℝ} 𝟙 ^ N ≤ t) (ap whole (pow-mul 2 2 N) ∙ whole-^ 4 N)
+        (^_mono _ _ N (exp_nonneg 𝟙) (≤_trans _ _ _ (exp-≤-3 𝟙 (≤_refl _)) (whole_mono ℝ 3 4 omega))))
+  where
+    one : (x : ℝ) → x * 𝟙 ≡ x
+    one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pow2-lt : (j k : ℤ) → j <ℤ k → Q.◌<◌ (pow2 j) (pow2 k)
+pow2-lt j k h =
+    let s : suc (positive_part j +ₙ negative_part k) ≤ₙ positive_part k +ₙ negative_part j = h.by_parts in
+    let e1 = pow-add 2 (positive_part j) (negative_part k) in
+    let e2 = pow-add 2 (positive_part k) (negative_part j) in
+    rw (pow2-frac j, pow2-frac k)
+      (frac-lt _ _ _ _ (two-pow-pos (negative_part j)) (two-pow-pos (negative_part k)) (subst₂ ◌<ₙ◌ e1 e2 (two-pow-lt-two-pow _ _ s)))
+
+power-step : (i j : ℕ) → i <ₙ j → whole {R = ℝ} (2 ^ₙ i) < whole (2 ^ₙ j)
+power-step i j h = (rat-lt ℝ _ _).0 (pow2-lt (pos i) (pos j) (record { by_parts = omega h }))
+
+pub overflows : (p : ℕ) (rm : rounding-RoundingMode) (zs : Bool) (x : ℝ) (k N : ℕ) → 1 ≤ₙ p → (rm ≡ Exact → ⊥) → Apart (exp x)
+    → max_exponent ≤ₙ k → whole k ≤ x → x ≤ whole N → FitsVal {R = ℝ} p rm zs (some (fin (exp x))) (overflow p rm)
+overflows p rm zs x k N one ne a h l u =
+    far-over p rm zs (exp x) (pos k) (2 *ₙ N +ₙ 1) one ne a (record { by_parts = omega h })
+      (≤_trans _ _ _ (two^-≤-exp ℝ k) (exp_mono _ _ l))
+      (<_of_≤_of_< _ _ _ (≤_trans _ _ _ (exp_mono _ _ u) (grows-below N)) (power-step (2 *ₙ N) (k +ₙ (2 *ₙ N +ₙ 1)) omega))
+
+-- `exp (− x) ≤ 1 / M` for `M ≤ exp x`, and the other way round.
+inverse-low : (x : ℝ) (i : ℕ) → whole (2 ^ₙ i) ≤ exp x → exp (neg x) ≤ unit i
+inverse-low x i h = go _ _ _ _ (exp-neg x) (unit-power i) h (exp_nonneg (neg x)) (≤_of_< _ _ (unit-pos i))
+  where
+    go : (e y W u : ℝ) → e * y ≡ 𝟙 → W * u ≡ 𝟙 → W ≤ e → 𝟘 ≤ y → 𝟘 ≤ u → y ≤ u
+    go = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) λ a b l p q. lin (multiple (var 3) (of_≡ a) & multiple (⊖ (var 1)) (of_≡ b) & l ✕ p ✕ q) unfold follows in tt
+
+inverse-high : (x : ℝ) (i : ℕ) → exp x ≤ whole (2 ^ₙ i) → unit i ≤ exp (neg x)
+inverse-high x i h = go _ _ _ _ (exp-neg x) (unit-power i) h (exp_nonneg (neg x)) (≤_of_< _ _ (unit-pos i))
+  where
+    go : (e y W u : ℝ) → e * y ≡ 𝟙 → W * u ≡ 𝟙 → e ≤ W → 𝟘 ≤ y → 𝟘 ≤ u → u ≤ y
+    go = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) λ a b l p q. lin (multiple (⊖ (var 3)) (of_≡ a) & multiple (var 1) (of_≡ b) & l ✕ p ✕ q) unfold follows in tt
+
+pub underflows : (p : ℕ) (rm : rounding-RoundingMode) (zs : Bool) (x : ℝ) (j N : ℕ) → 1 ≤ₙ p → (rm ≡ Exact → ⊥) → Apart (exp (neg x))
+    → max_exponent +ₙ 4 ≤ₙ 5 *ₙ j → whole (4 *ₙ j) ≤ x → x ≤ whole N → FitsVal {R = ℝ} p rm zs (some (fin (exp (neg x)))) (underflow p rm)
+underflows p rm zs x j N one ne a h l u =
+    let low = inverse-low x (5 *ₙ j) (≤_trans _ _ _ (grows j) (exp_mono _ _ (subst (λ t. t ≤ x) (ap whole (swap j) ∙ whole-mul j 4) l))) in
+    let high = inverse-high x (2 *ₙ N) (≤_trans _ _ _ (exp_mono _ _ u) (grows-below N)) in
+    let i = 5 *ₙ j +ₙ 2 *ₙ N in
+    far-under p rm zs (exp (neg x)) (neg_ℤ (pos i)) (2 *ₙ N +ₙ 1) one ne a (below j N (max_exponent) h)
+      (≤_trans _ _ _ (rat_mono ℝ _ _ (pow2-le (neg_ℤ (pos i)) (neg_ℤ (pos (2 *ₙ N))) grind)) (subst (λ t. rat t ≤ exp (neg x)) (sym (negated (2 *ₙ N))) high))
+      (<_of_≤_of_< _ _ _ (subst (λ t. exp (neg x) ≤ rat t) (sym (negated (5 *ₙ j))) low)
+        ((rat-lt ℝ _ _).0 (pow2-lt (neg_ℤ (pos (5 *ₙ j))) (neg_ℤ (pos i) +ℤ pos (2 *ₙ N +ₙ 1)) grind)))
+  where
+    swap : (j : ℕ) → 4 *ₙ j ≡ j *ₙ 4
+    swap j = omega
+    below : (j N M : ℕ) → M +ₙ 4 ≤ₙ 5 *ₙ j → neg_ℤ (pos (5 *ₙ j +ₙ 2 *ₙ N)) +ℤ pos (2 *ₙ N +ₙ 1) ≤ℤ negsuc (M +ₙ 2)
+    below j N M h = grind only (h)
+
+-- ---- the parts of a float
+value-of : (positive : Bool) (m f : ℕ) → rat (Big.signed positive (nat m *ℚ pow2 (neg_ℤ (pos f)))) ≡ argument positive m f
+value-of true m f = ap (λ t. rat (nat m *ℚ t)) (negated f) ∙ rat-mul _ _
+value-of false m f = rat-neg (algebra ℝ) _ ∙ ap neg (ap (λ t. rat (nat m *ℚ t)) (negated f) ∙ rat-mul _ _)
+
+pub value-is : (positive : Bool) (e : ℤ) (p m f : ℕ) → e -ℤ pos (width p) ≡ neg_ℤ (pos f)
+    → rat (Big.finite_value positive e p m) ≡ argument positive m f
+value-is positive e p m f h = ap (λ k. rat (Big.signed positive (nat m *ℚ pow2 k))) h ∙ value-of positive m f
+
+-- Without zeros at the end.
+pub stripped : (positive : Bool) (m f z : ℕ) → z ≤ₙ f → m %ₙ 2 ^ₙ z ≡ 0 → argument positive (m /ₙ 2 ^ₙ z) (f -ₙ z) ≡ argument positive m f
+stripped positive m f z h r = ap (λ t. cond positive t (neg t))
+    (go _ _ _ _ _ _ _ (ap whole {x = m} {y = m /ₙ 2 ^ₙ z *ₙ 2 ^ₙ z} omega ∙ whole-mul _ _) (unit-power f) (unit-power (f -ₙ z))
+      (ap (λ i. whole (2 ^ₙ i)) {x = f} {y = (f -ₙ z) +ₙ z} omega ∙ ap whole (pow-add 2 (f -ₙ z) z) ∙ whole-mul _ _))
+  where
+    go : (m n Z F G u v : ℝ) → m ≡ n * Z → F * u ≡ 𝟙 → G * v ≡ 𝟙 → F ≡ G * Z → n * v ≡ m * u
+    go = over (algebra ℝ) 7 _ λ ρ.
+        simp (reify, fold-rat ρ) λ a b c d.
+          to_≡ (lin (multiple (⊖ (var 5)) (of_≡ a) & multiple (⊖ (var 1 ⊗ var 6)) (of_≡ b) & multiple (var 1 ⊗ var 2 ⊗ var 5) (of_≡ c) & multiple (var 1 ⊗ var 6 ⊗ var 5) (of_≡ d)) unfold follows in tt)
+
+pub divides-less : (m a z : ℕ) → z ≤ₙ a → m %ₙ 2 ^ₙ a ≡ 0 → m %ₙ 2 ^ₙ z ≡ 0
+divides-less m a z h r =
+    let D = 2 ^ₙ z in
+    let q = m /ₙ 2 ^ₙ a in
+    let e : 2 ^ₙ a ≡ 2 ^ₙ (a -ₙ z) *ₙ D = ap (λ i. 2 ^ₙ i) {x = a} {y = (a -ₙ z) +ₙ z} omega ∙ pow-add 2 (a -ₙ z) z in
+    let v : m ≡ q *ₙ 2 ^ₙ (a -ₙ z) *ₙ D = (let w : m ≡ q *ₙ 2 ^ₙ a = omega in w) ∙ ap (λ t. q *ₙ t) e ∙ sym (mul_assoc q _ D) in
+    ap (λ t. t %ₙ D) v ∙ mul-mod_left (q *ₙ 2 ^ₙ (a -ₙ z)) D
+
+-- A finite number other than 0 has no exponential among the floats.
+pub never-exact : (positive : Bool) (e : ℤ) (p m q : ℕ) → Apart (exp (rat (Big.finite_value positive e p m)))
+    → IsFloatVal q (some (fin (exp (rat (Big.finite_value positive e p m))))) → ⊥
+never-exact positive e p m q a (v, _, (l, g)) = elim (a v) [ inl h ↦ not-≤_of_< _ _ h g | inr h ↦ not-≤_of_< _ _ h l ]
+
+pub value-apart : (positive : Bool) (e : ℤ) (p m : ℕ) → Aligned p m → Apart (exp (rat (Big.finite_value positive e p m)))
+value-apart positive e p m al r = exp-rat_apart (Big.finite_value positive e p m) r (finite-nonzero positive e p m al)
+
+value-low : (e : ℤ) (p m : ℕ) → Aligned p m → rat {R = ℝ} (pow2 (e -ℤ pos 1)) ≤ rat (Big.finite_value true e p m)
+value-low e p m al = rat_mono ℝ _ _ (binade-low e p m al)
+
+value-high : (e : ℤ) (p m : ℕ) → Aligned p m → rat {R = ℝ} (Big.finite_value true e p m) < rat (pow2 e)
+value-high e p m al = (rat-lt ℝ _ _).0 (binade-high e p m al)
+
+value-neg : (e : ℤ) (p m : ℕ) → rat {R = ℝ} (Big.finite_value false e p m) ≡ neg (rat (Big.finite_value true e p m))
+value-neg e p m = rat-neg (algebra ℝ) _
+
+near-zero : (e : ℤ) (p m q : ℕ) → Aligned p m → e <ℤ neg_ℤ (pos q) → rat {R = ℝ} (Big.finite_value true e p m) < unit (q +ₙ 1)
+near-zero e p m q al h =
+    <_of_<_of_≤ _ _ _ (value-high e p m al)
+      (subst (λ t. rat {R = ℝ} (pow2 e) ≤ rat t) (negated (q +ₙ 1)) (rat_mono ℝ _ _ (pow2-le e (neg_ℤ (pos (q +ₙ 1))) grind)))
+
+-- **A number less than half a unit of the last place of 1.**
+pub tiny-positive : (e : ℤ) (p m q : ℕ) → Aligned p m → e <ℤ neg_ℤ (pos q) → InCell {R = ℝ} (2 ^ₙ q) (neg_ℤ (pos q)) (exp (rat (Big.finite_value true e p m)))
+tiny-positive e p m q al h =
+    tiny-above q _ (<_of_<_of_≤ _ _ _ (rat-pos ℝ _ (pow2-pos _)) (value-low e p m al)) (near-zero e p m q al h)
+
+pub tiny-negative : (e : ℤ) (p m q : ℕ) → Aligned p m → e <ℤ neg_ℤ (pos q)
+    → InCell {R = ℝ} (2 ^ₙ (q +ₙ 1) -ₙ 1) (neg_ℤ (pos (q +ₙ 1))) (exp (rat (Big.finite_value false e p m)))
+tiny-negative e p m q al h =
+    subst⁻¹ (λ t. InCell {R = ℝ} (2 ^ₙ (q +ₙ 1) -ₙ 1) (neg_ℤ (pos (q +ₙ 1))) (exp t)) (value-neg e p m)
+      (tiny-below q _ (<_of_<_of_≤ _ _ _ (rat-pos ℝ _ (pow2-pos _)) (value-low e p m al)) (near-zero e p m q al h))
+
+-- **A number from `2^30` on**, of either sign.
+pub far : (positive : Bool) (e : ℤ) (p m q : ℕ) (rm : rounding-RoundingMode) (zs : Bool) → Aligned p m → 1 ≤ₙ q → (rm ≡ Exact → ⊥) → pos 30 <ℤ e
+    → FitsVal {R = ℝ} q rm zs (some (fin (exp (rat (Big.finite_value positive e p m))))) (cond positive (overflow q rm) (underflow q rm))
+far positive (negsuc k) p m q rm zs al one ne h = absurd (let o : ⊥ = grind only (h) in o)
+far positive (pos zero) p m q rm zs al one ne h = absurd (let o : ⊥ = grind only (h) in o)
+far true (pos (suc n)) p m q rm zs al one ne h =
+    let n₃₀ : 30 ≤ₙ n = grind only (h) in
+    overflows q rm zs _ (2 ^ₙ n) (2 ^ₙ suc n) one ne (value-apart true (pos (suc n)) p m al) (omega (two-pow-le-two-pow 30 n n₃₀))
+      (subst (λ k. rat {R = ℝ} (pow2 k) ≤ rat (Big.finite_value true (pos (suc n)) p m)) {x = pos (suc n) -ℤ pos 1} {y = pos n} grind (value-low (pos (suc n)) p m al))
+      (≤_of_< _ _ (value-high (pos (suc n)) p m al))
+far false (pos (suc n)) p m q rm zs al one ne h =
+    let n₃₀ : 30 ≤ₙ n = grind only (h) in
+    let four : 2 ^ₙ n ≡ 4 *ₙ 2 ^ₙ (n -ₙ 2) = ap (λ i. 2 ^ₙ i) {x = n} {y = 2 +ₙ (n -ₙ 2)} omega ∙ pow-add 2 2 (n -ₙ 2) in
+    let v = rat {R = ℝ} (Big.finite_value true (pos (suc n)) p m) in
+    subst⁻¹ (λ t. FitsVal {R = ℝ} q rm zs (some (fin (exp t))) (underflow q rm)) (value-neg (pos (suc n)) p m)
+      (underflows q rm zs v (2 ^ₙ (n -ₙ 2)) (2 ^ₙ suc n) one ne
+        (subst (λ t. Apart (exp t)) (value-neg (pos (suc n)) p m) (value-apart false (pos (suc n)) p m al)) (omega (two-pow-le-two-pow 28 (n -ₙ 2) omega))
+        (subst (λ i. whole i ≤ v) four (subst (λ k. rat (pow2 k) ≤ v) {x = pos (suc n) -ℤ pos 1} {y = pos n} grind (value-low (pos (suc n)) p m al)))
+        (≤_of_< _ _ (value-high (pos (suc n)) p m al)))
+
+-- The places below the point, from the code's sum.
+pub places-are : (e : ℤ) (p w f : ℕ) → 1 ≤ₙ p → e ≤ℤ pos 30 → w ≡ p +ₙ (64 -ₙ p %ₙ 64) %ₙ 64 → f ≡ positive_part (pos w -ℤ e)
+    → (e -ℤ pos (width p) ≡ neg_ℤ (pos f)) × (width p ≤ₙ f +ₙ 30)
+places-are e p w f one h we fe =
+    let W : w ≡ width p = omega (we) in
+    let big : 64 ≤ₙ width p = omega in
+    (grind only (W, big, h, fe), grind only (W, big, h, fe))
+
+pub small-enough : (p m f : ℕ) → Aligned p m → width p ≤ₙ f +ₙ 30 → m <ₙ 2 ^ₙ (f +ₙ 30)
+small-enough p m f al h = omega (al.2, two-pow-le-two-pow (width p) (f +ₙ 30) h)
+
+pub some-bits : (p m : ℕ) → Aligned p m → 1 ≤ₙ m
+some-bits p m al = omega (al.1, two-pow-pos (width p -ₙ 1))
+
+pub shorter : (m f z : ℕ) → 1 ≤ₙ m → m <ₙ 2 ^ₙ (f +ₙ 30) → z ≤ₙ f → m %ₙ 2 ^ₙ z ≡ 0 → (1 ≤ₙ m /ₙ 2 ^ₙ z) × (m /ₙ 2 ^ₙ z <ₙ 2 ^ₙ (f -ₙ z +ₙ 30))
+shorter m f z one h k r =
+    let D = 2 ^ₙ z in
+    let e : 2 ^ₙ (f +ₙ 30) ≡ 2 ^ₙ (f -ₙ z +ₙ 30) *ₙ D = ap (λ i. 2 ^ₙ i) {x = f +ₙ 30} {y = f -ₙ z +ₙ 30 +ₙ z} omega ∙ pow-add 2 (f -ₙ z +ₙ 30) z in
+    (go m D (two-pow-pos z) r one, less m D (2 ^ₙ (f -ₙ z +ₙ 30)) (two-pow-pos z) (omega (e, h)))
+  where
+    go : (m D : ℕ) → 0 <ₙ D → m %ₙ D ≡ 0 → 1 ≤ₙ m → 1 ≤ₙ m /ₙ D
+    go m D d r h = grind
+    less : (m D E : ℕ) → 0 <ₙ D → m <ₙ E *ₙ D → m /ₙ D <ₙ E
+    less m D E d h = elim (dec_lt (m /ₙ D) E) [
+          yes l ↦ l
+        | no l ↦ absurd (omega (h, mul-le-mul_right {m = E} {n = m /ₙ D} D omega))
+        ]
