@@ -1,0 +1,159 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `exp` by the bit-burst method (`src/exp_burst.rt`), as the code computes it: an integer. How close it is to `2^w · exp` is in
+-- `float/lemmas/ExpBurst.antt`.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.natural.specs.ExpHalved use squared
+from Rattle.natural.specs.Splitting use Terms, halves, range
+from native.Bool use eqb, leb
+from native.Nat use pow-add, pow-le-pow_right
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- one chunk: `exp (a / 2^q) − 1`
+-- The series without its first term, `Σ aᵏ / (k! 2^(q k))` from `k = 1` on.
+abbrev pub exp_terms : (a q : ℕ) → Terms
+exp_terms a q = record {
+  p = λ k. a;
+  q = λ k. (k + 1) * 2 ^ q;
+  t = λ k. a;
+}
+
+-- `(l + 1) ⋯ (l + n)`: the denominator of a range without its powers of 2.
+unfoldable pub rising : (l n : ℕ) → ℕ
+rising l zero = 1
+rising l (suc n) = rising l n * (l + n + 1)
+
+-- The numerator of the `n` terms from `l` on, without its lowest `d` bits, for an `a` of at most `e` bits. The ranges on the left
+-- are exact; what comes from the right is multiplied by `a^h`, so more of its bits don't count. `fuel` is at least `n`.
+unfoldable pub numerator : (a q e fuel l n d : ℕ) → ℕ
+numerator a q e zero l n d = 0
+numerator a q e (suc fuel) l n d = cond (leb n 2) ((range (exp_terms a q) l n).2 / 2 ^ d)
+    (let h = n / 2 in
+      let c = d - h * e in
+      let x = range (exp_terms a q) l h in
+      x.2 * (rising (l + h) (n - h) * 2 ^ (q * (n - h))) / 2 ^ d + x.0 * numerator a q e fuel (l + h) (n - h) c / 2 ^ (d - c))
+
+-- How many terms leave out less than `2^(-w)`, for `a / 2^q ≤ 2^(-r)`: `n` terms leave out less than `2^(-bits)`.
+unfoldable pub enough : (w r fuel n bits : ℕ) → ℕ
+enough w r zero n bits = n
+enough w r (suc fuel) n bits = cond (leb w bits) n (enough w r fuel (n + 1) (bits + r + log2 (n + 2)))
+
+unfoldable pub term_count : (w r : ℕ) → ℕ
+term_count w r = enough w r w 1 (2 * r)
+
+-- `2^w (exp (a / 2^q) − 1)`, for `a < 2^(q − r)`.
+unfoldable pub part : (a q r w : ℕ) → ℕ
+part a q r w = let n = term_count w r in numerator a q (q - r) n 0 n (q * n - w) * 2 ^ (w - q * n) / rising 0 n
+
+-- How often 2 divides `a`, as far as `fuel` goes.
+unfoldable pub twos : (fuel a : ℕ) → ℕ
+twos zero a = 0
+twos (suc fuel) a = cond (eqb (a % 2) 0) (suc (twos fuel (a / 2))) 0
+
+unfoldable pub chunk : (a q r w : ℕ) → ℕ
+chunk a q r w = let z = twos q a in part (a / 2 ^ z) (q - z) r w
+
+-- ---- the chunks of `t`
+abbrev pub next : (w lo : ℕ) → ℕ
+next w lo = cond (leb w (2 * lo + 16)) w (2 * lo + 16)
+
+-- The bits of `t` from place `lo` to place `hi` after the point.
+abbrev pub bits_of : (t w lo hi : ℕ) → ℕ
+bits_of t w lo hi = t / 2 ^ (w - hi) % 2 ^ (hi - lo)
+
+-- `e` times `1 + c / 2^w`, for a `c` of about `w − lo` bits.
+abbrev pub fold : (e c w lo : ℕ) → ℕ
+fold e c w lo = e + e / 2 ^ lo * c / 2 ^ (w - lo)
+
+unfoldable pub burst : (t w fuel lo e : ℕ) → ℕ
+burst t w zero lo e = e
+burst t w (suc fuel) lo e = cond (leb w lo) e
+    (let hi = next w lo in
+      let a = bits_of t w lo hi in
+      burst t w fuel hi (cond (eqb a 0) e (fold e (chunk a hi lo w) w lo)))
+
+unfoldable pub exp_burst : (x w : ℕ) → ℕ
+exp_burst x w = squared (burst (x / 2 ^ 16) w 56 16 (2 ^ w)) w 16
+
+-- ---- facts, for the proofs of the code and of its error
+-- ---- denominators
+pub rising-join : (l m n : ℕ) → rising l (m + n) ≡ rising l m * rising (l + m) n
+unfolding rising
+rising-join l m zero = ap (rising l) {x = m + 0} {y = m} omega ∙ omega
+rising-join l m (suc n) =
+    ap (rising l) {x = m + suc n} {y = suc (m + n)} omega
+    ∙ ap₂ (λ r k. r * k) (rising-join l m n) (let e : l + (m + n) + 1 ≡ l + m + n + 1 = omega in e)
+    ∙ move (rising l m) (rising (l + m) n) (l + m + n + 1)
+  where
+    move : (a b c : ℕ) → a * b * c ≡ a * (b * c)
+    move a b c = omega
+
+pub rising-halves : (l n h : ℕ) → h ≤ n → rising l n ≡ rising l h * rising (l + h) (n - h)
+rising-halves l n h i = ap (rising l) {x = n} {y = h + (n - h)} omega ∙ rising-join l h (n - h)
+
+pub rising-pos : (l n : ℕ) → 1 ≤ rising l n
+unfolding rising
+rising-pos l zero = omega
+rising-pos l (suc n) = go (rising l n) (l + n) (rising-pos l n)
+  where
+    go : (r k : ℕ) → 1 ≤ r → 1 ≤ r * (k + 1)
+    go r k h = omega h
+
+pub denominator : (a q l n : ℕ) → (range (exp_terms a q) l n).1 ≡ rising l n * 2 ^ (q * n)
+unfolding rising
+denominator a q l zero = ap (λ k. 1 * 2 ^ k) {x = 0} {y = q * 0} omega
+denominator a q l (suc n) =
+    ap (λ x. x * ((l + n + 1) * 2 ^ q)) (denominator a q l n)
+    ∙ move (rising l n) (2 ^ (q * n)) (l + n + 1) (2 ^ q)
+    ∙ ap (λ x. rising l n * (l + n + 1) * x) (sym (pow-add 2 (q * n) q) ∙ ap (λ k. 2 ^ k) {x = q * n + q} {y = q * suc n} omega)
+  where
+    move : (r t k u : ℕ) → r * t * (k * u) ≡ r * k * (t * u)
+    move r t k u = omega
+
+-- `T` of two ranges.
+pub numerators : (a q l n h : ℕ) → h ≤ n
+    → (range (exp_terms a q) l n).2 ≡ (range (exp_terms a q) l h).2 * (rising (l + h) (n - h) * 2 ^ (q * (n - h)))
+        + (range (exp_terms a q) l h).0 * (range (exp_terms a q) (l + h) (n - h)).2
+numerators a q l n h i =
+    let x = range (exp_terms a q) l h in
+    ap (λ x. x.2) (halves (exp_terms a q) l n h i)
+    ∙ ap (λ d. x.2 * d + x.0 * (range (exp_terms a q) (l + h) (n - h)).2) (denominator a q (l + h) (n - h))
+
+-- One step of `numerator` for more than two terms.
+unfoldable pub joined : (a q e l n d t : ℕ) → ℕ
+joined a q e l n d t =
+    let h = n / 2 in
+    let x = range (exp_terms a q) l h in
+    x.2 * (rising (l + h) (n - h) * 2 ^ (q * (n - h))) / 2 ^ d + x.0 * t / 2 ^ (d - (d - h * e))
+
+pub few : (a q e fuel l n d : ℕ) → 1 ≤ fuel → n ≤ 2 → numerator a q e fuel l n d ≡ (range (exp_terms a q) l n).2 / 2 ^ d
+unfolding numerator
+few a q e zero l n d f h = absurd omega
+few a q e (suc fuel) l n d f h = rw (test n h) refl
+  where
+    test : (n : ℕ) → n ≤ 2 → leb n 2 ≡ true
+    test n h = grind
+
+pub many : (a q e fuel l n d : ℕ) → 2 < n
+    → numerator a q e (suc fuel) l n d ≡ joined a q e l n d (numerator a q e fuel (l + n / 2) (n - n / 2) (d - n / 2 * e))
+unfolding numerator joined
+many a q e fuel l n d h = rw (test n h) refl
+  where
+    test : (n : ℕ) → 2 < n → leb n 2 ≡ false
+    test n h = grind
+
+-- A number has fewer factors of 2 than bits.
+pub fewer : (a z k : ℕ) → a % 2 ^ z ≡ 0 → 0 < a → a < 2 ^ k → z < k
+fewer a z k d p h =
+    let cases : (z < k) ⊎ (k ≤ z) = omega in
+    elim cases [
+      inl i ↦ i
+    | inr g ↦ absurd (none a (2 ^ z) d p (omega (h, pow-le-pow_right {n = 2} omega g)))
+    ]
+  where
+    none : (a t : ℕ) → a % t ≡ 0 → 0 < a → a < t → ⊥
+    none a t d p h = grind

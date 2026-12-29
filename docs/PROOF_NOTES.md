@@ -2572,3 +2572,16 @@ the Toom-3 notes:
 - **A sum is Lipschitz in its variable** (`tail-slope`): rounding `y²` costs one unit, by an induction with the coefficient `k + 1 ≤ f(k)`. This avoids square roots of the
   rounded variable.
 - **Counting terms with fuel.** The definition recurs on fuel, the loop's invariant names the fuel left (`goal + 1 − k`), and `goal ≤ bits + fuel` shows that it lasts.
+
+## Bit-burst binary splitting (2026-12-29)
+
+- **Say what a sum is before what is cut from it.** `T / Q` is a partial sum of `exp z − 1` exactly (`sum`), by induction on the number of terms. The cut numerator is then
+  compared with `T` in whole numbers (`cut-near`), and only its last line is about reals.
+- **A cut that does nothing needs its own lemma.** On the right, `c = d − h e` bits are left out, and the error shrinks by `a^h ≤ 2^(h e)` only while `c > 0`. For
+  `c = 0` the bound isn't enough, but the numerator is exact (`exact`). The same split settles `2^(w − q n)`: one of the two shifts is always by 0.
+- **A crude bound over a factorial is enough.** The cut costs up to `2 n` in the numerator, and the divisor holds `n!`, so it is worth 2 units.
+- **Fuel in a definition by halves**: the code's calls give it `n − h`, the definition has `n − 1`. One lemma says that any fuel from `n` on gives the same (`same`).
+- **The errors of the rounds are linear in their number**, 4 and 24 units each: the growth by `exp z ≤ 1 + 2^(-15)` is paid by the slack in those numbers, as long as
+  the rounds are at most 56, the fuel.
+- **Make the squarings' lemma take its starting error** (`squared-near`): both methods now share it. Its lower half needs no bound on the size, only `(e − W P)² ≥ 0`.
+- **Facts of a definition that two proofs need belong beside it** in `specs/`: `float/lemmas` can't see `natural/proofs`.

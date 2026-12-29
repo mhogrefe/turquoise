@@ -414,11 +414,11 @@ Next, in order:
      `float/lemmas/ExpApart.antt`); and the
      function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
      fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
-   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series, the tables and the halvings are done. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
+   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series, the tables, the halvings and the bit-burst splitting are done. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
      working precision `w`:
      1. To about 2,200 bits, stored tables ([Johansson 2014](https://arxiv.org/abs/1410.7176)): `exp r` is the product of table entries
         `exp(i / 2^(b (j+1)))`, for the leading digits of `r` in base `2ᵇ`, and of the Taylor series of what is left, below `2⁻¹⁶` or `2⁻¹⁸`.
-     2. To about 16,000 bits, `r` is halved `s` times (8 to 24), `sinh` is summed (half the terms), `exp = sinh + √(1 + sinh²)`,
+     2. To about 9,000 bits, `r` is halved `s` times (8 to 24), `sinh` is summed (half the terms), `exp = sinh + √(1 + sinh²)`,
         and that is squared `s` times.
      3. Above that, bit-burst binary splitting (MCA §4.9).
 
@@ -452,7 +452,10 @@ Next, in order:
      `float/lemmas/Taylor.antt` for its rounding and for the terms left out. **Done**: the tables, `natural::exp_table::exp_unit`,
      each entry computed again by the checker, with `exp_unit-near` in `float/lemmas/ExpTable.antt` for the error;
      and halving, the root and the squarings, `natural::exp_halved::exp_halved`, with `exp_halved-near` in `float/lemmas/ExpHalved.antt`
-     (faster than the prototype above: 67 µs at 4160 bits, 236 at 8256, 856 at 16448). Then the bit-burst splitting; the reduction, with
+     (faster than the prototype above: 67 µs at 4160 bits, 236 at 8256, 856 at 16448);
+     and the bit-burst splitting, `natural::exp_burst::exp_burst`, with `exp_burst-near` in `float/lemmas/ExpBurst.antt` (faster than the
+     prototype too: 732 µs at 16448 bits, 6083 at 65600, 245589 at 1048640), which makes it the best from about 9,000 bits on instead of
+     16,000. Then the reduction, with
      negative `x`; and the function, with overflow, underflow, tiny `x` (whose `exp` is next to 1, and which must not ask for `2³⁰` bits)
      and the retry loop, which ends by `exp-rat_apart`.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,

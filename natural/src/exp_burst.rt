@@ -1,0 +1,144 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `exp` of a number in `[0, 1)` from about 10,000 bits on, by the bit-burst method (R. P. Brent and P. Zimmermann, Modern
+//! Computer Arithmetic, §4.9): the number is a sum of chunks, each with twice the bits of the one before, and `exp` of a chunk
+//! is summed by binary splitting. `specs/ExpBurst.antt` says what is computed and `float/lemmas/ExpBurst.antt` how close it comes.
+
+use base::arithmetic::Square;
+
+use crate::Natural;
+
+/// `(P, Q, T)` of the `n` terms from `l` on for `a / 2^q`, with `Q` without its `q n` factors of 2.
+#[total]
+fn split(a: &Natural, q: u64, l: u64, n: u64) -> (Natural, Natural, Natural)
+    requires { 1 ≤ n }
+    requires { l + n ≤ 2 ^ 60 }
+    requires { q * n < 2 ^ 63 }
+    ensures power { result.0 ≡ (specs.Splitting.range (specs.ExpBurst.exp_terms a.now q) l n).0 }
+    ensures denominator { result.1 ≡ specs.ExpBurst.rising l n }
+    ensures numerator { result.2 ≡ (specs.Splitting.range (specs.ExpBurst.exp_terms a.now q) l n).2 }
+{
+    if n == 1 {
+        return (a.clone(), Natural::Small(l + 1), a.clone());
+    }
+    if n == 2 {
+        let p = a.square();
+        let t = (a.mul_limb(l + 2) << q) + &p;
+        return (p, Natural::from_u128((l + 1) as u128 * (l + 2) as u128), t);
+    }
+    let h = n / 2;
+    let m = n - h;
+    let (p1, q1, t1) = split(a, q, l, h);
+    let (p2, q2, t2) = split(a, q, l + h, m);
+    let t = ((&t1 * &q2) << (q * m)) + &p1 * &t2;
+    (&p1 * &p2, &q1 * &q2, t)
+}
+
+/// `Q` and `T` as from `split`, with `T` without its lowest `d` bits, about. `a` has at most `e` bits.
+#[total]
+fn last(a: &Natural, q: u64, e: u64, l: u64, n: u64, d: u64) -> (Natural, Natural)
+    requires { 1 ≤ n }
+    requires { l + n ≤ 2 ^ 60 }
+    requires { e ≤ q }
+    requires { q * n < 2 ^ 63 }
+    ensures denominator { result.0 ≡ specs.ExpBurst.rising l n }
+    ensures numerator { result.1 ≡ specs.ExpBurst.numerator a.now q e n l n d }
+{
+    if n <= 2 {
+        let (_, den, t) = split(a, q, l, n);
+        return (den, t >> d);
+    }
+    let h = n / 2;
+    let m = n - h;
+    let (p1, q1, t1) = split(a, q, l, h);
+    let c = d.saturating_sub(h * e);
+    let (q2, t2) = last(a, q, e, l + h, m, c);
+    let left = &t1 * &q2;
+    let left = if q * m >= d { left << (q * m - d) } else { left >> (d - q * m) };
+    let t = left + ((&p1 * &t2) >> (d - c));
+    (&q1 * &q2, t)
+}
+
+/// How many terms leave out less than `2^(-w)`, for a variable of at most `2^(-r)`.
+#[total]
+fn term_count(w: u64, r: u64) -> u64
+    requires { 1 ≤ r }
+    requires { r ≤ w }
+    requires { w < 2 ^ 56 }
+    ensures { result ≡ specs.ExpBurst.term_count w r }
+    ensures positive { 1 ≤ result }
+    ensures bounded { r * result ≤ w + r }
+{
+    let mut n = 1;
+    let mut bits = 2 * r;
+    while bits < w {
+        n += 1;
+        let k: u64 = n + 1;
+        bits += r + (63 - k.leading_zeros()) as u64;
+    }
+    n
+}
+
+/// About `2^w (exp(a / 2^q) − 1)`.
+#[total]
+fn part(a: &Natural, q: u64, r: u64, w: u64) -> Natural
+    requires { 1 ≤ r }
+    requires { r ≤ w }
+    requires { r ≤ q }
+    requires { q ≤ 3 * r }
+    requires { w < 2 ^ 56 }
+    ensures { result ≡ specs.ExpBurst.part a.now q r w }
+{
+    let n = term_count(w, r);
+    let all = q * n;
+    let (den, t) = last(a, q, q - r, 0, n, all.saturating_sub(w));
+    (if all >= w { t } else { t << (w - all) }) / den
+}
+
+/// As `part`, which takes less time without the factors of 2 of `a`.
+#[total]
+fn chunk(a: &Natural, q: u64, r: u64, w: u64) -> Natural
+    requires { 0 < a.now }
+    requires { a.now < 2 ^ (q - r) }
+    requires { 1 ≤ r }
+    requires { r ≤ w }
+    requires { q ≤ 3 * r }
+    requires { w < 2 ^ 56 }
+    ensures { result ≡ specs.ExpBurst.chunk a.now q r w }
+{
+    match a.trailing_zeros() {
+        Some(z) => {
+            if z == 0 { part(a, q, r, w) } else { part(&(a >> z), q - z as u64, r, w) }
+        }
+        None => Natural::Small(0),
+    }
+}
+
+/// About `2^w · exp(x / 2^w)`.
+#[total]
+pub fn exp_burst(x: &Natural, w: u64) -> Natural
+    requires { 16 ≤ w }
+    requires { w < 2 ^ 56 }
+    ensures { result ≡ specs.ExpBurst.exp_burst x.now w }
+{
+    let t = x >> 16u64;
+    let mut e = Natural::Small(1) << w;
+    let mut lo = 16;
+    while lo < w {
+        let hi = if w <= 2 * lo + 16 { w } else { 2 * lo + 16 };
+        let a = (&t >> (w - hi)).mod_power_of_two((hi - lo) as u128);
+        if a != Natural::Small(0) {
+            let c = chunk(&a, hi, lo, w);
+            let more = (&(&e >> lo) * &c) >> (w - lo);
+            e = e + more;
+        }
+        lo = hi;
+    }
+    let mut i = 0u64;
+    while i < 16 {
+        e = (&e).square() >> w;
+        i += 1;
+    }
+    e
+}
