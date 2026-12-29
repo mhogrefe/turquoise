@@ -414,7 +414,7 @@ Next, in order:
      `float/lemmas/ExpApart.antt`); and the
      function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
      fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
-   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series are done. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
+   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series and the tables are done. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
      working precision `w`:
      1. To about 2,200 bits, stored tables ([Johansson 2014](https://arxiv.org/abs/1410.7176)): `exp r` is the product of table entries
         `exp(i / 2^(b (j+1)))`, for the leading digits of `r` in base `2ᵇ`, and of the Taylor series of what is left, below `2⁻¹⁶` or `2⁻¹⁸`.
@@ -442,14 +442,15 @@ Next, in order:
      | 262208 | | | | 49265 | 71814 (262144) |
      | 1048640 | | | | 293658 | 492056 (1048576) |
 
-     A `6 × 3` table (192 entries) to 2,240 bits takes 54 kB, an `8 × 2` one (512 entries) to 384 bits 25 kB. `ln 2` to as many bits is stored
-     beside them, since computing it takes as long as `exp` itself at 64 bits. Above the tables it is computed each time (103 ms at 1 Mbit).
+     The `6 × 3` table (192 entries) to 2,240 bits takes 54 kB, and serves from one limb on: in the finished code an `8 × 2` one, tried to 384 bits, was no faster.
+     `ln 2` to as many bits is to be stored with the reduction, which uses it, since computing it takes as long as `exp` itself at 64 bits. Above the tables it is
+     computed each time (103 ms at 1 Mbit).
      Reduction by the logarithms of several primes ([Johansson 2022](https://arxiv.org/abs/2207.02501)) is reported to halve the time at high
      precision, but it wants those logarithms kept between calls, and Turquoise keeps nothing; so it is left out.
 
      The proof, in order: the two series. **Done**: `natural::taylor::series`, with `series-near`, `exp-tail` and `sinh-tail` in
-     `float/lemmas/Taylor.antt` for its rounding and for the terms left out. Then the tables, each entry by running the series' own specification at it in the checker, so
-     that no digit is taken on trust; halving, the root and the squarings; the bit-burst splitting; the reduction, with
+     `float/lemmas/Taylor.antt` for its rounding and for the terms left out. **Done**: the tables, `natural::exp_table::exp_unit`,
+     each entry computed again by the checker, with `exp_unit-near` in `float/lemmas/ExpTable.antt` for the error. Then halving, the root and the squarings; the bit-burst splitting; the reduction, with
      negative `x`; and the function, with overflow, underflow, tiny `x` (whose `exp` is next to 1, and which must not ask for `2³⁰` bits)
      and the retry loop, which ends by `exp-rat_apart`.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,

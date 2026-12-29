@@ -2547,3 +2547,15 @@ the Toom-3 notes:
   to the library's `partial`, which adds at the back, by an induction with `k` left free.
 - **A planted error has to be planted in the proof as well.** With only the spec changed, most were refused because the text of a lemma no longer matched.
 
+## Tables of constants (2026-12-29)
+
+- **Let the checker compute the table.** `agrees … table ≡ true` by `refl` runs the series' own specification once for each row and multiplies up from there. 6,912 words
+  with 2,304-bit arithmetic take about a second, far from the step limit. A change of one bit in any row is refused, so where the digits came from doesn't matter.
+- **Naming a constant's value.** A `static` array `NAME` of module `m` is `m-NAME-value` of `Rattle.CRATE.crate.contracts`, in proofs, not in specs, and it takes a level:
+  `m-NAME-value {𝓁}`. So the contract speaks of what the entries should be (`ExpTable.entry`), and only the proof mentions the array. Lemmas about it need their
+  `{𝓁}` written wherever they are used.
+- **Relative errors go through products by themselves.** For powers, `a ≤ (W + 2i) Eⁱ` and `W Eⁱ ≤ a + K i Eⁱ` are kept by the induction; an error without the `Eⁱ` is not.
+- **One lemma for a product of two numbers that are near** (`near-product`), with the errors as numerals: the checker then adds up the budget (7 and 15, 31 and 66, 127 and
+  `14 n + …`) itself, and the last step only compares it with round numbers.
+- **`lin` with nine variables needs its products listed**, and nothing else: write the chain of inequalities on paper, and each step names one product.
+- **Measure before proving two of a thing.** The smaller table with larger digits looked better in the prototype and made no difference here, which halved the proof.

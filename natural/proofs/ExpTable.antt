@@ -1,0 +1,164 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The stored values of `exp` (`exp_table.rt`): the checker computes them all again.
+
+from RattleGenerated.Prelude use ThisTarget
+mod ExpTable ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use Some
+from Rattle.natural.crate.contracts use exp_table-TABLE-value
+from Rattle.natural.crate.needs use exp_table-entry-returns-goal,
+    exp_table-exp_unit-cast-digits-goal, exp_table-exp_unit-entry-requires-goal,
+    exp_table-exp_unit-returns-goal
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-take, value-take-drop, value-take-lt
+from Rattle.natural.specs.Taylor use cut, powers, series, steps
+from Rattle.natural.specs.ExpTable use agrees, ascend, exp_unit, first, entry, power_counts, term_counts
+from Rattle.natural.crate.proofs.Taylor use reads
+from native.Bits use two-pow-pos
+from native.Bool use eqb, ltb
+from native.List use drop, drop-drop, drop-take, get_elem?, get_or, take
+from native.Nat use add-mul-div_left, div-add-mod', div-eq_of_lt, mod-lt, mul-le-mul_right, pow-add
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- the checker computes the table
+row-0 {𝓁} : agrees 36 (first 6 2304 320 16) 2304 64 (2 ^ 2304) (exp_table-TABLE-value {𝓁}) ≡ true
+unfolding agrees first steps powers cut
+row-0 = refl
+
+row-1 {𝓁} : agrees 36 (first 12 2304 320 16) 2304 64 (2 ^ 2304) (drop 2304 (exp_table-TABLE-value {𝓁})) ≡ true
+unfolding agrees first steps powers cut
+row-1 = refl
+
+row-2 {𝓁} : agrees 36 (first 18 2304 320 16) 2304 64 (2 ^ 2304) (drop 4608 (exp_table-TABLE-value {𝓁})) ≡ true
+unfolding agrees first steps powers cut
+row-2 = refl
+
+are_words : List ℕ → Bool
+are_words [] = true
+are_words (x ∷ xs) = ltb x (2 ^ 64) && are_words xs
+
+words : (xs : List ℕ) → are_words xs ≡ true → AreLimbs xs
+unfolding are_words
+words [] h = tt
+words (x ∷ xs) h = (grind only (h), words xs (grind only (h)))
+
+table-words {𝓁} : are_words (exp_table-TABLE-value {𝓁}) ≡ true
+unfolding are_words
+table-words = refl
+
+-- ---- what the check says of one number
+agrees-at : (len c w k j : ℕ) (xs : List ℕ) (i : ℕ) → agrees len c w k (ascend c w j) xs ≡ true → i < k
+    → value (take len (drop (i * len) xs)) ≡ ascend c w (j + i) / 2 ^ 64
+unfolding agrees ascend
+agrees-at len c w zero j xs i h l = absurd omega
+agrees-at len c w (suc k) j xs zero h l =
+    ap (λ n. value (take len (drop n xs))) {x = 0 * len} {y = 0} omega
+    ∙ (let e : value (take len xs) ≡ ascend c w j / 2 ^ 64 = grind only (h) in e)
+    ∙ ap (λ n. ascend c w n / 2 ^ 64) {x = j} {y = j + 0} omega
+agrees-at len c w (suc k) j xs (suc i) h l =
+    ap (λ n. value (take len (drop n xs))) {x = suc i * len} {y = len + i * len} omega
+    ∙ ap (λ ys. value (take len ys)) (sym (drop-drop (i * len) len xs))
+    ∙ agrees-at len c w k (suc j) (drop len xs) i (grind only (h)) omega
+    ∙ ap (λ n. ascend c w n / 2 ^ 64) {x = suc j + i} {y = j + suc i} omega
+
+-- The top limbs of a number are what a shift leaves of it.
+limbs-drop : (n : ℕ) (xs : List ℕ) → AreLimbs xs → AreLimbs (drop n xs)
+limbs-drop zero xs h = h
+limbs-drop (suc n) [] h = tt
+limbs-drop (suc n) (x ∷ xs) h = limbs-drop n xs h.1
+
+top-limbs : (len keep at : ℕ) (xs : List ℕ) → AreLimbs xs → keep ≤ len
+    → value (take keep (drop (at + (len - keep)) xs)) ≡ value (take len (drop at xs)) / 2 ^ (64 * (len - keep))
+top-limbs len keep at xs h k =
+    let c = len - keep in
+    let ys = take len (drop at xs) in
+    let P = 2 ^ (64 * c) in
+    let e : drop c ys ≡ take keep (drop (at + c) xs) =
+        drop-take c len (drop at xs) ∙ ap₂ (λ n zs. take n zs) {x = len - c} {y = keep} omega (drop-drop c at xs) in
+    let l = value-take-lt c ys (limbs-take len (drop at xs) (limbs-drop at xs h)) in
+    ap value (sym e)
+    ∙ sym (ap (λ v. v / P) (value-take-drop c ys)
+        ∙ add-mul-div_left (value (take c ys)) (value (drop c ys)) (two-pow-pos (64 * c))
+        ∙ ap (λ z. z + value (drop c ys)) (div-eq_of_lt l) ∙ omega)
+
+-- The slice that is read, once the table's row is known to be the powers.
+row-entry {𝓁} : (row i : ℕ) → row < 3 → i < 64
+    → value (take 36 (drop ((64 * row + i) * 36) (exp_table-TABLE-value {𝓁}))) ≡ entry row i
+unfolding entry ascend
+row-entry zero i r l =
+    let T = exp_table-TABLE-value {𝓁} in
+    ap (λ n. value (take 36 (drop n T))) {x = (64 * 0 + i) * 36} {y = i * 36} omega
+    ∙ agrees-at 36 (first 6 2304 320 16) 2304 64 0 T i (row-0 {𝓁}) l ∙ ap (λ n. ascend (first 6 2304 320 16) 2304 n / 2 ^ 64) {x = 0 + i} {y = i} omega
+row-entry (suc zero) i r l =
+    let T = exp_table-TABLE-value {𝓁} in
+    ap (λ n. value (take 36 (drop n T))) {x = (64 * 1 + i) * 36} {y = 2304 + i * 36} omega
+    ∙ ap (λ ys. value (take 36 ys)) (sym (drop-drop (i * 36) 2304 T))
+    ∙ agrees-at 36 (first 12 2304 320 16) 2304 64 0 (drop 2304 T) i (row-1 {𝓁}) l ∙ ap (λ n. ascend (first 12 2304 320 16) 2304 n / 2 ^ 64) {x = 0 + i} {y = i} omega
+row-entry (suc (suc zero)) i r l =
+    let T = exp_table-TABLE-value {𝓁} in
+    ap (λ n. value (take 36 (drop n T))) {x = (64 * 2 + i) * 36} {y = 4608 + i * 36} omega
+    ∙ ap (λ ys. value (take 36 ys)) (sym (drop-drop (i * 36) 4608 T))
+    ∙ agrees-at 36 (first 18 2304 320 16) 2304 64 0 (drop 4608 T) i (row-2 {𝓁}) l ∙ ap (λ n. ascend (first 18 2304 320 16) 2304 n / 2 ^ 64) {x = 0 + i} {y = i} omega
+row-entry (suc (suc (suc row))) i r l = absurd omega
+
+pub exp_table-entry-returns {𝓁} : exp_table-entry-returns-goal {𝓁}
+exp_table-entry-returns known =
+    let g = known.args in
+    let T = exp_table-TABLE-value {𝓁} in
+    let k = g.len in
+    let e = known.end.result in
+    let at = (64 * g.row + g.i) * 36 in
+    ap value (known.index.ensures.value ∙ drop-take (e - k) e T)
+    ∙ ap₂ (λ n a. value (take n (drop a T))) {x = e - (e - k)} {y = k} {u = e - k} {v = at + (36 - k)}
+        (omega (known.end.is, known.requires.unnamed-4)) (omega (known.end.is, known.requires.unnamed-4))
+    ∙ top-limbs 36 k at T (words T (table-words {𝓁})) known.requires.unnamed-4
+    ∙ ap (λ v. v / 2 ^ (64 * (36 - k))) (row-entry {𝓁} g.row g.i known.requires.unnamed-1 known.requires.unnamed-2)
+
+small-digits : (x l r : ℕ) → r ≤ 64 * l → x < 2 ^ (64 * l) → x / 2 ^ (64 * l - r) < 2 ^ r
+small-digits x l r h l' =
+    let e : 2 ^ (64 * l) ≡ 2 ^ (64 * l - r) * 2 ^ r = ap (λ n. 2 ^ n) {x = 64 * l} {y = 64 * l - r + r} omega ∙ pow-add 2 (64 * l - r) r in
+    div-lt x (2 ^ (64 * l - r)) (2 ^ r) (two-pow-pos (64 * l - r)) (subst (λ n. x < n) e l')
+  where
+    div-lt : (x p q : ℕ) → 0 < p → x < p * q → x / p < q
+    div-lt x p q pp h =
+        let cases : (x / p < q) ⊎ (q ≤ x / p) = omega in
+        elim cases [ inl l ↦ l | inr g ↦ absurd (omega (h, div-add-mod' x p, mul-le-mul_right p g)) ]
+
+pub exp_table-exp_unit-cast-digits {𝓁} : exp_table-exp_unit-cast-digits-goal {𝓁}
+exp_table-exp_unit-cast-digits known =
+    omega (known.low_u128.ensures.low, known.shr.ensures.value, ap (λ w. known.args.x.now / 2 ^ (w - 18)) known.w.is,
+      small-digits known.args.x.now known.args.l 18 (omega known.requires.unnamed-1) known.requires.unnamed-3)
+
+pub exp_table-exp_unit-entry-requires {𝓁} : exp_table-exp_unit-entry-requires-goal {𝓁}
+exp_table-exp_unit-entry-requires known =
+    let d : known.digits.result < 262144 = omega (known.digits.is, known.low_u128.ensures.low, known.shr.ensures.value, ap (λ w. known.args.x.now / 2 ^ (w - 18)) known.w.is,
+          small-digits known.args.x.now known.args.l 18 (omega known.requires.unnamed-1) known.requires.unnamed-3) in
+    record { unnamed-1 = omega; unnamed-2 = omega d; unnamed-3 = omega known.len.is; unnamed-4 = omega (known.len.is, known.requires.unnamed-2) }
+
+pub exp_table-exp_unit-returns {𝓁} : exp_table-exp_unit-returns-goal {𝓁}
+unfolding exp_unit
+exp_table-exp_unit-returns known =
+    let l = known.args.l in
+    let x = known.args.x.now in
+    let we = known.w.is in
+    let w = known.w.result in
+    let de : known.digits.result ≡ x / 2 ^ (64 * l - 18) = omega (known.digits.is, known.low_u128.ensures.low, known.shr.ensures.value, ap (λ w. x / 2 ^ (w - 18)) we,
+          small-digits x l 18 (omega known.requires.unnamed-1) known.requires.unnamed-3) in
+    let ke : 64 * (36 - known.len.result) ≡ 64 * (35 - l) = omega known.len.is in
+    let a = known.entry.ensures.value ∙ ap₂ (λ d k. entry 0 (d / 4096) / 2 ^ k) de ke in
+    let b = known.entry-2.ensures.value ∙ ap₂ (λ d k. entry 1 (d / 64 % 64) / 2 ^ k) de ke in
+    let c = known.entry-3.ensures.value ∙ ap₂ (λ d k. entry 2 (d % 64) / 2 ^ k) de ke in
+    let p = known.shr-2.ensures.value ∙ ap₂ (λ v w. v / 2 ^ w) (known.from_owned_limbs_asc.ensures.value ∙ known.mul-product.ensures.value ∙ ap₂ (λ a b. a * b) a b) we in
+    let q = known.times-p.ensures.value ∙ ap₂ (λ v w. v / 2 ^ w) (ap₂ (λ a b. a * b) p c) we in
+    let n = sym (reads term_counts l known.element-value.value known.element-value.is) in
+    let m = sym (reads power_counts l known.element-value-2.value known.element-value-2.is) in
+    let s = known.series.ensures.value
+        ∙ ap₂ (λ t w. series false t w known.element-value.value known.element-value-2.value 18) (known.mod_power_of_two-rest.ensures.value ∙ ap (λ w. x % 2 ^ (w - 18)) we) we
+        ∙ ap₂ (λ n m. series false (x % 2 ^ (64 * l - 18)) (64 * l) n m 18) n m in
+    known.shr-3.ensures.value ∙ ap₂ (λ v w. v / 2 ^ w) (known.mul.ensures.value ∙ ap₂ (λ a b. a * b) q s) we
