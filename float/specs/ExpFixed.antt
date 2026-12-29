@@ -1,0 +1,68 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `exp` in fixed point (`src/exp_fixed.rt`), as the code computes it: integers. How close they are to `2^w · exp r` is in
+-- `lemmas/ExpFixed.antt`.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.float.specs.Constants use ln_2_approx
+from Rattle.natural.specs.ExpBurst use exp_burst
+from Rattle.natural.specs.ExpHalved use exp_halved
+from Rattle.natural.specs.ExpTable use exp_unit
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true
+
+-- `2^62 / ln 2`, rounded down.
+abbrev pub turns_unit : ℕ
+turns_unit = 6653256548922161245
+
+-- `k · ln 2`, from the top limbs of a stored `ln 2`: 1 to 2 limbs more than `v` bits.
+unfoldable pub ln_2_times : (k v : ℕ) → ℕ
+ln_2_times k v = let len = (v + 63) / 64 + 1 in ln_2_approx 32832 / 2 ^ (64 * (513 - len)) * k / 2 ^ (64 * len - v)
+
+-- `a / (2^32 ln 2)`: not above it, or not below it, and within 1 and a little.
+unfoldable pub turns : (a : ℕ) (up : Bool) → ℕ
+turns a up = cond up ((a + 1) * (turns_unit + 1) / 2 ^ 94 + 1) (a * turns_unit / 2 ^ 94)
+
+unfoldable pub exp_small : (y v : ℕ) → ℕ
+exp_small y v = cond (leb v 2240) (exp_unit y (v / 64)) (cond (leb v 9000) (exp_halved y v (16 + v / 1600)) (exp_burst y v))
+
+-- `i` squarings: before the last, `e` stands for `2^v · exp (z / 2^i − k)`, with `k` the bits of `t` above the lowest `i`, times `ln 2`.
+unfoldable pub rise : (e t v i : ℕ) → ℕ
+rise e t v zero = e
+rise e t v (suc i) = rise (e * e / 2 ^ (v + t / 2 ^ i % 2)) t v i
+
+-- `± (x − k ln 2)`, for `x = m / 2^f`.
+unfoldable pub reduced : (positive : Bool) (m f k v : ℕ) → ℕ
+reduced positive m f k v = cond positive (m * 2 ^ v / 2 ^ f - ln_2_times k v) (ln_2_times k v - m * 2 ^ v / 2 ^ f)
+
+unfoldable pub by_ln_2 : (positive : Bool) (m f k v : ℕ) → ℕ
+by_ln_2 positive m f k v = exp_small (reduced positive m f k v) v
+
+-- How many bits a number has.
+unfoldable pub bits : ℕ → ℕ
+bits n = cond (eqb n 0) 0 (log2 n + 1)
+
+unfoldable pub by_squares : (positive : Bool) (m f k v : ℕ) → ℕ
+by_squares positive m f k v =
+    let a = m * 2 ^ 32 / 2 ^ f in
+    let j = bits (a / 2 ^ 32) in
+    let w = v + j in
+    let t = turns a false in
+    let e = rise (exp_small (m * 2 ^ w / 2 ^ (f + j)) w / 2 ^ (t / 2 ^ j)) t w j in
+    cond positive (e / 2 ^ j) (2 ^ (2 * w + k - t) / e / 2 ^ j)
+
+unfoldable pub exponent : (positive : Bool) (m f : ℕ) → ℕ
+exponent positive m f = turns (m * 2 ^ 32 / 2 ^ f) (not positive)
+
+abbrev pub limbs_up : ℕ → ℕ
+limbs_up w = cond (leb w 2240) ((w + 63) / 64 * 64) w
+
+-- Whether to reduce by `ln 2`: up to 9000 bits always, and up to 32768 unless `x` is short and not large.
+unfoldable pub use_ln_2 : (m k w : ℕ) → Bool
+use_ln_2 m k w = cond (leb w 9000) true (cond (ltb 32768 w) false (cond (leb 1024 k) true (ltb (w / 32) (bits m))))
+
+unfoldable pub exp_fixed : (positive : Bool) (m f w : ℕ) → ℕ
+exp_fixed positive m f w =
+    let k = exponent positive m f in
+    cond (use_ln_2 m k w) (by_ln_2 positive m f k (limbs_up w) / 2 ^ (limbs_up w - w)) (by_squares positive m f k w)

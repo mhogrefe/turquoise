@@ -414,7 +414,7 @@ Next, in order:
      `float/lemmas/ExpApart.antt`); and the
      function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
      fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
-   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series, the tables, the halvings and the bit-burst splitting are done. `x = k ln 2 + r`, skipped for `|x| < 1`, and then by the
+   - **`exp`**: the method is chosen by measurement, 2026-12-29; the series, the tables, the halvings, the bit-burst splitting and the reduction are done; the function itself is next. `x = k ln 2 + r`, and then by the
      working precision `w`:
      1. To about 2,200 bits, stored tables ([Johansson 2014](https://arxiv.org/abs/1410.7176)): `exp r` is the product of table entries
         `exp(i / 2^(b (j+1)))`, for the leading digits of `r` in base `2ᵇ`, and of the Taylor series of what is left, below `2⁻¹⁶` or `2⁻¹⁸`.
@@ -443,8 +443,10 @@ Next, in order:
      | 1048640 | | | | 293658 | 492056 (1048576) |
 
      The `6 × 3` table (192 entries) to 2,240 bits takes 54 kB, and serves from one limb on: in the finished code an `8 × 2` one, tried to 384 bits, was no faster.
-     `ln 2` to as many bits is to be stored with the reduction, which uses it, since computing it takes as long as `exp` itself at 64 bits. Above the tables it is
-     computed each time (103 ms at 1 Mbit).
+
+     **`ln 2` is stored to 32,832 bits (4 kB), and above that not used at all.** Computing it takes 40% to 85% of the time of `exp`, or as long as 30 to 65 squarings, and
+     `|x| < 2³⁰` (more overflows) needs 30 more halvings and squarings at most. A negative `x` takes a reciprocal there, 4% to 8% of the time.
+     A short `x`, such as an `f64`, goes that way from 9,000 bits on: `x − k ln 2` would be as long as the precision, and bit-burst is up to a third faster for a short number.
      Reduction by the logarithms of several primes ([Johansson 2022](https://arxiv.org/abs/2207.02501)) is reported to halve the time at high
      precision, but it wants those logarithms kept between calls, and Turquoise keeps nothing; so it is left out.
 
@@ -455,8 +457,9 @@ Next, in order:
      (faster than the prototype above: 67 µs at 4160 bits, 236 at 8256, 856 at 16448);
      and the bit-burst splitting, `natural::exp_burst::exp_burst`, with `exp_burst-near` in `float/lemmas/ExpBurst.antt` (faster than the
      prototype too: 732 µs at 16448 bits, 6083 at 65600, 245589 at 1048640), which makes it the best from about 9,000 bits on instead of
-     16,000. Then the reduction, with
-     negative `x`; and the function, with overflow, underflow, tiny `x` (whose `exp` is next to 1, and which must not ask for `2³⁰` bits)
+     16,000. **Done**: the reduction, with negative `x`: `float::exp_fixed::exp_fixed` gives `2^w · exp r` for `exp x = 2^(± k) · exp r` and any `|x| < 2³⁰`, with
+     `exp_fixed-near`, `exp-positive`, `exp-negative` and `rest-bounds` (`0 ≤ r ≤ 3/4`) in `float/lemmas/ExpFixed.antt`. `k` depends on `x` alone, so all tries come close to one
+     number. **Next**: the function, with overflow, underflow, tiny `x` (whose `exp` is next to 1, and which must not ask for `2³⁰` bits)
      and the retry loop, which ends by `exp-rat_apart`.
    - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
      its convergence and its link to `ln` in the logic. The AGM is a public function too.

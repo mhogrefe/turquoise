@@ -2585,3 +2585,14 @@ the Toom-3 notes:
   the rounds are at most 56, the fuel.
 - **Make the squarings' lemma take its starting error** (`squared-near`): both methods now share it. Its lower half needs no bound on the size, only `(e − W P)² ≥ 0`.
 - **Facts of a definition that two proofs need belong beside it** in `specs/`: `float/lemmas` can't see `natural/proofs`.
+
+## The reduction of `exp` (2026-12-29)
+
+- **Choose `k` once, from `x` alone.** The retry loop needs tries that come close to *one* number. If `k` came from the working precision, `r` could differ between tries.
+- **A relative error is the invariant for squarings of numbers above 1** (`Close y c w e`): `c` becomes `2 c + 1`, on both sides, whatever the size of `y`. The 1 is the
+  shift, and `y ≥ 1` pays for it: that is why the bits of `k` are taken so that `x / 2ⁱ − ⌊k / 2ⁱ⌋ ln 2` is never negative. No bound from above is needed until the end.
+- **A reciprocal keeps the same form**: `c` becomes `2 c + 1` again. It needs `2 c ≤ 2^w` and nothing about sizes.
+- **Hide a large constant behind a variable.** `times-near` is about any `N` near `2^32832 · ln 2`, so that no step of it tries to compute the stored number.
+- **A stored constant costs little if the spec's own function computes it.** `value LN_2 ≡ ln_2_approx 32832` is `refl`, and the whole file still checks in under 4 s; no second definition of `ln 2` is needed.
+- **Some "requires" of code follow only from the reals**: that the reduced number is below 1, and that the divisor isn't 0. Prove the error bound first and derive them.
+- **A small function that picks the method should promise the ranges** where each method works, not only its value: then the calls' `requires` close by themselves.
