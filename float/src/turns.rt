@@ -1,0 +1,668 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The trigonometric functions of an angle that is given in parts of a turn, `2 π x / u`, correctly rounded: what they have in common.
+//!
+//! The angle is `t` quarter turns, for the rational number `t = 4 x / u = n / D`, and `t = j ± r / D` with `2 r ≤ D`, exactly. So, unlike in
+//! `src/trig.rt`, nothing is lost when a whole number of quarter turns is taken off, however large `x` is. What is left is a function of
+//! `y = (r / D) (π/2)`, which is from 0 to `π/4`.
+//!
+//! For `r = 0` the result is 0, `±1` or infinite. For `r / D = 1/2` and `1/3`, that is for 45 and 30 degrees, it is a rational number or the
+//! root of one. For 18 and 36 degrees, half of the functions come to `√5 ± 1`. In every case but these of 0, 30 and 45 degrees it is no
+//! rational number, by Niven's theorem (`lemmas/Niven.antt`), so the loop ends. It is the one of `src/trig.rt`: each try computes the sine
+//! and the cosine of `y`, and `Float::settle` tells whether the bits were enough.
+
+use base::arithmetic::{DivRem, FloorSqrt};
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::quarter_turns::pi_to;
+use crate::trig::{Wave, quotient, scale, sign_of, sign_out, sine_cosine, uses};
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact, rounding-RoundingMode as Rounding };
+ghost { from Rattle.float.types use Cosine, Sine };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
+ghost { from Rattle.float.specs.Lemmas.Golden use Golden };
+ghost { from Rattle.float.specs.Lemmas.Settles use Apart, Near };
+ghost { from Rattle.float.specs.Lemmas.Trig use bottom-part as bottom_part, sign-out as out, top-part as top_part };
+ghost { from Rattle.float.specs.Lemmas.TurnForms use Splits, Whole_turns, placed_value, placed_zero };
+ghost { from Rattle.float.specs.Lemmas.TurnTries use Placed-part as Placed_part, grown, inner, regular, turn_tries };
+ghost { from Rattle.float.specs.Lemmas.TurnValues use inner-wave as inner_wave };
+ghost { from Rattle.float.specs.Lemmas.Turns use part };
+ghost { from Rattle.float.specs.Trig use scale as scaled_by, sign_of as sign_from, signs, uses as used };
+ghost { from Rattle.float.specs.Turns use quarters, turn, turn_zero, with_period, with_period_zero, rational_with_period, rational_with_period_zero };
+ghost { from native.Bits use test_bit };
+ghost { from native.Rat use ℚ, ◌//◌ };
+ghost { from reals.Analysis.Trig use cos, sin };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from std.Option use some };
+
+/// The function of `y` that is `f` of `π/2 − y`, if `odd`, and otherwise `f`.
+#[total]
+fn inner_of(f: Wave, odd: bool) -> Wave
+    ensures { result ≡ inner_wave f odd }
+{
+    if !odd {
+        return f;
+    }
+    match f {
+        Wave::Sine => Wave::Cosine,
+        Wave::Cosine => Wave::Sine,
+        Wave::Tangent => Wave::Cotangent,
+        Wave::Cotangent => Wave::Tangent,
+        Wave::Secant => Wave::Cosecant,
+        Wave::Cosecant => Wave::Secant,
+    }
+}
+
+/// `n / D = j ± r / D`, with `2 r ≤ D`, for `D = d · 2^g`: `j`, whether `r` is added, and `r`.
+#[total]
+fn nearest_quarter(n: &Natural, d: &Natural, g: u64) -> (Natural, bool, Natural)
+    requires den_pos { 1 ≤ d.now }
+    ensures { Splits n.now (d.now * 2 ^ g) result.0 result.1 result.2 }
+{
+    let bn = n.significant_bits();
+    let bd = d.significant_bits() + g as u128;
+    if bn + 1 < bd {
+        return (Natural::Small(0), true, n.clone());
+    }
+    let (q, s) = (n >> g).div_rem(d);
+    let low = n.mod_power_of_two(g as u128);
+    let r = (s << g) + low;
+    let whole = d << g;
+    if (&r << 1u64) <= whole {
+        (q, true, r)
+    } else {
+        (q + Natural::Small(1), false, whole - r)
+    }
+}
+
+/// About `2^v y`, for `y = (r / D) (π/2)` and `D = d · 2^g`, where `y` has about `v − w` zeros after its point.
+#[total]
+fn part_near(r: &Natural, d: &Natural, g: u64, w: u64, v: u64) -> Natural
+    requires den_pos { 1 ≤ d.now }
+    requires half { 2 * r.now ≤ d.now * 2 ^ g }
+    requires w_low { 64 ≤ w }
+    requires w_small { w < 2 ^ 55 }
+    requires v_low { w ≤ v }
+    requires v_small { v < 2 ^ 55 }
+    requires g_small { g < 2 ^ 62 }
+    requires lift { r.now * 2 ^ (v - w) ≤ d.now * 2 ^ g }
+    ensures near { Near (part r.now (d.now * 2 ^ g)) 3 3 v result }
+    ensures small { result ≤ 2 ^ v }
+{
+    let x = r * &pi_to(w);
+    let up = v - w;
+    let x = if up > g { x << (up - g - 1) } else { x >> (g + 1 - up) };
+    if d == &Natural::Small(1) { x } else { x / d }
+}
+
+/// 1 or 2, if `r / D` quarter turns, for `D = d · 2^g`, are 18 or 36 degrees, and otherwise 0.
+#[total]
+fn fifths(r: &Natural, d: &Natural, g: u64) -> u64
+    ensures one { result ≡ 1 → 5 * r.now ≡ d.now * 2 ^ g }
+    ensures two { result ≡ 2 → 5 * r.now ≡ 2 * (d.now * 2 ^ g) }
+{
+    let whole = d << g;
+    let r = r * &Natural::Small(5);
+    if r == whole {
+        1
+    } else if r == (whole << 1u64) {
+        2
+    } else {
+        0
+    }
+}
+
+/// Whether `r / D` quarter turns, for `D = d · 2^g`, are 30 or 45 degrees. `D` is at least `2^lift` times `r`.
+#[total]
+fn is_30_or_45(r: &Natural, d: &Natural, g: u64, lift: u128) -> bool
+    requires r_pos { 1 ≤ r.now }
+    requires half { 2 * r.now ≤ d.now * 2 ^ g }
+    requires lifted { r.now * 2 ^ lift ≤ d.now * 2 ^ g }
+    ensures { result ≡ false → regular r.now (d.now * 2 ^ g) ≡ true }
+{
+    if lift > 1 {
+        return false;
+    }
+    let whole = d << g;
+    (r << 1u64) == whole || (r * &Natural::Small(3)) == whole
+}
+
+/// `2^e` modulo `d`.
+#[total]
+fn power_modulo(e: u64, d: u64) -> u64
+    requires { 1 ≤ d }
+    ensures { result ≡ 2 ^ e % d }
+{
+    let d = d as u128;
+    let mut a: u128 = 1 % d;
+    let mut b: u128 = 2 % d;
+    let mut e = e;
+    'power: while e > 0 {
+        if e % 2 == 1 {
+            a = a * b % d;
+        }
+        b = b * b % d;
+        e /= 2;
+    }
+    a as u64
+}
+
+/// `4 x / u`, for a finite float `x > 0`, as `n / (d · 2^g)` and a multiple of 4: whole turns are left out where `x` is so large that this
+/// makes it shorter.
+fn quarters_of<level l>(e: i64, p: u64, m: &Natural, u: u64) -> (Natural, Natural, u64)
+    where l >= 1, logic l
+    requires u_pos { 1 ≤ u }
+    requires range { specs.Value.InRange e }
+    ensures den_pos { 1 ≤ result.1 }
+    ensures g_small { result.2 < 2 ^ 62 }
+    ensures { Whole_turns result.0 (result.1 * 2 ^ result.2) (quarters u (Big.finite_value true e p m.now)) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let zeros = u.trailing_zeros();
+    let odd = u >> zeros;
+    let width = p as u128 + ((64 - p % 64) % 64) as u128;
+    let s = e as i128 - width as i128 + 2 - zeros as i128;
+    if s < 0 {
+        let g = (-s) as u128;
+        if g >= 1 << 62 {
+            out_of_memory();
+        }
+        return (m.clone(), Natural::from(odd), g as u64);
+    }
+    let s = s as u64;
+    if s < 2 {
+        return (m << s, Natural::from(odd), 0);
+    }
+    let d = Natural::from(odd);
+    let low = m.div_rem(&d).1;
+    let rest = (low * Natural::from(power_modulo(s - 2, odd))).div_rem(&d).1;
+    (rest << 2u64, d, 0)
+}
+
+impl Float {
+    /// The function `wave` of `y = (r / D) (π/2)`, for `D = d · 2^g`, or its negative (if not `sign`), rounded to `prec` bits by `rm`.
+    fn turn_loop<level l>(wave: Wave, sign: bool, r: &Natural, d: &Natural, g: u64, lift: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 1 ≤ d.now }
+        requires g_small { g < 2 ^ 62 }
+        requires regular { regular r.now (d.now * 2 ^ g) ≡ true }
+        requires placed { Placed_part r.now (d.now * 2 ^ g) lift }
+        requires lifted { r.now * 2 ^ lift ≤ d.now * 2 ^ g }
+        requires lift_small { lift < 2 ^ 54 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let t = scale(wave, lift, 0);
+        let (sine, cosine) = uses(wave);
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= TOO_MANY_BITS / 4 {
+                out_of_memory();
+            }
+            let w = long as u64;
+            let v = if sine { w + lift } else { w };
+            let y = part_near(r, d, g, w, v);
+            let (s, c) = sine_cosine(&y, v, w, lift, sine, cosine);
+            let x = quotient(wave, s, c, w);
+            if let Some(r) = Float::settle(sign, &x, guard, t, prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// The root of `a / b`, or its negative, rounded to `prec` bits by `rm`, if it isn't rational.
+    fn root_of<level l>(sign: bool, a: u64, b: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires b_pos { 1 ≤ b }
+        requires low { b ≤ 4 * a }
+        requires high { a < 4 * b }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (v : ℝ) (zs : Bool) → Reals.◌≤◌ (rat (0 // 1)) v → Reals.◌*◌ (Reals.◌*◌ v v) (rat (b // 1)) ≡ rat (a // 1) → Apart v
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign v))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let k = prec + 1;
+        let c = ((Natural::from(a) << (2 * k)) / Natural::from(b)).floor_sqrt();
+        Float::round_signed_cell(sign, c, -(k as i128), prec, rm)
+    }
+
+    /// `√5 + 1` (`plus`) or `√5 − 1`, or its `quarter`, or the negative of these, rounded to `prec` bits by `rm`.
+    fn golden<level l>(sign: bool, plus: bool, quarter: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (v : ℝ) (zs : Bool) → Golden v plus quarter → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign v))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let c = (Natural::Small(5) << (2 * prec)).floor_sqrt();
+        let one = Natural::Small(1) << prec;
+        let c = if plus { c + one } else { c - one };
+        let places = prec + if quarter { 2 } else { 0 };
+        Float::round_signed_cell(sign, c, -(places as i128), prec, rm)
+    }
+
+    /// `2^(e − 1)`, or its negative, exactly.
+    fn turn_power<level l>(sign: bool, e: i64, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires e_small { (pos 0 ≤ℤ e) × (e <ℤ pos 3) }
+        ensures { (rm : Rounding) (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (rat (Big.signed sign (pow2 (e -ℤ pos 1)))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (Float::power(sign, e, prec), Ordering::Equal)
+    }
+
+    /// The function of `π/4`.
+    fn turn_half<level l>(wave: Wave, sign: bool, r: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires r_pos { 1 ≤ r.now }
+        requires half { 2 * r.now ≡ d.now * 2 ^ g }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match wave {
+            Wave::Sine => Float::root_of(sign, 1, 2, prec, rm),
+            Wave::Cosine => Float::root_of(sign, 1, 2, prec, rm),
+            Wave::Tangent => Float::turn_power(sign, 1, prec),
+            Wave::Cotangent => Float::turn_power(sign, 1, prec),
+            Wave::Secant => Float::root_of(sign, 2, 1, prec, rm),
+            Wave::Cosecant => Float::root_of(sign, 2, 1, prec, rm),
+        }
+    }
+
+    /// The function of `π/6`.
+    fn turn_third<level l>(wave: Wave, sign: bool, r: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires r_pos { 1 ≤ r.now }
+        requires third { 3 * r.now ≡ d.now * 2 ^ g }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match wave {
+            Wave::Sine => Float::turn_power(sign, 0, prec),
+            Wave::Cosine => Float::root_of(sign, 3, 4, prec, rm),
+            Wave::Tangent => Float::root_of(sign, 1, 3, prec, rm),
+            Wave::Cotangent => Float::root_of(sign, 3, 1, prec, rm),
+            Wave::Secant => Float::root_of(sign, 4, 3, prec, rm),
+            Wave::Cosecant => Float::turn_power(sign, 2, prec),
+        }
+    }
+
+    /// The same for every `y` other than 0.
+    fn turn_part<level l>(wave: Wave, sign: bool, r: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires r_pos { 1 ≤ r.now }
+        requires half { 2 * r.now ≤ d.now * 2 ^ g }
+        requires den_pos { 1 ≤ d.now }
+        requires g_small { g < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let br = r.significant_bits();
+        let bd = d.significant_bits() + g as u128;
+        let lift = bd - br - 1;
+        if lift <= 1 {
+            let whole = d << g;
+            if (r << 1u64) == whole {
+                return Float::turn_half(wave, sign, r, d, g, prec, rm);
+            }
+            if (r * &Natural::Small(3)) == whole {
+                return Float::turn_third(wave, sign, r, d, g, prec, rm);
+            }
+        }
+        if lift <= 2 {
+            let k = fifths(r, d, g);
+            match wave {
+                Wave::Sine => {
+                    if k == 1 {
+                        return Float::golden(sign, false, true, prec, rm);
+                    }
+                }
+                Wave::Cosecant => {
+                    if k == 1 {
+                        return Float::golden(sign, true, false, prec, rm);
+                    }
+                }
+                Wave::Cosine => {
+                    if k == 2 {
+                        return Float::golden(sign, true, true, prec, rm);
+                    }
+                }
+                Wave::Secant => {
+                    if k == 2 {
+                        return Float::golden(sign, false, false, prec, rm);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if 2 * lift > prec as u128 + 3 {
+            match wave {
+                Wave::Cosine => {
+                    return Float::round_next_to_power(sign, true, 0, prec, rm);
+                }
+                Wave::Secant => {
+                    return Float::round_next_to_power(sign, false, 0, prec, rm);
+                }
+                _ => {}
+            }
+        }
+        if lift >= TOO_MANY_BITS / 4 {
+            out_of_memory();
+        }
+        Float::turn_loop(wave, sign, r, d, g, lift as u64, prec, rm)
+    }
+
+    /// The function after a whole number `j` of quarter turns.
+    fn turn_whole<level l>(wave: Wave, positive: bool, j: &Natural, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { (rm : Rounding) → specs.Range.FitsVal {R = ℝ} prec rm (placed_zero wave positive j.now) (some (placed_value wave positive j.now true 0 1)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let odd = j.bit_at(0);
+        let up = !j.bit_at(1);
+        let turned = positive == up;
+        match wave {
+            Wave::Sine => if odd { Float::turn_power(turned, 1, prec) } else { (Float::Zero(positive), Ordering::Equal) },
+            Wave::Cosine => if odd { (Float::Zero(true), Ordering::Equal) } else { Float::turn_power(up, 1, prec) },
+            Wave::Tangent => if odd { (Float::Infinity(turned), Ordering::Equal) } else { (Float::Zero(turned), Ordering::Equal) },
+            Wave::Cotangent => if odd { (Float::Zero(turned), Ordering::Equal) } else { (Float::Infinity(turned), Ordering::Equal) },
+            Wave::Secant => if odd { (Float::Infinity(true), Ordering::Equal) } else { Float::turn_power(up, 1, prec) },
+            Wave::Cosecant => if odd { Float::turn_power(turned, 1, prec) } else { (Float::Infinity(positive), Ordering::Equal) },
+        }
+    }
+
+    /// The function after `j ± r / D` quarter turns, for an `x` that is `positive` or not.
+    fn turn_placed<level l>(wave: Wave, positive: bool, j: &Natural, above: bool, r: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires half { 2 * r.now ≤ d.now * 2 ^ g }
+        requires den_pos { 1 ≤ d.now }
+        requires g_small { g < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (placed_value wave positive j.now above r.now (d.now * 2 ^ g))) }
+        ensures { (zs : Bool) → (r.now ≡ 0 → zs ≡ placed_zero wave positive j.now) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (placed_value wave positive j.now above r.now (d.now * 2 ^ g))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if r == &Natural::Small(0) {
+            return Float::turn_whole(wave, positive, j, prec);
+        }
+        let sign = sign_out(positive, wave, sign_of(wave, j, above));
+        Float::turn_part(inner_of(wave, j.bit_at(0)), sign, r, d, g, prec, rm)
+    }
+
+    /// The function after `± n / D` quarter turns, or after any whole number of turns more, for `D = d · 2^g`.
+    fn turn_fraction<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 1 ≤ d.now }
+        requires g_small { g < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { (T : ℚ) × Whole_turns n.now (d.now * 2 ^ g) T × specs.Range.allows_exact prec rm (some (turn wave positive (Big.signed positive T))) }
+        ensures {
+            (T : ℚ) → Whole_turns n.now (d.now * 2 ^ g) T
+            → specs.Range.FitsVal {R = ℝ} prec rm (turn_zero wave positive (Big.signed positive T)) (some (turn wave positive (Big.signed positive T))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (j, above, r) = nearest_quarter(n, d, g);
+        Float::turn_placed(wave, positive, &j, above, &r, d, g, prec, rm)
+    }
+
+    /// The function of `2 π x / u` for a finite float `x` other than 0.
+    fn turn_finite<level l>(wave: Wave, sign: bool, e: i64, p: u64, m: &Natural, u: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires u_pos { 1 ≤ u }
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires exact { specs.Range.allows_exact prec rm (some (turn wave sign (quarters u (Big.finite_value sign e p m.now)))) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (turn_zero wave sign (quarters u (Big.finite_value sign e p m.now)))
+              (some (turn wave sign (quarters u (Big.finite_value sign e p m.now)))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (n, d, g) = quarters_of(e, p, m, u);
+        Float::turn_fraction(wave, sign, &n, &d, g, prec, rm)
+    }
+
+    /// The function of `2 π x / u` for every float `x`.
+    pub(crate) fn turn_of_float<level l>(wave: Wave, x: &Float, u: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (with_period wave u x.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (with_period_zero wave u x.now) (with_period wave u x.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if u == 0 {
+            return (Float::NaN, Ordering::Equal);
+        }
+        match x {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(_) => (Float::NaN, Ordering::Equal),
+            Float::Zero(s) => Float::turn_whole(wave, *s, &Natural::Small(0), prec),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::turn_finite(wave, *sign, *e, *p, m, u, prec, rm),
+        }
+    }
+
+    /// The function of `2 π q / u` for a rational number `q`.
+    pub(crate) fn turn_of_rational<level l>(wave: Wave, q: &Rational, u: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_with_period wave u q.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (rational_with_period_zero wave u q.now) (rational_with_period wave u q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if u == 0 {
+            return (Float::NaN, Ordering::Equal);
+        }
+        let (positive, n, d) = q.sign_and_parts_ref();
+        Float::turn_fraction(wave, positive, &(n << 2u64), &(d * &Natural::from(u)), 0, prec, rm)
+    }
+
+    /// The function `wave` of `y`, or its negative, from `x`, which is near it (or near `2^lift` times it), if that is enough.
+    fn turn_settled<level l>(wave: Wave, sign: bool, r: &Natural, d: &Natural, g: u64, lift: u64, x: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 1 ≤ d.now }
+        requires g_small { g < 2 ^ 62 }
+        requires regular { regular r.now (d.now * 2 ^ g) ≡ true }
+        requires placed { Placed_part r.now (d.now * 2 ^ g) lift }
+        requires lifted { r.now * 2 ^ lift ≤ d.now * 2 ^ g }
+        requires lift_small { lift < 2 ^ 54 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires near { Near (grown wave r.now (d.now * 2 ^ g) lift) (2 ^ 33) (2 ^ 33) (prec + 66) x.now }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign (inner wave r.now (d.now * 2 ^ g))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match Float::settle(sign, x, 63, scale(wave, lift, 0), prec, rm) {
+            Some(r) => r,
+            None => Float::turn_loop(wave, sign, r, d, g, lift, prec, rm),
+        }
+    }
+
+    /// The sine and the cosine after `j ± r / D` quarter turns. If neither is a special case, one try gives both; where it isn't enough for one
+    /// of them, that one is computed alone.
+    fn turn_both<level l>(positive: bool, j: &Natural, above: bool, r: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires half { 2 * r.now ≤ d.now * 2 ^ g }
+        requires den_pos { 1 ≤ d.now }
+        requires g_small { g < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact_sine { specs.Range.allows_exact prec rm (some (placed_value Sine positive j.now above r.now (d.now * 2 ^ g))) }
+        requires exact_cosine { specs.Range.allows_exact prec rm (some (placed_value Cosine positive j.now above r.now (d.now * 2 ^ g))) }
+        ensures sine {
+            (zs : Bool) → (r.now ≡ 0 → zs ≡ placed_zero Sine positive j.now)
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (placed_value Sine positive j.now above r.now (d.now * 2 ^ g))) (result.0, result.2)
+        }
+        ensures cosine {
+            (zs : Bool) → (r.now ≡ 0 → zs ≡ placed_zero Cosine positive j.now)
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (placed_value Cosine positive j.now above r.now (d.now * 2 ^ g))) (result.1, result.3)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let br = r.significant_bits();
+        let bd = d.significant_bits() + g as u128;
+        // For no angle, 45 or 30 degrees, or a cosine next to 1.
+        let special = br == 0 || 2 * (bd - br - 1) > prec as u128 + 3 || is_30_or_45(r, d, g, bd - br - 1);
+        if special {
+            let (s, a) = Float::turn_placed(Wave::Sine, positive, j, above, r, d, g, prec, rm);
+            let (c, b) = Float::turn_placed(Wave::Cosine, positive, j, above, r, d, g, prec, rm);
+            return (s, c, a, b);
+        }
+        let lift = bd - br - 1;
+        let long = prec as u128 + 66;
+        if long >= TOO_MANY_BITS / 4 || lift >= TOO_MANY_BITS / 4 {
+            out_of_memory();
+        }
+        let lift = lift as u64;
+        let w = long as u64;
+        let v = w + lift;
+        let y = part_near(r, d, g, w, v);
+        let (p, q) = sine_cosine(&y, v, w, lift, true, true);
+        let sine = sign_out(positive, Wave::Sine, sign_of(Wave::Sine, j, above));
+        let cosine = sign_out(positive, Wave::Cosine, sign_of(Wave::Cosine, j, above));
+        let odd = j.bit_at(0);
+        let (x, z) = if odd { (q, p) } else { (p, q) };
+        let (s, a) = Float::turn_settled(inner_of(Wave::Sine, odd), sine, r, d, g, lift, &x, prec, rm);
+        let (c, b) = Float::turn_settled(inner_of(Wave::Cosine, odd), cosine, r, d, g, lift, &z, prec, rm);
+        (s, c, a, b)
+    }
+
+    /// The sine and the cosine after `± n / D` quarter turns, or after any whole number of turns more, for `D = d · 2^g`.
+    fn turn_fraction_both<level l>(positive: bool, n: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 1 ≤ d.now }
+        requires g_small { g < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact_sine { (T : ℚ) × Whole_turns n.now (d.now * 2 ^ g) T × specs.Range.allows_exact prec rm (some (turn Sine positive (Big.signed positive T))) }
+        requires exact_cosine { (T : ℚ) × Whole_turns n.now (d.now * 2 ^ g) T × specs.Range.allows_exact prec rm (some (turn Cosine positive (Big.signed positive T))) }
+        ensures sine {
+            (T : ℚ) → Whole_turns n.now (d.now * 2 ^ g) T
+            → specs.Range.FitsVal {R = ℝ} prec rm (turn_zero Sine positive (Big.signed positive T)) (some (turn Sine positive (Big.signed positive T))) (result.0, result.2)
+        }
+        ensures cosine {
+            (T : ℚ) → Whole_turns n.now (d.now * 2 ^ g) T
+            → specs.Range.FitsVal {R = ℝ} prec rm (turn_zero Cosine positive (Big.signed positive T)) (some (turn Cosine positive (Big.signed positive T))) (result.1, result.3)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (j, above, r) = nearest_quarter(n, d, g);
+        Float::turn_both(positive, &j, above, &r, d, g, prec, rm)
+    }
+
+    /// The sine and the cosine of `2 π x / u` for a finite float `x` other than 0.
+    fn turn_finite_both<level l>(sign: bool, e: i64, p: u64, m: &Natural, u: u64, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires u_pos { 1 ≤ u }
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires exact_sine { specs.Range.allows_exact prec rm (some (turn Sine sign (quarters u (Big.finite_value sign e p m.now)))) }
+        requires exact_cosine { specs.Range.allows_exact prec rm (some (turn Cosine sign (quarters u (Big.finite_value sign e p m.now)))) }
+        ensures sine {
+            specs.Range.FitsVal {R = ℝ} prec rm (turn_zero Sine sign (quarters u (Big.finite_value sign e p m.now)))
+              (some (turn Sine sign (quarters u (Big.finite_value sign e p m.now)))) (result.0, result.2)
+        }
+        ensures cosine {
+            specs.Range.FitsVal {R = ℝ} prec rm (turn_zero Cosine sign (quarters u (Big.finite_value sign e p m.now)))
+              (some (turn Cosine sign (quarters u (Big.finite_value sign e p m.now)))) (result.1, result.3)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (n, d, g) = quarters_of(e, p, m, u);
+        Float::turn_fraction_both(sign, &n, &d, g, prec, rm)
+    }
+
+    /// The sine and the cosine of `2 π x / u` for every float `x`.
+    pub(crate) fn turn_both_of_float<level l>(x: &Float, u: u64, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact_sine { specs.Range.allows_exact prec rm (with_period Sine u x.now) }
+        requires exact_cosine { specs.Range.allows_exact prec rm (with_period Cosine u x.now) }
+        ensures sine { specs.Range.FitsVal {R = ℝ} prec rm (with_period_zero Sine u x.now) (with_period Sine u x.now) (result.0, result.2) }
+        ensures cosine { specs.Range.FitsVal {R = ℝ} prec rm (with_period_zero Cosine u x.now) (with_period Cosine u x.now) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if u == 0 {
+            return (Float::NaN, Float::NaN, Ordering::Equal, Ordering::Equal);
+        }
+        match x {
+            Float::NaN => (Float::NaN, Float::NaN, Ordering::Equal, Ordering::Equal),
+            Float::Infinity(_) => (Float::NaN, Float::NaN, Ordering::Equal, Ordering::Equal),
+            Float::Zero(s) => (Float::Zero(*s), Float::one_prec(prec), Ordering::Equal, Ordering::Equal),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::turn_finite_both(*sign, *e, *p, m, u, prec, rm),
+        }
+    }
+
+    /// The sine and the cosine of `2 π q / u` for a rational number `q`.
+    pub(crate) fn turn_both_of_rational<level l>(q: &Rational, u: u64, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact_sine { specs.Range.allows_exact prec rm (rational_with_period Sine u q.now) }
+        requires exact_cosine { specs.Range.allows_exact prec rm (rational_with_period Cosine u q.now) }
+        ensures sine { specs.Range.FitsVal {R = ℝ} prec rm (rational_with_period_zero Sine u q.now) (rational_with_period Sine u q.now) (result.0, result.2) }
+        ensures cosine { specs.Range.FitsVal {R = ℝ} prec rm (rational_with_period_zero Cosine u q.now) (rational_with_period Cosine u q.now) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if u == 0 {
+            return (Float::NaN, Float::NaN, Ordering::Equal, Ordering::Equal);
+        }
+        let (positive, n, d) = q.sign_and_parts_ref();
+        Float::turn_fraction_both(positive, &(n << 2u64), &(d * &Natural::from(u)), 0, prec, rm)
+    }
+}

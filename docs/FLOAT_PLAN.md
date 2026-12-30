@@ -546,7 +546,13 @@ Next, in order:
      and a file of forms for each), in all of Malachite's forms, of floats and of rationals. They end for all operands: `float/lemmas/CosApart.antt` proves by Hermite's method
      that `cos q` is apart from every rational for `q ≠ 0`, and `TrigApart.antt` derives the others. They agree with Malachite's repository version (commit `3fc9838e1`) in five
      rounding modes, to 70,000 bits, on three sets of operands (`benches/float_trig`): random, short, tiny, huge, and next to multiples of `π/2`.
-     Next: the same of multiples of `π` and with a period (`sin_pi`, `sin_with_period`), then the inverse functions.
+   - **The same seven with a period and of multiples of `π`** (`sin_with_period`, `sin_pi` and their like): **done** (`float/src/turns.rt`, and two files of forms for each), in all
+     of Malachite's forms, of floats and of rationals. `specs/Turns.antt` states them: an exact fraction of a quarter turn, the value there, and the signs of zeros and infinities. They
+     end for all operands: apart from the angles of 0, 30, 45 and 90 degrees, which are answered exactly or by one square root, `2 cos (2 π q)` is no rational number.
+     `lemmas/Niven.antt` proves that by the Chebyshev recurrence, and `lemmas/Golden.antt` the values at 18 and 36 degrees. They agree with Malachite's repository version (commit
+     `3fc9838e1`) in five rounding modes, to 20,000 bits, on five sets of operands (`benches/float_turns`): special values, small fractions of a turn, random, tiny, huge, and next to
+     multiples of a 24th of a turn.
+     Next: the inverse functions (`asin`, `acos`, `atan`, `acot`, `asec`, `acsc`, `atan2`), also with a period and as multiples of `π`.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from

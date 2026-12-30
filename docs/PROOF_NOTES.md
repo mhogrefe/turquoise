@@ -2788,3 +2788,20 @@ the Toom-3 notes:
   to 1.09 ms.
 - **A comparison that can't fail proves nothing.** Two reruns of the hashes compared old files, because an argument with a space had swallowed the redirection, and one timing used an old binary, because
   `grep success` also finds "did NOT complete successfully". Delete the outputs first, and go by exit codes.
+
+## Parts of a turn (2026-12-30)
+
+- **State the value where the code finds it.** `turn-is` turns "sine of `2 π x / u`" into `placed_value`, a value by `j`, `above`, `r` and `D`, once and for all six functions. The code's
+  contracts speak only of `placed_value`, and the public ones only of the spec.
+- **"Up to whole turns" as a claim** (`Whole_turns n D T`: `T` is `n / D` and some multiple of 4) let `quarters_of` reduce a huge float modulo 4 in three different ways, with one contract.
+- **A test for "regular" as a `Bool`** (`regular r D ≡ true`) is one hypothesis that every lemma takes, and that the loop's measure can compute with: in its other case the number of
+  tries is 0.
+- **Decide the exact cases first and only from the lengths.** `D ≥ 2^lift r` says that an angle with `lift ≥ 2` is neither 30 nor 45 degrees, so most angles need no comparison. The first version
+  of `sin_cos` took every angle of `lift ≤ 1` for special and computed the two values apart: correct, proved, and half as fast. The timing with another exponent showed it.
+- **Compare the special angles with the other library too.** Random operands never meet 18 degrees. There Malachite took 0.25 µs and the loop 0.62, at 65,536 bits 0.27 against 10 ms. The proof
+  of `4 sin² 18° + 2 sin 18° = 1` took little: `cos 3η = sin 2η`, one cancellation, and `lin` for the rest.
+- **Reuse a strict cell.** `√5 ± 1` lies in the cell of `⌊2^k √5⌋ ± 2^k`, because adding `2^k` to both ends keeps `<`. No second argument about irrationality is needed.
+- **A public definition that a proof must see through** can't be `pub` alone from another module: `abbrev pub`.
+- **`in-Cosine` becomes `in-Cosine-wave`** when a function matches the same value twice. Adding a `match` above another renames the facts of the one below.
+- **Repeat timings before believing them.** For some minutes the machine took twice as long for everything from 8,192 bits on. Interleave the runs of the two programs and take the best of
+  three.
