@@ -1,0 +1,471 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The six inverse hyperbolic functions (the area functions), correctly rounded: what they have in common. They go by the names of the
+//! trigonometric ones, as `Wave`s, and a function of `x` such as `acoth` is the function `atanh` of `1 / x`.
+//!
+//! All are logarithms: `asinh x = ln (x + √(x² + 1))`, `acosh x = ln (x + √(x² − 1))` and `atanh x = 1/2 ln ((1 + x) / (1 − x))`. A try takes
+//! one square root for the first two and none for the third, whose logarithm is of a rational number. A small result, about `2^(−k)`,
+//! needs `k` more bits, and comes from the series of the logarithm if `k` is large. If `x` is larger yet, there is no root either:
+//! `x + √(x² ± 1)` is as good as `2 x`. If it is smaller, the function is as good as `x`.
+//!
+//! A try computes the function to a few more bits than the precision asks for, and `Float::settle` tells whether it is enough. If not, the
+//! next try takes twice as many. No value at a rational number is rational but 0 (`lemmas/AreaApart.antt`), so some try is the last one.
+
+use base::arithmetic::{FloorSqrt, SaturatingSub, Square};
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::agm_rational::{at_least, binade, leading};
+use crate::ln::ln_by_exp;
+use crate::ln_fixed::log_series;
+use crate::trig::Wave;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.float.types use Cosine, Sine, Tangent };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.Area use Fitting, Placed, Regular, area as value_of, area_at_infinity as at_infinity, area_at_zero as at_zero, area_of as float_value, area_scale as scaled_by, area_zero_sign, positive_area, under_root, rational_area as rational_value };
+ghost { from Rattle.float.specs.Arcs use arc_sign };
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from Rattle.float.specs.Ln use ln, over, under };
+ghost { from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ◌-ℤ◌ };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from std.Option use some };
+
+/// How many bits `k` has.
+#[total]
+fn length(k: u64) -> u64
+    ensures { result ≡ specs.ExpFixed.bits k }
+{
+    (64 - k.leading_zeros()) as u64
+}
+
+/// `(n / d) 2^u` as a fraction of natural numbers.
+#[total]
+fn fraction(n: &Natural, d: &Natural, u: i128) -> (Natural, Natural)
+    ensures num { result.0 ≡ over n.now u }
+    ensures den { result.1 ≡ under d.now u }
+{
+    let k = u.unsigned_abs();
+    if k >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    if u >= 0 { (n << k, d.clone()) } else { (n.clone(), d << k) }
+}
+
+/// Whether the series of the logarithm of `1 + 2^(−k)` gives `v` bits sooner than an exponential does. It takes at most `v / (2 k)` terms,
+/// each a short product and a division by a small number.
+#[total]
+fn few_terms(k: u64, v: u64) -> bool
+    requires k_small { k < 2 ^ 53 }
+    ensures { result ≡ true → 9 ≤ k }
+{
+    k >= 9 && 32 * k >= v
+}
+
+/// By which power of 2 a try multiplies the function.
+#[total]
+fn scale(f: Wave, large: bool, k: u64) -> i128
+    requires k_small { k < 2 ^ 60 }
+    ensures { result ≡ scaled_by f large k }
+{
+    if !large {
+        return k as i128;
+    }
+    match f {
+        Wave::Tangent => 1 - length(k) as i128,
+        _ => -(length(k + 1) as i128),
+    }
+}
+
+/// Where the function of `x = (n / d) 2^u` lies: `true` and about the logarithm to base 2 of what it is the logarithm of, or `false` and by
+/// how many places it is small. `x` is in the binade `g`.
+#[total]
+fn place(f: Wave, n: &Natural, d: &Natural, u: i128, g: i128) -> (bool, u64)
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires in_binade { specs.AgmRational.InBinade (n.now // d.now) (g +ℤ pos 1 -ℤ u) }
+    requires g_small { (negsuc (2 ^ 59) <ℤ g) × (g <ℤ pos (2 ^ 59)) }
+    requires fitting { (negsuc (2 ^ 57) <ℤ g +ℤ pos 1 -ℤ u) × (g +ℤ pos 1 -ℤ u <ℤ pos (2 ^ 57)) }
+    requires regular { Regular f (value n.now d.now u) }
+    ensures placed { Placed f result.0 result.1 n.now d.now u }
+    ensures fitting { Fitting f result.0 result.1 u }
+{
+    match f {
+        Wave::Cosine => {
+            if g >= 1 {
+                return (true, g as u64);
+            }
+            let (a, c) = fraction(n, d, u);
+            let j = binade(&(&a).saturating_sub(&c), &c);
+            (false, ((1 - j) / 2) as u64)
+        }
+        Wave::Tangent => {
+            if g <= -2 {
+                return (false, (-1 - g) as u64);
+            }
+            let (a, c) = fraction(n, d, u);
+            let j = binade(&(&c + &a), &c.saturating_sub(a));
+            (true, (j - 1) as u64)
+        }
+        _ => if g >= 0 { (true, g as u64) } else { (false, (-1 - g) as u64) },
+    }
+}
+
+/// `ln (m / 2^s)`.
+#[total]
+fn ln_above(m: &Natural, s: u64, v: u64) -> Natural
+    requires large { 2 ^ s ≤ m.now }
+    requires v_low { 36 ≤ v }
+    requires v_high { v ≤ 2 ^ 54 }
+    ensures { Near (ln (m.now // 2 ^ s)) (2 ^ 33) (2 ^ 33) v result }
+{
+    let b = m.significant_bits();
+    if b >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    ln_by_exp(true, b as u64 - 1 - s, m, &Natural::Small(1), b as i128, v)
+}
+
+/// The integer part of `√(q² ± 4^s)`, with `+` for the sine.
+#[total]
+fn root(f: Wave, q: &Natural, s: u64) -> Natural
+    requires s_small { s < 2 ^ 56 }
+    ensures low { result * result ≤ under_root f (q.now * q.now) (2 ^ s) }
+    ensures high { under_root f (q.now * q.now) (2 ^ s) < (result + 1) * (result + 1) }
+{
+    let one = Natural::Small(1) << (2 * s);
+    let square = q.square();
+    let below = match f {
+        Wave::Sine => square + one,
+        _ => square.saturating_sub(one),
+    };
+    below.floor_sqrt()
+}
+
+/// The inverse sine or cosine of `x = (n / d) 2^u` times the power of 2 of `scale`.
+#[total]
+fn root_near(f: Wave, n: &Natural, d: &Natural, u: i128, large: bool, k: u64, w: u64) -> Natural
+    requires one { (f ≡ Sine) ⊎ (f ≡ Cosine) }
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires regular { Regular f (value n.now d.now u) }
+    requires placed { Placed f large k n.now d.now u }
+    requires fitting { Fitting f large k u }
+    requires w_low { 67 ≤ w }
+    requires w_high { w < 2 ^ 53 }
+    requires k_small { k < 2 ^ 60 }
+    requires k_few { large ≡ false → k < 2 ^ 53 }
+    ensures { Near (Reals.◌*◌ (rat (Big.pow2 (scaled_by f large k))) (positive_area f (value n.now d.now u))) (2 ^ 34) (2 ^ 34) w result }
+{
+    if large {
+        let v = w - length(k + 1);
+        if 2 * k >= w {
+            // As good as `2 x`.
+            return ln_by_exp(true, k + 1, n, d, k as i128 + 1 - u, v);
+        }
+        let s = w - k;
+        let q = leading(n, d, u + s as i128);
+        let r = root(f, &q, s);
+        return ln_above(&(q + r), s, v);
+    }
+    let v = w + k;
+    let sine = match f {
+        Wave::Sine => true,
+        _ => false,
+    };
+    if sine && 2 * k >= w {
+        // As good as `x`.
+        return leading(n, d, u + v as i128);
+    }
+    let s = if sine { v } else { v + k };
+    let q = leading(n, d, u + s as i128);
+    let r = root(f, &q, s);
+    if few_terms(k, v) {
+        let one = Natural::Small(1) << s;
+        return if sine { log_series(&q, &(one + r), v) } else { log_series(&r, &(one + q), v) };
+    }
+    ln_above(&(q + r), s, v)
+}
+
+/// The inverse tangent of `x = (n / d) 2^u` times the power of 2 of `scale`.
+#[total]
+fn ratio_near(n: &Natural, d: &Natural, u: i128, large: bool, k: u64, w: u64) -> Natural
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires regular { Regular Tangent (value n.now d.now u) }
+    requires placed { Placed Tangent large k n.now d.now u }
+    requires fitting { Fitting Tangent large k u }
+    requires w_low { 67 ≤ w }
+    requires w_high { w < 2 ^ 53 }
+    requires k_small { k < 2 ^ 60 }
+    requires k_few { large ≡ false → k < 2 ^ 53 }
+    ensures { Near (Reals.◌*◌ (rat (Big.pow2 (scaled_by Tangent large k))) (positive_area Tangent (value n.now d.now u))) (2 ^ 34) (2 ^ 34) w result }
+{
+    if !large && 2 * k >= w {
+        // As good as `x`.
+        return leading(n, d, u + (w + k) as i128);
+    }
+    let (a, c) = fraction(n, d, u);
+    if large {
+        let top = &c + &a;
+        return ln_by_exp(true, k, &top, &c.saturating_sub(a), k as i128 + 1, w - length(k));
+    }
+    let v = w + k - 1;
+    if few_terms(k, v) {
+        return log_series(&a, &c, v);
+    }
+    let top = &c + &a;
+    let low = c.saturating_sub(a);
+    let e = if at_least(&top, &(&low << 1)) { 1 } else { 0 };
+    ln_by_exp(true, e, &top, &low, e as i128 + 1, v)
+}
+
+/// The inverse of the sine, the cosine or the tangent (`f`) of `x = (n / d) 2^u` times the power of 2 of `scale`.
+#[total]
+fn area_near(f: Wave, n: &Natural, d: &Natural, u: i128, large: bool, k: u64, w: u64) -> Natural
+    requires one { (f ≡ Sine) ⊎ (f ≡ Cosine) ⊎ (f ≡ Tangent) }
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires regular { Regular f (value n.now d.now u) }
+    requires placed { Placed f large k n.now d.now u }
+    requires fitting { Fitting f large k u }
+    requires w_low { 67 ≤ w }
+    requires w_high { w < 2 ^ 53 }
+    requires k_small { k < 2 ^ 60 }
+    requires k_few { large ≡ false → k < 2 ^ 53 }
+    ensures { Near (Reals.◌*◌ (rat (Big.pow2 (scaled_by f large k))) (positive_area f (value n.now d.now u))) (2 ^ 34) (2 ^ 34) w result }
+{
+    match f {
+        Wave::Tangent => ratio_near(n, d, u, large, k, w),
+        _ => root_near(f, n, d, u, large, k, w),
+    }
+}
+
+impl Float {
+    /// The function `f`, one of the first three, of `x = (n / d) 2^u`, where it is a positive number, rounded to `prec` bits by `rm`; or the
+    /// negative of that.
+    fn area_loop<level l>(f: Wave, positive: bool, n: &Natural, d: &Natural, u: i128, large: bool, k: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires one { (f ≡ Sine) ⊎ (f ≡ Cosine) ⊎ (f ≡ Tangent) }
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+        requires regular { Regular f (value n.now d.now u) }
+        requires placed { Placed f large k n.now d.now u }
+        requires fitting { Fitting f large k u }
+        requires k_small { k < 2 ^ 60 }
+        requires k_few { large ≡ false → k < 2 ^ 53 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed positive (positive_area f (value n.now d.now u))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let t = scale(f, large, k);
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= TOO_MANY_BITS / 8 {
+                out_of_memory();
+            }
+            let x = area_near(f, n, d, u, large, k, long as u64);
+            if let Some(r) = Float::settle(positive, &x, guard, t, prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// The same for an `x` in the binade `g`, which may be so small that the function is next to it.
+    fn area_regular<level l>(f: Wave, positive: bool, n: &Natural, d: &Natural, u: i128, g: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires one { (f ≡ Sine) ⊎ (f ≡ Cosine) ⊎ (f ≡ Tangent) }
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+        requires in_binade { specs.AgmRational.InBinade (n.now // d.now) (g +ℤ pos 1 -ℤ u) }
+        requires g_small { (negsuc (2 ^ 59) <ℤ g) × (g <ℤ pos (2 ^ 59)) }
+        requires fitting { (negsuc (2 ^ 57) <ℤ g +ℤ pos 1 -ℤ u) × (g +ℤ pos 1 -ℤ u <ℤ pos (2 ^ 57)) }
+        requires regular { Regular f (value n.now d.now u) }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed positive (positive_area f (value n.now d.now u))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if -2 * g > prec as i128 + 3 {
+            // An `x` that is a short dyadic number is next to the result.
+            let bd = d.significant_bits();
+            if let Some(z) = d.trailing_zeros() {
+                let bn = n.significant_bits();
+                if bd >= 1 && z == bd - 1 && bn < 1 << 60 && bd < 1 << 60 {
+                    let t = u - z as i128;
+                    let long = bn + (prec as u128 + 2).saturating_sub(bn);
+                    if t + bn as i128 + long as i128 + 1 <= 0 {
+                        let below = match f {
+                            Wave::Tangent => false,
+                            _ => true,
+                        };
+                        return Float::round_next_to(positive, below, n, bn as u64, t, prec, rm);
+                    }
+                }
+            }
+        }
+        let (large, k) = place(f, n, d, u, g);
+        if k >= if large { 1 << 60 } else { 1 << 53 } {
+            out_of_memory();
+        }
+        Float::area_loop(f, positive, n, d, u, large, k, prec, rm)
+    }
+
+    /// The function `f`, one of the first three, of `± (n / d) 2^u`, for a positive fraction, rounded to `prec` bits by `rm`.
+    fn area_ratio<level l>(f: Wave, positive: bool, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires one { (f ≡ Sine) ⊎ (f ≡ Cosine) ⊎ (f ≡ Tangent) }
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (value_of f (Big.signed positive (value n.now d.now u))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (value_of f (Big.signed positive (value n.now d.now u))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let g = binade(n, d) - 1 + u;
+        match f {
+            Wave::Cosine => {
+                if !positive || g < 0 {
+                    return (Float::NaN, Ordering::Equal);
+                }
+                if g == 0 {
+                    let (a, c) = fraction(n, d, u);
+                    if a == c {
+                        return (Float::Zero(true), Ordering::Equal);
+                    }
+                }
+            }
+            Wave::Tangent => {
+                if g >= 0 {
+                    if g == 0 {
+                        let (a, c) = fraction(n, d, u);
+                        if a == c {
+                            return (Float::Infinity(positive), Ordering::Equal);
+                        }
+                    }
+                    return (Float::NaN, Ordering::Equal);
+                }
+            }
+            _ => {}
+        }
+        Float::area_regular(f, positive, n, d, u, g, prec, rm)
+    }
+
+    /// Every function `f` of `± (n / d) 2^u`, for a positive fraction, rounded to `prec` bits by `rm`.
+    fn area_fraction<level l>(f: Wave, positive: bool, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires u_small { (negsuc (2 ^ 57 - 1) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (value_of f (Big.signed positive (value n.now d.now u))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (value_of f (Big.signed positive (value n.now d.now u))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match f {
+            Wave::Sine => Float::area_ratio(Wave::Sine, positive, n, d, u, prec, rm),
+            Wave::Cosine => Float::area_ratio(Wave::Cosine, positive, n, d, u, prec, rm),
+            Wave::Tangent => Float::area_ratio(Wave::Tangent, positive, n, d, u, prec, rm),
+            Wave::Cosecant => Float::area_ratio(Wave::Sine, positive, d, n, -u, prec, rm),
+            Wave::Secant => Float::area_ratio(Wave::Cosine, positive, d, n, -u, prec, rm),
+            Wave::Cotangent => Float::area_ratio(Wave::Tangent, positive, d, n, -u, prec, rm),
+        }
+    }
+
+    /// The function `f` of `±0`.
+    #[total]
+    fn area_zero<level l>(f: Wave, s: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (arc_sign f s) (at_zero f s) result }
+    {
+        match f {
+            Wave::Sine => (Float::Zero(s), Ordering::Equal),
+            Wave::Tangent => (Float::Zero(s), Ordering::Equal),
+            Wave::Secant => (Float::Infinity(true), Ordering::Equal),
+            Wave::Cosecant => (Float::Infinity(s), Ordering::Equal),
+            _ => (Float::NaN, Ordering::Equal),
+        }
+    }
+
+    /// The function `f` of `±∞`.
+    #[total]
+    fn area_infinity<level l>(f: Wave, s: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (arc_sign f s) (at_infinity f s) result }
+    {
+        match f {
+            Wave::Sine => (Float::Infinity(s), Ordering::Equal),
+            Wave::Cosine => if s { (Float::Infinity(true), Ordering::Equal) } else { (Float::NaN, Ordering::Equal) },
+            Wave::Cotangent => (Float::Zero(s), Ordering::Equal),
+            Wave::Cosecant => (Float::Zero(s), Ordering::Equal),
+            _ => (Float::NaN, Ordering::Equal),
+        }
+    }
+
+    /// The function `f` of every float.
+    pub(crate) fn area_of_float<level l>(f: Wave, x: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (float_value f x.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (area_zero_sign f x.now) (float_value f x.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match x {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => Float::area_infinity(f, *s, prec, rm),
+            Float::Zero(s) => Float::area_zero(f, *s, prec, rm),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => {
+                let width = *p as u128 + ((64 - *p % 64) % 64) as u128;
+                if width >= 1 << 56 {
+                    out_of_memory();
+                }
+                Float::area_fraction(f, *sign, m, &Natural::Small(1), *e as i128 - width as i128, prec, rm)
+            }
+        }
+    }
+
+    /// The function `f` of every rational number.
+    pub(crate) fn area_of_rational<level l>(f: Wave, q: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_value f q.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (rational_value f q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (positive, n, d) = q.sign_and_parts_ref();
+        if n.significant_bits() == 0 {
+            return Float::area_zero(f, true, prec, rm);
+        }
+        Float::area_fraction(f, positive, n, d, 0, prec, rm)
+    }
+}

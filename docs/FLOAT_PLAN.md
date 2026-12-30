@@ -561,7 +561,12 @@ Next, in order:
      of rationals. `specs/Hyperbolic.antt` states them with the reals' `exp`. They end for all operands: `cosh q` is irrational for every rational `q ≠ 0`, by the same integrals as `cos q`
      with other signs (`lemmas/CosApart.antt`), and the others follow from it (`lemmas/HyperbolicApart.antt`). They agree with Malachite's repository version (commit `3fc9838e1`) in five
      rounding modes, to 20,000 bits, on two sets of operands for each of the 14 functions (`benches/float_hyperbolic`).
-     Next: the inverse hyperbolic functions and the Gudermannian, then logarithms with a float or rational base, and more constants.
+   - **`asinh`, `acosh`, `atanh`, `acoth`, `asech` and `acsch`**: **done** (`float/src/area.rt`, and a file of forms for each), in all of Malachite's forms, of floats and of
+     rationals. `specs/Area.antt` states them with the reals' `ln` and square root. They end for all operands: no value at a rational number is rational but 0, since `sinh`
+     and `cosh` of a rational number other than 0 are irrational, and so is the logarithm of one other than 1 (`lemmas/AreaApart.antt`). They agree with Malachite's repository version (commit `3fc9838e1`) in five rounding modes,
+     to 20,000 bits, on four sets of operands for each of the 12 functions (`benches/float_area`): special values, short, random, tiny and huge ones, and next to ±1.
+     Next: the Gudermannian and its inverse, whose termination needs more than these integrals (an argument of the Lindemann–Weierstrass kind), then logarithms with a float or rational
+     base, and more constants.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from

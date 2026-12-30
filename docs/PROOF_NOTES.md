@@ -2829,3 +2829,18 @@ the Toom-3 notes:
 - **Reuse the shape of a file.** The entry points have the same steps as the trigonometric ones, so their proofs came from `proofs/TrigEntry.antt` by renaming, and only infinity, the far case and
   the loop for two functions were new. This works only if the code keeps the names of its variables.
 - **A tactic may have closed a goal that you prove by hand.** Then the module `needs` has no goal of that name, and the error is about scope. Delete the answer.
+
+## The inverse hyperbolic functions (2026-12-30)
+
+- **A function and its inverse share their irrationality.** If `asinh q` were a rational number `r ≠ 0`, then `sinh r = q` would be rational, which `lemmas/HyperbolicApart.antt` rules out. `acosh`
+  is the same, and `atanh` is half the logarithm of a rational number. The whole proof of termination was the equations between `exp`, `ln` and the root (`lemmas/AreaTop.antt`).
+- **Say where the operand lies in a predicate of its own.** `Placed` states what the search for the binade found, and every lemma about a try starts from it. The three functions, small and large,
+  are clauses of one definition, so the loop has one invariant for all.
+- **A bound can be true and still out of reach of the contract.** `ln_by_exp` wants a binade below `2^57`, which follows from the size of the operands, but `Placed` doesn't say it. It took a
+  second predicate, `Fitting`, passed from the entry point down. Look at the `requires` of the last function called before writing those of the first.
+- **Draft bounds are wrong at the ends.** The trial refused three of them: a try of `2^54` bits plus `k` was too long for `ln_by_exp`, `k + 1` could overflow, and so could `z + 1`.
+- **Give a lemma the fact that it uses.** Three lemmas about the series asked for `v ≤ 8 k`, the cut-off in the code, but used only `k ≥ 9`. Once they said that, the cut-off could move to `32 k` without
+  another proof, and small operands of `atanh` became faster. The test is now a function, `few_terms`, whose contract is just that fact.
+- **`known` differs from goal to goal of one function.** An answer can't be reused for a later goal of the same function, whose `known` has more fields. Put the case analysis into a type of its own
+  (`Before` in `proofs/AreaEntry.antt`), and prove the consequences from that.
+- **The special values are lemmas about `elim`.** `area_cosine q` decides `1 ≤ q` inside. Each lemma of `lemmas/AreaValues.antt` states the decision as an argument and refutes the wrong branch.

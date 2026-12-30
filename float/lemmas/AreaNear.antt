@@ -1,0 +1,276 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How near a try for an inverse hyperbolic function is (`src/area.rt`). `S = 2^s`, `y = S x`, `q` is the integer part of `y`, and `r` that
+-- of `√(q² ± S²)`.
+--
+-- * `q + r` is `S (x + R)` but for a few units (`sine-sum`, `cosine-sum`), and logarithms of numbers that are near each other are near each
+--   other (`near-by`): so `ln ((q + r) / S)` will do (`sine-log`, `cosine-log`).
+-- * If the result is small, the series takes `q / (S + r)` or `r / (S + q)` instead (`sine-series`, `cosine-series`).
+-- * If `x` is large, `ln (2 x)` will do (`far-log`), and if it is small, `x` itself (`sine-tiny`, `tangent-tiny`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use negative_part, pos, positive_part, ℤ, ◌+ℤ◌
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use pow2-add
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.float.specs.AgmRational use leading, value
+from Rattle.float.specs.Lemmas.AreaTop use Rooted, from-exp, root-le, sine-small, tangent-small
+from Rattle.float.specs.Lemmas.ExpFixed use loosen
+from Rattle.float.specs.Lemmas.Ln use exp-ln, fraction-back, value-fraction
+from Rattle.float.specs.Lemmas.LnRatio use log_series-near
+from Rattle.float.specs.Lemmas.Ratio use fraction-pos
+from Rattle.float.specs.Lemmas.Settles use Near
+from Rattle.float.specs.Lemmas.Taylor use floor-high, floor-low, whole-pos
+from Rattle.float.specs.Ln use ln, over, under
+from Rattle.float.specs.LnFixed use log_series
+from Rattle.float.types use Cosine, Sine, Tangent
+from native.Bits use two-pow-pos
+from native.Nat use mul-pos, pow-add
+from native.Rat use ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+use native.Rat as Q
+from reals.Analysis.Exp use exp, exp-add, exp_lower
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, algebra, fold-rat, not-≤_of_<, rat-mul, reify, ≤_of_<, ≤_refl, ≤_stable, ≤_trans
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole_mono, whole_nonneg, ≤_cases
+from reals.Solver.Linear use lin, multiple, of_≡, over as given, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub B₃₃ : ℝ
+B₃₃ = whole (2 ^ₙ 33)
+
+-- ---- logarithms of near numbers
+-- `V z ≤ m`, if `M z ≤ K` for an `M` from `B` on and `V K ≤ m B`.
+part : (V M B K m z : ℝ) → 𝟘 < B → B ≤ M → M * z ≤ K → V * K ≤ m * B → 𝟘 ≤ V → 𝟘 ≤ m → V * z ≤ m
+part V M B K m z b₀ bm h k v₀ m₀ = ≤_cases 𝟘 z (≤_stable _ _) (λ z₀. mul_cancel B _ _ (not-≤_of_< _ _ b₀) (up _ _ _ _ _ _ z₀ bm h k v₀)) (λ z₁. down _ _ _ z₁ v₀ m₀)
+  where
+    up : (V M B K m z : ℝ) → 𝟘 ≤ z → B ≤ M → M * z ≤ K → V * K ≤ m * B → 𝟘 ≤ V → B * (V * z) ≤ B * m
+    up = given (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ z bm h k v. lin (bm ✕ z ✕ v & h ✕ v & k) unfold follows in tt
+    down : (V m z : ℝ) → z ≤ 𝟘 → 𝟘 ≤ V → 𝟘 ≤ m → V * z ≤ m
+    down = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ z v m. lin (z ✕ v & m) unfold follows in tt
+
+-- `N (1 + (L − ℓ)) ≤ Y`, for `N = exp ℓ · S` and `Y = exp L · S`.
+grown : (L ℓ S N Y : ℝ) → exp ℓ * S ≡ N → exp L * S ≡ Y → 𝟘 ≤ N → N * (L - ℓ) ≤ Y - N
+grown L ℓ S N Y a b n₀ = go _ _ _ _ _ _ a b (ap exp (split L ℓ) ∙ exp-add ℓ (L - ℓ)) (exp_lower (L - ℓ)) n₀
+  where
+    split : (L ℓ : ℝ) → L ≡ ℓ + (L - ℓ)
+    split = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    go : (l e S N Y z : ℝ) {g : ℝ} → l * S ≡ N → e * S ≡ Y → e ≡ l * g → 𝟙 + z ≤ g → 𝟘 ≤ N → N * z ≤ Y - N
+    go l e S N Y z {g} = at l e S N Y z g
+      where
+        at : (l e S N Y z g : ℝ) → l * S ≡ N → e * S ≡ Y → e ≡ l * g → 𝟙 + z ≤ g → 𝟘 ≤ N → N * z ≤ Y - N
+        at = given (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d n.
+            lin (d ✕ n & multiple (var 6) (of_≡ a) & of_≡ b & multiple (var 2) (of_≡ c)) unfold follows in tt
+
+pub near-by : (L ℓ S N Y B K : ℝ) (v n : ℕ) → exp ℓ * S ≡ N → exp L * S ≡ Y → 𝟘 < B → B ≤ N → B ≤ Y → Y ≤ N + K → N ≤ Y + K
+    → whole (2 ^ₙ v) * K ≤ B₃₃ * B → Near ℓ (2 ^ₙ 33) (2 ^ₙ 33) v n → Near L (2 ^ₙ 34) (2 ^ₙ 34) v n
+near-by L ℓ S N Y B K v n a b b₀ bn by' yn ny k near =
+    let V₀ = whole_nonneg ℝ (2 ^ₙ v) in
+    let m₀ = whole_nonneg ℝ (2 ^ₙ 33) in
+    let B₀ = ≤_of_< _ _ b₀ in
+    let up = part _ N B K B₃₃ (L - ℓ) b₀ bn (≤_trans _ _ _ (grown L ℓ S N Y a b (≤_trans _ _ _ B₀ bn)) (shift _ _ _ yn)) k V₀ m₀ in
+    let dn = part _ Y B K B₃₃ (ℓ - L) b₀ by' (≤_trans _ _ _ (grown ℓ L S Y N b a (≤_trans _ _ _ B₀ by')) (shift _ _ _ ny)) k V₀ m₀ in
+    (low _ _ _ _ near.0 dn, high _ _ _ _ near.1 up)
+  where
+    shift : (Y N K : ℝ) → Y ≤ N + K → Y - N ≤ K
+    shift = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    low : (V L ℓ n : ℝ) → n ≤ V * ℓ + whole (2 ^ₙ 33) → V * (ℓ - L) ≤ whole (2 ^ₙ 33) → n ≤ V * L + whole (2 ^ₙ 34)
+    low = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a & b) unfold follows in tt
+    high : (V L ℓ n : ℝ) → V * ℓ ≤ n + whole (2 ^ₙ 33) → V * (L - ℓ) ≤ whole (2 ^ₙ 33) → V * L ≤ n + whole (2 ^ₙ 34)
+    high = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a & b) unfold follows in tt
+
+-- ---- the integer part of `y = S x`
+pub leading-floor : (n d s : ℕ) (u t : ℤ) → 0 <ₙ d → t ≡ u +ℤ pos s
+    → (whole {R = ℝ} (leading n d t) ≤ whole (2 ^ₙ s) * rat (value n d u)) × (whole {R = ℝ} (2 ^ₙ s) * rat (value n d u) ≤ whole (leading n d t) + 𝟙)
+leading-floor n d s u t dp te =
+    let a = over n t in
+    let c = under d t in
+    let c₁ : 1 ≤ₙ c = mul-pos {m = d} {n = 2 ^ₙ negative_part t} dp (two-pow-pos (negative_part t)) in
+    let y : whole (2 ^ₙ s) * rat (value n d u) ≡ rat (a // c) =
+        sym (rat-mul _ _) ∙ ap rat (Q.mul_comm _ _ ∙ Q.mul_assoc _ _ _ ∙ ap (λ z. n // d *ℚ z) (sym (pow2-add u (pos s)) ∙ ap pow2 (sym te)) ∙ value-fraction n d t) in
+    let c₀ = not-≤_of_< _ _ (whole-pos c c₁) in
+    let b = fraction-back a c c₁ in
+    ( subst⁻¹ (λ z. whole (leading n d t) ≤ z) y (mul_cancel (whole c) _ _ c₀ (low _ _ _ _ b (floor-low a c)))
+    , subst⁻¹ (λ z. z ≤ whole (leading n d t) + 𝟙) y (mul_cancel (whole c) _ _ c₀ (high _ _ _ _ b (floor-high a c c₁))) )
+  where
+    low : (c y a q : ℝ) → c * y ≡ a → q * c ≤ a → c * q ≤ c * y
+    low = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h. lin (h & of_≡ e) unfold follows in tt
+    high : (c y a q : ℝ) → c * y ≡ a → a ≤ q * c + c → c * y ≤ c * (q + 𝟙)
+    high = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h. lin (h & of_≡ e) unfold follows in tt
+
+-- ---- the root
+-- What the code's `r` gives, with `+` and with `−`
+abbrev pub RootSum : (q r S : ℕ) → Type 0
+RootSum q r S = (r *ₙ r ≤ₙ q *ₙ q +ₙ S *ₙ S) × (q *ₙ q +ₙ S *ₙ S <ₙ (r +ₙ 1) *ₙ (r +ₙ 1))
+
+abbrev pub RootGap : (q r S : ℕ) → Type 0
+RootGap q r S = (r *ₙ r +ₙ S *ₙ S ≤ₙ q *ₙ q) × (q *ₙ q <ₙ (r +ₙ 1) *ₙ (r +ₙ 1) +ₙ S *ₙ S)
+
+square-sum : (a b : ℕ) → whole {R = ℝ} (a *ₙ a +ₙ b *ₙ b) ≡ whole a * whole a + whole b * whole b
+square-sum a b = whole-add _ _ ∙ ap₂ (λ x y. x + y) (whole-mul a a) (whole-mul b b)
+
+next-square : (r : ℕ) → whole {R = ℝ} ((r +ₙ 1) *ₙ (r +ₙ 1)) ≡ (whole r + 𝟙) * (whole r + 𝟙)
+next-square r = whole-mul _ _ ∙ ap (λ t. t * t) (whole-add r 1)
+
+sum-real : (q r S : ℕ) → RootSum q r S → (whole {R = ℝ} r * whole r ≤ whole q * whole q + whole S * whole S)
+    × (whole {R = ℝ} q * whole q + whole S * whole S ≤ (whole r + 𝟙) * (whole r + 𝟙))
+sum-real q r S (a, b) =
+    ( subst₂ (λ a b. a ≤ b) (whole-mul r r) (square-sum q S) (whole_mono ℝ _ _ a)
+    , subst₂ (λ a b. a ≤ b) (square-sum q S) (next-square r) (whole_mono ℝ _ _ (let h : q *ₙ q +ₙ S *ₙ S ≤ₙ (r +ₙ 1) *ₙ (r +ₙ 1) = omega b in h)) )
+
+gap-real : (q r S : ℕ) → RootGap q r S → (whole {R = ℝ} r * whole r + whole S * whole S ≤ whole q * whole q)
+    × (whole {R = ℝ} q * whole q ≤ (whole r + 𝟙) * (whole r + 𝟙) + whole S * whole S)
+gap-real q r S (a, b) =
+    ( subst₂ (λ a b. a ≤ b) (square-sum r S) (whole-mul q q) (whole_mono ℝ _ _ a)
+    , subst₂ (λ a b. a ≤ b) (whole-mul q q) (whole-add _ _ ∙ ap₂ (λ x y. x + y) (next-square r) (whole-mul S S)) (whole_mono ℝ _ _ (let h : q *ₙ q ≤ₙ (r +ₙ 1) *ₙ (r +ₙ 1) +ₙ S *ₙ S = omega b in h)) )
+
+-- `T = S R`, the root of `y² ± S²`
+sine-sum : (y S T q r : ℝ) → 𝟘 ≤ y → 𝟘 ≤ T → 𝟘 ≤ q → 𝟘 ≤ r → T * T ≡ y * y + S * S → q ≤ y → y ≤ q + 𝟙 → r * r ≤ q * q + S * S → q * q + S * S ≤ (r + 𝟙) * (r + 𝟙)
+    → (r ≤ T) × (T ≤ r + whole 2)
+sine-sum y S T q r y₀ T₀ q₀ r₀ e a b c d =
+    ( root-le T r T₀ (low _ _ _ _ _ e a c q₀ y₀)
+    , root-le (r + whole 2) T (more _ r₀) (high _ _ _ _ _ e b d (root-le (r + 𝟙) q (one _ r₀) (short _ _ _ d)) y₀ q₀) )
+  where
+    low : (y S T q r : ℝ) → T * T ≡ y * y + S * S → q ≤ y → r * r ≤ q * q + S * S → 𝟘 ≤ q → 𝟘 ≤ y → r * r ≤ T * T
+    low = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e a c q y. lin (c & a ✕ q & a ✕ y & of_≡ e) unfold follows in tt
+    more : (r : ℝ) → 𝟘 ≤ r → 𝟘 ≤ r + whole 2
+    more = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    one : (r : ℝ) → 𝟘 ≤ r → 𝟘 ≤ r + 𝟙
+    one = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    short : (S q r : ℝ) → q * q + S * S ≤ (r + 𝟙) * (r + 𝟙) → q * q ≤ (r + 𝟙) * (r + 𝟙)
+    short = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (h & square (var 0)) unfold follows in tt
+    high : (y S T q r : ℝ) → T * T ≡ y * y + S * S → y ≤ q + 𝟙 → q * q + S * S ≤ (r + 𝟙) * (r + 𝟙) → q ≤ r + 𝟙 → 𝟘 ≤ y → 𝟘 ≤ q → T * T ≤ (r + whole 2) * (r + whole 2)
+    high = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e b d f y q. lin (d & b ✕ y & b ✕ q & b & f & of_≡ e) unfold follows in tt
+
+cosine-sum : (y S T q r K : ℝ) → 𝟘 ≤ y → 𝟘 ≤ T → 𝟘 ≤ q → 𝟘 ≤ r → 𝟘 ≤ K → T * T ≡ y * y - S * S → q ≤ y → y ≤ q + 𝟙 → r * r + S * S ≤ q * q
+    → q * q ≤ (r + 𝟙) * (r + 𝟙) + S * S → whole 2 * q + 𝟙 ≤ whole 2 * K * (r + 𝟙) + K * K → (r ≤ T) × (T ≤ r + 𝟙 + K)
+cosine-sum y S T q r K y₀ T₀ q₀ r₀ K₀ e a b c d k =
+    (root-le T r T₀ (low _ _ _ _ _ e a c q₀ y₀), root-le (r + 𝟙 + K) T (more _ _ r₀ K₀) (high _ _ _ _ _ _ e b d k y₀ q₀))
+  where
+    low : (y S T q r : ℝ) → T * T ≡ y * y - S * S → q ≤ y → r * r + S * S ≤ q * q → 𝟘 ≤ q → 𝟘 ≤ y → r * r ≤ T * T
+    low = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e a c q y. lin (c & a ✕ q & a ✕ y & of_≡ e) unfold follows in tt
+    more : (r K : ℝ) → 𝟘 ≤ r → 𝟘 ≤ K → 𝟘 ≤ r + 𝟙 + K
+    more = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    high : (y S T q r K : ℝ) → T * T ≡ y * y - S * S → y ≤ q + 𝟙 → q * q ≤ (r + 𝟙) * (r + 𝟙) + S * S → whole 2 * q + 𝟙 ≤ whole 2 * K * (r + 𝟙) + K * K → 𝟘 ≤ y → 𝟘 ≤ q
+        → T * T ≤ (r + 𝟙 + K) * (r + 𝟙 + K)
+    high = given (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ e b d k y q. lin (d & b ✕ y & b ✕ q & b & k & of_≡ e) unfold follows in tt
+
+-- `T = S R`
+sine-T : (x R S : ℝ) → R * R ≡ x * x + 𝟙 → (S * R) * (S * R) ≡ (S * x) * (S * x) + S * S
+sine-T = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 2 ⊗ var 2) (of_≡ e)) unfold follows in tt)
+
+cosine-T : (x R S : ℝ) → R * R ≡ x * x + neg 𝟙 → (S * R) * (S * R) ≡ (S * x) * (S * x) - S * S
+cosine-T = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 2 ⊗ var 2) (of_≡ e)) unfold follows in tt)
+
+top-T : (E x R S : ℝ) → E ≡ x + R → E * S ≡ S * x + S * R
+top-T = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 3) (of_≡ e)) unfold follows in tt)
+
+nonneg-mul : (a b : ℝ) → 𝟘 ≤ a → 𝟘 ≤ b → 𝟘 ≤ a * b
+nonneg-mul = reals.Field.FieldLaws.mul_nonneg
+
+-- `exp (ln (N / S)) S = N`
+pub log-back : (N S : ℕ) → 1 ≤ₙ N → 1 ≤ₙ S → exp (ln (N // S)) * whole S ≡ whole N
+log-back N S n₁ s₁ = ap (λ t. t * whole S) (exp-ln (N // S) (fraction-pos N S n₁ s₁)) ∙ comm _ _ ∙ fraction-back N S s₁
+  where
+    comm : (a b : ℝ) → a * b ≡ b * a
+    comm = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- by the root: the sine
+pub sine-T-bounds : (x R L : ℝ) (s q r : ℕ) → Rooted Sine x R L → 𝟘 ≤ x → whole q ≤ whole (2 ^ₙ s) * x → whole (2 ^ₙ s) * x ≤ whole q + 𝟙 → RootSum q r (2 ^ₙ s)
+    → (whole r ≤ whole (2 ^ₙ s) * R) × (whole (2 ^ₙ s) * R ≤ whole r + whole 2)
+sine-T-bounds x R L s q r (R₀, RR, _) x₀ a c rs =
+    let S₀ = whole_nonneg ℝ (2 ^ₙ s) in
+    let sr = sum-real q r (2 ^ₙ s) rs in
+    sine-sum _ (whole (2 ^ₙ s)) _ (whole q) (whole r) (nonneg-mul _ _ S₀ x₀) (nonneg-mul _ _ S₀ R₀) (whole_nonneg ℝ q) (whole_nonneg ℝ r) (sine-T _ _ _ RR) a c sr.0 sr.1
+
+pub sine-log : (x R L : ℝ) (s v q r n b : ℕ) → Rooted Sine x R L → 𝟘 ≤ x → whole q ≤ whole (2 ^ₙ s) * x → whole (2 ^ₙ s) * x ≤ whole q + 𝟙 → RootSum q r (2 ^ₙ s)
+    → 1 ≤ₙ b → b ≤ₙ q +ₙ r → 2 ^ₙ v ≤ₙ 2 *ₙ b → Near (ln ((q +ₙ r) // 2 ^ₙ s)) (2 ^ₙ 33) (2 ^ₙ 33) v n → Near L (2 ^ₙ 34) (2 ^ₙ 34) v n
+sine-log x R L s v q r n b (R₀, RR, e) x₀ a c rs b₁ bn vb near =
+    let S = whole {R = ℝ} (2 ^ₙ s) in
+    let S₀ = whole_nonneg ℝ (2 ^ₙ s) in
+    let sr = sum-real q r (2 ^ₙ s) rs in
+    let T = sine-sum (S * x) S (S * R) (whole q) (whole r) (nonneg-mul _ _ S₀ x₀) (nonneg-mul _ _ S₀ R₀) (whole_nonneg ℝ q) (whole_nonneg ℝ r) (sine-T _ _ _ RR) a c sr.0 sr.1 in
+    let N = whole-add q r in
+    let below = sum-le _ _ _ _ a T.0 in
+    let bn' = whole_mono ℝ b (q +ₙ r) bn in
+    near-by L _ S (whole (q +ₙ r)) (S * x + S * R) (whole b) (whole 3) v n (log-back (q +ₙ r) (2 ^ₙ s) (omega (b₁, bn)) (two-pow-pos s)) (top-T _ _ _ _ e)
+      (whole-pos b b₁) bn' (≤_trans _ _ _ bn' (subst⁻¹ (λ t. t ≤ S * x + S * R) N below))
+      (subst⁻¹ (λ t. S * x + S * R ≤ t + whole 3) N (above _ _ _ _ c T.1)) (subst⁻¹ (λ t. t ≤ S * x + S * R + whole 3) N (≤_trans _ _ _ below (more _)))
+      (subst₂ (λ a b. a ≤ b) (whole-mul _ _) (whole-mul _ _) (whole_mono ℝ (2 ^ₙ v *ₙ 3) (2 ^ₙ 33 *ₙ b) (omega vb))) near
+  where
+    sum-le : (a b c d : ℝ) → a ≤ b → c ≤ d → a + c ≤ b + d
+    sum-le = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    above : (y T q r : ℝ) → y ≤ q + 𝟙 → T ≤ r + whole 2 → y + T ≤ q + r + whole 3
+    above = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    more : (y : ℝ) → y ≤ y + whole 3
+    more = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (1 // 1))) unfold follows in tt)
+
+-- ---- by the root: the cosine. `K` is how far below the root `r + 1` may be.
+abbrev pub Missing : (q r K : ℕ) → Type 0
+Missing q r K = 2 *ₙ q +ₙ 1 ≤ₙ 2 *ₙ K *ₙ (r +ₙ 1) +ₙ K *ₙ K
+
+missing-real : (q r K : ℕ) → Missing q r K → whole {R = ℝ} 2 * whole q + 𝟙 ≤ whole 2 * whole K * (whole r + 𝟙) + whole K * whole K
+missing-real q r K h =
+    subst₂ (λ a b. a ≤ b) (whole-add (2 *ₙ q) 1 ∙ ap (λ t. t + 𝟙) (whole-mul 2 q))
+      (whole-add _ _ ∙ ap₂ (λ x y. x + y) (whole-mul _ _ ∙ ap₂ (λ x y. x * y) (whole-mul 2 K) (whole-add r 1)) (whole-mul K K)) (whole_mono ℝ _ _ h)
+
+pub cosine-T-bounds : (x R L : ℝ) (s q r K : ℕ) → Rooted Cosine x R L → 𝟘 ≤ x → whole q ≤ whole (2 ^ₙ s) * x → whole (2 ^ₙ s) * x ≤ whole q + 𝟙 → RootGap q r (2 ^ₙ s)
+    → Missing q r K → (whole r ≤ whole (2 ^ₙ s) * R) × (whole (2 ^ₙ s) * R ≤ whole r + 𝟙 + whole K)
+cosine-T-bounds x R L s q r K (R₀, RR, e) x₀ a c rg mk =
+    let S₀ = whole_nonneg ℝ (2 ^ₙ s) in
+    let gr = gap-real q r (2 ^ₙ s) rg in
+    cosine-sum _ (whole (2 ^ₙ s)) _ (whole q) (whole r) (whole K) (nonneg-mul _ _ S₀ x₀) (nonneg-mul _ _ S₀ R₀) (whole_nonneg ℝ q) (whole_nonneg ℝ r) (whole_nonneg ℝ K)
+      (cosine-T _ _ _ RR) a c gr.0 gr.1 (missing-real q r K mk)
+
+pub cosine-log : (x R L : ℝ) (s v q r K n b : ℕ) → Rooted Cosine x R L → 𝟘 ≤ x → whole q ≤ whole (2 ^ₙ s) * x → whole (2 ^ₙ s) * x ≤ whole q + 𝟙 → RootGap q r (2 ^ₙ s)
+    → Missing q r K → 1 ≤ₙ b → b ≤ₙ q +ₙ r → 2 ^ₙ v *ₙ (K +ₙ 2) ≤ₙ 2 ^ₙ 33 *ₙ b → Near (ln ((q +ₙ r) // 2 ^ₙ s)) (2 ^ₙ 33) (2 ^ₙ 33) v n → Near L (2 ^ₙ 34) (2 ^ₙ 34) v n
+cosine-log x R L s v q r K n b rt x₀ a c rg mk b₁ bn vb near =
+    let S = whole {R = ℝ} (2 ^ₙ s) in
+    let T = cosine-T-bounds x R L s q r K rt x₀ a c rg mk in
+    let N = whole-add q r in
+    let below = sum-le _ _ _ _ a T.0 in
+    let bn' = whole_mono ℝ b (q +ₙ r) bn in
+    near-by L _ S (whole (q +ₙ r)) (S * x + S * R) (whole b) (whole (K +ₙ 2)) v n (log-back (q +ₙ r) (2 ^ₙ s) (omega (b₁, bn)) (two-pow-pos s)) (top-T _ _ _ _ rt.2)
+      (whole-pos b b₁) bn' (≤_trans _ _ _ bn' (subst⁻¹ (λ t. t ≤ S * x + S * R) N below))
+      (subst₂ (λ t k. S * x + S * R ≤ t + k) (sym N) (sym (whole-add K 2)) (above _ _ _ _ _ c T.1))
+      (subst⁻¹ (λ t. t ≤ S * x + S * R + whole (K +ₙ 2)) N (≤_trans _ _ _ below (more _ _ (whole_nonneg ℝ (K +ₙ 2)))))
+      (subst₂ (λ a b. a ≤ b) (whole-mul _ _) (whole-mul _ _) (whole_mono ℝ _ _ vb)) near
+  where
+    sum-le : (a b c d : ℝ) → a ≤ b → c ≤ d → a + c ≤ b + d
+    sum-le = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    above : (y T q r K : ℝ) → y ≤ q + 𝟙 → T ≤ r + 𝟙 + K → y + T ≤ q + r + (K + whole 2)
+    above = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    more : (y k : ℝ) → 𝟘 ≤ k → y ≤ y + k
+    more = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- ---- by the series
+-- `ln ((D + N) / (D − N))`, which the series gives.
+pub series-ln : (num den v n : ℕ) → 8 *ₙ num <ₙ den → 1 ≤ₙ v → n ≡ log_series num den v → let ℓ = ln ((den +ₙ num) // (den -ₙ num)) in
+    (exp ℓ * whole (den -ₙ num) ≡ whole (den +ₙ num)) × Near ℓ (2 ^ₙ 33) (2 ^ₙ 33) v n
+series-ln num den v n few v₁ ne =
+    let ℓ = ln ((den +ₙ num) // (den -ₙ num)) in
+    let e = log-back (den +ₙ num) (den -ₙ num) (omega few) (omega few) in
+    let D : whole {R = ℝ} den ≡ whole (den -ₙ num) + whole num = ap whole {x = den} {y = den -ₙ num +ₙ num} (omega few) ∙ whole-add _ _ in
+    let B = whole_mono ℝ 64 (2 ^ₙ 33) omega in
+    (e, subst⁻¹ (λ n. Near ℓ (2 ^ₙ 33) (2 ^ₙ 33) v n) ne (loosen ℓ _ _ _ _ v _ B B (log_series-near num den v few v₁ ℓ (go _ _ _ _ _ e D (whole-add den num)))))
+  where
+    go : (E g t d m : ℝ) → E * g ≡ t → d ≡ g + m → t ≡ d + m → E * (d - m) ≡ d + m
+    go = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. to_≡ (lin (of_≡ a & multiple (var 0) (of_≡ b) & of_≡ c) unfold follows in tt)
+
+pub whole-sub : (a b : ℕ) → b ≤ₙ a → whole {R = ℝ} (a -ₙ b) ≡ whole a - whole b
+whole-sub a b h = go _ _ _ (ap whole {x = a} {y = a -ₙ b +ₙ b} (omega h) ∙ whole-add _ _)
+  where
+    go : (g a b : ℝ) → a ≡ g + b → g ≡ a - b
+    go = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (⊖ (con (1 // 1))) (of_≡ e)) unfold follows in tt)
+
+-- `S ≤ r` for the sine
+pub root-large : (q r S : ℕ) → RootSum q r S → (S ≤ₙ r) × (q ≤ₙ r)
+root-large q r S (a, b) = (below S (omega b), below q (omega b))
+  where
+    below : (z : ℕ) → z *ₙ z <ₙ (r +ₙ 1) *ₙ (r +ₙ 1) → z ≤ₙ r
+    below z h =
+        let cases : (z ≤ₙ r) std.Logic.⊎ (r +ₙ 1 ≤ₙ z) = omega in
+        elim cases [ std.Logic.inl l ↦ l | std.Logic.inr g ↦ absurd (omega (h, native.Nat.mul-le-mul {n₁ = r +ₙ 1} {m₁ = r +ₙ 1} {n₂ = z} {m₂ = z} g g)) ]
