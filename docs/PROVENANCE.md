@@ -42,6 +42,9 @@ What is always fine:
   read. On 2026-12-26 the author asked for MPFR's arithmetic too: `mpfr_add`, `mpfr_mul`,
   `mpfr_sqr`, `mpfr_div`, with `mpfr_clear`, `mpfr_neg` and `mpfr_mul_2si`, called the same way; and
   for each later operation its own function: `mpfr_ui_div`, `mpfr_sqrt` and `mpfr_rec_sqrt`.
+- Building Malachite from its repository (asked for by the author, 2026-12-30): a checkout outside
+  this repository, on which the harnesses depend by path, so that comparisons are with the
+  current version. It is compiled and run, and its source is still not read.
 
 ### Cleared Malachite material
 

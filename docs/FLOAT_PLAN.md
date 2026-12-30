@@ -376,7 +376,7 @@ Next, in order:
     `log_base_power_of_2_rational`, their `_1_plus_x` forms, `power_of_2_x_minus_1_rational`, `power_of_10_x_minus_1_rational`,
     `power_of_2_rational`, `power_of_10_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
     five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Three choices: `log_base_power_of_2_rational` of 1 is always `+0`, `Rational - Float` of
-    equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`), and no function panics on long operands.
+    equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`, 0.15.0 `+0`), and no function panics on long operands.
     A new function of a float gets its rational variants in the same step, as `ln` did.
     `BigExponentFloat` has the same functions in Malachite. Turquoise's has no arithmetic yet, so they wait for it; the core
     (`round_ratio`, `add_scaled`) works on parts with an `i128` exponent, and needs only another last step.
@@ -535,7 +535,7 @@ Next, in order:
      `log_base_power_of_2.rt`, the four `log_base_…_1_plus_x.rt`, `power_less_one.rt`, `power_of_2_x_minus_1.rt`, `power_of_10_x_minus_1.rt`), in all of Malachite's forms, of floats and of
      rationals, and they end for all operands. `log_base_…_1_plus_x_rational_…` is new; Malachite has none. They agree with Malachite in five rounding modes on some 35,000 floats each
      (`benches/float_bases`) and on the 42,000 rationals of `benches/float_of_rational`, but for one choice: the logarithm of the rational 1 with base `2^k`, `k < 0`, is `+0`, as
-     Malachite's documentation and its function of floats have it (0.14 gives `-0`).
+     Malachite's documentation and its function of floats have it (0.14 gives `-0`, 0.15.0 `+0`). With Malachite's repository version of 2026-12-29 all results agree.
      Next: `pow`, then the trigonometric functions.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the

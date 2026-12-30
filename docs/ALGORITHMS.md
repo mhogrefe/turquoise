@@ -13,6 +13,28 @@ another library's code does: Malachite's and GMP's internals are off limits unde
 [PROVENANCE.md](PROVENANCE.md), from memory too. Comparisons with Malachite are of its public
 behaviour, such as measured speed.
 
+Malachite's times below are those of version 0.14.0. Its current version (0.15.0, commit
+`777fd4b60`, timed 2026-12-30) is faster in the functions with logarithms, exponentials and powers:
+`ln` 2.1 to 3.8 times, `exp` up to 5.3 times (the same from 65536 bits on), logarithms with other
+bases 1.2 to 5.5 times. Random operands, µs, Turquoise / current Malachite, at 64, 1024, 16384
+and 262144 bits:
+
+| Function | 64 | 1024 | 16384 | 262144 |
+|---|---|---|---|---|
+| `log_base_2` | 1.77 / 2.28 | 10.4 / 21.7 | 933 / 1231 | 64288 / 87073 |
+| `log_base_10` | 1.71 / 9.9 | 10.6 / 45.2 | 925 / 2391 | 89566 / 165189 |
+| `log_base_2_1_plus_x` | 1.76 / 8.04 | 10.3 / 26.9 | 849 / 1238 | 62495 / 85413 |
+| `log_base_10_1_plus_x` | 1.77 / 18.8 | 10.3 / 54.9 | 836 / 2546 | 87999 / 171948 |
+| `power_of_2_x_minus_1` | 1.12 / 13.6 | 6.66 / 25.4 | 764 / 1879 | 59284 / 73074 |
+| `power_of_10_x_minus_1` | 1.16 / 22.6 | 6.71 / 51.3 | 748 / 3196 | 101334 / 152211 |
+| `log_base` | 3.44 / 10.2 | 20.4 / 46.7 | 1864 / 2386 | 89383 / 166625 |
+| `log_base_1_plus_x` | 3.44 / 19 | 20.5 / 53.6 | 1774 / 2565 | 87138 / 172280 |
+| `log_base_power_of_2` | 1.83 / 9.29 | 10.7 / 26.7 | 932 / 1241 | 64379 / 87288 |
+| `log_base_power_of_2_1_plus_x` | 1.82 / 9.5 | 10.3 / 26.7 | 840 / 1239 | 62278 / 86211 |
+
+Its arithmetic, conversions, text and rounding take the time they took, but short reciprocals
+and quotients of floats take 7 to 48% longer.
+
 ## `limbs/*`: limb slices
 
 | Function | Algorithm | Time | Alloc | Known costs |
