@@ -1,0 +1,421 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `log_b x` with base 2 or 10, as a quotient (`src/log_base.rt`): how large it is, how close a try comes, and why the loop ends.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use negative_part, neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-le, frac-lt, pow2-add, pow2-pos
+from Rattle.big_exponent_float.specs.Value use pow2, trailing_zeros
+from Rattle.float.specs.AgmRational use InBinade, value
+from Rattle.float.specs.Constants use ln_2, ln_2_approx
+from Rattle.float.specs.ExpFixed use ln_2_times
+from Rattle.float.specs.Lemmas.ExpFixed use Within, ln_2_times-near, loosen, shift-near
+from Rattle.float.specs.Lemmas.Ln use M-pos, apart-scaled, ln-one, logs, scaled-bound, sizes, ℓ-is
+from Rattle.float.specs.Lemmas.Ln use exp-ln, value-fraction
+from Rattle.float.specs.Lemmas.Ln2Digits use ln_2-near
+from Rattle.float.specs.Lemmas.LnFirst use logs-sum
+from Rattle.float.specs.Lemmas.LnRatio use log_series-near
+from Rattle.float.specs.Lemmas.Log10Digits use artanh_9, artanh_9-near
+from Rattle.float.specs.Lemmas.PowerApart use log-apart, log-times
+from Rattle.float.specs.Lemmas.Settles use Apart, Near
+from Rattle.float.specs.Lemmas.TriesNear use Approached, Failed, enough, still-to-come
+from Rattle.float.specs.Ln use Reduced, Shaped, abs_ln, apart, ln, over, signed, under
+from Rattle.float.specs.LnFixed use log_series
+from Rattle.float.specs.LogBase use base, is_power, log_base, log_base-by, scale
+from Rattle.big_exponent_float.specs.Convert use IsFloatVal
+from native.Decide use dec_lt
+from native.Bool use leb
+from native.Rat use ℚ, nat
+use native.Rat as Q
+from reals.Analysis.Exp use exp, exp_injective
+from reals.Field.FieldLaws use mul-pos as mul-posᵣ, rat-lt, rat-mul, rat-pos, rat_mono
+from reals.Field.Strict use pos_of_mul-pos, sub-pos
+from reals.Analysis.Log use exp-log, log
+from reals.Solver.Ring use rat-neg, ring
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use refl
+from Rattle.float.specs.Lemmas.Taylor use whole-pos
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod', mod-lt, pow-add
+from native.Rat use ◌//◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, <_of_gap, algebra, fold-rat, mul_nonneg, not-≤_of_<, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole_mono, whole_nonneg
+from reals.Field.Strict use zero-lt-one
+from reals.Solver.Linear use lin, multiple, of_≡, over as given, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊗◌
+from std.Path use ap, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- **The quotient of two approximations.** `a` is within `2^33` units of `2^w y`, `B` within `2^34` of `2^c β` with `c ≥ w + 62`, and
+-- `x = ⌊a 2^(c + s) / B⌋` is then within `2^34` units of `2^w (2^s y / β)`, if `β ≥ 2/3 · 2^s`.
+pub quotient-near : (y β z : ℝ) (a B x w c s : ℕ) → z * β ≡ whole (2 ^ₙ s) * y → Near y (2 ^ₙ 33) (2 ^ₙ 33) w a → Near β (2 ^ₙ 34) (2 ^ₙ 34) c B
+    → w +ₙ 62 ≤ₙ c → 1 ≤ₙ B → x ≡ a *ₙ 2 ^ₙ (c +ₙ s) /ₙ B → rat (2 // 3) * whole (2 ^ₙ s) ≤ β → 𝟘 ≤ z → z ≤ whole 16 → Near z (2 ^ₙ 34) (2 ^ₙ 34) w x
+quotient-near y β z a B x w c s e (al, ah) (bl, bh) wc b₁ xe big z₀ z₁₆ =
+    let W = whole {R = ℝ} (2 ^ₙ w) in
+    let C = whole {R = ℝ} (2 ^ₙ c) in
+    let S = whole {R = ℝ} (2 ^ₙ s) in
+    let P = whole {R = ℝ} (2 ^ₙ (c +ₙ s)) in
+    let Pe : P ≡ C * S = ap whole (pow-add 2 c s) ∙ whole-mul _ _ in
+    let G : 2 ^ₙ 62 *ₙ 2 ^ₙ w ≤ₙ 2 ^ₙ (c +ₙ s) =
+        omega (two-pow-le-two-pow (w +ₙ 62) (c +ₙ s) omega, pow-add 2 w 62) in
+    let Gᵣ : whole (2 ^ₙ 62) * W ≤ P = subst (λ t. t ≤ P) (whole-mul _ _) (whole_mono ℝ _ _ G) in
+    let W₁ : 𝟙 ≤ W = whole_mono ℝ 1 _ (two-pow-pos w) in
+    let P₀ = whole_nonneg ℝ (2 ^ₙ (c +ₙ s)) in
+    let x₀ = whole_nonneg ℝ x in
+    let N = a *ₙ 2 ^ₙ (c +ₙ s) in
+    let d = div-add-mod' N B in
+    let m = mod-lt N {m = B} b₁ in
+    let f₁ : whole x * whole B ≤ whole a * P =
+        subst₂ (λ s t. s ≤ t) (whole-mul _ _) (whole-mul _ _) (whole_mono ℝ (x *ₙ B) N (omega (d, ap (λ x. x *ₙ B) xe))) in
+    let f₂ : whole a * P ≤ (whole x + 𝟙) * whole B =
+        subst₂ (λ s t. s ≤ t) (whole-mul _ _) (whole-mul _ _ ∙ ap (λ t. t * whole B) (whole-add x 1)) (whole_mono ℝ N ((x +ₙ 1) *ₙ B) (omega (d, m, ap (λ x. x *ₙ B) xe, more x B))) in
+    let K = C * β in
+    let YP : P * (W * y) ≡ W * z * K = turn _ _ _ _ _ _ _ Pe e in
+    let K₁ : rat (2 // 3) * P ≤ K = enough _ _ _ _ Pe big (whole_nonneg ℝ (2 ^ₙ c)) in
+    let V₀ : 𝟘 ≤ W * z = mul_nonneg _ _ (whole_nonneg ℝ (2 ^ₙ w)) z₀ in
+    let V₁ : whole (2 ^ₙ 58) * (W * z) ≤ P = small _ _ _ z₁₆ Gᵣ (whole_nonneg ℝ (2 ^ₙ w)) in
+    let P₁ : whole (2 ^ₙ 62) ≤ P = far _ _ W₁ Gᵣ in
+    ( mul_cancel (K - whole (2 ^ₙ 34)) _ _ (not-≤_of_< _ _ (<_of_<_of_≤ _ _ _ (zero-lt-one ℝ) (size-down _ _ K₁ P₁)))
+        (upper (whole x) (whole a) (whole B) P K (W * y) (W * z) f₁ al bh x₀ P₀ YP K₁ V₁ P₁)
+    , mul_cancel (K + whole (2 ^ₙ 34)) _ _ (not-≤_of_< _ _ (<_of_<_of_≤ _ _ _ (zero-lt-one ℝ) (size-up _ _ K₁ P₁)))
+        (lower (whole x) (whole a) (whole B) P K (W * y) (W * z) f₂ ah bl x₀ P₀ YP K₁ V₁ P₁) )
+  where
+    more : (x B : ℕ) → (x +ₙ 1) *ₙ B ≡ x *ₙ B +ₙ B
+    more x B = omega
+    turn : (P C S W y z β : ℝ) → P ≡ C * S → z * β ≡ S * y → P * (W * y) ≡ W * z * (C * β)
+    turn = given (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ p e. to_≡ (lin (multiple (var 3 ⊗ var 4) (of_≡ p) & multiple (⊖ (var 1 ⊗ var 3)) (of_≡ e)) unfold follows in tt)
+    enough : (P C S β : ℝ) → P ≡ C * S → rat (2 // 3) * S ≤ β → 𝟘 ≤ C → rat (2 // 3) * P ≤ C * β
+    enough = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ p b c. lin (b ✕ c & multiple (con (2 // 3)) (of_≡ p)) unfold follows in tt
+    small : (P W z : ℝ) → z ≤ whole 16 → whole (2 ^ₙ 62) * W ≤ P → 𝟘 ≤ W → whole (2 ^ₙ 58) * (W * z) ≤ P
+    small = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h g w. lin (h ✕ w & g) unfold follows in tt
+    far : (P W : ℝ) → 𝟙 ≤ W → whole (2 ^ₙ 62) * W ≤ P → whole (2 ^ₙ 62) ≤ P
+    far = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h g. lin (h & g) unfold follows in tt
+    size-down : (P K : ℝ) → rat (2 // 3) * P ≤ K → whole (2 ^ₙ 62) ≤ P → 𝟙 ≤ K - whole (2 ^ₙ 34)
+    size-down = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h g. lin (h & g) unfold follows in tt
+    size-up : (P K : ℝ) → rat (2 // 3) * P ≤ K → whole (2 ^ₙ 62) ≤ P → 𝟙 ≤ K + whole (2 ^ₙ 34)
+    size-up = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h g. lin (h & g) unfold follows in tt
+    upper : (x a B P K Y V : ℝ) → x * B ≤ a * P → a ≤ Y + whole (2 ^ₙ 33) → K ≤ B + whole (2 ^ₙ 34) → 𝟘 ≤ x → 𝟘 ≤ P → P * Y ≡ V * K → rat (2 // 3) * P ≤ K
+        → whole (2 ^ₙ 58) * V ≤ P → whole (2 ^ₙ 62) ≤ P → (K - whole (2 ^ₙ 34)) * x ≤ (K - whole (2 ^ₙ 34)) * (V + whole (2 ^ₙ 34))
+    upper = given (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ f h g x₀ p₀ e k v p. lin (f & h ✕ p₀ & g ✕ x₀ & k & v & p & of_≡ e) unfold follows in tt
+    lower : (x a B P K Y V : ℝ) → a * P ≤ (x + 𝟙) * B → Y ≤ a + whole (2 ^ₙ 33) → B ≤ K + whole (2 ^ₙ 34) → 𝟘 ≤ x → 𝟘 ≤ P → P * Y ≡ V * K → rat (2 // 3) * P ≤ K
+        → whole (2 ^ₙ 58) * V ≤ P → whole (2 ^ₙ 62) ≤ P → (K + whole (2 ^ₙ 34)) * V ≤ (K + whole (2 ^ₙ 34)) * (x + whole (2 ^ₙ 34))
+    lower = given (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ f h g x₀ p₀ e k v p. lin (f & h ✕ p₀ & g ✕ x₀ & g & k & v & p & multiple (⊖ (con (1 // 1))) (of_≡ e)) unfold follows in tt
+
+-- ---- `ln 10 = 3 ln 2 + ln (10 / 8)`
+pub ten-binade : InBinade (10 // 1) (pos 4)
+ten-binade = (frac-le 8 1 10 1 omega omega omega, frac-lt 10 1 16 1 omega omega omega)
+
+ten-red : Reduced true 3 (pos 4) (pos 0)
+ten-red = (refl, λ h. absurd (grind only (h)))
+
+ten-rest : ℝ
+ten-rest = ln (value 10 1 (pos 1 -ℤ pos 4))
+
+ten-is : ln (nat 10) ≡ whole 3 * ln_2 + ten-rest
+unfolding ten-rest
+ten-is = ap ln (sym (value-fraction 10 1 (pos 0))) ∙ logs-sum true 3 _ (abs_ln true (value 10 1 (pos 0))) _ (ℓ-is true 3 10 1 (pos 4) (pos 0) omega omega ten-binade ten-red) (logs true 3 10 1 (pos 4) (pos 0) omega omega ten-binade ten-red)
+
+ten-series : exp ten-rest * (whole 9 - whole 1) ≡ whole 9 + whole 1
+unfolding ten-rest
+ten-series = go _ (ℓ-is true 3 10 1 (pos 4) (pos 0) omega omega ten-binade ten-red ∙ ap rat (value-fraction 10 1 (pos 1 -ℤ pos 4)))
+  where
+    go : (x : ℝ) → x ≡ rat (10 // 8) → x * (whole 9 - whole 1) ≡ whole 9 + whole 1
+    go = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (multiple (con (8 // 1)) (of_≡ h)) unfold follows in tt)
+
+pub ten_approx : ℕ → ℕ
+ten_approx w = 3 *ₙ ln_2_approx w +ₙ log_series 1 9 w
+
+pub ten-near : (w : ℕ) → 1 ≤ₙ w → Near (ln (nat 10)) 100 100 w (ten_approx w)
+unfolding ten_approx
+ten-near w one =
+    let (al, ah) = ln_2-near w one in
+    let (bl, bh) = log_series-near 1 9 w omega one ten-rest ten-series in
+    let e : whole {R = ℝ} (3 *ₙ ln_2_approx w +ₙ log_series 1 9 w) ≡ whole 3 * whole (ln_2_approx w) + whole (log_series 1 9 w) =
+        whole-add _ _ ∙ ap (λ z. z + whole (log_series 1 9 w)) (whole-mul 3 _) in
+    subst⁻¹ (λ L. Near L 100 100 w (3 *ₙ ln_2_approx w +ₙ log_series 1 9 w)) ten-is
+      ( subst⁻¹ (λ z. z ≤ whole (2 ^ₙ w) * (whole 3 * ln_2 + ten-rest) + whole 100) e (low _ _ _ _ _ al bl)
+      , subst⁻¹ (λ z. whole (2 ^ₙ w) * (whole 3 * ln_2 + ten-rest) ≤ z + whole 100) e (high _ _ _ _ _ ah bh) )
+  where
+    low : (W l r a b : ℝ) → a ≤ W * l + whole 1 → b ≤ W * r + whole 64 → whole 3 * a + b ≤ W * (whole 3 * l + r) + whole 100
+    low = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & h & h & k) unfold follows in tt
+    high : (W l r a b : ℝ) → W * l ≤ a + whole 3 → W * r ≤ b + whole 64 → W * (whole 3 * l + r) ≤ whole 3 * a + b + whole 100
+    high = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & h & h & k) unfold follows in tt
+
+-- ---- the stored digits
+-- The same with `artanh_9`, which the checker can evaluate to so many bits.
+unfoldable pub ten_digits : ℕ → ℕ → ℕ
+ten_digits w n = 3 *ₙ ln_2_approx w +ₙ (artanh_9 w n).1
+
+pub moved-near : (y : ℝ) (w a b m n : ℕ) → m ≤ₙ n +ₙ b → n ≤ₙ m +ₙ b → Near y a a w m → Near y (a +ₙ b) (a +ₙ b) w n
+moved-near y w a b m n h k (l, u) =
+    ( subst⁻¹ (λ z. whole n ≤ whole (2 ^ₙ w) * y + z) (whole-add a b) (low _ _ _ _ _ (subst (λ z. whole n ≤ z) (whole-add m b) (whole_mono ℝ _ _ k)) l)
+    , subst⁻¹ (λ z. whole (2 ^ₙ w) * y ≤ whole n + z) (whole-add a b) (high _ _ _ _ _ (subst (λ z. whole m ≤ z) (whole-add n b) (whole_mono ℝ _ _ h)) u) )
+  where
+    low : (n m x a b : ℝ) → n ≤ m + b → m ≤ x + a → n ≤ x + (a + b)
+    low = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    high : (n m x a b : ℝ) → m ≤ n + b → x ≤ m + a → x ≤ n + (a + b)
+    high = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+ten-long : (w n : ℕ) → 1 ≤ₙ w → 2 ^ₙ w ≤ₙ 81 ^ₙ suc n → n ≤ₙ 10000 → Near (ln (nat 10)) 40000 40000 w (ten_digits w n)
+unfolding ten_digits
+ten-long w n one many few =
+    let (al, ah) = ln_2-near w one in
+    let (bl, bh) = artanh_9-near w n ten-rest (go _ ten-series) many in
+    let T = (artanh_9 w n).1 in
+    let e : whole {R = ℝ} (3 *ₙ ln_2_approx w +ₙ T) ≡ whole 3 * whole (ln_2_approx w) + whole T = whole-add _ _ ∙ ap (λ z. z + whole T) (whole-mul 3 _) in
+    subst⁻¹ (λ L. Near L 40000 40000 w (3 *ₙ ln_2_approx w +ₙ T)) ten-is
+      ( subst⁻¹ (λ z. z ≤ whole (2 ^ₙ w) * (whole 3 * ln_2 + ten-rest) + whole 40000) e (low _ _ _ _ _ al bl)
+      , subst⁻¹ (λ z. whole (2 ^ₙ w) * (whole 3 * ln_2 + ten-rest) ≤ z + whole 40000) e (high _ _ _ _ _ _ ah bh (whole_mono ℝ _ 30004 omega)) )
+  where
+    go : (x : ℝ) → x * (whole 9 - whole 1) ≡ whole 9 + whole 1 → x * (𝟙 - rat (1 // 9)) ≡ 𝟙 + rat (1 // 9)
+    go = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. to_≡ (lin (multiple (con (1 // 9)) (of_≡ h)) unfold follows in tt)
+    low : (W l r a b : ℝ) → a ≤ W * l + whole 1 → b ≤ W * r + whole 0 → whole 3 * a + b ≤ W * (whole 3 * l + r) + whole 40000
+    low = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & h & h & k) unfold follows in tt
+    high : (W l r a b m : ℝ) → W * l ≤ a + whole 3 → W * r ≤ b + m → m ≤ whole 30004 → W * (whole 3 * l + r) ≤ whole 3 * a + b + whole 40000
+    high = given (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ h k l. lin (h & h & h & k & l) unfold follows in tt
+
+pub test : (a b : ℕ) → leb a b ≡ true → a ≤ₙ b
+test a b h = grind only (h)
+
+-- A stored number `N` that differs by less than `2^24` from what the checker finds, and its top limbs.
+pub stored-near : (N len n : ℕ) → ten_digits 32832 5200 -ₙ N +ₙ (N -ₙ ten_digits 32832 5200) ≤ₙ 16777216 → leb (2 ^ₙ 32832) (81 ^ₙ 5201) ≡ true → len ≤ₙ 512 → n ≡ N /ₙ 2 ^ₙ (64 *ₙ (513 -ₙ len))
+    → Near (ln (nat 10)) (2 ^ₙ 34) (2 ^ₙ 34) (64 *ₙ len) n
+stored-near N len n h k l e =
+    let A = moved-near _ 32832 40000 16777216 _ N (omega h) (omega h) (ten-long 32832 5200 omega (test _ _ k) omega) in
+    let s = 64 *ₙ (513 -ₙ len) in
+    let split : 32832 ≡ 64 *ₙ len +ₙ s = omega in
+    let c = whole_nonneg ℝ 16817216 in
+    let B = shift-near (ln (nat 10)) (whole 16817216) (whole 16817216) (64 *ₙ len) s N c c (subst (λ i. Near (ln (nat 10)) 16817216 16817216 i N) split A) in
+    subst⁻¹ (Near (ln (nat 10)) (2 ^ₙ 34) (2 ^ₙ 34) (64 *ₙ len)) e
+      (loosen _ _ _ _ _ _ _ (whole_mono ℝ _ _ omega) (subst (λ z. z ≤ whole (2 ^ₙ 34)) (whole-add 16817216 1) (whole_mono ℝ _ _ omega)) B)
+
+pub two-is : ln_2 ≡ ln (nat 2)
+two-is = exp_injective _ _ (exp-log _ _ ∙ sym (exp-ln (nat 2) (frac-lt 0 1 2 1 omega omega omega)))
+
+pub two-times : (len : ℕ) → len ≤ₙ 512 → Near (ln (nat 2)) (2 ^ₙ 34) (2 ^ₙ 34) (64 *ₙ len) (ln_2_times 1 (64 *ₙ len))
+two-times len l =
+    subst (λ y. Near y (2 ^ₙ 34) (2 ^ₙ 34) (64 *ₙ len) (ln_2_times 1 (64 *ₙ len))) (one ln_2 ∙ two-is)
+      (loosen _ _ _ _ _ _ _ (whole_mono ℝ 1 _ omega) (whole_mono ℝ 2 _ omega) (ln_2_times-near 1 (64 *ₙ len) omega omega))
+  where
+    one : (x : ℝ) → whole 1 * x ≡ x
+    one = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub two-long : (w : ℕ) → 1 ≤ₙ w → Near (ln (nat 2)) (2 ^ₙ 34) (2 ^ₙ 34) w (ln_2_approx w)
+two-long w h =
+    subst (λ y. Near y (2 ^ₙ 34) (2 ^ₙ 34) w (ln_2_approx w)) two-is
+      (loosen _ _ _ _ _ _ _ (whole_mono ℝ 1 _ omega) (whole_mono ℝ 3 _ omega) (ln_2-near w h))
+
+-- ---- how large the logarithms of the bases are
+pub digits-128 : (ln_2_approx 128 ≡ 235865763225513294137944142764154484399) × (leb (ten_approx 128) (783529105480883066805338482703447369891 +ₙ 1000) ≡ true) × (leb 783529105480883066805338482703447369891 (ten_approx 128 +ₙ 1000) ≡ true)
+unfolding ten_approx log_series Rattle.float.specs.LnFixed.by_length Rattle.float.specs.LnFixed.lead Rattle.float.specs.ExpFixed.bits Rattle.float.specs.LnFixed.refined Rattle.float.specs.LnFixed.quotient Rattle.float.specs.LnFixed.cut Rattle.float.specs.LnFixed.sums
+digits-128 = (refl, refl, refl)
+
+pub base-range : (ten : Bool) → (rat (2 // 3) * whole (2 ^ₙ cond ten 1 0) ≤ ln (nat (base ten))) × (ln (nat (base ten)) ≤ rat (4 // 3) * whole (2 ^ₙ cond ten 1 0))
+base-range true =
+    let D = digits-128 in
+    let h = moved-near _ 128 100 1000 _ 783529105480883066805338482703447369891 (test _ _ D.1) (test _ _ D.2) (ten-near 128 omega) in
+    (a _ h.0, b _ h.1)
+  where
+    a : (x : ℝ) → whole 783529105480883066805338482703447369891 ≤ whole (2 ^ₙ 128) * x + whole 1100 → rat (2 // 3) * whole 2 ≤ x
+    a = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    b : (x : ℝ) → whole (2 ^ₙ 128) * x ≤ whole 783529105480883066805338482703447369891 + whole 1100 → x ≤ rat (4 // 3) * whole 2
+    b = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+base-range false =
+    let h = subst (Near ln_2 1 3 128) digits-128.0 (ln_2-near 128 omega) in
+    subst (λ y. (rat (2 // 3) * whole 1 ≤ y) × (y ≤ rat (4 // 3) * whole 1)) two-is (a _ h.0, b _ h.1)
+  where
+    a : (x : ℝ) → whole 235865763225513294137944142764154484399 ≤ whole (2 ^ₙ 128) * x + whole 1 → rat (2 // 3) * whole 1 ≤ x
+    a = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    b : (x : ℝ) → whole (2 ^ₙ 128) * x ≤ whole 235865763225513294137944142764154484399 + whole 3 → x ≤ rat (4 // 3) * whole 1
+    b = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- ---- the logarithm with the base, against `ln`
+pub base-times : (ten : Bool) (n d : ℕ) (u : ℤ) → 0 <ₙ n → 0 <ₙ d → log_base (base ten) (value n d u) * ln (nat (base ten)) ≡ ln (value n d u)
+base-times ten n d u np dp =
+    let (β, β₀, βe, Le) = log-times ten n d u np dp in
+    subst (λ β. log_base (base ten) (value n d u) * β ≡ ln (value n d u)) (exp_injective _ _ (βe ∙ sym (exp-ln (nat (base ten)) (some-base ten)))) Le
+  where
+    some-base : (ten : Bool) → Q.◌<◌ Q.𝟘 (nat (base ten))
+    some-base true = frac-lt 0 1 10 1 omega omega omega
+    some-base false = frac-lt 0 1 2 1 omega omega omega
+
+signed-times : (up : Bool) (l β L : ℝ) → l * β ≡ L → signed up l * β ≡ signed up L
+signed-times true l β L e = e
+signed-times false l β L e = go l β L e
+  where
+    go : (l β L : ℝ) → l * β ≡ L → neg l * β ≡ neg L
+    go = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (⊖ (con (1 // 1))) (of_≡ e)) unfold follows in tt)
+
+pub signed-apart : (up : Bool) (x : ℝ) → Apart x → Apart (signed up x)
+signed-apart true x a r = a r
+signed-apart false x a r = elim (a (Q.neg r)) [
+    inl h ↦ inr (turn _ _ _ (rat-neg (algebra ℝ) r) h)
+  | inr h ↦ inl (turn' _ _ _ (rat-neg (algebra ℝ) r) h)
+  ]
+  where
+    turn : (x r n : ℝ) → n ≡ neg r → x < n → r < neg x
+    turn x r n e h = <_of_gap _ _ (n - x) (sub-pos _ _ h) (go _ _ _ e)
+      where
+        go : (x r n : ℝ) → n ≡ neg r → r + (n - x) ≤ neg x
+        go = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. lin (of_≡ e) unfold follows in tt
+    turn' : (x r n : ℝ) → n ≡ neg r → n < x → neg x < r
+    turn' x r n e h = <_of_gap _ _ (x - n) (sub-pos _ _ h) (go _ _ _ e)
+      where
+        go : (x r n : ℝ) → n ≡ neg r → neg x + (x - n) ≤ r
+        go = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. lin (of_≡ (sym e)) unfold follows in tt
+
+pub no-float : (p : ℕ) (x : ℝ) → Apart x → IsFloatVal p (some (fin x)) → ⊥
+no-float p x a (v, _, (l, g)) = elim (a v) [ inl h ↦ not-≤_of_< _ _ h g | inr h ↦ not-≤_of_< _ _ h l ]
+
+pub log-one : (ten : Bool) (q : ℚ) → q ≡ Q.𝟙 → log_base (base ten) q ≡ 𝟘
+log-one ten q e =
+    let (p, j, h) = log_base-by (base ten) q (large ten) in
+    h ∙ ap (λ x. x * inv (log (whole (base ten)) p) j) (ap ln e ∙ ln-one) ∙ none _
+  where
+    large : (ten : Bool) → 1 <ₙ base ten
+    large true = omega
+    large false = omega
+    none : (x : ℝ) → 𝟘 * x ≡ 𝟘
+    none = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+scaled-times : (ten : Bool) (up : Bool) (n d : ℕ) (u t : ℤ) → 0 <ₙ n → 0 <ₙ d
+    → rat (pow2 t) * signed up (log_base (base ten) (value n d u)) * ln (nat (base ten)) ≡ rat (pow2 t) * abs_ln up (value n d u)
+scaled-times ten up n d u t np dp = go _ _ _ _ (signed-times up _ _ _ (base-times ten n d u np dp))
+  where
+    go : (P l β L : ℝ) → l * β ≡ L → P * l * β ≡ P * L
+    go = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 0) (of_≡ e)) unfold follows in tt)
+
+pub scale-is : (ten : Bool) (lift drop : ℕ) → rat {R = ℝ} (pow2 (scale ten lift drop)) ≡ whole (2 ^ₙ cond ten 1 0) * rat (pow2 (pos lift -ℤ pos drop))
+scale-is ten lift drop = ap rat (pow2-add (pos lift -ℤ pos drop) (pos (cond ten 1 0)) ∙ Q.mul_comm _ _) ∙ rat-mul _ _
+
+cancel-right : (x y β : ℝ) → 𝟘 < β → β * x ≤ β * y → x ≤ y
+cancel-right x y β h = mul_cancel β x y (not-≤_of_< _ _ h)
+
+-- **A try is close** (`log_near` in `src/log_base.rt`).
+pub log-close : (ten up : Bool) (e : ℕ) (b : ℤ) (num den lift drop n d : ℕ) (u : ℤ) (w a B x : ℕ) → Shaped up e b num den lift drop n d u → 67 ≤ₙ w
+    → Near (rat (pow2 (pos lift -ℤ pos drop)) * abs_ln up (value n d u)) (2 ^ₙ 33) (2 ^ₙ 33) w a
+    → Near (ln (nat (base ten))) (2 ^ₙ 34) (2 ^ₙ 34) (64 *ₙ (w /ₙ 64 +ₙ 2)) B → 1 ≤ₙ B → x ≡ a *ₙ 2 ^ₙ (64 *ₙ (w /ₙ 64 +ₙ 2) +ₙ cond ten 1 0) /ₙ B
+    → is_power ten n d u ≡ false → Approached (signed up (log_base (base ten) (value n d u))) (scale ten lift drop) w x
+log-close ten up e b num den lift drop n d u w a B x S w₁ near-a near-b b₁ xe np =
+    let t = pos lift -ℤ pos drop in
+    let l = signed up (log_base (base ten) (value n d u)) in
+    let y = rat (pow2 t) * abs_ln up (value n d u) in
+    let β = ln (nat (base ten)) in
+    let s = cond ten 1 0 in
+    let z = rat (pow2 (scale ten lift drop)) * l in
+    let r = base-range ten in
+    let zβ : z * β ≡ whole (2 ^ₙ s) * y = regroup _ _ _ _ _ _ (scale-is ten lift drop) (scaled-times ten up n d u t S.num_pos S.den_pos) in
+    let S₁ : 𝟙 ≤ whole {R = ℝ} (2 ^ₙ s) = whole_mono ℝ 1 _ (two-pow-pos s) in
+    let β₀ : 𝟘 ≤ β = ≤_trans _ _ _ (some-of _ S₁) r.0 in
+    let β₁ : 𝟘 < β = <_of_<_of_≤ _ _ _ (rat-pos ℝ _ (frac-lt 0 1 2 3 omega omega omega)) (≤_trans _ _ _ (at-least _ S₁) r.0) in
+    let lo : rat (1 // 8) ≤ z = cancel-right _ _ _ β₁ (low _ _ _ _ zβ r.1 S.size_low S₁) in
+    let hi : z ≤ whole 16 = cancel-right _ _ _ β₁ (high _ _ _ _ zβ r.0 S.size_high S₁) in
+    ( signed-apart up _ (log-apart ten n d u S.num_pos S.den_pos np), lo, hi
+    , quotient-near y β z a B x w (64 *ₙ (w /ₙ 64 +ₙ 2)) s zβ near-a near-b (omega (div-add-mod' w 64, mod-lt w {m = 64} omega)) b₁ xe r.0
+        (≤_trans _ _ _ (≤_of_< _ _ (rat-pos ℝ _ (frac-lt 0 1 1 8 omega omega omega))) lo) hi )
+  where
+    regroup : (Q S P l β y : ℝ) → Q ≡ S * P → P * l * β ≡ y → Q * l * β ≡ S * y
+    regroup = given (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ e f. to_≡ (lin (multiple (var 3 ⊗ var 4) (of_≡ e) & multiple (var 1) (of_≡ f)) unfold follows in tt)
+    some-of : (S : ℝ) → 𝟙 ≤ S → 𝟘 ≤ rat (2 // 3) * S
+    some-of = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    at-least : (S : ℝ) → 𝟙 ≤ S → rat (2 // 3) ≤ rat (2 // 3) * S
+    at-least = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    low : (z β S y : ℝ) → z * β ≡ S * y → β ≤ rat (4 // 3) * S → rat (1 // 6) ≤ y → 𝟙 ≤ S → β * rat (1 // 8) ≤ β * z
+    low = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h k s. lin (of_≡ (sym e) & h & k ✕ s & k) unfold follows in tt
+    high : (z β S y : ℝ) → z * β ≡ S * y → rat (2 // 3) * S ≤ β → y ≤ whole 8 → 𝟙 ≤ S → β * z ≤ β * whole 16
+    high = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h k s. lin (of_≡ e & h & k ✕ s & k & s) unfold follows in tt
+
+-- `ln b` is not 0 to so many bits.
+pub base-some : (ten : Bool) (c B : ℕ) → 128 ≤ₙ c → Near (ln (nat (base ten))) (2 ^ₙ 34) (2 ^ₙ 34) c B → 1 ≤ₙ B
+base-some ten c zero h (_, hi) =
+    absurd (not-≤_of_< _ _ (zero-lt-one ℝ) (go _ _ _ (whole_mono ℝ _ _ (two-pow-le-two-pow 128 c h)) (base-range ten).0 (whole_mono ℝ 1 _ (two-pow-pos (cond ten 1 0))) hi))
+  where
+    go : (W β S : ℝ) → whole (2 ^ₙ 128) ≤ W → rat (2 // 3) * S ≤ β → 𝟙 ≤ S → W * β ≤ whole 0 + whole (2 ^ₙ 34) → ◌≤◌ {R = ℝ} 𝟙 𝟘
+    go = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ w b s h. lin (h & w ✕ b & w ✕ s & w & b & s) unfold follows in tt
+base-some ten c (suc B) h _ = omega
+
+gap : (up : Bool) (a c : ℕ) → cond up c a <ₙ cond up a c → 1 ≤ₙ apart up a c
+gap true a c h = omega
+gap false a c h = omega
+
+-- A factor of a positive product with another that isn't negative.
+pos-left : (x y : ℝ) → 𝟘 ≤ y → 𝟘 < x * y → 𝟘 < x
+pos-left x y h p = pos_of_mul-pos y x h (subst (λ z. 𝟘 < z) (comm x y) p)
+  where
+    comm : (x y : ℝ) → x * y ≡ y * x
+    comm = given (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- why a try settles
+mod _ (ten up : Bool) (n d : ℕ) (u : ℤ) (np : 0 <ₙ n) (dp : 0 <ₙ d) (other : 1 ≤ₙ apart up (over n u) (under d u))
+    (order : cond up (under d u) (over n u) ≤ₙ cond up (over n u) (under d u)) (none : is_power ten n d u ≡ false) where
+
+  l : ℝ
+  l = signed up (log_base (base ten) (value n d u))
+
+  l-apart : Apart l
+  unfolding l
+  l-apart = signed-apart up _ (log-apart ten n d u np dp none)
+
+  y-pos : (t : ℤ) → 𝟘 < rat (pow2 t) * l
+  unfolding l
+  y-pos t =
+      let r = base-range ten in
+      pos-left _ _ (≤_trans _ _ _ (some-of _ (whole_nonneg ℝ (2 ^ₙ cond ten 1 0))) r.0)
+        (subst⁻¹ (λ z. 𝟘 < z) (scaled-times ten up n d u t np dp) (mul-posᵣ _ _ (rat-pos ℝ _ (pow2-pos t)) (M-pos up n d u np dp other order)))
+    where
+      some-of : (S : ℝ) → 𝟘 ≤ S → 𝟘 ≤ rat (2 // 3) * S
+      some-of = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  y-bound : (t : ℤ) → rat (pow2 t) * l ≤ whole (2 *ₙ (2 ^ₙ positive_part t *ₙ cond up (over n u) (under d u)))
+  unfolding l
+  y-bound t =
+      subst⁻¹ (λ N. rat (pow2 t) * l ≤ N) (whole-mul 2 _)
+        (go _ _ _ _ _ (scaled-times ten up n d u t np dp) (scaled-bound up n d u np dp other order t) (base-range ten).0 (whole_mono ℝ 1 _ (two-pow-pos (cond ten 1 0))) (≤_of_< _ _ (y-pos t)))
+    where
+      go : (z β L N S : ℝ) → z * β ≡ L → L ≤ N → rat (2 // 3) * S ≤ β → 𝟙 ≤ S → 𝟘 ≤ z → z ≤ whole 2 * N
+      go = given (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e h b s z. lin (multiple (⊖ (con (3 // 2))) (of_≡ (sym e)) & h & b ✕ z & s ✕ z & z) unfold follows in tt
+
+  log-ends : ℤ → ℕ → ℕ
+  log-ends t p = enough (rat (pow2 t) * l) (2 ^ₙ 34) (2 *ₙ (2 ^ₙ positive_part t *ₙ cond up (over n u) (under d u))) (apart-scaled l t l-apart) (y-pos t) (y-bound t) omega p
+
+  log-later : (t : ℤ) (p j : ℕ) → ((i : ℕ) → i <ₙ j → Failed (rat (pow2 t) * signed up (log_base (base ten) (value n d u))) (2 ^ₙ 34) p i) → j ≤ₙ log-ends t p
+  unfolding log-ends l
+  log-later t p j = still-to-come (rat (pow2 t) * l) (2 ^ₙ 34) (2 *ₙ (2 ^ₙ positive_part t *ₙ cond up (over n u) (under d u))) (apart-scaled l t l-apart) (y-pos t) (y-bound t) omega p j
+
+is-false : (b : Bool) → Dec (b ≡ false)
+is-false true = no λ h. absurd (grind only (h))
+is-false false = yes refl
+
+log-tries-if : (ten up : Bool) (n d : ℕ) (u t : ℤ) (p : ℕ) → Dec (0 <ₙ n) → Dec (0 <ₙ d) → Dec (cond up (under d u) (over n u) <ₙ cond up (over n u) (under d u))
+    → Dec (is_power ten n d u ≡ false) → ℕ
+log-tries-if ten up n d u t p (yes h) (yes k) (yes l) (yes f) = log-ends ten up n d u h k (gap up _ _ l) (omega l) f t p
+log-tries-if ten up n d u t p _ _ _ _ = 0
+
+-- The first try of which it is certain that it settles, for a number that is no power of the base.
+pub log_tries : (ten up : Bool) (n d : ℕ) (u t : ℤ) (p : ℕ) → ℕ
+log_tries ten up n d u t p =
+    log-tries-if ten up n d u t p (dec_lt 0 n) (dec_lt 0 d) (dec_lt (cond up (under d u) (over n u)) (cond up (over n u) (under d u))) (is-false (is_power ten n d u))
+
+-- **While all tries failed, there is one to come.**
+pub log-to-come : (ten up : Bool) (n d : ℕ) (u t : ℤ) (p j : ℕ) → 0 <ₙ n → 0 <ₙ d → 1 ≤ₙ apart up (over n u) (under d u) → is_power ten n d u ≡ false
+    → ((i : ℕ) → i <ₙ j → Failed (rat (pow2 t) * signed up (log_base (base ten) (value n d u))) (2 ^ₙ 34) p i) → j ≤ₙ log_tries ten up n d u t p
+unfolding log_tries log-tries-if
+log-to-come ten up n d u t p j np dp other none failed =
+    go (dec_lt 0 n) (dec_lt 0 d) (dec_lt _ _) (is-false _)
+  where
+    less : (up : Bool) (a c : ℕ) → 1 ≤ₙ apart up a c → cond up c a <ₙ cond up a c
+    less true a c h = omega
+    less false a c h = omega
+    go : (x : Dec (0 <ₙ n)) (y : Dec (0 <ₙ d)) (z : Dec (cond up (under d u) (over n u) <ₙ cond up (over n u) (under d u))) (f : Dec (is_power ten n d u ≡ false))
+        → j ≤ₙ log-tries-if ten up n d u t p x y z f
+    go (no x) _ _ _ = absurd (x np)
+    go (yes x) (no y) _ _ = absurd (y dp)
+    go (yes x) (yes y) (no z) _ = absurd (z (less up _ _ other))
+    go (yes x) (yes y) (yes z) (no f) = absurd (f none)
+    go (yes x) (yes y) (yes z) (yes f) = log-later ten up n d u x y (gap up _ _ z) (omega z) f t p j failed

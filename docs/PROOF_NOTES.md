@@ -2717,3 +2717,21 @@ the Toom-3 notes:
 - **Leave a unit for strictness.** `exp(−q) ≤ 2^(−q)` is what the library gives, and a cell wants `<`. Asking for `q ≥ p + 2` where `p + 1` would do costs the code nothing.
 - **Look before writing a file.** `lemmas/Beside.antt` was the name of an existing module; a new one written over it broke the sums of rationals until the old one was restored from git.
 - **Facts from a branch go into helpers as data.** `known` of one step isn't `known` of another, so a helper takes the numbers and a sum type of what each branch knows (`bottom-bits`, `halved`).
+
+## Logarithms and powers with bases 2 and 10 (2026-12-30)
+
+- **Apartness carries over through the inverse function.** `b^q` for a `q` that isn't whole is apart from every rational `r > 0` because `q` is apart from `log_b r`: that is either whole
+  (`power-log`), and two different rationals are apart, or apart from every rational (`log-apart`, from unique factorization). `exp` is strictly increasing, so the gap survives. No
+  transcendence is used.
+- **Find the exact cases before the loop, and prove that there are no others.** The loop of `log_b` runs only if `whole_log` found none, that of `b^x` only if `x` isn't whole. Its `requires` says
+  so, and its measure decides it again (`tries-if`), since a measure doesn't see `requires`.
+- **`Near` survives a try without apartness.** For whole exponents a number that settles is still strictly inside its cell, if the margins of `settled` are larger than the error bound
+  (`inside-strictly`: error `2^31`, margins `2^32`). Apartness is needed only for the end of the loop. Use that rather than two versions of a try.
+- **Rational results that are out of range** need no cell: `rounds-div` shows that the rounded float exists, for any exponent, and the overflow depends on its exponent only (`ratio-over`,
+  `ratio-under`). In `Exact` they contradict what the caller promised (`ratio-not-exact`).
+- **Look for a proved function before writing one.** Long whole powers of 10 needed truncated repeated squaring with an error bound. `round_natural`, which reads decimal numbers, has it:
+  `10^q` is the number with the digit 1. That took one lemma (`ten-power`).
+- **A trait's level goes before its types**: `PowerOf2<level l, P>`. A claim of `Type 0` in a trait whose claims are of `Type 1` is wrapped in `Lift {0, 1}` of `std.Logic`, and the default tactic
+  still proves it.
+- **`given (algebra ℝ) 0`** doesn't work: a closed inequality of reals takes one unused variable.
+- **`yes` and `no` can't be variables** in a pattern, and `ap (λ s. cond s _ _)` doesn't find the branches: state `chosen` and `other` once, with the branches as arguments.

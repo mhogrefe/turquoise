@@ -25,12 +25,12 @@ ghost { from Rattle.base.types use Nearest };
 ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
 ghost { from Rattle.float.specs.AgmRational use InBinade, value };
 ghost { from Rattle.float.specs.Lemmas.Settles use Near };
-ghost { from Rattle.float.specs.Ln use Reduced, abs_ln, apart, ln, over, under };
+ghost { from Rattle.float.specs.Ln use Reduced, Shaped, abs_ln, apart, ln, over, under };
 ghost { from RattleIntegers.Integer use ◌-ℤ◌, negsuc, pos };
-ghost { from native.Rat use ◌//◌ };
+ghost { from native.Rat use 𝟙, ◌//◌ };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
-ghost { from reals.Field.CompleteField use rat, whole };
+ghost { from reals.Field.CompleteField use rat };
 ghost { use reals.Field.CompleteField as Reals };
 ghost { from std.Option use some };
 
@@ -105,40 +105,65 @@ fn excess(num: &Natural, den: &Natural) -> u64
     k as u64
 }
 
-impl Float {
-    /// `ln x` rounded to `prec` bits by `rm`, for `x` as in `ln_reduced` but other than 1. `|ln x|` times `2^(lift − drop)` is from
-    /// 1/8 to 16. If `x` is next to 1, `|ln x| = 2 artanh (num / den)`.
-    fn ln_loop<level l>(
-        up: bool,
-        e: u64,
-        n: &Natural,
-        d: &Natural,
-        b: i128,
-        u: i128,
-        num: &Natural,
-        den: &Natural,
-        lift: u64,
-        drop: u64,
-        prec: u64,
-        rm: RoundingMode,
-    ) -> (Float, Ordering)
-        where l >= 1, logic l
-        requires num_pos { 0 < n.now }
-        requires den_pos { 0 < d.now }
-        requires in_binade { InBinade (n.now // d.now) b }
-        requires b_small { (negsuc (2 ^ 57) <ℤ b) × (b <ℤ pos (2 ^ 57)) }
-        requires reduced { Reduced up e b u }
-        requires other { 1 ≤ apart up (over n.now u) (under d.now u) }
-        requires size_low { Reals.◌≤◌ {R = ℝ} (rat (1 // 8)) (Reals.◌*◌ (rat (pow2 (pos lift -ℤ pos drop))) (abs_ln up (value n.now d.now u))) }
-        requires size_high { Reals.◌≤◌ {R = ℝ} (Reals.◌*◌ (rat (pow2 (pos lift -ℤ pos drop))) (abs_ln up (value n.now d.now u))) (whole 16) }
-        requires series {
-            1 ≤ lift → (num.now ≡ apart up (over n.now u) (under d.now u)) × (den.now ≡ over n.now u + under d.now u) × (2 ^ lift * num.now ≤ den.now)
+/// What a logarithm takes, for `x = (n / d) 2^u` other than 1. `specs.Ln.Shaped` says what the fields are.
+#[derive(Drop)]
+pub(crate) struct Shape {
+    pub(crate) up: bool,
+    e: u64,
+    b: i128,
+    num: Natural,
+    den: Natural,
+    pub(crate) lift: u64,
+    pub(crate) drop: u64,
+}
+
+/// The shape of `(n / d) 2^u`; `None` for 1.
+#[total]
+pub(crate) fn shape(n: &Natural, d: &Natural, u: i128) -> Option<Shape>
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    ensures none { result ≡ None → value n.now d.now u ≡ 𝟙 }
+    ensures some { (s : _) → result ≡ Some s → Shaped s.up s.e s.b s.num s.den s.lift s.drop n.now d.now u }
+{
+    let b = binade(n, d);
+    let g = b - 1 + u;
+    let up = g >= 0;
+    let e = g.unsigned_abs() as u64;
+    let near = if up { e == 0 } else { e == 1 };
+    if near {
+        let (num, den) = parts(up, n, d, u);
+        if num.significant_bits() == 0 {
+            return None;
         }
-        requires lift_small { lift < 2 ^ 54 }
-        requires drop_small { drop ≤ 64 }
-        requires drop_low { e ≤ 2 ^ 30 → drop ≤ 31 }
-        requires lift_far { 2 ^ 30 < e → lift ≡ 0 }
-        requires drop_near { 1 ≤ lift → drop ≡ 0 }
+        let lift = excess(&num, &den);
+        Some(Shape { up, e, b, num, den, lift, drop: 0 })
+    } else {
+        let drop = (64 - e.leading_zeros()) as u64;
+        Some(Shape { up, e, b, num: Natural::Small(0), den: Natural::Small(0), lift: 0, drop })
+    }
+}
+
+/// `2^(lift − drop) |ln x|` within `2^33` units of `2^(−w)`, for an `x` of the shape `s`.
+#[total]
+pub(crate) fn ln_near(s: &Shape, n: &Natural, d: &Natural, w: u64) -> Natural
+    requires shaped { (u : ℤ) × Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
+    requires w_low { 67 ≤ w }
+    requires w_high { w < 2 ^ 54 }
+    ensures near {
+        (u : ℤ) → Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u
+        → Near (Reals.◌*◌ (rat (pow2 (pos s.now.lift -ℤ pos s.now.drop))) (abs_ln s.now.up (value n.now d.now u))) (2 ^ 33) (2 ^ 33) w result
+    }
+{
+    let v = w + s.lift - s.drop;
+    if 8 * s.lift >= v { log_series(&s.num, &s.den, v) } else { ln_by_exp(s.up, s.e, n, d, s.b, v) }
+}
+
+impl Float {
+    /// `ln ((n / d) 2^u)`, for a number of the shape `s`, rounded to `prec` bits by `rm`.
+    fn ln_loop<level l>(s: &Shape, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
         requires prec_pos { 1 ≤ prec }
         requires exact { specs.Range.allows_exact prec rm (some (fin (ln (value n.now d.now u)))) }
         ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (ln (value n.now d.now u)))) result }
@@ -155,9 +180,8 @@ impl Float {
             if w >= TOO_MANY_BITS / 4 {
                 out_of_memory();
             }
-            let v = w as u64 + lift - drop;
-            let x = if 8 * lift >= v { log_series(num, den, v) } else { ln_by_exp(up, e, n, d, b, v) };
-            if let Some(r) = Float::settle(up, &x, guard, lift as i128 - drop as i128, prec, rm) {
+            let x = ln_near(s, n, d, w as u64);
+            if let Some(r) = Float::settle(s.up, &x, guard, s.lift as i128 - s.drop as i128, prec, rm) {
                 return r;
             }
             tries += 1;
@@ -176,21 +200,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let b = binade(n, d);
-        let g = b - 1 + u;
-        let up = g >= 0;
-        let e = g.unsigned_abs() as u64;
-        let near = if up { e == 0 } else { e == 1 };
-        if near {
-            let (num, den) = parts(up, n, d, u);
-            if num.significant_bits() == 0 {
-                return (Float::Zero(true), Ordering::Equal);
-            }
-            Float::ln_loop(up, e, n, d, b, u, &num, &den, excess(&num, &den), 0, prec, rm)
-        } else {
-            let zero = Natural::Small(0);
-            let drop = (64 - e.leading_zeros()) as u64;
-            Float::ln_loop(up, e, n, d, b, u, &zero, &zero, 0, drop, prec, rm)
+        match shape(n, d, u) {
+            None => (Float::Zero(true), Ordering::Equal),
+            Some(s) => Float::ln_loop(&s, n, d, u, prec, rm),
         }
     }
 

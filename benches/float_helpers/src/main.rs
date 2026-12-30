@@ -30,8 +30,8 @@ fn build(n: Natural, prec: u64, k: u64, negative: bool) -> Float {
 // In hexadecimal, with the precision.
 fn show(x: &Float) -> String { format!("{:#x}", x) }
 
-fn power(e: i64) -> Float { <Float as PowerOf2<i64>>::power_of_2(e) }
-fn unsigned_power(e: u64) -> Float { <Float as PowerOf2<u64>>::power_of_2(e) }
+fn power(e: i64) -> Float { <Float as PowerOf2<_, i64>>::power_of_2(e) }
+fn unsigned_power(e: u64) -> Float { <Float as PowerOf2<_, u64>>::power_of_2(e) }
 
 // `±(2^bits - 1)`, moved to the exponent `e`, in the range.
 fn at(bits: u64, e: i64, negative: bool) -> Float {

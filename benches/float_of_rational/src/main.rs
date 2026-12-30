@@ -74,7 +74,7 @@ fn some_rational(state: &mut u64, max_n: u64, max_d: u64) -> Rational {
 }
 
 
-const NAMES: [&str; 7] = ["sqrt", "reciprocal_sqrt", "exp", "agm", "ln", "ln_1_plus_x", "exp_x_minus_1"];
+const NAMES: [&str; 11] = ["sqrt", "reciprocal_sqrt", "exp", "agm", "ln", "ln_1_plus_x", "exp_x_minus_1", "log_base_2", "log_base_10", "power_of_2", "power_of_10"];
 
 // `1 / q`, or 0 for 0.
 fn turned(q: &Rational) -> Rational {
@@ -98,7 +98,11 @@ fn apply(which: u64, q: &Rational, prec: u64, m: u64) -> (Float, Ordering) {
         3 => Float::agm_rational_prec_round_ref_ref(q, &turned(q), prec, mode),
         4 => Float::ln_rational_prec_round_ref(q, prec, mode),
         5 => Float::ln_1_plus_x_rational_prec_round_ref(q, prec, mode),
-        _ => Float::exp_x_minus_1_rational_prec_round_ref(q, prec, mode),
+        6 => Float::exp_x_minus_1_rational_prec_round_ref(q, prec, mode),
+        7 => Float::log_base_2_rational_prec_round_ref(q, prec, mode),
+        8 => Float::log_base_10_rational_prec_round_ref(q, prec, mode),
+        9 => Float::power_of_2_rational_prec_round_ref(q, prec, mode),
+        _ => Float::power_of_10_rational_prec_round_ref(q, prec, mode),
     }
 }
 
