@@ -1,0 +1,201 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The approximations that powers `x^y` are rounded from (`pow_core.rt`), for `x = (n / d) 2^u` and `y = a / b`, both positive.
+//!
+//! * `by_squaring`, for a whole `y` below `2^32`: repeated squaring that keeps the leading bits. What each step drops makes the result
+//!   too small, by less than `4 y` parts in `2^len` in the end.
+//!
+//! * `power_near`, for any `y`: `x^y = 2^(±k) exp r` with `r = ±(y |ln x| − k ln 2)` between 0 and 3/4. `|ln x|` comes from `ln_near`
+//!   (`ln.rt`), with as many more bits as `y |ln x|` has before its point, and what `exp_fixed` does after its own reduction gives `exp r`.
+//!
+//! Both promise real error bounds. `lemmas/PowNear.antt` has the numbers.
+
+use base::arithmetic::{SaturatingSub, Square};
+use natural::Natural;
+
+use crate::agm_rational::{binade, leading};
+use crate::exp_fixed::{exp_small, turns};
+use crate::exp_x_minus_1::cut;
+use crate::ln::{Shape, ln_near};
+use crate::log_base::ln_base_near;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.Ln use Shaped };
+ghost { from Rattle.float.specs.Pow use Fine, Sized, Taken, Under, exponent, raised, remainder };
+ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { from native.Rat use ◌//◌ };
+ghost { from std.Bool use Bool };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat, 𝟘, ◌≤◌ as ◌≤ᵣ◌ };
+ghost { from reals.Field.Size use ◌^◌ as ◌^ᵣ◌ };
+
+/// The first `len` bits of `x`, or `x` if it is a short whole number.
+#[total]
+fn lead(n: &Natural, d: &Natural, u: i128, len: u64) -> (Natural, i128)
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires len_low { 2 ≤ len }
+    requires len_high { len < 2 ^ 55 }
+    ensures under { Under (2 ^ len) 2 (rat (value n.now d.now u)) result.0 result.1 }
+    ensures some { 1 ≤ result.0 }
+    ensures short { result.0 < 2 ^ len }
+    ensures small { (negsuc (2 ^ 59) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 59)) }
+{
+    if d.significant_bits() == 1 && n.significant_bits() <= len as u128 {
+        return (n.clone(), u);
+    }
+    let s = len as i128 - binade(n, d);
+    (leading(n, d, s), u - s)
+}
+
+/// `x^a`, as `m 2^e`.
+#[total]
+fn by_squaring(n: &Natural, d: &Natural, u: i128, a: u64, len: u64) -> (Natural, i128)
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    requires room { 4 * a ≤ 2 ^ len }
+    requires len_high { len < 2 ^ 55 }
+    ensures under { Under (2 ^ len) (4 * a) (rat (value n.now d.now u) ^ᵣ a) result.0 result.1 }
+    ensures some { 1 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    let (first, scale) = lead(n, d, u, len);
+    let mut i = 63 - a.leading_zeros();
+    let mut m = first.clone();
+    let mut e = scale;
+    while i > 0 {
+        i -= 1;
+        m = (&m).square();
+        e = e + e;
+        if (a >> i) % 2 == 1 {
+            m = &m * &first;
+            e = e + scale;
+        }
+        let bits = m.significant_bits();
+        if bits > len as u128 {
+            let k = bits - len as u128;
+            m = m >> k;
+            e = e + k as i128;
+        }
+    }
+    (m, e)
+}
+
+/// `x^a` for a whole `a`.
+#[total]
+pub(crate) fn whole_power_near(n: &Natural, d: &Natural, u: i128, a: u64, w: u64) -> (Natural, i128)
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    requires w_low { 1 ≤ w }
+    requires w_high { w < 2 ^ 54 }
+    ensures near { Taken (raised n.now d.now u a 1) result.1 w result.0 }
+    ensures small { (negsuc (2 ^ 96) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 96)) }
+{
+    let len = w + (64 - a.leading_zeros()) as u64 + 3;
+    let (m, e) = by_squaring(n, d, u, a, len);
+    let bits = m.significant_bits();
+    if bits >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    let top = bits as i128 - 1;
+    (m << (w as i128 - top), -top - e)
+}
+
+/// How large `(a / D) 2^(drop − lift)` is, which is `y |ln x|` but for a factor from 1/6 to 8.
+#[total]
+pub(crate) fn power_size(s: &Shape, a: &Natural, b: &Natural, f: u64, dyadic: bool) -> i128
+    requires some_exponent { 1 ≤ a.now }
+    requires den_pos { 1 ≤ b.now }
+    requires places { f < 2 ^ 62 }
+    requires lift_small { s.now.lift < 2 ^ 54 }
+    requires drop_small { s.now.drop ≤ 64 }
+    ensures sized { Sized a.now (bottom dyadic f b.now) s.now.lift s.now.drop result }
+    ensures low { negsuc (2 ^ 80) <ℤ result }
+{
+    let bits = if dyadic { f as i128 + 1 } else { b.significant_bits() as i128 };
+    a.significant_bits() as i128 - bits + s.drop as i128 - s.lift as i128
+}
+
+/// `2^(64 len) y |ln x|` within a quarter of a unit of `2^(−v)`, for `len = v / 64 + 3`.
+#[total]
+fn exponent_near(s: &Shape, n: &Natural, d: &Natural, u: i128, a: &Natural, b: &Natural, f: u64, dyadic: bool, size: i128, v: u64) -> Natural
+    requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
+    requires den_pos { 1 ≤ b.now }
+    requires sized { Sized a.now (bottom dyadic f b.now) s.now.lift s.now.drop size }
+    requires size_small { (negsuc (2 ^ 80) <ℤ size) × (size <ℤ pos 35) }
+    requires v_high { v < 2 ^ 53 }
+    ensures fine { Fine (exponent s.now.up n.now d.now u a.now (bottom dyadic f b.now)) v (64 * (v / 64 + 3)) result }
+{
+    let c = 64 * (v / 64 + 3);
+    let more = v as i128 + size + 38;
+    let w = if more < 67 { 67 } else { more as u64 };
+    let places = v as i128 + 7 + s.drop as i128 - s.lift as i128;
+    let places = if places < 0 { 0 } else { places as u64 };
+    let l = ln_near(s, n, d, w);
+    let exact = dyadic && f <= places;
+    let p = if exact { f } else { places };
+    let long = if exact { &l * a } else { &l * &cut(a, b, f, dyadic, places) };
+    long >> (w as i128 + p as i128 + s.lift as i128 - s.drop as i128 - c as i128)
+}
+
+/// The `k` for `x^y`, from `2^c y |ln x|`; `None` if that is so large that the power is out of range.
+#[total]
+fn whole_turns<level l>(up: bool, t: &Natural, v: u64, c: u64) -> Option<u64>
+    where l >= 1, logic l
+    requires v_low { 64 ≤ v }
+    requires longer { v + 32 ≤ c }
+    ensures some {
+        (T : ℝ) (k : _) → 𝟘 ≤ᵣ T → Fine T v c t.now → result ≡ Some k
+        → (𝟘 ≤ᵣ remainder up T k) × (remainder up T k ≤ᵣ rat (3 // 4)) × (k ≤ 2 ^ 34)
+    }
+    ensures none { (T : ℝ) → Fine T v c t.now → result ≡ None → rat ((2 ^ 30 - 1) // 1) ≤ᵣ T }
+{
+    let top = t >> (c - 32);
+    if top.significant_bits() > 62 {
+        return None;
+    }
+    let a = top.low_u128().0 as u64;
+    if up {
+        return Some(turns(if a > 0 { a - 1 } else { 0 }, false));
+    }
+    if a + 1 >= 1 << 62 { None } else { Some(turns(a + 1, true)) }
+}
+
+/// `2^t x^y` within `2^31` units of `2^(−w)`, and that `t`; `None` if `y |ln x|` is so large that the power is out of range.
+#[total]
+pub(crate) fn power_near(s: &Shape, n: &Natural, d: &Natural, u: i128, a: &Natural, b: &Natural, f: u64, dyadic: bool, size: i128, w: u64) -> Option<(Natural, i128)>
+    requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
+    requires den_pos { 1 ≤ b.now }
+    requires sized { Sized a.now (bottom dyadic f b.now) s.now.lift s.now.drop size }
+    requires size_small { (negsuc (2 ^ 80) <ℤ size) × (size <ℤ pos 35) }
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 52 }
+    ensures near { (r : _) → result ≡ Some r → Taken (raised n.now d.now u a.now (bottom dyadic f b.now)) r.1 w r.0 }
+    ensures small { (r : _) → result ≡ Some r → (negsuc (2 ^ 35) <ℤ r.1) × (r.1 <ℤ pos (2 ^ 35)) }
+    ensures far { result ≡ None → rat ((2 ^ 30 - 1) // 1) ≤ᵣ (exponent s.now.up n.now d.now u a.now (bottom dyadic f b.now)) }
+{
+    let v = if w <= 2240 { (w + 63) / 64 * 64 } else { w };
+    let len = v / 64 + 3;
+    let c = 64 * len;
+    let x = exponent_near(s, n, d, u, a, b, f, dyadic, size, v);
+    match whole_turns(s.up, &x, v, c) {
+        None => None,
+        Some(k) => {
+            let y = ln_base_near(false, len) * Natural::Small(k);
+            let r = if s.up { x.saturating_sub(y) } else { y.saturating_sub(x) };
+            Some((exp_small(&(r >> (c - v)), v) >> (v - w), if s.up { -(k as i128) } else { k as i128 }))
+        }
+    }
+}

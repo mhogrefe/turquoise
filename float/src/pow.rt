@@ -1,0 +1,361 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Powers `x^y`, correctly rounded, where `x` and `y` are floats, rational numbers or integers (`specs/Pow.antt`).
+//!
+//! The operands are first put in one form each (`Base` and `Power`), whatever their type. Then `power_parts` (`pow`) and `real_power_parts`
+//! (`powr`) see to the special cases, and `pow_core.rt` finds the powers of numbers. A negative exponent goes with the reciprocal of the
+//! base, which costs nothing, as the base is a fraction.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::ln::shape;
+use crate::pow_core::Raising;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.Ln use signed };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_field };
+ghost { from std.Bool use Bool };
+ghost { from std.Option use some };
+
+/// A base: a number is `±(n / d) 2^u`, with coprime odd `n` and `d`.
+#[derive(Drop)]
+pub(crate) enum Base {
+    NoNumber,
+    Infinite(bool),
+    Nothing(bool),
+    Number { sign: bool, n: Natural, d: Natural, u: i128 },
+}
+
+/// An exponent: a number is `±a / D` in lowest terms, where `D` is `2^f` (`dyadic`) or `b`. If it is whole, it is `±a / 2^0`.
+#[derive(Drop)]
+pub(crate) enum Power {
+    NotANumber,
+    Unbounded(bool),
+    Naught(bool),
+    Fraction { sign: bool, a: Natural, b: Natural, f: u64, dyadic: bool },
+}
+
+/// `n` without its trailing zero bits, and how many those are.
+#[total]
+fn strip(n: &Natural) -> (Natural, u64)
+    requires some { 1 ≤ n.now }
+    ensures value { n.now ≡ result.0 * 2 ^ result.1 }
+    ensures odd { result.0 % 2 ≡ 1 }
+    ensures short { result.1 < 2 ^ 56 }
+{
+    match n.trailing_zeros() {
+        None => (Natural::Small(1), 0),
+        Some(k) => {
+            if k >= TOO_MANY_BITS {
+                out_of_memory();
+            }
+            (n >> (k as u64), k as u64)
+        }
+    }
+}
+
+impl Base {
+    #[total]
+    pub(crate) fn of_float(x: &Float) -> Base
+        ensures value { specs.PowParts.base_of result ≡ specs.Pow.of_float x.now }
+        ensures good { specs.PowParts.GoodBase result }
+    {
+        match x {
+            Float::NaN => Base::NoNumber,
+            Float::Infinity(s) => Base::Infinite(*s),
+            Float::Zero(s) => Base::Nothing(*s),
+            Float::Finite { sign: s, exponent: e, precision: p, significand: m, .. } => {
+                let w = *p as i128 + ((64 - *p % 64) % 64) as i128;
+                if w >= 1 << 56 {
+                    out_of_memory();
+                }
+                let (n, k) = strip(m);
+                Base::Number { sign: *s, n, d: Natural::Small(1), u: *e as i128 - w + k as i128 }
+            }
+        }
+    }
+
+    #[total]
+    pub(crate) fn of_rational(x: &Rational) -> Base
+        ensures value { specs.PowParts.base_of result ≡ specs.Pow.of_rational x.now }
+        ensures good { specs.PowParts.GoodBase result }
+    {
+        let (s, num, den) = x.sign_and_parts_ref();
+        if num.significant_bits() == 0 {
+            return Base::Nothing(true);
+        }
+        let (n, j) = strip(num);
+        let (d, k) = strip(den);
+        Base::Number { sign: s, n, d, u: j as i128 - k as i128 }
+    }
+
+    #[total]
+    pub(crate) fn of_unsigned(x: u64) -> Base
+        ensures value { specs.PowParts.base_of result ≡ specs.Pow.of_natural x }
+        ensures good { specs.PowParts.GoodBase result }
+    {
+        if x == 0 {
+            return Base::Nothing(true);
+        }
+        let (n, k) = strip(&Natural::Small(x));
+        Base::Number { sign: true, n, d: Natural::Small(1), u: k as i128 }
+    }
+}
+
+impl Power {
+    #[total]
+    pub(crate) fn of_float(x: &Float) -> Power
+        ensures value { specs.PowParts.power_of result ≡ specs.Pow.of_float x.now }
+        ensures good { specs.PowParts.GoodPower result }
+    {
+        match x {
+            Float::NaN => Power::NotANumber,
+            Float::Infinity(s) => Power::Unbounded(*s),
+            Float::Zero(s) => Power::Naught(*s),
+            Float::Finite { sign: s, exponent: e, precision: p, significand: m, .. } => {
+                let w = *p as i128 + ((64 - *p % 64) % 64) as i128;
+                if w >= 1 << 56 {
+                    out_of_memory();
+                }
+                let (n, k) = strip(m);
+                let t = *e as i128 - w + k as i128;
+                if t >= 0 {
+                    Power::Fraction { sign: *s, a: n << (t as u64), b: Natural::Small(1), f: 0, dyadic: true }
+                } else {
+                    Power::Fraction { sign: *s, a: n, b: Natural::Small(1), f: (-t) as u64, dyadic: true }
+                }
+            }
+        }
+    }
+
+    #[total]
+    pub(crate) fn of_rational(x: &Rational) -> Power
+        ensures value { specs.PowParts.power_of result ≡ specs.Pow.of_rational x.now }
+        ensures good { specs.PowParts.GoodPower result }
+    {
+        let (s, num, den) = x.sign_and_parts_ref();
+        if num.significant_bits() == 0 {
+            return Power::Naught(true);
+        }
+        Power::Fraction { sign: s, a: num.clone(), b: den.clone(), f: 0, dyadic: den.significant_bits() == 1 }
+    }
+
+    #[total]
+    pub(crate) fn of_integer(x: &Integer) -> Power
+        ensures value { specs.PowParts.power_of result ≡ specs.Pow.of_integer x.now }
+        ensures good { specs.PowParts.GoodPower result }
+    {
+        let a = x.unsigned_abs();
+        if a.significant_bits() == 0 {
+            return Power::Naught(true);
+        }
+        Power::Fraction { sign: x.sign(), a, b: Natural::Small(1), f: 0, dyadic: true }
+    }
+
+    #[total]
+    pub(crate) fn of_unsigned(x: u64) -> Power
+        ensures value { specs.PowParts.power_of result ≡ specs.Pow.of_natural x }
+        ensures good { specs.PowParts.GoodPower result }
+    {
+        if x == 0 {
+            return Power::Naught(true);
+        }
+        Power::Fraction { sign: true, a: Natural::Small(x), b: Natural::Small(1), f: 0, dyadic: true }
+    }
+
+    #[total]
+    pub(crate) fn of_signed(x: i64) -> Power
+        ensures value { specs.PowParts.power_of result ≡ specs.Pow.of_integer x }
+        ensures good { specs.PowParts.GoodPower result }
+    {
+        if x == 0 {
+            return Power::Naught(true);
+        }
+        Power::Fraction { sign: x > 0, a: Natural::Small(x.unsigned_abs()), b: Natural::Small(1), f: 0, dyadic: true }
+    }
+}
+
+/// `±∞` if `out`, else `±0`.
+#[total]
+fn end(out: bool, sign: bool) -> (Float, Ordering)
+    ensures { result ≡ specs.PowParts.end_is out sign }
+{
+    if out { (Float::Infinity(sign), Ordering::Equal) } else { (Float::Zero(sign), Ordering::Equal) }
+}
+
+/// Whether the number `(n / d) 2^u` is 1.
+#[total]
+fn is_one(n: &Natural, d: &Natural, u: i128) -> bool
+    requires odd_num { n.now % 2 ≡ 1 }
+    requires odd_den { d.now % 2 ≡ 1 }
+    requires lowest { specs.PowParts.Coprime n.now d.now }
+    ensures yes { result ≡ true → value n.now d.now u ≡ 1 // 1 }
+    ensures no { result ≡ false → value n.now d.now u ≢ 1 // 1 }
+{
+    u == 0 && n.significant_bits() == 1 && d.significant_bits() == 1
+}
+
+/// Whether a power is not negative: its base has the sign `s`, and its exponent is `±a / D`.
+#[total]
+fn stays(s: bool, a: &Natural, b: &Natural, f: u64, dyadic: bool) -> bool
+    requires exponent { specs.PowParts.GoodExponent a.now b.now f dyadic }
+    ensures { (up : Bool) → result ≡ not (not s && specs.Pow.is_odd (Big.signed up (a.now // bottom dyadic f b.now))) }
+{
+    if s {
+        return true;
+    }
+    let odd = dyadic && f == 0 && a.low_u128().0 % 2 == 1;
+    !odd
+}
+
+impl Float {
+    /// 1 or −1, rounded to `prec` bits, which it always is.
+    fn signed_one<level l>(sign: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (signed sign specs.PowParts.unit))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign specs.PowParts.unit))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::raised_exactly(sign, Natural::Small(1), 0, prec, rm)
+    }
+
+    /// `((n / d) 2^u)^(±a / D)`, or its negative, rounded to `prec` bits by `rm`.
+    fn number_power<level l>(
+        sign: bool,
+        n: Natural,
+        d: Natural,
+        u: i128,
+        up: bool,
+        a: Natural,
+        b: Natural,
+        f: u64,
+        dyadic: bool,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires base { specs.PowParts.GoodNumber n d u }
+        requires exponent { specs.PowParts.GoodExponent a b f dyadic }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (signed sign (specs.Pow.power (value n d u) (Big.signed up (a // bottom dyadic f b)))))) }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign (specs.Pow.power (value n d u) (Big.signed up (a // bottom dyadic f b)))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if is_one(&n, &d, u) {
+            return Float::signed_one(sign, prec, rm);
+        }
+        let p = if up { Raising { n, d, u, a, b, f, dyadic } } else { Raising { n: d, d: n, u: -u, a, b, f, dyadic } };
+        Float::raised(sign, &p, prec, rm)
+    }
+
+    /// `x^y` as `pow` has it, rounded to `prec` bits by `rm`.
+    pub(crate) fn power_parts<level l>(x: Base, y: Power, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires base { specs.PowParts.GoodBase x }
+        requires exponent { specs.PowParts.GoodPower y }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Pow.pow_value (specs.PowParts.base_of x) (specs.PowParts.power_of y)) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.Pow.zero_sign (specs.PowParts.base_of x) (specs.PowParts.power_of y))
+                (specs.Pow.pow_value (specs.PowParts.base_of x) (specs.PowParts.power_of y)) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match y {
+            Power::Naught(_) => Float::signed_one(true, prec, rm),
+            Power::NotANumber => match x {
+                Base::Number { sign, n, d, u } => {
+                    if sign && is_one(&n, &d, u) { Float::signed_one(true, prec, rm) } else { (Float::NaN, Ordering::Equal) }
+                }
+                _ => (Float::NaN, Ordering::Equal),
+            },
+            Power::Unbounded(t) => match x {
+                Base::NoNumber => (Float::NaN, Ordering::Equal),
+                Base::Infinite(_) => end(t, true),
+                Base::Nothing(_) => end(!t, true),
+                Base::Number { n, d, u, .. } => match shape(&n, &d, u) {
+                    None => Float::signed_one(true, prec, rm),
+                    Some(s) => end(s.up == t, true),
+                },
+            },
+            Power::Fraction { sign: up, a, b, f, dyadic } => match x {
+                Base::NoNumber => (Float::NaN, Ordering::Equal),
+                Base::Infinite(s) => end(up, stays(s, &a, &b, f, dyadic)),
+                Base::Nothing(s) => end(!up, stays(s, &a, &b, f, dyadic)),
+                Base::Number { sign: s, n, d, u } => {
+                    if !s && !(dyadic && f == 0) {
+                        return (Float::NaN, Ordering::Equal);
+                    }
+                    Float::number_power(stays(s, &a, &b, f, dyadic), n, d, u, up, a, b, f, dyadic, prec, rm)
+                }
+            },
+        }
+    }
+
+    /// `exp (y ln x)` as `powr` has it, rounded to `prec` bits by `rm`.
+    pub(crate) fn real_power_parts<level l>(x: Base, y: Power, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires base { specs.PowParts.GoodBase x }
+        requires exponent { specs.PowParts.GoodPower y }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Pow.powr_value (specs.PowParts.base_of x) (specs.PowParts.power_of y)) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.Pow.powr_value (specs.PowParts.base_of x) (specs.PowParts.power_of y)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match x {
+            Base::NoNumber => (Float::NaN, Ordering::Equal),
+            Base::Infinite(s) => {
+                if !s {
+                    return (Float::NaN, Ordering::Equal);
+                }
+                match y {
+                    Power::Unbounded(t) => end(t, true),
+                    Power::Fraction { sign: t, .. } => end(t, true),
+                    _ => (Float::NaN, Ordering::Equal),
+                }
+            }
+            Base::Nothing(_) => match y {
+                Power::Unbounded(t) => end(!t, true),
+                Power::Fraction { sign: t, .. } => end(!t, true),
+                _ => (Float::NaN, Ordering::Equal),
+            },
+            Base::Number { sign: s, n, d, u } => {
+                if !s {
+                    return (Float::NaN, Ordering::Equal);
+                }
+                match y {
+                    Power::NotANumber => {
+                        if is_one(&n, &d, u) { Float::signed_one(true, prec, rm) } else { (Float::NaN, Ordering::Equal) }
+                    }
+                    Power::Naught(_) => Float::signed_one(true, prec, rm),
+                    Power::Unbounded(t) => match shape(&n, &d, u) {
+                        None => (Float::NaN, Ordering::Equal),
+                        Some(s) => end(s.up == t, true),
+                    },
+                    Power::Fraction { sign: up, a, b, f, dyadic } => Float::number_power(true, n, d, u, up, a, b, f, dyadic, prec, rm),
+                }
+            }
+        }
+    }
+}

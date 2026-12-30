@@ -1,0 +1,263 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **The search for a root** (`root_near` and `exact_power` in `src/pow_core.rt`): an approximation of `(g^b)^(1/b)` with 30 good bits
+-- after the point, rounded to a whole number, is `g` (`nearest`); if `n = g^b` has fewer than `b` bits, `n = 1` (`root-short`); and what
+-- the code finds, or does not find, says whether the power is a short float (`is-short`, `is-long`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌, ◌∣◌
+from RattleIntegers.Integer use magnitude, neg_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq-inv, pow2-add, pow2-le, pow2-pos
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.float.specs.AgmRational use value
+from Rattle.float.specs.Lemmas.CellsSigned use Beyond
+from Rattle.float.specs.Lemmas.Exp use grows-below, inverse-high, pow2-lt
+from Rattle.float.specs.Lemmas.ExpTable use one-is
+from Rattle.float.specs.Lemmas.Cells use negated
+from Rattle.float.specs.Lemmas.PowFar use exponent-down, exponent-up
+from Rattle.float.specs.Lemmas.Ln use value-fraction
+from Rattle.float.specs.Value use max_exponent
+from Rattle.float.specs.Lemmas.PowExact use Exactly, exact-is, exact-only
+from Rattle.float.specs.Lemmas.PowSettle use P-add, P-pos, scale-less
+from Rattle.float.specs.Lemmas.PowerApart use powers-of-powers, powers-same
+from Rattle.float.specs.Lemmas.Ln2Digits use whole-≤-reflects
+from Rattle.float.specs.Pow use Long, Lowest, Outside, Taken, exponent, raised, same_sign
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-add-mod', div-eq_of_lt-le, le-div_iff_mul-le, lt-div-mul-add, mul-le-mul_left, mul-le-mul_right, one-le-pow, pow-add, pow-le-pow_left, pow-lt-pow_left, pow-suc, pow-zero
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+use native.Rat as Q
+from reals.Analysis.Exp use exp, exp-zero, exp_mono
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, not-≤_of_<, rat-lt, rat-mul, rat_mono, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use whole-add, whole-mul, whole_mono, whole_nonneg, ≤_of_≡
+from reals.Solver.Linear use decide, lin, multiple, square, of_≡, over as given, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- bits of a power
+one-power : (n : ℕ) → 1 ^ₙ n ≡ 1
+one-power zero = pow-zero 1
+one-power (suc n) = pow-suc 1 n ∙ ap (λ z. z *ₙ 1) (one-power n)
+
+pub no-root : (b : ℕ) → 1 ≤ₙ b → 0 ^ₙ b ≡ 0
+no-root zero h = absurd omega
+no-root (suc b) h = pow-suc 0 b ∙ omega
+
+exponents-less : (b k : ℕ) → 2 ^ₙ b <ₙ 2 ^ₙ k → b <ₙ k
+exponents-less b k h =
+    let cases : (b <ₙ k) ⊎ (k ≤ₙ b) = omega in
+    elim cases [ inl l ↦ l | inr g ↦ absurd (omega (h, two-pow-le-two-pow k b g)) ]
+
+-- **The root of a number of `k` bits is no `b`-th root for a `b ≥ k`.**
+pub root-short : (g b n k : ℕ) → 1 ≤ₙ b → g ^ₙ b ≡ n → 2 ≤ₙ n → n <ₙ 2 ^ₙ k → b <ₙ k
+root-short g b n k b₁ e h l =
+    let cases : (g ≡ 0) ⊎ (g ≡ 1) ⊎ (2 ≤ₙ g) = omega in
+    elim cases [
+      inl z ↦ absurd (omega (h, sym e ∙ ap (λ t. t ^ₙ b) z ∙ no-root b b₁))
+    | inr (inl o) ↦ absurd (omega (h, sym e ∙ ap (λ t. t ^ₙ b) o ∙ one-power b))
+    | inr (inr g₂) ↦ exponents-less b k (omega (pow-le-pow_left {n = 2} {m = g} g₂ b, e, l))
+    ]
+
+-- `2^((k − 1) a) ≤ g^a`
+pub power-bits : (g a k : ℕ) → 1 ≤ₙ k → 2 ^ₙ (k -ₙ 1) ≤ₙ g → 2 ^ₙ ((k -ₙ 1) *ₙ a) ≤ₙ g ^ₙ a
+power-bits g a k k₁ h = subst (λ x. x ≤ₙ g ^ₙ a) (powers-of-powers 2 (k -ₙ 1) a) (pow-le-pow_left h a)
+
+-- ---- what the code finds
+-- The code's candidate is the root.
+pub is-short : (n d : ℕ) (u : ℤ) (a b g v m : ℕ) (e : ℤ) → d ≡ 1 → 1 ≤ₙ g → 1 ≤ₙ b → g ^ₙ b ≡ n → magnitude u ≡ v *ₙ b → m ≡ g ^ₙ a → e ≡ same_sign u (v *ₙ a)
+    → raised n d u a b ≡ rat {R = ℝ} (value m 1 e)
+is-short n d u a b g v m e de g₁ b₁ ne h me ee =
+    ap₂ (λ n d. raised n d u a b) (sym ne) de ∙ exact-is g b a v u g₁ b₁ h ∙ ap₂ (λ m e. rat (value m 1 e)) (sym me) (sym ee)
+
+pub long-if : (k n d : ℕ) (u : ℤ) (a b : ℕ) → Lowest n d a b → 1 ≤ₙ a → 1 ≤ₙ b → ((m : ℕ) → m ≤ₙ 2 ^ₙ k → Exactly n d u a b m → ⊥) → 𝟘 < raised n d u a b → Long k n d u a b
+long-if k n d u a b L a₁ b₁ none₀ pos₀ zero s h e = absurd (not-≤_of_< _ _ pos₀ (≤_of_≡ _ _ (e ∙ ap rat zero-value)))
+  where
+    zero-value : value 0 1 s ≡ Q.𝟘
+    zero-value = Q.zero-mul (pow2 s)
+long-if k n d u a b L a₁ b₁ none₀ pos₀ (suc m) s h e = none₀ (suc m) h (exact-only n d u a b (suc m) s L.odd_num L.odd_den L.base_lowest L.exponent_lowest a₁ b₁ omega e)
+
+-- The only root.
+pub same-root : (g h b n : ℕ) → 1 ≤ₙ b → g ^ₙ b ≡ n → h ^ₙ b ≡ n → g ≡ h
+same-root g h b n b₁ e f = powers-same g h b b₁ (e ∙ sym f)
+
+-- ---- the nearest whole number
+-- `x` is within `2^31` of `2^k g`.
+pub nearest : (g x k : ℕ) → 33 ≤ₙ k → x ≤ₙ 2 ^ₙ k *ₙ g +ₙ 2 ^ₙ 31 → 2 ^ₙ k *ₙ g ≤ₙ x +ₙ 2 ^ₙ 31 → (x +ₙ 2 ^ₙ (k -ₙ 1)) /ₙ 2 ^ₙ k ≡ g
+nearest g x k h hi lo =
+    let H = 2 ^ₙ (k -ₙ 1) in
+    let K : 2 ^ₙ k ≡ 2 *ₙ H = ap (λ i. 2 ^ₙ i) {x = k} {y = suc (k -ₙ 1)} omega ∙ pow-suc 2 (k -ₙ 1) ∙ omega in
+    let big : 2 ^ₙ 32 ≤ₙ H = two-pow-le-two-pow 32 (k -ₙ 1) omega in
+    between (x +ₙ H) (2 ^ₙ k) g (omega (K, big, lo)) (omega (K, big, hi))
+  where
+    between : (y K g : ℕ) → K *ₙ g ≤ₙ y → y <ₙ K *ₙ g +ₙ K → y /ₙ K ≡ g
+    between y K g l h = div-eq_of_lt-le K (subst (λ t. t ≤ₙ y) (swap K g) l) (subst (λ t. y <ₙ t) (more K g) h)
+      where
+        swap : (K g : ℕ) → K *ₙ g ≡ g *ₙ K
+        swap K g = omega
+        more : (K g : ℕ) → K *ₙ g +ₙ K ≡ (g +ₙ 1) *ₙ K
+        more K g = omega
+
+-- ---- the approximation of the root
+-- `n = g^b` has `k` bits, and `q = k / b`. The code takes the `b`-th root of `n 2^(−q b)`, which is from 1/2 to 2.
+mod _ (g b n k : ℕ) (b₁ : 1 ≤ₙ b) (bk : b <ₙ k) (e : g ^ₙ b ≡ n) (lo : 2 ^ₙ (k -ₙ 1) ≤ₙ n) (hi : n <ₙ 2 ^ₙ k) where
+  abbrev q : ℕ
+  q = k /ₙ b
+  abbrev r : ℝ
+  r = raised n 1 (neg_ℤ (pos (q *ₙ b))) 1 b
+
+  q₁ : 1 ≤ₙ q
+  q₁ = (le-div_iff_mul-le b₁).1 (omega bk)
+
+  g₁ : 1 ≤ₙ g
+  g₁ = some g e
+    where
+      some : (g : ℕ) → g ^ₙ b ≡ n → 1 ≤ₙ g
+      some zero e = absurd (omega (lo, two-pow-pos (k -ₙ 1), sym e, no-root b b₁))
+      some (suc g) e = omega
+
+  g-low : 2 ^ₙ (q -ₙ 1) ≤ₙ g
+  g-low =
+      let cases : (2 ^ₙ (q -ₙ 1) ≤ₙ g) ⊎ (g <ₙ 2 ^ₙ (q -ₙ 1)) = omega in
+      elim cases [
+        inl l ↦ l
+      | inr l ↦ absurd (omega (e, lo, pow-lt-pow_left {a = g} {b = 2 ^ₙ (q -ₙ 1)} {n = b} l (not-0 b b₁), powers-of-powers 2 (q -ₙ 1) b, two-pow-le-two-pow ((q -ₙ 1) *ₙ b) (k -ₙ 1) fewer))
+      ]
+    where
+      not-0 : (b : ℕ) → 1 ≤ₙ b → b ≡ 0 → ⊥
+      not-0 b h z = omega (h, z)
+      fewer : (q -ₙ 1) *ₙ b ≤ₙ k -ₙ 1
+      fewer = steps q q₁ (omega (div-add-mod' k b))
+        where
+          steps : (q : ℕ) → 1 ≤ₙ q → q *ₙ b ≤ₙ k → (q -ₙ 1) *ₙ b ≤ₙ k -ₙ 1
+          steps zero h l = absurd omega
+          steps (suc q) h l = omega (l, b₁, times q b, ap (λ t. t *ₙ b) {x = suc q -ₙ 1} {y = q} omega)
+            where
+              times : (q b : ℕ) → suc q *ₙ b ≡ q *ₙ b +ₙ b
+              times q b = omega
+
+  g-high : g ≤ₙ 2 ^ₙ (q +ₙ 1)
+  g-high =
+      let cases : (g ≤ₙ 2 ^ₙ (q +ₙ 1)) ⊎ (2 ^ₙ (q +ₙ 1) ≤ₙ g) = omega in
+      elim cases [
+        inl l ↦ l
+      | inr l ↦ absurd (omega (e, hi, pow-le-pow_left {n = 2 ^ₙ (q +ₙ 1)} {m = g} l b, powers-of-powers 2 (q +ₙ 1) b, two-pow-le-two-pow k ((q +ₙ 1) *ₙ b) more))
+      ]
+    where
+      more : k ≤ₙ (q +ₙ 1) *ₙ b
+      more = omega (lt-div-mul-add {a = k} {b = b} b₁, times q b)
+        where
+          times : (q b : ℕ) → (q +ₙ 1) *ₙ b ≡ q *ₙ b +ₙ b
+          times q b = omega
+
+  turned-is : (q b : ℕ) → 1 ≤ₙ q → 1 ≤ₙ b → (magnitude (neg_ℤ (pos (q *ₙ b))) ≡ q *ₙ b) × (same_sign (neg_ℤ (pos (q *ₙ b))) (q *ₙ 1) ≡ neg_ℤ (pos q))
+  turned-is q b h k = go (q *ₙ b) (omega (mul-le-mul_left q k, h))
+    where
+      go : (m : ℕ) → 1 ≤ₙ m → (magnitude (neg_ℤ (pos m)) ≡ m) × (same_sign (neg_ℤ (pos m)) (q *ₙ 1) ≡ neg_ℤ (pos q))
+      go zero h = absurd omega
+      go (suc m) h = (refl, ap (λ t. neg_ℤ (pos t)) {x = q *ₙ 1} {y = q} omega)
+
+  r-is : r ≡ whole g * rat (pow2 (neg_ℤ (pos q)))
+  r-is =
+      let T = turned-is q b q₁ b₁ in
+      is-short n 1 (neg_ℤ (pos (q *ₙ b))) 1 b g q g (neg_ℤ (pos q)) refl g₁ b₁ e T.0 (sym (pow-suc g 0 ∙ ap (λ t. t *ₙ g) (pow-zero g) ∙ omega)) (sym T.1) ∙ rat-mul (nat g) _
+
+  pub r-bounds : (rat (1 // 2) ≤ r) × (r ≤ whole 2)
+  r-bounds =
+      let Q₀ = P-pos (neg_ℤ (pos q)) in
+      ( subst⁻¹ (λ y. rat (1 // 2) ≤ y) r-is (≤_trans _ _ _ (≤_of_≡ _ _ (ap (λ i. rat {R = ℝ} (pow2 i)) (down q q₁) ∙ P-add (pos (q -ₙ 1)) (neg_ℤ (pos q)))) (over₀ _ _ _ (whole_mono ℝ _ _ g-low) Q₀))
+      , subst⁻¹ (λ y. y ≤ whole 2) r-is (≤_trans _ _ _ (over₀ _ _ _ (whole_mono ℝ _ _ g-high) Q₀) (≤_of_≡ _ _ (sym (ap (λ i. rat {R = ℝ} (pow2 i)) (up q) ∙ P-add (pos (q +ₙ 1)) (neg_ℤ (pos q)))))) )
+    where
+      down : (q : ℕ) → 1 ≤ₙ q → negsuc 0 ≡ pos (q -ₙ 1) +ℤ neg_ℤ (pos q)
+      down q h = grind only (h)
+      up : (q : ℕ) → pos 1 ≡ pos (q +ₙ 1) +ℤ neg_ℤ (pos q)
+      up q = grind
+      over₀ : (x y z : ℝ) → x ≤ y → 𝟘 ≤ z → x * z ≤ y * z
+      over₀ = given (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+  -- It is within the range.
+  pub not-outside : (up : Bool) → Outside up r → ⊥
+  not-outside up (_, _, B) = go up B
+    where
+      go : (up : Bool) → Beyond up r → ⊥
+      go true (N, (l, _)) = not-≤_of_< _ _ ((rat-lt ℝ _ _).0 (pow2-lt (pos 1) (pos max_exponent) (record { by_parts = omega }))) (≤_trans _ _ _ l r-bounds.1)
+      go false (N, (_, h)) = not-≤_of_< _ _ h (≤_trans _ _ _ (rat_mono ℝ _ _ (pow2-le (negsuc (max_exponent +ₙ 2)) (negsuc 0) grind)) r-bounds.0)
+
+  pub scale-there : (t : ℤ) (w x : ℕ) → Taken r t w x → (negsuc 3 <ℤ t) × (t <ℤ pos 4)
+  scale-there t w x (l, h, _) =
+      let r₀ = ≤_trans _ _ _ (half 𝟘) r-bounds.0 in
+      let a = scale-less r (pos 0) t (subst (λ y. rat (1 // 2) ≤ y) (one-times r) r-bounds.0) h r₀ in
+      let c = scale-less r t (pos 0) l (subst (λ y. y ≤ whole 4) (one-times r) (≤_trans _ _ _ r-bounds.1 (whole_mono ℝ 2 4 omega))) r₀ in
+      (grind only (c), grind only (a))
+    where
+      half : (x : ℝ) → 𝟘 ≤ rat {R = ℝ} (1 // 2)
+      half = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+      one-times : (x : ℝ) → x ≡ rat (pow2 (pos 0)) * x
+      one-times = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  -- **The nearest whole number is the root.**
+  pub root-found : (t : ℤ) (w x places : ℕ) → Taken r t w x → w ≡ q +ₙ 64 → pos places ≡ (pos w +ℤ t) -ℤ pos q → (x +ₙ 2 ^ₙ (places -ₙ 1)) /ₙ 2 ^ₙ places ≡ g
+  root-found t w x places T we pe =
+      let c = scale-there t w x T in
+      let same : whole (2 ^ₙ w) * (rat (pow2 t) * r) ≡ whole (2 ^ₙ places *ₙ g) =
+            ap (λ y. whole (2 ^ₙ w) * (rat (pow2 t) * y)) r-is ∙ gather _ _ _ _
+              ∙ ap (λ y. y * whole g) (ap (λ y. y * rat (pow2 (neg_ℤ (pos q)))) (sym (P-add (pos w) t)) ∙ sym (P-add (pos w +ℤ t) (neg_ℤ (pos q))) ∙ ap (λ i. rat {R = ℝ} (pow2 i)) (sym pe)) ∙ sym (whole-mul (2 ^ₙ places) g) in
+      nearest g x places (grind only (we, pe, c.0))
+        (whole-≤-reflects _ _ (subst⁻¹ (λ y. whole x ≤ y) (whole-add _ _) (subst (λ y. whole x ≤ y + whole (2 ^ₙ 31)) same T.2.0)))
+        (whole-≤-reflects _ _ (subst⁻¹ (λ y. whole (2 ^ₙ places *ₙ g) ≤ y) (whole-add _ _) (subst (λ y. y ≤ whole x + whole (2 ^ₙ 31)) same T.2.1)))
+    where
+      gather : (a b c d : ℝ) → a * (b * (c * d)) ≡ a * b * d * c
+      gather = given (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- An odd number is no power of 2, so what the root is taken of is not 1.
+pub not-one : (n m : ℕ) → n %ₙ 2 ≡ 1 → 1 ≤ₙ m → value n 1 (neg_ℤ (pos m)) ≡ Q.𝟙 → ⊥
+not-one n m on h e = odd n m on h (frac-eq-inv n (2 ^ₙ m) 1 1 (two-pow-pos m) omega (as-fraction m h ∙ e))
+  where
+    as-fraction : (m : ℕ) → 1 ≤ₙ m → n // 2 ^ₙ m ≡ value n 1 (neg_ℤ (pos m))
+    as-fraction zero h = absurd omega
+    as-fraction (suc m) h = ap₂ (λ a c. a // c) {x = n} {y = n *ₙ 1} omega omega ∙ sym (value-fraction n 1 (negsuc m))
+    odd : (n m : ℕ) → n %ₙ 2 ≡ 1 → 1 ≤ₙ m → n *ₙ 1 ≡ 1 *ₙ 2 ^ₙ m → ⊥
+    odd n zero o h e = omega
+    odd n (suc m) o h e = omega (o, e, pow-suc 2 m)
+
+-- ---- a power of 2 that is raised
+pub tame : (u : ℤ) (a b v N : ℕ) (up : Bool) → 1 ≤ₙ b → magnitude u ≡ v *ₙ b → 𝟘 ≤ exponent up 1 1 u a b → exponent up 1 1 u a b ≤ whole N → v *ₙ a ≤ₙ 2 *ₙ N
+tame u a b v N up b₁ h T₀ T₁ =
+    let e = is-short 1 1 u a b 1 v 1 (same_sign u (v *ₙ a)) refl omega b₁ (one-power b) h (sym (one-power a)) refl ∙ rat-mul (1 // 1) (pow2 (same_sign u (v *ₙ a))) ∙ drop-one _ in
+    let g = grows-below N in
+    turned u (v *ₙ a) (at-most (same_sign u (v *ₙ a)) (2 *ₙ N) (subst (λ y. y ≤ whole (2 ^ₙ (2 *ₙ N))) e (high up T₀ T₁ g)))
+      (at-least (same_sign u (v *ₙ a)) (2 *ₙ N) (subst (λ y. rat (pow2 (neg_ℤ (pos (2 *ₙ N)))) ≤ y) e (low up T₀ T₁ g)))
+  where
+    drop-one : (x : ℝ) → rat (1 // 1) * x ≡ x
+    drop-one = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    at-most : (e : ℤ) (M : ℕ) → rat {R = ℝ} (pow2 e) ≤ rat (pow2 (pos M)) → e ≤ℤ pos M
+    at-most e M h =
+        let cases : (e ≤ℤ pos M) ⊎ (pos M <ℤ e) = grind in
+        elim cases [ inl k ↦ k | inr k ↦ absurd (not-≤_of_< _ _ ((rat-lt ℝ _ _).0 (pow2-lt (pos M) e k)) h) ]
+    at-least : (e : ℤ) (M : ℕ) → rat {R = ℝ} (pow2 (neg_ℤ (pos M))) ≤ rat (pow2 e) → neg_ℤ (pos M) ≤ℤ e
+    at-least e M h =
+        let cases : (neg_ℤ (pos M) ≤ℤ e) ⊎ (e <ℤ neg_ℤ (pos M)) = grind in
+        elim cases [ inl k ↦ k | inr k ↦ absurd (not-≤_of_< _ _ ((rat-lt ℝ _ _).0 (pow2-lt e (neg_ℤ (pos M)) k)) h) ]
+    turned : (u : ℤ) (x : ℕ) {M : ℕ} → same_sign u x ≤ℤ pos M → neg_ℤ (pos M) ≤ℤ same_sign u x → x ≤ₙ M
+    turned (pos _) x h _ = grind only (h)
+    turned (negsuc _) x _ h = grind only (h)
+    T : ℝ
+    T = exponent up 1 1 u a b
+    high : (up : Bool) → 𝟘 ≤ exponent up 1 1 u a b → exponent up 1 1 u a b ≤ whole N → ◌≤◌ {R = ℝ} (exp (whole N)) (whole (2 ^ₙ (2 *ₙ N))) → raised 1 1 u a b ≤ whole (2 ^ₙ (2 *ₙ N))
+    high true l h g = subst⁻¹ (λ y. y ≤ whole (2 ^ₙ (2 *ₙ N))) (exponent-up 1 1 u a b omega omega b₁) (≤_trans _ _ _ (exp_mono _ _ h) g)
+    high false l h g =
+        subst⁻¹ (λ y. y ≤ whole (2 ^ₙ (2 *ₙ N))) (exponent-down 1 1 u a b omega omega b₁)
+          (≤_trans _ _ _ (exp_mono _ _ (negative _ l)) (subst⁻¹ (λ y. y ≤ whole (2 ^ₙ (2 *ₙ N))) exp-zero (subst (λ y. y ≤ whole (2 ^ₙ (2 *ₙ N))) one-is (whole_mono ℝ 1 _ (two-pow-pos (2 *ₙ N))))))
+      where
+        negative : (x : ℝ) → 𝟘 ≤ x → neg x ≤ 𝟘
+        negative = given (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    low : (up : Bool) → 𝟘 ≤ exponent up 1 1 u a b → exponent up 1 1 u a b ≤ whole N → ◌≤◌ {R = ℝ} (exp (whole N)) (whole (2 ^ₙ (2 *ₙ N))) → rat (pow2 (neg_ℤ (pos (2 *ₙ N)))) ≤ raised 1 1 u a b
+    low true l h g =
+        subst⁻¹ (λ y. rat (pow2 (neg_ℤ (pos (2 *ₙ N)))) ≤ y) (exponent-up 1 1 u a b omega omega b₁)
+          (≤_trans _ _ _ (rat_mono ℝ _ _ (pow2-le (neg_ℤ (pos (2 *ₙ N))) (pos 0) grind)) (subst (λ y. y ≤ exp (exponent true 1 1 u a b)) exp-zero (exp_mono _ _ l)))
+    low false l h g =
+        subst₂ (λ x y. x ≤ y) (ap rat (sym (negated (2 *ₙ N)))) (sym (exponent-down 1 1 u a b omega omega b₁)) (inverse-high _ _ (≤_trans _ _ _ (exp_mono _ _ h) g))

@@ -2752,3 +2752,19 @@ the Toom-3 notes:
 - **What a contract offers can be a sum.** `power_less_one_under` promises its result to any caller with one of three reasons why the number is next to -1. That is cheaper than one strong
   condition that each caller must reach.
 - **`q / 2 * 3` can overflow.** The goal said so where a test would not have: a precision and an exponent near `2^64`. Compute such sizes in `u128`.
+
+## `x^y` (2026-12-30)
+
+- **Decide the exact cases by a candidate and one power.** `x^(a / D)` with a dyadic `x = n 2^u` and an odd `n` is a dyadic number only if `D` divides `u` and `n = g^D` (`lemmas/PowExact.antt`). The code
+  gets `g` from the approximation that it has anyway, rounds it, and compares `g^D` with `n`. Nothing need be known about the candidate if the comparison fails: if there were a root, the
+  approximation would have rounded to it.
+- **The order of the tests is a matter of speed, not of proof.** Most operands settle on the first try, so the exact test comes after it. In `Exact` the caller has promised that the power is a
+  float, and then it comes first. A first try that settles is right for an exact power too (`Near` survives a try without apartness, as above).
+- **One loop for whole and other exponents.** A flag chooses the approximation, and the invariant speaks of the scale of the first try only: the scales of two tries differ by 3 at most, so a
+  shift brings the later ones to it.
+- **Take the operands apart once.** Every function of the family is `power_parts` or `real_power_parts` of a `Base` and a `Power` (`src/pow.rt`), each made from a float, a rational or a word with
+  a contract that says which operand it is (`specs/PowParts.antt`). The table of special cases is proved once instead of 11 times.
+- **A trait whose claim is of `Type 0` can't promise a real number.** `Pow` stays as it is for whole numbers, and `RealPow` stands beside it.
+- **The forms that assign should call each other.** `*self = f(..).0` leaves a goal about the pair of the new `self` and the ordering that no `_` fits. Through `…_round_assign` the default
+  tactic proves it.
+- **Test exact results at long precisions.** `x^3` was right at once, and took 8 µs at 65536 bits, because a division by 1 rounded it. `magnitude_parts`, which shifts, takes 0.4.

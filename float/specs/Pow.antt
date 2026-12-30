@@ -1,0 +1,213 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Powers `x^y` of a base and an exponent that are floats, rational numbers or integers (Malachite's `Float::pow_prec_round`,
+-- `pow_integer_prec_round`, `pow_rational_prec_round`, `rational_pow_prec_round` and so on), and IEEE 754's `powr` (`powr_prec_round`):
+-- the exact value, correctly rounded once.
+--
+-- For a positive `x`, `x^y = exp (y ln x)`. A negative number has a power only if the exponent is whole; it is negative if that is odd.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use magnitude, neg_ℤ, negsuc, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from Rattle.base.types use Nearest
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.float.specs.Add use max_prec, prec_or_one
+from Rattle.float.specs.AgmRational use value
+from Rattle.float.specs.Ln use abs_ln, ln, signed
+from Rattle.float.specs.Range use FitsVal
+from Rattle.float.specs.Value use FloatModel, finite, infinity, nan, zero as zero_float
+from Rattle.rational.specs.Value use is_zero, negative
+from native.Gcd use Coprime
+from Rattle.float.specs.Lemmas.CellsSigned use Beyond, Placed, Roundable
+from native.Bool use eqb
+from native.Int use nat_abs
+from native.Rat use den, nat, num, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌, ◌≤◌ as ◌≤ℚ◌
+use native.Rat as Q
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from Rattle.float.specs.Lemmas.Settles use Near
+from reals.Field.CompleteField use rat, whole, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- **`x^y` for a positive `x`.**
+pub power : (x y : ℚ) → ℝ
+power x y = exp (rat y *ᵣ ln x)
+
+pub power-exp : (x y : ℚ) → power x y ≡ exp (rat y *ᵣ ln x)
+unfolding power
+power-exp x y = refl
+
+-- A base or an exponent: a number is never 0.
+pub data Operand : Type 0 where
+  no_number : Operand
+  infinite : Bool → Operand
+  nothing : Bool → Operand
+  number : ℚ → Operand
+
+abbrev pub of_float : FloatModel → Operand
+of_float nan = no_number
+of_float (infinity s) = infinite s
+of_float (zero_float s) = nothing s
+of_float (finite s e p m) = number (Big.finite_value s e p m)
+
+abbrev pub of_rational : ℚ → Operand
+of_rational q = cond (is_zero q) (nothing true) (number q)
+
+abbrev pub of_natural : ℕ → Operand
+of_natural zero = nothing true
+of_natural (suc n) = number (nat (suc n))
+
+abbrev pub of_integer : ℤ → Operand
+of_integer (pos n) = of_natural n
+of_integer (negsuc n) = number (Q.neg (nat (suc n)))
+
+abbrev pub size : ℚ → ℚ
+size x = cond (negative x) (Q.neg x) x
+
+abbrev pub is_odd : ℚ → Bool
+is_odd y = eqb (den y) 1 && eqb (nat_abs (num y) %ₙ 2) 1
+
+abbrev pub above_one : ℚ → Bool
+above_one x = Q.ltb Q.𝟙 x
+
+abbrev pub below_one : ℚ → Bool
+below_one x = Q.ltb x Q.𝟙
+
+abbrev pub is_one : Operand → Bool
+is_one no_number = false
+is_one (infinite _) = false
+is_one (nothing _) = false
+is_one (number x) = not (above_one x) && not (below_one x)
+
+-- `x^y` for a finite `x` other than 0: `none` if it has no real value.
+abbrev pub number_power : (x y : ℚ) → Option (Ext ℝ)
+number_power x y = cond (negative x && not (eqb (den y) 1)) none (some (fin (signed (not (negative x && is_odd y)) (power (size x) y))))
+
+abbrev pub one : Option (Ext ℝ)
+one = some (fin (rat Q.𝟙))
+
+abbrev pub nought : Option (Ext ℝ)
+nought = some (fin (rat Q.𝟘))
+
+-- `x^±∞` for a positive number, by its size.
+abbrev pub to_infinity : ℚ → Bool → Option (Ext ℝ)
+to_infinity x t = cond (above_one x) (cond t (some top) nought) (cond (below_one x) (cond t nought (some top)) one)
+
+-- The infinity of the sign that an infinite base or a zero gives.
+abbrev pub far_end : (s : Bool) → ℚ → Option (Ext ℝ)
+far_end s y = cond (not s && is_odd y) (some bot) (some top)
+
+-- **The exact value of `x^y`.** `x^0` and `1^y` are 1, even for `NaN`. The others that have no real value are `none`.
+abbrev pub pow_value : (x y : Operand) → Option (Ext ℝ)
+pow_value x (nothing _) = one
+pow_value x no_number = cond (is_one x) one none
+pow_value no_number (infinite t) = none
+pow_value no_number (number y) = none
+pow_value (infinite s) (infinite t) = cond t (some top) nought
+pow_value (nothing s) (infinite t) = cond t nought (some top)
+pow_value (number x) (infinite t) = to_infinity (size x) t
+pow_value (infinite s) (number y) = cond (negative y) nought (far_end s y)
+pow_value (nothing s) (number y) = cond (negative y) (far_end s y) nought
+pow_value (number x) (number y) = number_power x y
+
+-- The sign of a zero result: that of the base, if it is infinite or a zero and the exponent is odd, else `+`.
+abbrev pub zero_sign : (x y : Operand) → Bool
+zero_sign (infinite s) (number y) = not (not s && is_odd y)
+zero_sign (nothing s) (number y) = not (not s && is_odd y)
+zero_sign _ _ = true
+
+abbrev pub powr_number : ℚ → Operand → Option (Ext ℝ)
+powr_number x no_number = cond (is_one (number x)) one none
+powr_number x (nothing _) = one
+powr_number x (infinite t) = cond (is_one (number x)) none (to_infinity x t)
+powr_number x (number y) = some (fin (power x y))
+
+-- **The exact value of `powr x y`**, which is `exp (y ln x)`: `none` for a base below 0, and where that has no value.
+abbrev pub powr_value : (x y : Operand) → Option (Ext ℝ)
+powr_value no_number _ = none
+powr_value (infinite false) _ = none
+powr_value (infinite true) no_number = none
+powr_value (infinite true) (nothing _) = none
+powr_value (infinite true) (infinite t) = cond t (some top) nought
+powr_value (infinite true) (number y) = cond (negative y) nought (some top)
+powr_value (nothing s) no_number = none
+powr_value (nothing s) (nothing _) = none
+powr_value (nothing s) (infinite t) = cond t nought (some top)
+powr_value (nothing s) (number y) = cond (negative y) (some top) nought
+powr_value (number x) y = cond (negative x) none (powr_number x y)
+
+-- **What `x.pow(y)` gives**: the power rounded to the nearest float of the precision of `x`, or for a float `y`, of the larger precision.
+abbrev pub PowGives : FloatModel → Operand → FloatModel → Type 1
+PowGives x y z = (o : Ordering) × FitsVal {R = ℝ} (prec_or_one x) Nearest (zero_sign (of_float x) y) (pow_value (of_float x) y) (z, o)
+
+abbrev pub FloatPowGives : FloatModel → FloatModel → FloatModel → Type 1
+FloatPowGives x y z = (o : Ordering) × FitsVal {R = ℝ} (max_prec x y) Nearest (zero_sign (of_float x) (of_float y)) (pow_value (of_float x) (of_float y)) (z, o)
+
+-- ---- as the code sees it
+-- `((n / d) 2^u)^(a / b)`
+abbrev pub raised : (n d : ℕ) (u : ℤ) (a b : ℕ) → ℝ
+raised n d u a b = power (value n d u) (a // b)
+
+-- What such a power is asked of.
+pub record Raise (n d : ℕ) (u : ℤ) (a b : ℕ) : Type 0 where
+  pub num_pos : 0 <ₙ n
+  pub den_pos : 0 <ₙ d
+  pub u_small : (negsuc (2 ^ₙ 57) <ℤ u) × (u <ℤ pos (2 ^ₙ 57))
+  pub some_exponent : 1 ≤ₙ a
+  pub some_divisor : 1 ≤ₙ b
+
+-- The power has more than `k` bits, or none that are the last: it is no `m 2^s` with `m ≤ 2^k`.
+abbrev pub Long : (k n d : ℕ) (u : ℤ) (a b : ℕ) → Type 1
+Long k n d u a b = (m : ℕ) (s : ℤ) → m ≤ₙ 2 ^ₙ k → raised n d u a b ≡ rat (value m 1 s) → ⊥
+
+-- What a try takes for a number `L`: `x` is close to `2^w (2^t L)`, on a scale that puts `2^t L` between 1/2 and 4.
+abbrev pub Taken : (L : ℝ) (t : ℤ) (w x : ℕ) → Type 0
+Taken L t w x = (rat (1 // 2) ≤ᵣ rat (pow2 t) *ᵣ L) × (rat (pow2 t) *ᵣ L ≤ᵣ whole 4) × Near (rat (pow2 t) *ᵣ L) (2 ^ₙ 31) (2 ^ₙ 31) w x
+
+-- `m 2^e` is at most `P`, and less by `k` parts in `W` at most.
+abbrev pub Under : (W k : ℕ) (P : ℝ) (m : ℕ) (e : ℤ) → Type 0
+Under W k P m e = (whole m *ᵣ rat (pow2 e) ≤ᵣ P) × ((whole W - whole k) *ᵣ P ≤ᵣ whole W *ᵣ (whole m *ᵣ rat (pow2 e)))
+
+-- `|y ln x|`, for `x ≥ 1` (`up`) or `x ≤ 1`.
+abbrev pub exponent : (up : Bool) (n d : ℕ) (u : ℤ) (a b : ℕ) → ℝ
+exponent up n d u a b = rat (a // b) *ᵣ abs_ln up (value n d u)
+
+-- `x` is `2^c T`, up to a quarter of a unit of `2^(−v)`.
+abbrev pub Fine : (T : ℝ) (v c x : ℕ) → Type 0
+Fine T v c x =
+    (whole x ≤ᵣ whole (2 ^ₙ c) *ᵣ T +ᵣ rat (1 // 4) *ᵣ whole (2 ^ₙ (c -ₙ v))) × (whole (2 ^ₙ c) *ᵣ T ≤ᵣ whole x +ᵣ rat (1 // 4) *ᵣ whole (2 ^ₙ (c -ₙ v)))
+
+-- `(a / b) 2^(drop − lift)` is between `2^(size − 1)` and `2^(size + 1)`.
+abbrev pub Sized : (a b lift drop : ℕ) (size : ℤ) → Type 0
+Sized a b lift drop size =
+    (pow2 (size -ℤ pos 1) ≤ℚ a // b *ℚ pow2 (pos drop -ℤ pos lift)) × (a // b *ℚ pow2 (pos drop -ℤ pos lift) ≤ℚ pow2 (size +ℤ pos 1))
+
+-- `±(T − k ln 2)`: with a fitting `k`, from 0 to 3/4.
+abbrev pub remainder : (up : Bool) → ℝ → ℕ → ℝ
+remainder up T k = cond up (T - whole k *ᵣ ln (nat 2)) (whole k *ᵣ ln (nat 2) - T)
+
+-- The base and the exponent have their simplest form.
+pub record Lowest (n d a b : ℕ) : Type 0 where
+  pub odd_num : n %ₙ 2 ≡ 1
+  pub odd_den : d %ₙ 2 ≡ 1
+  pub base_lowest : Coprime n d
+  pub exponent_lowest : Coprime a b
+
+-- A power of 2, raised, has an exponent that is not large.
+abbrev pub Tame : (n d : ℕ) (u : ℤ) (a b : ℕ) → Type 0
+Tame n d u a b = (v : ℕ) → n ≡ 1 → d ≡ 1 → magnitude u ≡ v *ₙ b → v *ₙ a <ₙ 2 ^ₙ 100
+
+-- `±x`, with the sign of `u`.
+abbrev pub same_sign : ℤ → ℕ → ℤ
+same_sign (pos _) x = pos x
+same_sign (negsuc _) x = neg_ℤ (pos x)
+
+-- `y` is out of range, above it (`up`) or below, and can be rounded all the same.
+abbrev pub Outside : Bool → ℝ → Type 1
+Outside up y = Placed y × Roundable y × Beyond up y

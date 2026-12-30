@@ -1,0 +1,400 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Powers `x^(a / D)` of a positive rational number `x` with a positive rational exponent, correctly rounded. Everything that `pow` and its
+//! relatives compute comes to one of these.
+//!
+//! * Whether the power is a float is decided exactly (`exact_power`, `lemmas/PowExact.antt`): for `x = n 2^u` with an odd `n` it is one, of
+//!   any precision, only if `D` divides `u` and `n = g^D`, and then it is `g^a 2^(u a / D)`. The only candidate for `g` comes from an
+//!   approximation of the root, and its power is compared with `n`.
+//! * Otherwise the power lies strictly between floats of `prec + 1` bits and beside no midpoint, so Ziv's loop finds the rounding, and
+//!   that it ends is proved from the same fact (`lemmas/PowTries.antt`).
+//! * The approximations are those of `pow_near.rt`: by squarings for whole exponents below `2^32`, else by `ln` and `exp`.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::Pow;
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::ln::{Shape, shape};
+use crate::pow_near::{power_near, power_size, whole_power_near};
+use crate::power_of_2::least_significand;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+use crate::{Float, MAX_EXPONENT};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.Lemmas.TriesNear use Failed, Firm };
+ghost { from Rattle.float.specs.Ln use Shaped, signed };
+ghost { from Rattle.float.specs.Pow use Long, Lowest, Outside, Raise, Sized, Taken, Tame, raised, same_sign };
+ghost { from RattleIntegers.Integer use magnitude, neg_ℤ, negsuc, pos };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Analysis.Exp use exp };
+ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
+ghost { from reals.Field.CompleteField use rat, 𝟘, ◌<◌ as ◌<ᵣ◌ };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from std.Bool use Bool };
+ghost { from std.Option use some };
+
+/// What is raised, `(n / d) 2^u`, and the exponent `a / D`, where `D` is `2^f` (`dyadic`) or `b`.
+#[derive(Drop)]
+pub(crate) struct Raising {
+    pub(crate) n: Natural,
+    pub(crate) d: Natural,
+    pub(crate) u: i128,
+    pub(crate) a: Natural,
+    pub(crate) b: Natural,
+    pub(crate) f: u64,
+    pub(crate) dyadic: bool,
+}
+
+// ---- whether a power is a float
+/// The `g` with `g^b = n`, if there is one, and any number if not.
+#[total]
+fn root_near(n: &Natural, b: u64, bits: u128) -> Natural
+    requires odd { n.now % 2 ≡ 1 }
+    requires large { 3 ≤ n.now }
+    requires b_low { 2 ≤ b }
+    requires b_high { b < bits }
+    requires below { n.now < 2 ^ bits }
+    requires above { 2 ^ (bits - 1) ≤ n.now }
+    ensures { (g : ℕ) → g ^ b ≡ n.now → result ≡ g }
+{
+    let q = bits / b as u128;
+    if q >= TOO_MANY_BITS / 32 || b as u128 >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    let one = Natural::Small(1);
+    let u = -(q as i128 * b as i128);
+    if u <= -(1 << 57) {
+        out_of_memory();
+    }
+    let w = q as u64 + 64;
+    let s = match shape(n, &one, u) {
+        None => return one,
+        Some(s) => s,
+    };
+    let root = Natural::Small(b);
+    let size = power_size(&s, &one, &root, 0, false);
+    if size >= 35 {
+        return one;
+    }
+    match power_near(&s, n, &one, u, &one, &root, 0, false, size, w) {
+        None => one,
+        Some((x, t)) => {
+            let places = w as i128 + t - q as i128;
+            if places < 1 || places >= 1 << 62 {
+                return one;
+            }
+            (x + (one << (places as u64 - 1))) >> (places as u64)
+        }
+    }
+}
+
+/// `g^a` and `v a`, with the sign of `u`, if `g^a` has at most about `prec` bits.
+#[total]
+fn exact_of_root(g: &Natural, v: u64, a: &Natural, u: i128, prec: u64) -> Option<(Natural, i128)>
+    requires some_root { 1 ≤ g.now }
+    requires some_exponent { 1 ≤ a.now }
+    requires v_small { v < 2 ^ 58 }
+    requires tame { g.now ≡ 1 → v * a.now < 2 ^ 100 }
+    requires some_turns { g.now ≡ 1 → 1 ≤ v }
+    requires short { prec < 2 ^ 52 }
+    ensures some { (r : _) → result ≡ Some r → (r.0 ≡ g.now ^ a.now) × (r.1 ≡ same_sign u (v * a.now)) × (v * a.now < 2 ^ 115) }
+    ensures none { result ≡ None → 2 ^ (prec + 7) < g.now ^ a.now }
+{
+    let bits = g.significant_bits();
+    if bits <= 1 {
+        let turns = (v as u128 * a.low_u128().0) as i128;
+        return Some((Natural::Small(1), if u >= 0 { turns } else { -turns }));
+    }
+    if bits > prec as u128 + 8 || a.significant_bits() > 60 {
+        return None;
+    }
+    let times = a.low_u128().0 as u64;
+    if (bits - 1) * times as u128 > prec as u128 + 7 {
+        return None;
+    }
+    let turns = (v as u128 * times as u128) as i128;
+    Some((g.pow(times), if u >= 0 { turns } else { -turns }))
+}
+
+/// `x^(a / D)` as `m 2^e`, or `None` if it is no such number with an `m` of at most `prec + 7` bits.
+#[total]
+fn exact_power<level l>(p: &Raising, prec: u64) -> Option<(Natural, i128)>
+    where l >= 1, logic l
+    requires raise { Raise p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+    requires lowest { Lowest p.now.n p.now.d p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+    requires other { value p.now.n p.now.d p.now.u ≢ 1 // 1 }
+    requires tame { Tame p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+    requires bits_short { (k : ℕ) × (k ≤ 2 ^ 56) × (p.now.n < 2 ^ k) }
+    requires short { prec < 2 ^ 52 }
+    ensures some {
+        (r : _) → result ≡ Some r
+        → (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) ≡ rat {R = ℝ} (value r.0 1 r.1)) × (1 ≤ r.0) × (magnitude r.1 < 2 ^ 115)
+    }
+    ensures none { result ≡ None → Long (prec + 7) p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+{
+    if p.d.significant_bits() > 1 {
+        return None;
+    }
+    let root = if p.dyadic {
+        if p.f >= 58 {
+            return None;
+        }
+        1 << p.f
+    } else {
+        if p.b.significant_bits() > 58 {
+            return None;
+        }
+        p.b.low_u128().0 as u64
+    };
+    let size = p.u.unsigned_abs() as u64;
+    if size % root != 0 {
+        return None;
+    }
+    let v = size / root;
+    let bits = p.n.significant_bits();
+    if root == 1 || bits <= 1 {
+        return exact_of_root(&p.n, v, &p.a, p.u, prec);
+    }
+    if root as u128 >= bits {
+        return None;
+    }
+    let g = root_near(&p.n, root, bits);
+    if (&g).pow(root) != p.n {
+        return None;
+    }
+    exact_of_root(&g, v, &p.a, p.u, prec)
+}
+
+// ---- the cases that need no approximation
+impl Float {
+    /// Any number above the range (`up`) or below it, or its negative.
+    fn raised_far<level l>(sign: bool, up: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (y : ℝ) (zs : Bool) → Outside up y → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign y))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let out = if up { MAX_EXPONENT as i128 + 1 } else { -(MAX_EXPONENT as i128) - 2 };
+        Float::from_rounded_parts(sign, out, least_significand(prec), Ordering::Less, prec, rm)
+    }
+
+    /// `± exp (± T)` for a small positive `T`, next to 1 or −1.
+    fn raised_to_one<level l>(sign: bool, up: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires short { prec < 2 ^ 52 }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (T : ℝ) (zs : Bool) → 𝟘 <ᵣ T → T <ᵣ rat (1 // 2 ^ (prec + 1))
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign (exp (signed up T))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if up {
+            return Float::round_signed_cell(sign, Natural::Small(1) << prec, -(prec as i128), prec, rm);
+        }
+        let places = prec + 1;
+        Float::round_signed_cell(sign, (Natural::Small(1) << places) - Natural::Small(1), -(places as i128), prec, rm)
+    }
+
+    /// A power that is `m 2^e`.
+    pub(crate) fn raised_exactly<level l>(sign: bool, m: Natural, e: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires some { 1 ≤ m }
+        requires small { magnitude e < 2 ^ 115 }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (signed sign (rat (value m 1 e))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign (rat (value m 1 e))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (bits, carry, significand, o) = BigExponentFloat::magnitude_parts(sign, m, prec, rm);
+        let top = if carry { bits as i128 + 1 } else { bits as i128 };
+        Float::from_rounded_parts(sign, top + e, significand, o, prec, rm)
+    }
+
+    // ---- the loop
+    /// `x^(a / D)`, or its negative, after a first try that failed. All tries round on the scale `t` of the first one.
+    fn raised_loop<level l>(sign: bool, p: &Raising, s: &Shape, size: i128, whole: bool, t: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires raise { Raise p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+        requires den_pos { 1 ≤ p.now.b }
+        requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop p.now.n p.now.d p.now.u }
+        requires sized { Sized p.now.a (bottom p.now.dyadic p.now.f p.now.b) s.now.lift s.now.drop size }
+        requires size_small { (negsuc (2 ^ 80) <ℤ size) × (size <ℤ pos 35) }
+        requires by_squares { whole ≡ true → (p.now.a < 2 ^ 32) × (bottom p.now.dyadic p.now.f p.now.b ≡ 1) }
+        requires scale {
+            (w : ℕ) × (x : ℕ) × (Taken (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b)) t w x)
+        }
+        requires t_small { (negsuc (2 ^ 40) <ℤ t) × (t <ℤ pos (2 ^ 40)) }
+        requires long { Long (prec + 7) p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+        requires failed { Failed (Reals.◌*◌ (rat (pow2 t)) (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b))) (2 ^ 34) (prec + 3) 0 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let mut tries: u64 = 1;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            if prec as u128 + guard as u128 >= TOO_MANY_BITS / 32 {
+                out_of_memory();
+            }
+            let w = prec + 3 + guard + 8;
+            let near = if whole {
+                Some(whole_power_near(&p.n, &p.d, p.u, p.a.low_u128().0 as u64, w))
+            } else {
+                power_near(s, &p.n, &p.d, p.u, &p.a, &p.b, p.f, p.dyadic, size, w)
+            };
+            let (x, here) = match near {
+                None => return Float::raised_far(sign, s.up, prec, rm),
+                Some(near) => near,
+            };
+            // The scales of two tries differ by 3 at most.
+            let x = x >> ((8 + here - t) as u64);
+            if let Some(r) = Float::settle_firm(sign, &x, guard, t, prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// `x^(a / D)`, or its negative, from the first approximation, unless that is out of range or does not decide the rounding.
+    #[total]
+    fn raised_first<level l>(sign: bool, x: &Natural, t: i128, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires short { prec < 2 ^ 52 }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires t_small { (negsuc (2 ^ 40) <ℤ t) × (t <ℤ pos (2 ^ 40)) }
+        requires near { (y : ℝ) × Taken y t (prec + 74) x.now }
+        ensures yes {
+            (y : ℝ) (zs : Bool) (r : _) → Taken y t (prec + 74) x.now → result ≡ Some r
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign y))) r
+        }
+        ensures no { result ≡ None → (y : ℝ) → Taken y t (prec + 74) x.now → Failed (Reals.◌*◌ (rat (pow2 t)) y) (2 ^ 34) (prec + 3) 0 }
+    {
+        Float::settle_firm(sign, &(x >> 8), 63, t, prec, rm)
+    }
+
+    /// `x^a`, or its negative, for a whole `a` below `2^32`.
+    fn raised_whole<level l>(sign: bool, p: &Raising, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires raise { Raise p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+        requires den_pos { 1 ≤ p.now.b }
+        requires lowest { Lowest p.now.n p.now.d p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+        requires other { value p.now.n p.now.d p.now.u ≢ 1 // 1 }
+        requires places { p.now.f < 2 ^ 62 }
+        requires bits_short { (k : ℕ) × (k ≤ 2 ^ 56) × (p.now.n < 2 ^ k) }
+        requires whole { bottom p.now.dyadic p.now.f p.now.b ≡ 1 }
+        requires small { p.now.a < 2 ^ 32 }
+        requires prec_pos { 1 ≤ prec }
+        requires short { prec < 2 ^ 51 }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (signed sign (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b))))) }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if let Some((m, e)) = exact_power(p, prec) {
+            return Float::raised_exactly(sign, m, e, prec, rm);
+        }
+        let (x, t) = whole_power_near(&p.n, &p.d, p.u, p.a.low_u128().0 as u64, prec + 74);
+        if t <= -(1 << 31) || t >= 1 << 31 {
+            return Float::raised_far(sign, t < 0, prec, rm);
+        }
+        if let Some(r) = Float::raised_first(sign, &x, t, prec, rm) {
+            return r;
+        }
+        match shape(&p.n, &p.d, p.u) {
+            None => (Float::NaN, Ordering::Equal),
+            Some(s) => {
+                let size = power_size(&s, &p.a, &p.b, p.f, p.dyadic);
+                if size >= 35 {
+                    return Float::raised_far(sign, s.up, prec, rm);
+                }
+                if size < -(prec as i128) - 5 {
+                    return Float::raised_to_one(sign, s.up, prec, rm);
+                }
+                Float::raised_loop(sign, p, &s, size, true, t, prec, rm)
+            }
+        }
+    }
+
+    /// `x^(a / D)`, or its negative, for an `x` other than 1, rounded to `prec` bits by `rm`.
+    pub(crate) fn raised<level l>(sign: bool, p: &Raising, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires raise { Raise p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+        requires den_pos { 1 ≤ p.now.b }
+        requires lowest { Lowest p.now.n p.now.d p.now.a (bottom p.now.dyadic p.now.f p.now.b) }
+        requires other { value p.now.n p.now.d p.now.u ≢ 1 // 1 }
+        requires places { p.now.f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (signed sign (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b))))) }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (signed sign (raised p.now.n p.now.d p.now.u p.now.a (bottom p.now.dyadic p.now.f p.now.b))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS / 32 || p.n.significant_bits() > TOO_MANY_BITS {
+            out_of_memory();
+        }
+        if p.dyadic && p.f == 0 && p.a.significant_bits() <= 32 {
+            return Float::raised_whole(sign, p, prec, rm);
+        }
+        match shape(&p.n, &p.d, p.u) {
+            None => (Float::NaN, Ordering::Equal),
+            Some(s) => {
+                let size = power_size(&s, &p.a, &p.b, p.f, p.dyadic);
+                if size >= 35 {
+                    return Float::raised_far(sign, s.up, prec, rm);
+                }
+                let first = match rm {
+                    RoundingMode::Exact => true,
+                    _ => false,
+                };
+                if first {
+                    return match exact_power(p, prec) {
+                        None => (Float::NaN, Ordering::Equal),
+                        Some((m, e)) => Float::raised_exactly(sign, m, e, prec, rm),
+                    };
+                }
+                if size < -(prec as i128) - 5 {
+                    return Float::raised_to_one(sign, s.up, prec, rm);
+                }
+                match power_near(&s, &p.n, &p.d, p.u, &p.a, &p.b, p.f, p.dyadic, size, prec + 74) {
+                    None => Float::raised_far(sign, s.up, prec, rm),
+                    Some((x, t)) => {
+                        if let Some(r) = Float::raised_first(sign, &x, t, prec, rm) {
+                            return r;
+                        }
+                        if let Some((m, e)) = exact_power(p, prec) {
+                            return Float::raised_exactly(sign, m, e, prec, rm);
+                        }
+                        Float::raised_loop(sign, p, &s, size, false, t, prec, rm)
+                    }
+                }
+            }
+        }
+    }
+}

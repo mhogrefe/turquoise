@@ -374,7 +374,7 @@ Next, in order:
     `sub_mul_rational`, `mul_add_mul_rational` and `mul_sub_mul_rational`; `agm_float_rational`. Of rationals alone: `sqrt_rational`,
     `reciprocal_sqrt_rational`, `exp_rational`, `ln_rational`, `ln_1_plus_x_rational`, `exp_x_minus_1_rational`, `log_base_2_rational`, `log_base_10_rational`, `log_base_rational`,
     `log_base_power_of_2_rational`, their `_1_plus_x` forms, `power_of_2_x_minus_1_rational`, `power_of_10_x_minus_1_rational`,
-    `power_of_2_rational`, `power_of_10_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
+    `power_of_2_rational`, `power_of_10_rational`, `rational_pow_rational` and `agm_rational`, and `pow_rational` and `rational_pow` with a float. They agree with Malachite 0.14 in value, precision and ordering, in
     five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Three choices: `log_base_power_of_2_rational` of 1 is always `+0`, `Rational - Float` of
     equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`, 0.15.0 `+0`), and no function panics on long operands.
     A new function of a float gets its rational variants in the same step, as `ln` did.
@@ -536,7 +536,13 @@ Next, in order:
      rationals, and they end for all operands. `log_base_…_1_plus_x_rational_…` is new; Malachite has none. They agree with Malachite in five rounding modes on some 35,000 floats each
      (`benches/float_bases`) and on the 42,000 rationals of `benches/float_of_rational`, but for one choice: the logarithm of the rational 1 with base `2^k`, `k < 0`, is `+0`, as
      Malachite's documentation and its function of floats have it (0.14 gives `-0`, 0.15.0 `+0`). With Malachite's repository version of 2026-12-29 all results agree.
-     Next: `pow`, then the trigonometric functions.
+   - **`x^y`**: **done** (`float/src/pow_near.rt`, `pow_core.rt`, `pow.rt`, and the forms in `pow_float.rt`, `pow_integer.rt`, `pow_rational.rt`, `pow_word.rt`, `powr.rt`,
+     `pow_of_number.rt`), Malachite's whole family: a float to a float, an `Integer`, a `Rational`, a `u64` and an `i64`; a `u64` to a `u64`, a float and a `Rational`; a `Rational` to a
+     `Rational` and a float; and `powr`, where the base must not be negative. They end for all operands: whether a power is a float, or halfway between two, is decided exactly by
+     unique factorization, and any other is apart from every such number. They agree with Malachite's repository version of 2026-12-29 in five rounding modes, with every pair of
+     special values among some 25,000 pairs of operands for each of the 11 functions, and on four more sets of as many random ones (`benches/float_pow`). The traits are `RealPow` and
+     `RealPowAssign`, beside `Pow`, whose claim stays one about whole numbers.
+     Next: the trigonometric functions.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
