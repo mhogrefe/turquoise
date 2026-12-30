@@ -1,0 +1,99 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Arithmetic of a float and a rational number (Malachite's `mul_rational_prec_round`, `div_rational_prec_round`,
+-- `rational_div_float_prec_round` and the like). A rational number is not in general a float of any precision, so converting it
+-- first would round twice: these give the exact result, rounded once. In the special cases the rational 0 acts as `+0`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from Rattle.base.types use Nearest, rounding-RoundingMode
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.float.specs.Add use not_floor, prec_or_one
+from Rattle.float.specs.Range use FitsVal
+from Rattle.float.specs.Value use FloatModel, finite, infinity, nan, negate, sign_negative, zero
+from Rattle.rational.specs.Value use is_zero, negative
+from native.Rat use ℚ
+use native.Rat as Q
+from reals.Field.CompleteField use OrderedField, rat, 𝟘
+from reals.Field.RatField use ℚ_field
+from std.Bool use Bool, beq, cond, not
+from std.Option use Option, none, some
+
+-- **The sign of a zero product or quotient** (`true` for `+0`): positive when the signs agree.
+abbrev pub zero_sign : FloatModel → ℚ → Bool
+zero_sign x q = beq (sign_negative x) (negative q)
+
+abbrev pub under_zero_sign : ℚ → FloatModel → Bool
+under_zero_sign q x = beq (negative q) (sign_negative x)
+
+-- **The sign of a zero sum** (`true` for `+0`): a zero and the rational 0 give the float's zero; any other zero sum, such as
+-- `x + (−x)`, is `+0`, or `−0` in Floor.
+abbrev pub sum_zero_sign : FloatModel → ℚ → rounding-RoundingMode → Bool
+sum_zero_sign nan q mode = not_floor mode
+sum_zero_sign (infinity _) q mode = not_floor mode
+sum_zero_sign (zero s) q mode = cond (is_zero q) s (not_floor mode)
+sum_zero_sign (finite _ _ _ _) q mode = not_floor mode
+
+abbrev pub difference_zero_sign : FloatModel → ℚ → rounding-RoundingMode → Bool
+difference_zero_sign x q mode = sum_zero_sign x (Q.neg q) mode
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- **The exact sum of a float and a rational number.**
+  abbrev pub sum : FloatModel → ℚ → Option (Ext R)
+  sum nan q = none
+  sum (infinity s) q = some (cond s top bot)
+  sum (zero _) q = some (fin (rat q))
+  sum (finite s e p m) q = some (fin (rat (Q.◌+◌ (Big.finite_value s e p m) q)))
+
+  -- **The exact difference**: `x + (−q)`.
+  abbrev pub difference : FloatModel → ℚ → Option (Ext R)
+  difference x q = sum x (Q.neg q)
+
+  -- The infinity whose sign is that of the product of numbers with the signs `s` and `t` (`true` for positive).
+  abbrev pub signed_infinity : Bool → Bool → Option (Ext R)
+  signed_infinity s t = some (cond (beq s t) top bot)
+
+  -- **The exact product of a float and a rational number**: `NaN` for `NaN` and for `∞ · 0`.
+  abbrev pub product : FloatModel → ℚ → Option (Ext R)
+  product nan q = none
+  product (infinity s) q = cond (is_zero q) none (signed_infinity s (not (negative q)))
+  product (zero _) q = some (fin 𝟘)
+  product (finite s e p m) q = some (fin (rat (Q.◌*◌ (Big.finite_value s e p m) q)))
+
+  -- **The exact quotient of a float by a rational number**: `NaN` for `NaN` and for `0 / 0`; an infinity for `x / 0`.
+  abbrev pub quotient : FloatModel → ℚ → Option (Ext R)
+  quotient nan q = none
+  quotient (infinity s) q = signed_infinity s (not (negative q))
+  quotient (zero _) q = cond (is_zero q) none (some (fin 𝟘))
+  quotient (finite s e p m) q =
+      cond (is_zero q) (signed_infinity s (not (negative q))) (some (fin (rat (Q.◌/◌ (Big.finite_value s e p m) q))))
+
+  -- **The exact quotient of a rational number by a float**: `NaN` for `NaN` and for `0 / 0`; an infinity for `q / 0`.
+  abbrev pub under : ℚ → FloatModel → Option (Ext R)
+  under q nan = none
+  under q (infinity _) = some (fin 𝟘)
+  under q (zero s) = cond (is_zero q) none (signed_infinity (not (negative q)) s)
+  under q (finite s e p m) = some (fin (rat (Q.◌/◌ q (Big.finite_value s e p m))))
+
+-- **What the operators give** (Malachite's): the result rounded to the nearest float of the float's precision, stated over the
+-- rationals as `MulGives` is (`lemmas/Transfer.antt`).
+abbrev pub SumGives : FloatModel → ℚ → FloatModel → Type 0
+SumGives x q z = (o : Ordering) × FitsVal {R = ℚ} (prec_or_one x) Nearest (sum_zero_sign x q Nearest) (sum {R = ℚ} x q) (z, o)
+
+abbrev pub DifferenceGives : FloatModel → ℚ → FloatModel → Type 0
+DifferenceGives x q z = SumGives x (Q.neg q) z
+
+-- `q − x` is `(−x) + q`: `0 − 0.0` is `−0.0`, and `x − x` is `0.0`.
+abbrev pub UnderSumGives : ℚ → FloatModel → FloatModel → Type 0
+UnderSumGives q x z = SumGives (negate x) q z
+
+abbrev pub ProductGives : FloatModel → ℚ → FloatModel → Type 0
+ProductGives x q z = (o : Ordering) × FitsVal {R = ℚ} (prec_or_one x) Nearest (zero_sign x q) (product {R = ℚ} x q) (z, o)
+
+abbrev pub QuotientGives : FloatModel → ℚ → FloatModel → Type 0
+QuotientGives x q z = (o : Ordering) × FitsVal {R = ℚ} (prec_or_one x) Nearest (zero_sign x q) (quotient {R = ℚ} x q) (z, o)
+
+abbrev pub UnderGives : ℚ → FloatModel → FloatModel → Type 0
+UnderGives q x z = (o : Ordering) × FitsVal {R = ℚ} (prec_or_one x) Nearest (under_zero_sign q x) (under {R = ℚ} q x) (z, o)

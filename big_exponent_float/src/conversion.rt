@@ -25,6 +25,7 @@ ghost { from std.Option use some };
 ghost { from RattleIntegers.Integer use negsuc, negative_part, positive_part };
 ghost { from Rattle.base.types use Exact };
 ghost { from native.Rat use nat };
+ghost { from Rattle.rational.specs.Value use signed_fraction };
 
 impl BigExponentFloat {
     /// The rounding mode for the magnitude of a negative number: Floor and Ceiling swap.
@@ -55,6 +56,7 @@ impl BigExponentFloat {
                 (specs.Value.finite sign result.0 prec result.1) result.2
         }
         ensures aligned { specs.Value.Aligned prec result.1 }
+        ensures exponent { (k ≤ℤ result.0) × (result.0 ≤ℤ k +ℤ pos (prec + 1)) }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -89,6 +91,7 @@ impl BigExponentFloat {
                 (specs.Value.finite sign result.0 prec result.1) result.2
         }
         ensures aligned { specs.Value.Aligned prec result.1 }
+        ensures exponent { (k ≤ℤ result.0) × (result.0 ≤ℤ k +ℤ pos (prec + 2)) }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -172,6 +175,7 @@ impl BigExponentFloat {
                     (specs.Value.finite sign result.0 prec result.1) result.2
         }
         ensures aligned { specs.Value.Aligned prec result.1 }
+        ensures exponent { (k ≤ℤ result.0) × (result.0 ≤ℤ k +ℤ pos (prec + 2)) }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -283,31 +287,33 @@ impl BigExponentFloat {
         }
     }
 
-    /// `q` rounded to `prec` bits by `rm`, as parts: `q`'s sign, the exponent (in a word), the
-    /// significand (0 for zero) and how the result compares with `q`. With `x = |q| / 2^k` in
-    /// `[2^(prec-1), 2^(prec+1))`, `guarded_quotient` finds `⌊2x⌋` and whether `2x` is exact from the
+    /// `±n / d` rounded to `prec` bits by `rm`, as parts: the exponent (in a word), the significand (0 for
+    /// zero) and how the result compares with the number. `n` and `d` need not be in lowest terms, so a
+    /// caller with a product or a quotient of rationals in hand pays for no GCD. With `x = (n / d) / 2^k`
+    /// in `[2^(prec-1), 2^(prec+1))`, `guarded_quotient` finds `⌊2x⌋` and whether `2x` is exact from the
     /// top `prec + 64` bits of the denominator and the matching bits of the numerator, so the cost
     /// does not grow with longer operands; in the rare case that those bits leave `⌊2x⌋` open, it
     /// divides by the whole denominator. `round_guarded` rounds from there. `Exact`, where the
-    /// caller proves that `q` is a float of precision `prec`, divides the scaled numerator exactly by
-    /// the scaled denominator. Panics if `prec` or the bit length of `q`'s numerator or denominator
-    /// is `2^62` or more.
-    pub fn rational_parts<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (bool, i128, Natural, Ordering)
+    /// caller proves that the number is a float of precision `prec`, divides the scaled numerator exactly
+    /// by the scaled denominator. Panics if `prec` or the bit length of `n` or `d` is `2^62` or more.
+    pub fn ratio_parts<level l>(sign: bool, n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> (i128, Natural, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
-        requires exact { specs.Convert.allows_float prec rm (some (fin (rat q.now))) }
+        requires den_pos { 0 < d.now }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (signed_fraction sign n.now d.now)))) }
         ensures rounds {
-            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now)))
-                (specs.Value.of_word_parts result.0 result.1 prec result.2, result.3)
+            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat (signed_fraction sign n.now d.now))))
+                (specs.Value.of_word_parts sign result.0 prec result.1, result.2)
         }
-        ensures aligned { 0 < result.2 → specs.Value.Aligned prec result.2 }
-        panics_only_if { specs.Convert.from_rational_panics prec q.now }
+        ensures aligned { 0 < result.1 → specs.Value.Aligned prec result.1 }
+        ensures nonzero { 0 < n.now → 0 < result.1 }
+        ensures exponent { (negsuc (2 ^ 65) <ℤ result.0) × (result.0 <ℤ pos (2 ^ 65)) }
+        panics_only_if { specs.Convert.ratio_panics prec n.now d.now }
         total_if { ⊤ }
     {
-        let (sign, n, d) = q.sign_and_parts_ref();
         let bn = n.significant_bits();
         if bn == 0 {
-            return (true, 0, Natural::Small(0), Ordering::Equal);
+            return (0, Natural::Small(0), Ordering::Equal);
         }
         let bd = d.significant_bits();
         if bn >= 1u128 << 62 || bd >= 1u128 << 62 || prec >= 1u64 << 62 {
@@ -323,17 +329,39 @@ impl BigExponentFloat {
                 None => BigExponentFloat::whole_quotient(n, d, k - 1),
             };
             let (e, m, o) = BigExponentFloat::round_guarded(sign, g.0, g.1, k, prec, rm);
-            return (sign, e, m, o);
+            return (e, m, o);
         }
         if k >= 0 {
             let den = d << (k as u128);
             let (e, m, o) = BigExponentFloat::round_scaled(sign, n, &den, k, prec, rm);
-            (sign, e, m, o)
+            (e, m, o)
         } else {
             let num = n << ((-k) as u128);
             let (e, m, o) = BigExponentFloat::round_scaled(sign, &num, d, k, prec, rm);
-            (sign, e, m, o)
+            (e, m, o)
         }
+    }
+
+
+    /// `q` rounded to `prec` bits by `rm`, as parts: `q`'s sign, the exponent (in a word), the
+    /// significand (0 for zero) and how the result compares with `q`: `ratio_parts` of `q`'s numerator
+    /// and denominator. Panics if `prec` or the bit length of `q`'s numerator or denominator is `2^62`
+    /// or more.
+    pub fn rational_parts<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (bool, i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat q.now))) }
+        ensures rounds {
+            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now)))
+                (specs.Value.of_word_parts result.0 result.1 prec result.2, result.3)
+        }
+        ensures aligned { 0 < result.2 → specs.Value.Aligned prec result.2 }
+        panics_only_if { specs.Convert.from_rational_panics prec q.now }
+        total_if { ⊤ }
+    {
+        let (sign, n, d) = q.sign_and_parts_ref();
+        let (e, m, o) = BigExponentFloat::ratio_parts(sign, n, d, prec, rm);
+        (sign, e, m, o)
     }
 
     /// `q` rounded to `prec` bits by `rm`, and how the result compares with `q`: `rational_parts`,

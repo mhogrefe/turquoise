@@ -1,0 +1,153 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `x + y · n/d` and `x · y + z · n/d` as sums on one scale (`src/add_mul_rational.rt`, `src/mul_add_mul_rational.rt`), and the
+-- traits' claims over the rationals.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌
+from Rattle.base.specs.Lemmas.Transfer use mapE, mapV
+from Rattle.big_exponent_float.specs.Lemmas.Transfer use obind-map, spec_add-map
+from Rattle.base.specs.RoundingTarget use Ext, fin
+from Rattle.base.types use Nearest
+from Rattle.big_exponent_float.specs.Arith use spec_add
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use pow2-add
+from Rattle.big_exponent_float.specs.Lemmas.Scale use signed-scale
+from Rattle.big_exponent_float.specs.Lift use obind
+from Rattle.big_exponent_float.specs.Value use pow2, signed, width
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.float.specs.Add use max_prec
+from Rattle.float.specs.AddMul use max_prec_3
+from Rattle.float.specs.FusedRational use
+    AddMulGives, MulAddMulGives, MulSubMulGives, SubMulGives, add_mul_zero_sign, mul_add_mul_zero_sign, product_sum, products_sum
+from Rattle.float.specs.Lemmas.Mul use signed-mul
+from Rattle.float.specs.Lemmas.Ratio use mul-ratio, swap-right
+use Rattle.float.specs.Lemmas.RationalTransfer as With
+from Rattle.float.specs.Lemmas.SumRational use add-times
+from Rattle.float.specs.Lemmas.Transfer use fits-down, float-to_val-map, product-map
+use Rattle.float.specs.Mul as Mul
+from Rattle.float.specs.Range use FitsVal
+use Rattle.float.specs.Rational as Rational
+from Rattle.float.specs.Value use FloatModel, finite, infinity, nan, negate, to_val, zero
+from Rattle.rational.specs.Value use signed_fraction
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use OrderedField
+from reals.Field.RatField use ℚ_field
+from std.Bool use Bool, beq
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+rescaled : (s : Bool) (m : ℕ) (u v : ℤ) → signed s (nat m *ℚ pow2 (u -ℤ v)) *ℚ pow2 v ≡ signed s (nat m *ℚ pow2 u)
+rescaled s m u v =
+    signed-scale s (nat m *ℚ pow2 (u -ℤ v)) (pow2 v)
+      ∙ ap (signed s) (Q.mul_assoc (nat m) (pow2 (u -ℤ v)) (pow2 v)
+          ∙ ap (λ t. nat m *ℚ t) (sym (pow2-add (u -ℤ v) v) ∙ ap pow2 (let z : (u -ℤ v) +ℤ v ≡ u = grind in z)))
+
+-- `±a 2^u ± (m 2^v) · n/d` over the denominator `d`.
+scaled-sum : (s sz t : Bool) (a m n d : ℕ) (u v : ℤ) → 0 < d
+    → (signed s (nat a *ℚ pow2 (u -ℤ v)) +ℚ signed_fraction (beq sz t) (m * n) d) *ℚ pow2 v
+        ≡ signed s (nat a *ℚ pow2 u) +ℚ signed sz (nat m *ℚ pow2 v) *ℚ signed_fraction t n d
+scaled-sum s sz t a m n d u v dp =
+    add-times (signed s (nat a *ℚ pow2 (u -ℤ v))) (signed_fraction (beq sz t) (m * n) d) (pow2 v)
+      ∙ ap₂ (λ x y. x +ℚ y) (rescaled s a u v) (mul-ratio sz t m n d v dp)
+
+whole-product : (s t : Bool) (a b : ℕ) (u v : ℤ)
+    → signed (beq s t) (nat (a * b) *ℚ pow2 (u +ℤ v)) ≡ signed s (nat a *ℚ pow2 u) *ℚ signed t (nat b *ℚ pow2 v)
+whole-product s t a b u v =
+    let A = nat a in
+    let B = nat b in
+    let U = pow2 u in
+    let V = pow2 v in
+    ap (signed (beq s t))
+        ( ap₂ (λ x y. x *ℚ y) (Q.nat-mul a b) (pow2-add u v) ∙ sym (Q.mul_assoc (A *ℚ B) U V)
+            ∙ ap (λ x. x *ℚ V) (swap-right A B U) ∙ Q.mul_assoc (A *ℚ U) B V )
+      ∙ sym (signed-mul s t (A *ℚ U) (B *ℚ V))
+
+-- **As `add_scaled` is called.**
+pub add-value : (sx sy t : Bool) (ex ey u v : ℤ) (px mx py my n d M : ℕ) → 0 < d
+    → u ≡ (ex -ℤ pos (width px)) -ℤ v → v ≡ ey -ℤ pos (width py) → M ≡ my * n
+    → (signed sx (nat mx *ℚ pow2 u) +ℚ signed_fraction (beq sy t) M d) *ℚ pow2 v
+        ≡ Big.finite_value sx ex px mx +ℚ Big.finite_value sy ey py my *ℚ signed_fraction t n d
+add-value sx sy t ex ey u v px mx py my n d M dp ue ve me =
+    ap₂ (λ i j. (signed sx (nat mx *ℚ pow2 i) +ℚ signed_fraction (beq sy t) j d) *ℚ pow2 v) ue me
+      ∙ scaled-sum sx sy t mx my n d (ex -ℤ pos (width px)) v dp
+      ∙ ap (λ i. Big.finite_value sx ex px mx +ℚ signed sy (nat my *ℚ pow2 i) *ℚ signed_fraction t n d) ve
+
+pub products-value : (sx sy sz t : Bool) (ex ey ez ux uy u v : ℤ) (px mx py my pz mz n d A M : ℕ) → 0 < d
+    → u ≡ (ux +ℤ uy) -ℤ v → ux ≡ ex -ℤ pos (width px) → uy ≡ ey -ℤ pos (width py) → v ≡ ez -ℤ pos (width pz) → A ≡ mx * my → M ≡ mz * n
+    → (signed (beq sx sy) (nat A *ℚ pow2 u) +ℚ signed_fraction (beq sz t) M d) *ℚ pow2 v
+        ≡ Big.finite_value sx ex px mx *ℚ Big.finite_value sy ey py my +ℚ Big.finite_value sz ez pz mz *ℚ signed_fraction t n d
+products-value sx sy sz t ex ey ez ux uy u v px mx py my pz mz n d A M dp ue xe ye ve ae me =
+    ap₂ (λ i j. (signed (beq sx sy) (nat A *ℚ pow2 i) +ℚ signed_fraction (beq sz t) j d) *ℚ pow2 v) ue me
+      ∙ scaled-sum (beq sx sy) sz t A mz n d (ux +ℤ uy) v dp
+      ∙ ap₂ (λ i j. signed (beq sx sy) (nat i *ℚ pow2 (ux +ℤ uy)) +ℚ signed sz (nat mz *ℚ pow2 j) *ℚ signed_fraction t n d) ae ve
+      ∙ ap (λ i. i +ℚ Big.finite_value sz ez pz mz *ℚ signed_fraction t n d)
+          (whole-product sx sy mx my ux uy ∙ ap₂ (λ i j. signed sx (nat mx *ℚ pow2 i) *ℚ signed sy (nat my *ℚ pow2 j)) xe ye)
+
+-- ---- over the rationals
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  product_sum-map : (x y : FloatModel) (q : ℚ) → product_sum {R = R} x y q ≡ mapV (product_sum {R = ℚ} x y q)
+  product_sum-map x y q =
+      let inner : (u : Ext ℚ) → obind (Rational.product {R = R} y q) (λ w. spec_add (mapE u) w)
+              ≡ mapV (obind (Rational.product {R = ℚ} y q) (λ w. spec_add u w)) =
+          λ u. ap (λ v. obind v (λ w. spec_add (mapE u) w)) (With.product-map y q)
+            ∙ obind-map (Rational.product {R = ℚ} y q) (λ w. spec_add u w) (λ w. spec_add (mapE u) w) (λ w. spec_add-map u w) in
+      ap (λ v. obind v (λ u. obind (Rational.product {R = R} y q) (λ w. spec_add u w))) (float-to_val-map x)
+        ∙ obind-map (to_val {R = ℚ} x) (λ u. obind (Rational.product {R = ℚ} y q) (λ w. spec_add u w))
+            (λ u. obind (Rational.product {R = R} y q) (λ w. spec_add u w)) inner
+
+  products_sum-map : (x y z : FloatModel) (q : ℚ) → products_sum {R = R} x y z q ≡ mapV (products_sum {R = ℚ} x y z q)
+  products_sum-map x y z q =
+      let inner : (u : Ext ℚ) → obind (Rational.product {R = R} z q) (λ w. spec_add (mapE u) w)
+              ≡ mapV (obind (Rational.product {R = ℚ} z q) (λ w. spec_add u w)) =
+          λ u. ap (λ v. obind v (λ w. spec_add (mapE u) w)) (With.product-map z q)
+            ∙ obind-map (Rational.product {R = ℚ} z q) (λ w. spec_add u w) (λ w. spec_add (mapE u) w) (λ w. spec_add-map u w) in
+      ap (λ v. obind v (λ u. obind (Rational.product {R = R} z q) (λ w. spec_add u w))) (product-map x y)
+        ∙ obind-map (Mul.product {R = ℚ} x y) (λ u. obind (Rational.product {R = ℚ} z q) (λ w. spec_add u w))
+            (λ u. obind (Rational.product {R = R} z q) (λ w. spec_add u w)) inner
+
+pub add_mul-gives : (x y : FloatModel) (q : ℚ) (res : FloatModel × Ordering)
+    → FitsVal {R = ℝ} (max_prec x y) Nearest (add_mul_zero_sign x y q Nearest) (product_sum {R = ℝ} x y q) res → AddMulGives x y q res.0
+add_mul-gives x y q res h =
+    ( res.1
+    , fits-down {R = ℝ} (max_prec x y) Nearest (add_mul_zero_sign x y q Nearest) (product_sum {R = ℚ} x y q) res
+        (subst (λ v. FitsVal {R = ℝ} (max_prec x y) Nearest (add_mul_zero_sign x y q Nearest) v res) (product_sum-map {R = ℝ} x y q) h) )
+
+max_prec-negate : (x y : FloatModel) → max_prec x (negate y) ≡ max_prec x y
+max_prec-negate x nan = refl
+max_prec-negate x (infinity _) = refl
+max_prec-negate x (zero _) = refl
+max_prec-negate x (finite _ _ _ _) = refl
+
+pub sub_mul-gives : (x y : FloatModel) (q : ℚ) (res : FloatModel × Ordering)
+    → FitsVal {R = ℝ} (max_prec x y) Nearest (add_mul_zero_sign x (negate y) q Nearest) (product_sum {R = ℝ} x (negate y) q) res
+    → SubMulGives x y q res.0
+sub_mul-gives x y q res h =
+    add_mul-gives x (negate y) q res
+      (subst (λ p. FitsVal {R = ℝ} p Nearest (add_mul_zero_sign x (negate y) q Nearest) (product_sum {R = ℝ} x (negate y) q) res)
+        (sym (max_prec-negate x y)) h)
+
+pub mul_add_mul-gives : (x y z : FloatModel) (q : ℚ) (res : FloatModel × Ordering)
+    → FitsVal {R = ℝ} (max_prec_3 x y z) Nearest (mul_add_mul_zero_sign x y z q Nearest) (products_sum {R = ℝ} x y z q) res → MulAddMulGives x y z q res.0
+mul_add_mul-gives x y z q res h =
+    ( res.1
+    , fits-down {R = ℝ} (max_prec_3 x y z) Nearest (mul_add_mul_zero_sign x y z q Nearest) (products_sum {R = ℚ} x y z q) res
+        (subst (λ v. FitsVal {R = ℝ} (max_prec_3 x y z) Nearest (mul_add_mul_zero_sign x y z q Nearest) v res) (products_sum-map {R = ℝ} x y z q) h) )
+
+max_prec_3-negate : (x y z : FloatModel) → max_prec_3 x y (negate z) ≡ max_prec_3 x y z
+max_prec_3-negate x y nan = refl
+max_prec_3-negate x y (infinity _) = refl
+max_prec_3-negate x y (zero _) = refl
+max_prec_3-negate x y (finite _ _ _ _) = refl
+
+pub mul_sub_mul-gives : (x y z : FloatModel) (q : ℚ) (res : FloatModel × Ordering)
+    → FitsVal {R = ℝ} (max_prec_3 x y z) Nearest (mul_add_mul_zero_sign x y (negate z) q Nearest) (products_sum {R = ℝ} x y (negate z) q) res
+    → MulSubMulGives x y z q res.0
+mul_sub_mul-gives x y z q res h =
+    mul_add_mul-gives x y (negate z) q res
+      (subst (λ p. FitsVal {R = ℝ} p Nearest (mul_add_mul_zero_sign x y (negate z) q Nearest) (products_sum {R = ℝ} x y (negate z) q) res)
+        (sym (max_prec_3-negate x y z)) h)

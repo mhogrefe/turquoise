@@ -363,12 +363,22 @@ Next, in order:
    without allocation, and a product far below the first operand isn't formed (`specs/AddMul.antt`).
    `benches/float_fused` agrees with Malachite 0.14 in value, precision and ordering. `mul_add_mul` and
    `mul_sub_mul`: one product is formed, and the other added as in `add_mul`, so only one is formed if the other is
-   negligible (`specs/MulAddMul.antt`); `benches/float_products` agrees too. Malachite also has `add_mul_rational` and `sub_mul_rational`, which aren't planned yet.
+   negligible (`specs/MulAddMul.antt`); `benches/float_products` agrees too. With a rational factor: item 29.
 28. (done 2026-12-28) Small helpers: `ulp`, `increment` and `decrement`, `min` and `max` in every form, `is_power_of_2`,
     `power_of_2` at any precision, `get_min_prec`, the significand, and constants at any precision. `increment` and
     `decrement` ask for a finite nonzero float, where Malachite panics. Left out: `classify`, `complexity`,
     `to_non_nan`, `to_finite` and their like.
-29. **Next**: Elementary functions: `π`, `ln 2`, `exp`, `ln`, each by the fastest algorithm known, not Azurite's where that
+29. (done 2026-12-30) Functions with rational operands. A rational number is in general no float of any precision, so converting it first
+    would round twice; Malachite's functions of these names give the exact result, rounded once. `Float` with `Rational`: the sum,
+    difference, product and quotient, and the quotient the other way, with their operators; `max_rational` and `min_rational`; `add_mul_rational`,
+    `sub_mul_rational`, `mul_add_mul_rational` and `mul_sub_mul_rational`; `agm_float_rational`. Of rationals alone: `sqrt_rational`,
+    `reciprocal_sqrt_rational`, `exp_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
+    five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Two choices: `Rational - Float` of
+    equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`), and no function panics on long operands.
+    A new function of a float gets its rational variants in the same step, `ln` first.
+    `BigExponentFloat` has the same functions in Malachite. Turquoise's has no arithmetic yet, so they wait for it; the core
+    (`round_ratio`, `add_scaled`) works on parts with an `i128` exponent, and needs only another last step.
+30. **Next**: Elementary functions: `π`, `ln 2`, `exp`, `ln`, each by the fastest algorithm known, not Azurite's where that
    is slower, however hard the proof is:
    - **`π`: Chudnovsky's series by binary splitting**, about 47 bits a term. Azurite sums Machin's formula (4.6 bits a
      term for `arctan(1/5)`) and doesn't prove Chudnovsky's identity (its `Theory/Chudnovsky` is another theorem, on algebraic

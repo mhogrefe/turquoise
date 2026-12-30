@@ -1,0 +1,378 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `exp` of a rational number (`src/exp_rational.rt`). At a working length `w` the code takes `m = ⌊2^f x⌋` for `x = n / d` and
+-- `f = w + 3`, and gives `m / 2^f` to `exp_fixed`. The multiple `k` of `ln 2` that this takes off depends on `⌊2^32 x⌋` only, so
+-- it is the same at every length, and `r = ±(x − k ln 2)` is a fixed number from 0 to 3/4. What the code has is within a
+-- unit more of `2^w exp r` than `exp_fixed` promises. So the loop settles as that of `lemmas/Exp.antt` does.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.base.types use Exact, rounding-RoundingMode
+from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell
+from Rattle.big_exponent_float.specs.Lemmas.Convert use sf-signed
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-le, frac-lt, frac-mul, pow2-pos
+from Rattle.big_exponent_float.specs.Value use pow2, signed
+from Rattle.float.specs.Constants use ln_2
+from Rattle.float.specs.ExpFixed use exp_fixed, exponent, turns
+from Rattle.float.specs.ExpRational use ERROR, approximated, truncated
+from Rattle.float.specs.Exp use argument
+from Rattle.float.specs.Lemmas.Cells use negated, overflow, underflow
+from Rattle.float.specs.Lemmas.Exp use apart-factor, cell-size-by, moved-by, overflows, tiny-above, tiny-below, underflows, undo
+from Rattle.float.specs.Lemmas.ExpApart use exp-rat_apart
+from Rattle.float.specs.Lemmas.ExpFixed use Within, exp_fixed-near, one-≤-power, rest, rest-bounds, scaled-near, size, taken-out, turns-low, turns-up
+from Rattle.float.specs.Lemmas.ExpTable use exp-≤-3, unit
+from Rattle.float.specs.Lemmas.Div use signed-nonzero
+from Rattle.float.specs.Lemmas.Ratio use fraction-pos
+from Rattle.float.specs.Lemmas.Settles use Apart, Inside, Near, inside, unit-pos, unit-power
+from Rattle.float.specs.Lemmas.Taylor use floor-high
+from Rattle.float.specs.Lemmas.Tries use Missed, needed, still-left
+from Rattle.float.specs.Range use FitsVal
+from Rattle.float.specs.Ziv use settled
+from Rattle.rational.specs.Value use signed_fraction
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Decide use dec_le, dec_lt
+from native.Nat use div-div-eq-div-mul, div-lt_iff_lt-mul, div-add-mod', mul-div-mul_right, mul-le-mul_left, mul-lt-mul_of_pos_right, mul_assoc, mul_comm, pow-add
+from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌
+use native.Rat as Q
+from reals.Analysis.Exp use exp, exp-add, exp-pos, exp_mono, exp_nonneg, exp_upper
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, rat-lt, rat-mul, rat-pos, rat_mono, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use whole-mul, whole_mono, whole_nonneg, ◌≤±◌
+from reals.Solver.Linear use lin, multiple, of_≡, over, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊗◌
+from reals.Solver.Ring use rat-neg, ring
+from std.Bool use Bool, cond, false, not, true
+from std.Option use some
+from std.Path use ap, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- the numbers
+abbrev pub fraction : (n d : ℕ) → ℝ
+fraction n d = rat (n // d)
+
+-- The multiple of `ln 2`.
+abbrev pub turns_of : (positive : Bool) (n d : ℕ) → ℕ
+turns_of positive n d = turns (n *ₙ 2 ^ₙ 32 /ₙ d) (not positive)
+
+pub remainder : (positive : Bool) (n d : ℕ) → ℝ
+remainder true n d = fraction n d - whole (turns_of true n d) * ln_2
+remainder false n d = whole (turns_of false n d) * ln_2 - fraction n d
+
+-- What `⌊2^v n / d⌋` says of `n / d`.
+pub floor-near : (n d v : ℕ) → 1 ≤ₙ d → Within (fraction n d) 𝟘 𝟙 v (n *ₙ 2 ^ₙ v /ₙ d)
+floor-near n d v dp =
+    let q = n *ₙ 2 ^ₙ v /ₙ d in
+    let D = whole {R = ℝ} d in
+    let X = fraction n d in
+    let dx : D * X ≡ whole n =
+        sym (rat-mul (nat d) (n // d)) ∙ ap rat (frac-mul d 1 n d ∙ frac-eq (d *ₙ n) (1 *ₙ d) n 1 (omega dp) omega (omega (mul_comm d n))) in
+    let lo : whole q * D ≤ whole n * whole (2 ^ₙ v) =
+        subst (λ t. t ≤ whole n * whole (2 ^ₙ v)) (whole-mul q d) (subst (λ t. whole (q *ₙ d) ≤ t) (whole-mul n (2 ^ₙ v)) (whole_mono ℝ _ _ (omega (div-add-mod' (n *ₙ 2 ^ₙ v) d)))) in
+    let hi : whole n * whole (2 ^ₙ v) ≤ whole q * D + D =
+        subst₂ ◌≤◌ (whole-mul n (2 ^ₙ v)) refl (floor-high (n *ₙ 2 ^ₙ v) d dp) in
+    let I : 𝟘 ≤ rat (1 // d) = ≤_of_< _ _ (rat-pos ℝ (1 // d) (fraction-pos 1 d omega dp)) in
+    let di : D * rat (1 // d) ≡ 𝟙 = sym (rat-mul (nat d) (1 // d)) ∙ ap rat (frac-mul d 1 1 d ∙ frac-eq (d *ₙ 1) (1 *ₙ d) 1 1 (omega dp) omega omega) in
+    (up _ _ _ _ _ _ lo dx di I, down _ _ _ _ _ _ hi dx di I)
+  where
+    up : (n V D X i q : ℝ) → q * D ≤ n * V → D * X ≡ n → D * i ≡ 𝟙 → 𝟘 ≤ i → q ≤ V * X + 𝟘
+    up = over (algebra ℝ) 6 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u p. lin (h ✕ p & multiple (⊖ (var 5)) (of_≡ u) & multiple (var 3 ⊗ var 1) (of_≡ u) & multiple (⊖ (var 1 ⊗ var 4)) (of_≡ e)) unfold follows in tt
+    down : (n V D X i q : ℝ) → n * V ≤ q * D + D → D * X ≡ n → D * i ≡ 𝟙 → 𝟘 ≤ i → V * X ≤ q + 𝟙
+    down = over (algebra ℝ) 6 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u p. lin (h ✕ p & multiple (var 5) (of_≡ u) & of_≡ u & multiple (⊖ (var 3 ⊗ var 1)) (of_≡ u) & multiple (var 1 ⊗ var 4) (of_≡ e)) unfold follows in tt
+
+-- ---- the multiple of `ln 2` is that of `m / 2^f`
+pub exponent-is : (positive : Bool) (n d f : ℕ) → 32 ≤ₙ f → exponent positive (n *ₙ 2 ^ₙ f /ₙ d) f ≡ turns_of positive n d
+unfolding exponent
+exponent-is positive n d f h =
+    let g = f -ₙ 32 in
+    let G = 2 ^ₙ g in
+    let P = two-pow-pos g in
+    let split : 2 ^ₙ f ≡ G *ₙ 2 ^ₙ 32 = ap (λ i. 2 ^ₙ i) {x = f} {y = g +ₙ 32} omega ∙ pow-add 2 g 32 in
+    let a = n *ₙ 2 ^ₙ f in
+    ap (λ t. turns t (not positive))
+      ( ap (λ t. a /ₙ d *ₙ 2 ^ₙ 32 /ₙ t) split
+        ∙ mul-div-mul_right {m = 2 ^ₙ 32} (a /ₙ d) G (two-pow-pos 32)
+        ∙ div-div-eq-div-mul a d G
+        ∙ ap (λ t. t /ₙ (d *ₙ G)) (ap (λ t. n *ₙ t) (split ∙ mul_comm G (2 ^ₙ 32)) ∙ sym (mul_assoc n (2 ^ₙ 32) G))
+        ∙ mul-div-mul_right {m = G} (n *ₙ 2 ^ₙ 32) d P )
+
+pub truncated-small : (n d f : ℕ) → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → n *ₙ 2 ^ₙ f /ₙ d <ₙ 2 ^ₙ (f +ₙ 30)
+truncated-small n d f dp h =
+    (div-lt_iff_lt-mul dp).1
+      (let a : n *ₙ 2 ^ₙ f <ₙ d *ₙ 2 ^ₙ 30 *ₙ 2 ^ₙ f = mul-lt-mul_of_pos_right h (two-pow-pos f) in
+       let b : d *ₙ 2 ^ₙ 30 *ₙ 2 ^ₙ f ≡ 2 ^ₙ (f +ₙ 30) *ₙ d =
+           mul_assoc d (2 ^ₙ 30) (2 ^ₙ f) ∙ ap (λ t. d *ₙ t) (mul_comm (2 ^ₙ 30) (2 ^ₙ f) ∙ sym (pow-add 2 f 30)) ∙ mul_comm d (2 ^ₙ (f +ₙ 30)) in
+       subst (λ t. n *ₙ 2 ^ₙ f <ₙ t) b a)
+
+-- **`r` is from 0 to 3/4.**
+pub remainder-bounds : (positive : Bool) (n d : ℕ) → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → (𝟘 ≤ remainder positive n d) × (remainder positive n d ≤ rat (3 // 4))
+unfolding remainder
+remainder-bounds true n d dp h =
+    let t = turns-low (n *ₙ 2 ^ₙ 32 /ₙ d) (fraction n d) (omega (truncated-small n d 32 dp h)) (floor-near n d 32 dp) in
+    (above _ _ t.0, below _ _ t.1)
+  where
+    above : (x y : ℝ) → y ≤ x → 𝟘 ≤ x - y
+    above = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    below : (x y : ℝ) → x ≤ y + rat (3 // 4) → x - y ≤ rat (3 // 4)
+    below = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+remainder-bounds false n d dp h =
+    let t = turns-up (n *ₙ 2 ^ₙ 32 /ₙ d) (fraction n d) (omega (truncated-small n d 32 dp h)) (floor-near n d 32 dp) in
+    (above _ _ t.0, below _ _ t.1)
+  where
+    above : (x y : ℝ) → y ≤ x → 𝟘 ≤ x - y
+    above = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    below : (x y : ℝ) → x ≤ y + rat (3 // 4) → x - y ≤ rat (3 // 4)
+    below = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- ---- `exp q = exp r · 2^(±k)`
+abbrev pub turned_by : (positive : Bool) (n d : ℕ) → ℤ
+turned_by positive n d = cond positive (pos (turns_of positive n d)) (neg_ℤ (pos (turns_of positive n d)))
+
+signed-value : (positive : Bool) (n d : ℕ) → rat (signed_fraction positive n d) ≡ cond positive (fraction n d) (neg (fraction n d))
+signed-value true n d = ap rat (sf-signed true n d)
+signed-value false n d = ap rat (sf-signed false n d) ∙ rat-neg (algebra ℝ) _
+
+pub exp-back : (positive : Bool) (n d : ℕ) → exp (rat (signed_fraction positive n d)) ≡ exp (remainder positive n d) * rat (pow2 (turned_by positive n d))
+unfolding remainder
+exp-back true n d = ap exp (signed-value true n d) ∙ taken-out _ _ (turns_of true n d) (go _ _)
+  where
+    go : (x y : ℝ) → x ≡ x - y + y
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+exp-back false n d =
+    let k = turns_of false n d in
+    ap exp (signed-value false n d)
+      ∙ undo _ _ (whole (2 ^ₙ k)) _ (unit-power k) (taken-out (neg (fraction n d)) (remainder false n d) k (go _ _))
+      ∙ ap (λ t. exp (remainder false n d) * rat t) (sym (negated k))
+  where
+    go : (x y : ℝ) → y - x ≡ neg x + y
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub signed-nonzero' : (positive : Bool) (n d : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → ¬ (signed_fraction positive n d ≡ Q.𝟘)
+signed-nonzero' positive n d np dp e = signed-nonzero positive (n // d) (fraction-pos n d np dp) (sym (sf-signed positive n d) ∙ e)
+
+pub value-apart : (positive : Bool) (n d : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → Apart (exp (rat (signed_fraction positive n d)))
+value-apart positive n d np dp r = exp-rat_apart (signed_fraction positive n d) r (signed-nonzero' positive n d np dp)
+
+pub remainder-apart : (positive : Bool) (n d : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → Apart (exp (remainder positive n d))
+remainder-apart positive n d np dp =
+    apart-factor _ _ (pow2 (turned_by positive n d)) (pow2-pos _) (exp-back positive n d) (value-apart positive n d np dp)
+
+-- ---- the error
+-- `2^w (exp (r + δ) − exp r) ≤ 1` for `δ ≤ 2^(−w − 3)` and `exp r ≤ 3`.
+moved-little : (r δ : ℝ) (w : ℕ) → exp r ≤ whole 3 → 𝟘 ≤ δ → δ ≤ unit (w +ₙ 3)
+    → (exp r ≤ exp (r + δ)) × (whole (2 ^ₙ w) * exp (r + δ) ≤ whole (2 ^ₙ w) * exp r + 𝟙)
+moved-little r δ w three δ₀ δ₁ =
+    let W = whole {R = ℝ} (2 ^ₙ w) in
+    let V = whole {R = ℝ} (2 ^ₙ (w +ₙ 3)) in
+    let ve : V ≡ W * whole 8 = ap whole (pow-add 2 w 3) ∙ whole-mul (2 ^ₙ w) 8 in
+    let W₁ = one-≤-power w in
+    let vδ : V * δ ≤ 𝟙 = scaled-down _ _ _ δ₁ (unit-power (w +ₙ 3)) (whole_nonneg ℝ (2 ^ₙ (w +ₙ 3))) in
+    let eighth : δ ≤ rat (1 // 8) = short _ _ _ vδ ve W₁ δ₀ in
+    let up = exp_upper δ (within _ δ₀ eighth) in
+    ( exp_mono _ _ (more _ _ δ₀)
+    , subst⁻¹ (λ t. W * t ≤ W * exp r + 𝟙) (exp-add r δ)
+        (go _ _ _ _ _ up three (exp_nonneg r) δ₀ eighth vδ ve (whole_nonneg ℝ (2 ^ₙ w))) )
+  where
+    scaled-down : (V δ u : ℝ) → δ ≤ u → V * u ≡ 𝟙 → 𝟘 ≤ V → V * δ ≤ 𝟙
+    scaled-down = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h e p. lin (h ✕ p & of_≡ e) unfold follows in tt
+    short : (V W δ : ℝ) → V * δ ≤ 𝟙 → V ≡ W * whole 8 → 𝟙 ≤ W → 𝟘 ≤ δ → δ ≤ rat (1 // 8)
+    short = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h e o p. lin (h & multiple (⊖ (var 2)) (of_≡ e) & o ✕ p) unfold follows in tt
+    within : (δ : ℝ) → 𝟘 ≤ δ → δ ≤ rat (1 // 8) → δ ≤± 𝟙
+    within δ a b = (go δ a b, go' δ a b)
+      where
+        go : (δ : ℝ) → 𝟘 ≤ δ → δ ≤ rat (1 // 8) → neg 𝟙 ≤ δ
+        go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin a unfold follows in tt
+        go' : (δ : ℝ) → 𝟘 ≤ δ → δ ≤ rat (1 // 8) → δ ≤ 𝟙
+        go' = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin b unfold follows in tt
+    more : (r δ : ℝ) → 𝟘 ≤ δ → r ≤ r + δ
+    more = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    -- `e` for `exp δ`, `E` for `exp r`. First `e ≤ 1 + 2 δ`, then `E e ≤ E + 6 δ`, and `6 W δ ≤ 6/8`.
+    go : (e δ E V W : ℝ) → e ≤ 𝟙 + δ + δ * δ → E ≤ whole 3 → 𝟘 ≤ E → 𝟘 ≤ δ → δ ≤ rat (1 // 8) → V * δ ≤ 𝟙 → V ≡ W * whole 8 → 𝟘 ≤ W → W * (E * e) ≤ W * E + 𝟙
+    go e δ E V W a b c d f g h i =
+        let one : e ≤ 𝟙 + whole 2 * δ = s₁ e δ a d f in
+        let two : E * e ≤ E + whole 6 * δ = s₂ e δ E one b c d in
+        s₃ (E * e) δ E V W two g h i
+      where
+        s₁ : (e δ : ℝ) → e ≤ 𝟙 + δ + δ * δ → 𝟘 ≤ δ → δ ≤ rat (1 // 8) → e ≤ 𝟙 + whole 2 * δ
+        s₁ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a d f. lin (a & d & f ✕ d) unfold follows in tt
+        s₂ : (e δ E : ℝ) → e ≤ 𝟙 + whole 2 * δ → E ≤ whole 3 → 𝟘 ≤ E → 𝟘 ≤ δ → E * e ≤ E + whole 6 * δ
+        s₂ = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d. lin (a ✕ c & b ✕ d) unfold follows in tt
+        s₃ : (z δ E V W : ℝ) → z ≤ E + whole 6 * δ → V * δ ≤ 𝟙 → V ≡ W * whole 8 → 𝟘 ≤ W → W * z ≤ W * E + 𝟙
+        s₃ = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a g h i. lin (a ✕ i & g & multiple (⊖ (var 1)) (of_≡ h)) unfold follows in tt
+
+one-in-error : whole {R = ℝ} (2 ^ₙ 31) + 𝟙 ≤ whole ERROR
+one-in-error = go 𝟘
+  where
+    go : (x : ℝ) → whole {R = ℝ} (2 ^ₙ 31) + 𝟙 ≤ whole ERROR
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+
+-- **What the code computes is within the error of `2^w exp r`.**
+pub approximated-near : (positive : Bool) (n d w : ℕ) → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → 32 ≤ₙ w → w ≤ₙ 2 ^ₙ 55
+    → Near (exp (remainder positive n d)) ERROR ERROR w (approximated positive n d w)
+unfolding remainder rest
+approximated-near positive n d w dp h w₂ w₃ =
+    let f = w +ₙ 3 in
+    let m = truncated n d w in
+    let small = truncated-small n d f dp h in
+    let N = exp_fixed-near positive m f w small omega w₃ in
+    let F = floor-near n d f dp in
+    let U₀ = ≤_of_< _ _ (unit-pos f) in
+    let δ = fraction n d - size m f in
+    let δ₀ : 𝟘 ≤ δ = low _ _ _ _ F.0 (unit-power f) U₀ in
+    let δ₁ : δ ≤ unit f = high _ _ _ _ F.1 (unit-power f) U₀ in
+    let e = exponent-is positive n d f omega in
+    go positive m δ N δ₀ δ₁ e refl (rest-bounds positive m f small).1 (remainder-bounds positive n d dp h).1
+  where
+    low : (X m V u : ℝ) → m ≤ V * X + 𝟘 → V * u ≡ 𝟙 → 𝟘 ≤ u → 𝟘 ≤ X - m * u
+    low = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h e p. lin (h ✕ p & multiple (var 0) (of_≡ e)) unfold follows in tt
+    high : (X m V u : ℝ) → V * X ≤ m + 𝟙 → V * u ≡ 𝟙 → 𝟘 ≤ u → X - m * u ≤ u
+    high = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h e p. lin (h ✕ p & multiple (⊖ (var 0)) (of_≡ e)) unfold follows in tt
+    three : (x : ℝ) → x ≤ rat (3 // 4) → exp x ≤ whole 3
+    three x h = exp-≤-3 x (≤_trans _ _ _ h (rat_mono ℝ (3 // 4) Q.𝟙 (frac-le 3 4 1 1 omega omega omega)))
+    plus₁ : (x W y B E : ℝ) → x ≤ W * y + B → y ≤ E → 𝟘 ≤ W → B + 𝟙 ≤ whole ERROR → x ≤ W * E + whole ERROR
+    plus₁ = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d. lin (a & b ✕ c & d) unfold follows in tt
+    plus₂ : (x a B : ℝ) (c : ℝ) → c ≤ a + 𝟙 → a ≤ x + B → B + 𝟙 ≤ whole ERROR → c ≤ x + whole ERROR
+    plus₂ = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b d. lin (a & b & d) unfold follows in tt
+    plus₃ : (x a B : ℝ) (c : ℝ) → x ≤ c + B → c ≤ a + 𝟙 → B + 𝟙 ≤ whole ERROR → x ≤ a + whole ERROR
+    plus₃ = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b d. lin (a & b & d) unfold follows in tt
+    plus₄ : (x W y B E : ℝ) → W * E ≤ x + B → y ≤ E → 𝟘 ≤ W → B + 𝟙 ≤ whole ERROR → W * y ≤ x + whole ERROR
+    plus₄ = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d. lin (a & b ✕ c & d) unfold follows in tt
+    turn : (X s k l : ℝ) → X - k * l ≡ (s - k * l) + (X - s)
+    turn = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    turn' : (X s k l : ℝ) → k * l - s ≡ (k * l - X) + (X - s)
+    turn' = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    go : (positive : Bool) (m : ℕ) (δ : ℝ) → Near (exp (rest positive m (w +ₙ 3))) (2 ^ₙ 31) (2 ^ₙ 31) w (exp_fixed positive m (w +ₙ 3) w)
+        → 𝟘 ≤ δ → δ ≤ unit (w +ₙ 3) → exponent positive m (w +ₙ 3) ≡ turns_of positive n d → δ ≡ fraction n d - size m (w +ₙ 3)
+        → rest positive m (w +ₙ 3) ≤ rat (3 // 4) → remainder positive n d ≤ rat (3 // 4)
+        → Near (exp (remainder positive n d)) ERROR ERROR w (exp_fixed positive m (w +ₙ 3) w)
+    go true m δ N δ₀ δ₁ e δe r₁ _ =
+        let r = rest true m (w +ₙ 3) in
+        let same : remainder true n d ≡ r + δ =
+            ap (λ k. fraction n d - whole k * ln_2) (sym e) ∙ turn _ (size m (w +ₙ 3)) _ _ ∙ ap (λ t. r + t) (sym δe) in
+        let M = moved-little r δ w (three r r₁) δ₀ δ₁ in
+        subst⁻¹ (λ t. Near (exp t) ERROR ERROR w (exp_fixed true m (w +ₙ 3) w)) same
+          (plus₁ _ _ _ _ _ N.0 M.0 (whole_nonneg ℝ (2 ^ₙ w)) one-in-error, plus₂ _ _ _ _ M.1 N.1 one-in-error)
+    go false m δ N δ₀ δ₁ e δe _ r₁ =
+        let r = remainder false n d in
+        let same : rest false m (w +ₙ 3) ≡ r + δ =
+            ap (λ k. whole k * ln_2 - size m (w +ₙ 3)) e ∙ turn' (fraction n d) _ _ _ ∙ ap (λ t. r + t) (sym δe) in
+        let M = moved-little r δ w (three r r₁) δ₀ δ₁ in
+        let N' = subst (λ t. Near (exp t) (2 ^ₙ 31) (2 ^ₙ 31) w (exp_fixed false m (w +ₙ 3) w)) same N in
+        (plus₃ _ _ _ _ N'.0 M.1 one-in-error, plus₄ _ _ _ _ _ N'.1 M.0 (whole_nonneg ℝ (2 ^ₙ w)) one-in-error)
+
+-- ---- the loop ends
+at-most-3 : (positive : Bool) (n d : ℕ) → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → exp (remainder positive n d) ≤ whole 3
+at-most-3 positive n d dp h =
+    exp-≤-3 _ (≤_trans _ _ _ (remainder-bounds positive n d dp h).1 (rat_mono ℝ (3 // 4) Q.𝟙 (frac-le 3 4 1 1 omega omega omega)))
+
+needed-for : (positive : Bool) (n d p : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → 1 ≤ₙ p → ℕ
+needed-for positive n d p np dp h one =
+    needed (exp (remainder positive n d)) ERROR (approximated positive n d) (remainder-apart positive n d np dp) (exp-pos _) (at-most-3 positive n d dp h) omega
+      (λ w l u. approximated-near positive n d w dp h l u) p one
+
+needed-by : (positive : Bool) (n d p : ℕ) → Dec (1 ≤ₙ n) → Dec (1 ≤ₙ d) → Dec (n <ₙ d *ₙ 2 ^ₙ 30) → Dec (1 ≤ₙ p) → ℕ
+needed-by positive n d p (yes a) (yes b) (yes c) (yes e) = needed-for positive n d p a b c e
+needed-by positive n d p _ _ _ _ = 0
+
+-- The first try that settles, for the numbers that `exp_ratio_rounded` takes.
+pub ratio_tries : (positive : Bool) (n d p : ℕ) → ℕ
+ratio_tries positive n d p = needed-by positive n d p (dec_le 1 n) (dec_le 1 d) (dec_lt n (d *ₙ 2 ^ₙ 30)) (dec_le 1 p)
+
+left : (positive : Bool) (n d p t : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → 1 ≤ₙ p
+    → ((i : ℕ) → i <ₙ t → Missed ERROR (approximated positive n d) p i)
+    → (a : Dec (1 ≤ₙ n)) (b : Dec (1 ≤ₙ d)) (c : Dec (n <ₙ d *ₙ 2 ^ₙ 30)) (e : Dec (1 ≤ₙ p)) → t ≤ₙ needed-by positive n d p a b c e
+unfolding needed-by needed-for
+left positive n d p t np dp h one missed (no a) _ _ _ = absurd (a np)
+left positive n d p t np dp h one missed (yes a) (no b) _ _ = absurd (b dp)
+left positive n d p t np dp h one missed (yes a) (yes b) (no c) _ = absurd (c h)
+left positive n d p t np dp h one missed (yes a) (yes b) (yes c) (no e) = absurd (e one)
+left positive n d p t np dp h one missed (yes a) (yes b) (yes c) (yes e) =
+    still-left (exp (remainder positive n d)) ERROR (approximated positive n d) (remainder-apart positive n d a b) (exp-pos _) (at-most-3 positive n d b c) omega
+      (λ w l u. approximated-near positive n d w b c l u) p t e missed
+
+-- **While all tries missed, the first that settles is still to come.**
+pub ratio-tries-left : (positive : Bool) (n d p t : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → 1 ≤ₙ p
+    → ((i : ℕ) → i <ₙ t → Missed ERROR (approximated positive n d) p i) → t ≤ₙ ratio_tries positive n d p
+unfolding ratio_tries
+ratio-tries-left positive n d p t np dp h one missed =
+    left positive n d p t np dp h one missed (dec_le 1 n) (dec_le 1 d) (dec_lt n (d *ₙ 2 ^ₙ 30)) (dec_le 1 p)
+
+-- **What a try that settles gives.**
+pub settled-inside : (positive : Bool) (n d p g : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → 32 ≤ₙ p +ₙ g → p +ₙ g ≤ₙ 2 ^ₙ 55
+    → settled ERROR ERROR (approximated positive n d (p +ₙ g)) g ≡ true
+    → Inside (1 // 2 ^ₙ p) (approximated positive n d (p +ₙ g) /ₙ 2 ^ₙ g) (exp (remainder positive n d))
+settled-inside positive n d p g np dp h l u e =
+    inside (exp (remainder positive n d)) ERROR ERROR p g _ (remainder-apart positive n d np dp) (approximated-near positive n d (p +ₙ g) dp h l u) e
+
+pub ratio-cell-size : (positive : Bool) (n d p c : ℕ) → 1 ≤ₙ d → n <ₙ d *ₙ 2 ^ₙ 30 → Inside (1 // 2 ^ₙ p) c (exp (remainder positive n d))
+    → (2 ^ₙ p ≤ₙ c) × (c <ₙ 2 ^ₙ (p +ₙ 2))
+ratio-cell-size positive n d p c dp h i = cell-size-by (remainder positive n d) p c (remainder-bounds positive n d dp h) i
+
+pub ratio-moved : (positive : Bool) (n d p c : ℕ) (j : ℤ) → j ≡ turned_by positive n d +ℤ neg_ℤ (pos p) → Inside (1 // 2 ^ₙ p) c (exp (remainder positive n d))
+    → InCell {R = ℝ} c j (exp (rat (signed_fraction positive n d)))
+ratio-moved positive n d p c j e i = moved-by _ _ (turned_by positive n d) p c j e (exp-back positive n d) i
+
+-- ---- without a loop
+size-apart : (n d : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → Apart (exp (fraction n d))
+size-apart n d np dp = subst (λ t. Apart (exp t)) (signed-value true n d) (value-apart true n d np dp)
+
+under-apart : (n d : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → Apart (exp (neg (fraction n d)))
+under-apart n d np dp = subst (λ t. Apart (exp t)) (signed-value false n d) (value-apart false n d np dp)
+
+-- From `2^30` on the exponential is out of range.
+pub ratio-far : (positive : Bool) (n d q : ℕ) (rm : rounding-RoundingMode) (zs : Bool) → 1 ≤ₙ n → 1 ≤ₙ d → 1 ≤ₙ q → (rm ≡ Exact → ⊥) → d *ₙ 2 ^ₙ 30 ≤ₙ n
+    → FitsVal {R = ℝ} q rm zs (some (fin (exp (rat (signed_fraction positive n d))))) (cond positive (overflow q rm) (underflow q rm))
+ratio-far positive n d q rm zs np dp one ne h = go positive
+  where
+    least-is : whole (2 ^ₙ 30) ≤ fraction n d
+    least-is = rat_mono ℝ _ _ (frac-le (2 ^ₙ 30) 1 n d omega dp (omega (h, mul_comm d (2 ^ₙ 30))))
+    most : fraction n d ≤ whole n
+    most = rat_mono ℝ _ _ (frac-le n d n 1 dp omega (omega (mul-le-mul_left n dp)))
+    go : (positive : Bool) → FitsVal {R = ℝ} q rm zs (some (fin (exp (rat (signed_fraction positive n d))))) (cond positive (overflow q rm) (underflow q rm))
+    go true = subst⁻¹ (λ t. FitsVal {R = ℝ} q rm zs (some (fin (exp t))) (overflow q rm)) (signed-value true n d)
+        (overflows q rm zs (fraction n d) (2 ^ₙ 30) n one ne (size-apart n d np dp) omega least-is most)
+    go false = subst⁻¹ (λ t. FitsVal {R = ℝ} q rm zs (some (fin (exp t))) (underflow q rm)) (signed-value false n d)
+        (underflows q rm zs (fraction n d) (2 ^ₙ 28) n one ne (under-apart n d np dp) omega least-is most)
+
+-- Bit lengths that put `n / d` below `2^(−p − 1)`.
+pub few-against-many : (n d bn bd p : ℕ) → n <ₙ 2 ^ₙ bn → (0 <ₙ bd → 2 ^ₙ (bd -ₙ 1) ≤ₙ d) → bn +ₙ p +ₙ 1 <ₙ bd → n *ₙ 2 ^ₙ (p +ₙ 1) <ₙ d
+few-against-many n d bn bd p nh dh h =
+    let a : n *ₙ 2 ^ₙ (p +ₙ 1) <ₙ 2 ^ₙ bn *ₙ 2 ^ₙ (p +ₙ 1) = mul-lt-mul_of_pos_right nh (two-pow-pos (p +ₙ 1)) in
+    omega (a, pow-add 2 bn (p +ₙ 1), two-pow-le-two-pow (bn +ₙ (p +ₙ 1)) (bd -ₙ 1) omega, dh omega)
+
+tiny : (n d p : ℕ) → 1 ≤ₙ d → n *ₙ 2 ^ₙ (p +ₙ 1) <ₙ d → fraction n d < unit (p +ₙ 1)
+tiny n d p dp h = (rat-lt ℝ _ _).0 (frac-lt n d 1 (2 ^ₙ (p +ₙ 1)) dp (two-pow-pos (p +ₙ 1)) (omega h))
+
+pub ratio-above : (n d p : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → n *ₙ 2 ^ₙ (p +ₙ 1) <ₙ d → InCell {R = ℝ} (2 ^ₙ p) (neg_ℤ (pos p)) (exp (rat (signed_fraction true n d)))
+ratio-above n d p np dp h =
+    subst⁻¹ (λ t. InCell {R = ℝ} (2 ^ₙ p) (neg_ℤ (pos p)) (exp t)) (signed-value true n d)
+      (tiny-above p (fraction n d) (rat-pos ℝ _ (fraction-pos n d np dp)) (tiny n d p dp h))
+
+pub ratio-below : (n d p : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → n *ₙ 2 ^ₙ (p +ₙ 1) <ₙ d
+    → InCell {R = ℝ} (2 ^ₙ (p +ₙ 1) -ₙ 1) (neg_ℤ (pos (p +ₙ 1))) (exp (rat (signed_fraction false n d)))
+ratio-below n d p np dp h =
+    subst⁻¹ (λ t. InCell {R = ℝ} (2 ^ₙ (p +ₙ 1) -ₙ 1) (neg_ℤ (pos (p +ₙ 1))) (exp t)) (signed-value false n d)
+      (tiny-below p (fraction n d) (rat-pos ℝ _ (fraction-pos n d np dp)) (tiny n d p dp h))
+
+-- A power of 2 below: the number that `exp` of a float takes.
+pub power-value : (positive : Bool) (n f : ℕ) → argument positive n f ≡ rat (signed_fraction positive n (2 ^ₙ f))
+power-value positive n f =
+    ap (λ t. cond positive t (neg t)) (sym (rat-mul (nat n) (1 // 2 ^ₙ f)) ∙ ap rat (frac-mul n 1 1 (2 ^ₙ f) ∙ frac-eq (n *ₙ 1) (1 *ₙ 2 ^ₙ f) n (2 ^ₙ f) (omega (two-pow-pos f)) (two-pow-pos f) omega))
+      ∙ sym (signed-value positive n (2 ^ₙ f))
+
+pub power-is : (d z b : ℕ) → 1 ≤ₙ d → d <ₙ 2 ^ₙ b → 0 <ₙ b → z ≡ b -ₙ 1 → d %ₙ 2 ^ₙ z ≡ 0 → d ≡ 2 ^ₙ z
+power-is d z b dp h bp e r =
+    let two : 2 ^ₙ b ≡ 2 ^ₙ z *ₙ 2 = ap (λ i. 2 ^ₙ i) {x = b} {y = z +ₙ 1} omega ∙ pow-add 2 z 1 in
+    let q = d /ₙ 2 ^ₙ z in
+    let s : q *ₙ 2 ^ₙ z +ₙ d %ₙ 2 ^ₙ z ≡ d = div-add-mod' d (2 ^ₙ z) in
+    let l : q <ₙ 2 = (div-lt_iff_lt-mul (two-pow-pos z)).1 (omega (h, two)) in
+    go q l (omega (s, r))
+  where
+    go : (q : ℕ) → q <ₙ 2 → d ≡ q *ₙ 2 ^ₙ z → d ≡ 2 ^ₙ z
+    go zero l e = absurd (omega (e, dp))
+    go (suc zero) l e = omega e
+    go (suc (suc q)) l e = absurd omega

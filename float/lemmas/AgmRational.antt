@@ -1,0 +1,304 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The AGM of rational numbers (`src/agm_rational.rt`). For `x` in the binade `e` the code takes `m = ⌊2^(w−e) x⌋`, of `w` bits,
+-- which is at most a factor `1 − 2^(1−w)` below. So the AGM of the cut operands is within that factor of the AGM of the
+-- operands (`agm-relative`), which is at most 64 of the units of `agm_fixed`. A try that settles with that much more to spare
+-- has both in one cell.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use neg_ℤ, negative_part, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-le, frac-lt, frac-mul, pow2-add, pow2-frac, pow2-pos
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.float.specs.AgmFixed use agm_fixed
+from Rattle.float.specs.AgmRational use InBinade, leading, value
+from Rattle.float.specs.Lemmas.Agm use agm, agm-mono, agm-relative, agm-scale
+from Rattle.float.specs.Lemmas.AgmFar use agm-nonneg, agm_fixed-near, unit-le-one
+from Rattle.float.specs.Lemmas.AgmFloat use cell-bits, cell-coarse, cell-scale, near-scaled, shift-bits, strict-inside, x-range
+from Rattle.float.specs.Lemmas.Cells use inside-cell, negated
+from Rattle.float.specs.Lemmas.ExpFixed use size
+from Rattle.float.specs.Lemmas.ExpRational use floor-near
+from Rattle.float.specs.Lemmas.ExpTable use one-is, unit
+from Rattle.float.specs.Lemmas.Ratio use fraction-pos
+from Rattle.float.specs.Lemmas.Schneider.Schneider use schneider_agm
+from Rattle.float.specs.Lemmas.Settles use Apart, Near, unit-pos, unit-power
+from Rattle.float.specs.Ziv use settled
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Decide use dec_le
+from native.Nat use div-lt_iff_lt-mul, le-div_iff_mul-le, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, mul_comm, pow-add
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌//◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘, 𝟙, ½, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-lt-mul, mul_nonneg, not-≤_of_<, rat-lt, rat-mul, rat-pos, rat_mono, rat_reflects, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use whole-add, whole-mul, whole_mono, whole_nonneg
+from reals.Solver.Linear use lin, multiple, of_≡, over, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use true
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- the binade of a fraction
+power-difference : (a b : ℕ) (z : ℤ) → z ≡ pos a -ℤ pos b → pow2 z ≡ 2 ^ₙ a // 2 ^ₙ b
+power-difference a b z h =
+    ap pow2 {x = z} {y = pos a +ℤ neg_ℤ (pos b)} h ∙ pow2-add (pos a) (neg_ℤ (pos b)) ∙ ap (λ t. nat (2 ^ₙ a) *ℚ t) (negated b)
+      ∙ frac-mul (2 ^ₙ a) 1 1 (2 ^ₙ b) ∙ frac-eq _ _ _ _ (omega (two-pow-pos b)) (two-pow-pos b) omega
+
+pub reach : (n d a b : ℕ) (z : ℤ) → 0 <ₙ d → z ≡ pos a -ℤ pos b → 2 ^ₙ a *ₙ d ≤ₙ n *ₙ 2 ^ₙ b → pow2 z ≤ℚ n // d
+reach n d a b z dp e h = subst⁻¹ (λ t. t ≤ℚ n // d) (power-difference a b z e) (frac-le _ _ n d (two-pow-pos b) dp h)
+
+pub under : (n d a b : ℕ) (z : ℤ) → 0 <ₙ d → z ≡ pos a -ℤ pos b → n *ₙ 2 ^ₙ b <ₙ 2 ^ₙ a *ₙ d → n // d <ℚ pow2 z
+under n d a b z dp e h = subst⁻¹ (λ t. n // d <ℚ t) (power-difference a b z e) (frac-lt n d _ _ dp (two-pow-pos b) h)
+
+pub long-low : (n d bn bd a b : ℕ) → 2 ^ₙ (bn -ₙ 1) ≤ₙ n → d <ₙ 2 ^ₙ bd → a +ₙ bd ≤ₙ bn -ₙ 1 +ₙ b → 2 ^ₙ a *ₙ d ≤ₙ n *ₙ 2 ^ₙ b
+long-low n d bn bd a b nl dh h =
+    let dh' : d ≤ₙ 2 ^ₙ bd = omega dh in
+    omega (mul-le-mul_left (2 ^ₙ a) dh', pow-add 2 a bd, two-pow-le-two-pow (a +ₙ bd) (bn -ₙ 1 +ₙ b) h, pow-add 2 (bn -ₙ 1) b, mul-le-mul_right (2 ^ₙ b) nl)
+
+pub long-high : (n d bn bd a b : ℕ) → n <ₙ 2 ^ₙ bn → 2 ^ₙ (bd -ₙ 1) ≤ₙ d → bn +ₙ b ≤ₙ a +ₙ (bd -ₙ 1) → n *ₙ 2 ^ₙ b <ₙ 2 ^ₙ a *ₙ d
+long-high n d bn bd a b nh dl h =
+    omega (mul-lt-mul_of_pos_right nh (two-pow-pos b), pow-add 2 bn b, two-pow-le-two-pow (bn +ₙ b) (a +ₙ (bd -ₙ 1)) h, pow-add 2 a (bd -ₙ 1), mul-le-mul_left (2 ^ₙ a) dl)
+
+-- The four ends of the code's comparison, for `n` of `bn` bits and `d` of `bd`.
+pub binade-up : (n d bn bd k : ℕ) (e : ℤ) → n <ₙ 2 ^ₙ bn → 2 ^ₙ (bd -ₙ 1) ≤ₙ d → 0 <ₙ bd → 0 <ₙ d → bn ≡ bd +ₙ k → d *ₙ 2 ^ₙ k ≤ₙ n → e ≡ pos k +ℤ pos 1
+    → InBinade (n // d) e
+binade-up n d bn bd k e nh dl bp dp ke h ee =
+    ( reach n d k 0 _ dp (grind only (ee)) (omega (h, mul_comm d (2 ^ₙ k)))
+    , under n d (k +ₙ 1) 0 _ dp (grind only (ee)) (long-high n d bn bd (k +ₙ 1) 0 nh dl (omega (ke, bp))) )
+
+pub binade-level : (n d bn bd k : ℕ) (e : ℤ) → 2 ^ₙ (bn -ₙ 1) ≤ₙ n → 0 <ₙ bn → d <ₙ 2 ^ₙ bd → 0 <ₙ d → bn ≡ bd +ₙ k → n <ₙ d *ₙ 2 ^ₙ k → e ≡ pos k
+    → InBinade (n // d) e
+binade-level n d bn bd k e nl bp dh dp ke h ee =
+    ( reach n d k 1 _ dp (grind only (ee)) (long-low n d bn bd k 1 nl dh (omega (ke, bp)))
+    , under n d k 0 _ dp (grind only (ee)) (omega (h, mul_comm d (2 ^ₙ k))) )
+
+pub binade-down : (n d bn bd k : ℕ) (e : ℤ) → n <ₙ 2 ^ₙ bn → 2 ^ₙ (bd -ₙ 1) ≤ₙ d → 0 <ₙ bd → 0 <ₙ d → bd ≡ bn +ₙ k → d ≤ₙ n *ₙ 2 ^ₙ k → e ≡ pos 1 -ℤ pos k
+    → InBinade (n // d) e
+binade-down n d bn bd k e nh dl bp dp ke h ee =
+    ( reach n d 0 k _ dp (grind only (ee)) (omega h)
+    , under n d 1 k _ dp ee (long-high n d bn bd 1 k nh dl (omega (ke, bp))) )
+
+pub binade-low : (n d bn bd k : ℕ) (e : ℤ) → 2 ^ₙ (bn -ₙ 1) ≤ₙ n → 0 <ₙ bn → d <ₙ 2 ^ₙ bd → 0 <ₙ d → bd ≡ bn +ₙ k → n *ₙ 2 ^ₙ k <ₙ d → e ≡ neg_ℤ (pos k)
+    → InBinade (n // d) e
+binade-low n d bn bd k e nl bp dh dp ke h ee =
+    ( reach n d 0 (k +ₙ 1) _ dp (grind only (ee)) (long-low n d bn bd 0 (k +ₙ 1) nl dh (omega (ke, bp)))
+    , under n d 0 k _ dp (grind only (ee)) (omega h) )
+
+-- A power of 2 moves the binade.
+pub binade-moved : (n d : ℕ) (u e z : ℤ) → z ≡ e +ℤ u → InBinade (n // d) e → InBinade (value n d u) z
+binade-moved n d u e z h b =
+    let P = rat {R = ℝ} (pow2 u) in
+    let P₀ = rat-pos ℝ _ (pow2-pos u) in
+    let lo : pow2 (z -ℤ pos 1) ≡ pow2 (e -ℤ pos 1) *ℚ pow2 u = ap pow2 {x = z -ℤ pos 1} {y = (e -ℤ pos 1) +ℤ u} (grind only (h)) ∙ pow2-add (e -ℤ pos 1) u in
+    let hi : pow2 z ≡ pow2 e *ℚ pow2 u = ap pow2 h ∙ pow2-add e u in
+    ( rat_reflects ℝ _ _ (subst₂ ◌≤◌ (sym (rat-mul _ _) ∙ ap rat (sym lo)) (sym (rat-mul _ _)) (times _ _ P (rat_mono ℝ _ _ b.0) (≤_of_< _ _ P₀)))
+    , (rat-lt ℝ _ _).1 (subst₂ (λ a c. a < c) (sym (rat-mul _ _)) (sym (rat-mul _ _) ∙ ap rat (sym hi)) (mul-lt-mul _ _ P P₀ ((rat-lt ℝ _ _).0 b.1))) )
+  where
+    times : (a b t : ℝ) → a ≤ b → 𝟘 ≤ t → a * t ≤ b * t
+    times = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+pub value-pos : (n d : ℕ) (u : ℤ) → 0 <ₙ n → 0 <ₙ d → Q.𝟘 <ℚ value n d u
+value-pos n d u np dp = Q.mul-pos _ _ (fraction-pos n d np dp) (pow2-pos u)
+
+pub value-plain : (n d : ℕ) → value n d (pos 0) ≡ n // d
+value-plain n d = Q.mul-one (n // d)
+
+-- **The AGM of two different operands is apart from every rational number.**
+pub ratio-apart : (n₁ d₁ : ℕ) (u₁ : ℤ) (n₂ d₂ : ℕ) (u₂ : ℤ) → 0 <ₙ n₁ → 0 <ₙ d₁ → 0 <ₙ n₂ → 0 <ₙ d₂ → (value n₁ d₁ u₁ ≡ value n₂ d₂ u₂ → ⊥)
+    → Apart (agm (rat (value n₁ d₁ u₁)) (rat (value n₂ d₂ u₂)))
+ratio-apart n₁ d₁ u₁ n₂ d₂ u₂ np dp np' dp' ne s = schneider_agm _ _ (value-pos n₁ d₁ u₁ np dp) (value-pos n₂ d₂ u₂ np' dp') ne s
+
+-- ---- the leading bits
+-- `x` moved so that its binade is that of `2^(w−1)`.
+abbrev pub lifted : (n d : ℕ) (u e : ℤ) (w : ℕ) → ℝ
+lifted n d u e w = rat (value n d u) * rat (pow2 (pos w -ℤ e))
+
+lead-fraction : (n d : ℕ) (u e s : ℤ) (w : ℕ) → s ≡ u +ℤ (pos w -ℤ e)
+    → rat ((n *ₙ 2 ^ₙ positive_part s) // (d *ₙ 2 ^ₙ negative_part s)) ≡ lifted n d u e w
+lead-fraction n d u e s w h =
+    ap rat ( sym (frac-mul n d (2 ^ₙ positive_part s) (2 ^ₙ negative_part s)) ∙ ap (λ t. n // d *ℚ t) (sym (pow2-frac s) ∙ ap pow2 h ∙ pow2-add u (pos w -ℤ e))
+           ∙ sym (Q.mul_assoc _ _ _) ) ∙ rat-mul _ _
+
+-- **What the code cuts off**: `m` has `w` bits, and is the floor of the number moved.
+pub lead : (n d : ℕ) (u e s : ℤ) (w : ℕ) → 0 <ₙ d → 1 ≤ₙ w → InBinade (value n d u) e → s ≡ u +ℤ (pos w -ℤ e)
+    → (2 ^ₙ (w -ₙ 1) ≤ₙ leading n d s) × (leading n d s <ₙ 2 ^ₙ w) × (whole (leading n d s) ≤ lifted n d u e w) × (lifted n d u e w ≤ whole (leading n d s) + 𝟙)
+lead n d u e s w dp w₁ b h =
+    let N = n *ₙ 2 ^ₙ positive_part s in
+    let D = d *ₙ 2 ^ₙ negative_part s in
+    let Dp : 0 <ₙ D = mul-pos {m = d} {n = 2 ^ₙ negative_part s} dp (two-pow-pos (negative_part s)) in
+    let X = lifted n d u e w in
+    let fe : rat (N // D) ≡ X = lead-fraction n d u e s w h in
+    let T = rat {R = ℝ} (pow2 (pos w -ℤ e)) in
+    let T₀ = rat-pos ℝ _ (pow2-pos (pos w -ℤ e)) in
+    let lo : whole (2 ^ₙ (w -ₙ 1)) ≤ X =
+        subst (λ t. t ≤ X) (sym (rat-mul _ _) ∙ ap rat (sym (pow2-add (e -ℤ pos 1) (pos w -ℤ e)) ∙ ap pow2 {x = (e -ℤ pos 1) +ℤ (pos w -ℤ e)} {y = pos (w -ₙ 1)} (grind only (w₁))))
+          (times-le _ _ _ (rat_mono ℝ _ _ b.0) (≤_of_< _ _ T₀)) in
+    let hi : X < whole (2 ^ₙ w) =
+        subst (λ t. X < t) (sym (rat-mul _ _) ∙ ap rat (sym (pow2-add e (pos w -ℤ e)) ∙ ap pow2 {x = e +ℤ (pos w -ℤ e)} {y = pos w} grind))
+          (mul-lt-mul _ _ T T₀ ((rat-lt ℝ _ _).0 b.1)) in
+    let fl = floor-near N D 0 Dp in
+    let zero-shift : N *ₙ 2 ^ₙ 0 /ₙ D ≡ N /ₙ D = ap (λ t. t /ₙ D) {x = N *ₙ 2 ^ₙ 0} {y = N} omega in
+    let one : whole {R = ℝ} (2 ^ₙ 0) ≡ 𝟙 = one-is in
+    ( elim (dec_le (2 ^ₙ (w -ₙ 1)) (N /ₙ D)) [
+        yes l ↦ l
+      | no l ↦
+          let nn : N <ₙ 2 ^ₙ (w -ₙ 1) *ₙ D = (div-lt_iff_lt-mul Dp).0 (omega l) in
+          absurd (not-≤_of_< _ _ (subst (λ t. t < whole (2 ^ₙ (w -ₙ 1))) fe ((rat-lt ℝ _ _).0 (frac-lt N D (2 ^ₙ (w -ₙ 1)) 1 Dp omega (omega nn)))) lo) ]
+    , elim (dec_le (2 ^ₙ w) (N /ₙ D)) [
+        yes l ↦
+          let nn : 2 ^ₙ w *ₙ D ≤ₙ N = (le-div_iff_mul-le Dp).0 l in
+          absurd (not-≤_of_< _ _ hi (subst (λ t. whole (2 ^ₙ w) ≤ t) fe (rat_mono ℝ _ _ (frac-le (2 ^ₙ w) 1 N D omega Dp (omega nn)))))
+      | no l ↦ omega l ]
+    , up _ _ _ _ (subst (λ t. whole {R = ℝ} t ≤ whole (2 ^ₙ 0) * rat (N // D) + 𝟘) zero-shift fl.0) one fe
+    , down _ _ _ _ (subst (λ t. whole {R = ℝ} (2 ^ₙ 0) * rat (N // D) ≤ whole t + 𝟙) zero-shift fl.1) one fe )
+  where
+    times-le : (a b t : ℝ) → a ≤ b → 𝟘 ≤ t → a * t ≤ b * t
+    times-le = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+    up : (m o f X : ℝ) → m ≤ o * f + 𝟘 → o ≡ 𝟙 → f ≡ X → m ≤ X
+    up = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h o f. lin (h & multiple (var 2) (of_≡ o) & of_≡ f) unfold follows in tt
+    down : (m o f X : ℝ) → o * f ≤ m + 𝟙 → o ≡ 𝟙 → f ≡ X → X ≤ m + 𝟙
+    down = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h o f. lin (h & multiple (⊖ (var 2)) (of_≡ o) & multiple (⊖ (con (1 // 1))) (of_≡ f)) unfold follows in tt
+
+-- ---- the AGM of the cut operands
+-- `δ = 2^(1−w)` below, relatively.
+cut-low : (m X W u δ : ℝ) → W ≤ m → m ≤ X → X ≤ m + 𝟙 → W * δ ≡ 𝟙 → 𝟘 ≤ δ → 𝟘 ≤ u → (𝟙 - δ) * (X * u) ≤ m * u
+cut-low = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b c e d₀ u₀.
+    lin (c ✕ u₀ & a ✕ d₀ ✕ u₀ & b ✕ d₀ ✕ u₀ & multiple (var 3) (of_≡ e)) unfold follows in tt
+
+pub cut : (X Y : ℝ) (m n w d : ℕ) → 1 ≤ₙ w → 2 ^ₙ (w -ₙ 1) ≤ₙ m → whole m ≤ X → X ≤ whole m + 𝟙 → 2 ^ₙ (w -ₙ 1) ≤ₙ n → whole n ≤ Y → Y ≤ whole n + 𝟙
+    → ((𝟙 - unit (w -ₙ 1)) * agm (X * unit w) (Y * unit w * unit d) ≤ agm (size m w) (size n w * unit d))
+      × (agm (size m w) (size n w * unit d) ≤ agm (X * unit w) (Y * unit w * unit d)) × (𝟘 ≤ agm (X * unit w) (Y * unit w * unit d))
+cut X Y m n w d w₁ ml mX Xm nl nY Yn =
+    let u₀ = ≤_of_< _ _ (unit-pos w) in
+    let v₀ = ≤_of_< _ _ (unit-pos d) in
+    let δ = unit (w -ₙ 1) in
+    let δ₀ = ≤_of_< _ _ (unit-pos (w -ₙ 1)) in
+    let e = unit-power (w -ₙ 1) in
+    let X₀ : 𝟘 ≤ X = ≤_trans _ _ _ (whole_nonneg ℝ m) mX in
+    let Y₀ : 𝟘 ≤ Y = ≤_trans _ _ _ (whole_nonneg ℝ n) nY in
+    let x₀ = mul_nonneg _ _ X₀ u₀ in
+    let y₀ = mul_nonneg _ _ (mul_nonneg _ _ Y₀ u₀) v₀ in
+    ( agm-relative _ _ _ _ δ x₀ y₀ (sub₀ _ (unit-le-one (w -ₙ 1)))
+        (cut-low _ _ _ _ _ (whole_mono ℝ _ _ ml) mX Xm e δ₀ u₀)
+        (more _ _ _ _ (cut-low _ _ _ _ _ (whole_mono ℝ _ _ nl) nY Yn e δ₀ u₀) v₀)
+    , agm-mono _ _ _ _ (mul_nonneg _ _ (whole_nonneg ℝ m) u₀) (mul_nonneg _ _ (mul_nonneg _ _ (whole_nonneg ℝ n) u₀) v₀)
+        (times _ _ _ mX u₀) (times _ _ _ (times _ _ _ nY u₀) v₀)
+    , agm-nonneg _ _ x₀ y₀ )
+  where
+    sub₀ : (δ : ℝ) → δ ≤ 𝟙 → 𝟘 ≤ 𝟙 - δ
+    sub₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    times : (a b u : ℝ) → a ≤ b → 𝟘 ≤ u → a * u ≤ b * u
+    times = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+    more : (δ y m v : ℝ) → (𝟙 - δ) * y ≤ m → 𝟘 ≤ v → (𝟙 - δ) * (y * v) ≤ m * v
+    more = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k) unfold follows in tt
+
+-- What `agm_fixed` gives is near the AGM of the operands, too: `δ` of a number below `16 · 2^w` is at most 32 units, and
+-- twice that is enough.
+cut-near : (r M G G' W δ b : ℝ) → M * G' ≤ r + b → (𝟙 - δ) * G ≤ G' → 𝟘 ≤ G → 𝟘 ≤ M → 𝟘 ≤ δ → δ ≤ ½ → W * δ ≡ whole 2 → M * G' ≤ W * whole 16
+    → M * G ≤ r + (b + whole 64)
+cut-near r M G G' W δ b h c G₀ M₀ d₀ d₁ e t =
+    let twice : G ≤ whole 2 * G' = two _ _ _ c G₀ d₁ in
+    go _ _ _ _ _ _ _ h c M₀ d₀ e t twice
+  where
+    two : (G G' δ : ℝ) → (𝟙 - δ) * G ≤ G' → 𝟘 ≤ G → δ ≤ ½ → G ≤ whole 2 * G'
+    two = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ c g d. lin (c & d ✕ g) unfold follows in tt
+    go : (r M G G' W δ b : ℝ) → M * G' ≤ r + b → (𝟙 - δ) * G ≤ G' → 𝟘 ≤ M → 𝟘 ≤ δ → W * δ ≡ whole 2 → M * G' ≤ W * whole 16 → G ≤ whole 2 * G'
+        → M * G ≤ r + (b + whole 64)
+    go = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ h c M₀ d₀ e t w.
+        lin (h & c ✕ M₀ & w ✕ M₀ ✕ d₀ & t ✕ d₀ & of_≡ e) unfold follows in tt
+
+near-up : (r M G G' b : ℝ) → r ≤ M * G' + b → G' ≤ G → 𝟘 ≤ M → r ≤ M * G + b
+near-up = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k M₀. lin (h & k ✕ M₀) unfold follows in tt
+
+wider : (a r b : ℝ) → a ≤ r + b → a ≤ r + (b + whole 64)
+wider = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- The operand back from its leading bits.
+back : (n d : ℕ) (u e : ℤ) (w : ℕ) → rat (value n d u) ≡ rat (pow2 e) * (lifted n d u e w * unit w)
+back n d u e w =
+    let one : rat {R = ℝ} (pow2 (pos w -ℤ e)) * rat (pow2 e) ≡ whole (2 ^ₙ w) =
+        sym (rat-mul _ _) ∙ ap rat (sym (pow2-add (pos w -ℤ e) e) ∙ ap pow2 {x = pos w -ℤ e +ℤ e} {y = pos w} grind) in
+    go _ _ _ _ _ one (unit-power w)
+  where
+    go : (x T P W i : ℝ) → T * P ≡ W → W * i ≡ 𝟙 → x ≡ P * (x * T * i)
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e f.
+        to_≡ (lin (multiple (⊖ (var 0 ⊗ var 4)) (of_≡ e) & multiple (⊖ (var 0)) (of_≡ f)) unfold follows in tt)
+
+-- **A try that settles gives the cell of the AGM**, as `agm-try` of `lemmas/AgmFloat.antt` does.
+pub ratio-try : (n₁ d₁ : ℕ) (u₁ e₁ s₁ : ℤ) (n₂ d₂ : ℕ) (u₂ e₂ s₂ : ℤ) (d p g w L : ℕ) (k : ℤ)
+    → 0 <ₙ d₁ → 0 <ₙ d₂ → InBinade (value n₁ d₁ u₁) e₁ → InBinade (value n₂ d₂ u₂) e₂ → e₁ ≡ e₂ +ℤ pos d → d <ₙ 2 ^ₙ 64
+    → 1 ≤ₙ p → 61 ≤ₙ g → w ≡ p +ₙ 3 +ₙ g → w <ₙ 2 ^ₙ 55
+    → s₁ ≡ u₁ +ℤ (pos w -ℤ e₁) → s₂ ≡ u₂ +ℤ (pos w -ℤ e₂)
+    → (r : ℕ × ℕ) → r ≡ agm_fixed (leading n₁ d₁ s₁) w (leading n₂ d₂ s₂) w d w
+    → settled 16385 16449 r.0 g ≡ true
+    → r.0 /ₙ 2 ^ₙ g <ₙ 2 ^ₙ L
+    → (0 <ₙ L → 2 ^ₙ (L -ₙ 1) ≤ₙ r.0 /ₙ 2 ^ₙ g)
+    → k ≡ e₁ +ℤ neg_ℤ (pos r.1) +ℤ (pos (L -ₙ (p +ₙ 1)) +ℤ neg_ℤ (pos (p +ₙ 3)))
+    → let c = r.0 /ₙ 2 ^ₙ g /ₙ 2 ^ₙ (L -ₙ (p +ₙ 1)) in
+      (p +ₙ 1 ≤ₙ L) × (2 ^ₙ p ≤ₙ c) × (c <ₙ 2 ^ₙ (p +ₙ 2))
+      × InCell {R = ℝ} c k (agm (rat (value n₁ d₁ u₁)) (rat (value n₂ d₂ u₂)))
+ratio-try n₁ d₁ u₁ e₁ s₁ n₂ d₂ u₂ e₂ s₂ d p g w L k dp₁ dp₂ b₁ b₂ ee db p₁ g₆₁ we wb se₁ se₂ r re st cl ch ke =
+    let w₆₄ : 64 ≤ₙ w = omega (we, g₆₁) in
+    let m = leading n₁ d₁ s₁ in
+    let n = leading n₂ d₂ s₂ in
+    let X = lifted n₁ d₁ u₁ e₁ w in
+    let Y = lifted n₂ d₂ u₂ e₂ w in
+    let l₁ = lead n₁ d₁ u₁ e₁ s₁ w dp₁ (omega w₆₄) b₁ se₁ in
+    let l₂ = lead n₂ d₂ u₂ e₂ s₂ w dp₂ (omega w₆₄) b₂ se₂ in
+    let q = r.1 in
+    let G' = agm (size m w) (size n w * unit d) in
+    let G = agm (X * unit w) (Y * unit w * unit d) in
+    let an = subst⁻¹ (λ z. Near G' 16384 16384 (w +ₙ z.1) z.0
+            × (whole (2 ^ₙ (w -ₙ 3)) ≤ whole (2 ^ₙ (w +ₙ z.1)) * G') × (whole (2 ^ₙ (w +ₙ z.1)) * G' ≤ whole (2 ^ₙ w) * whole 16)) re
+          (agm_fixed-near m w n w d w w₆₄ wb db l₁.0 l₁.1 l₂.0 l₂.1) in
+    let ct = cut X Y m n w d (omega w₆₄) l₁.0 l₁.2 l₁.3 l₂.0 l₂.2 l₂.3 in
+    let M₀ = whole_nonneg ℝ (2 ^ₙ (w +ₙ q)) in
+    let δ₀ = ≤_of_< _ _ (unit-pos (w -ₙ 1)) in
+    let w2 : whole {R = ℝ} (2 ^ₙ w) ≡ whole (2 ^ₙ (w -ₙ 1)) * whole 2 =
+        ap whole (ap (λ i. 2 ^ₙ i) {x = w} {y = w -ₙ 1 +ₙ 1} (omega w₆₄) ∙ pow-add 2 (w -ₙ 1) 1) ∙ whole-mul _ _ in
+    let two : whole {R = ℝ} (2 ^ₙ w) * unit (w -ₙ 1) ≡ whole 2 = double _ _ _ w2 (unit-power (w -ₙ 1)) in
+    let half : unit (w -ₙ 1) ≤ ½ = rat_mono ℝ _ _ (frac-le 1 (2 ^ₙ (w -ₙ 1)) 1 2 (two-pow-pos (w -ₙ 1)) omega (omega (two-pow-le-two-pow 1 (w -ₙ 1) (omega w₆₄)))) in
+    let b64 : whole {R = ℝ} 16384 + whole 64 ≡ whole 16448 = sym (whole-add 16384 64) in
+    let nG : Near G 16384 16448 (w +ₙ q) r.0 =
+        (near-up _ _ _ _ _ an.0.0 ct.1 M₀, subst (λ z. whole (2 ^ₙ (w +ₙ q)) * G ≤ whole r.0 + z) b64 (cut-near _ _ _ _ _ _ _ an.0.1 ct.0 ct.2 M₀ δ₀ half two an.2)) in
+    let nG' : Near G' 16384 16448 (w +ₙ q) r.0 = (an.0.0, subst (λ z. whole (2 ^ₙ (w +ₙ q)) * G' ≤ whole r.0 + z) b64 (wider _ _ _ an.0.1)) in
+    let at-w : (y : ℝ) → Near y 16384 16448 (w +ₙ q) r.0 → Near (whole (2 ^ₙ q) * y) 16384 16448 (p +ₙ 3 +ₙ g) r.0 =
+        λ y h. subst (λ v. Near (whole (2 ^ₙ q) * y) 16384 16448 v r.0) we (near-scaled y 16384 16448 w q r.0 h) in
+    let x = whole (2 ^ₙ q) * G in
+    let x' = whole (2 ^ₙ q) * G' in
+    let ins = strict-inside x 16384 16448 (p +ₙ 3) g r.0 (at-w G nG) st in
+    let ins' = strict-inside x' 16384 16448 (p +ₙ 3) g r.0 (at-w G' nG') st in
+    let xr = x-range G' w q (omega w₆₄) an.1 an.2 in
+    let cb = cell-bits p _ x' ins' xr.0 xr.1 in
+    let sb = shift-bits p _ L cb.0 cl ch in
+    let j = L -ₙ (p +ₙ 1) in
+    let t = e₁ +ℤ neg_ℤ (pos q) in
+    let sc = cell-scale _ (neg_ℤ (pos (p +ₙ 3))) t x (inside-cell (p +ₙ 3) _ x ins) in
+    let P = rat {R = ℝ} (pow2 e₁) in
+    let pe : P ≡ rat (pow2 t) * whole (2 ^ₙ q) =
+        ap (λ z. rat (pow2 z)) {x = e₁} {y = t +ℤ pos q} (grind only) ∙ ap rat (pow2-add t (pos q)) ∙ rat-mul _ _ in
+    let e₂-is : e₂ ≡ e₁ +ℤ neg_ℤ (pos d) = grind only (ee) in
+    let py : rat {R = ℝ} (pow2 e₂) ≡ P * unit d =
+        ap (λ z. rat (pow2 z)) e₂-is ∙ ap rat (pow2-add e₁ (neg_ℤ (pos d)) ∙ ap (λ t. pow2 e₁ *ℚ t) (negated d)) ∙ rat-mul _ _ in
+    let u₀ = ≤_of_< _ _ (unit-pos w) in
+    let X₀ : 𝟘 ≤ X = ≤_trans _ _ _ (whole_nonneg ℝ m) l₁.2 in
+    let Y₀ : 𝟘 ≤ Y = ≤_trans _ _ _ (whole_nonneg ℝ n) l₂.2 in
+    let V : agm (rat (value n₁ d₁ u₁)) (rat (value n₂ d₂ u₂)) ≡ rat (pow2 t) * x =
+        ap₂ (λ a b. agm a b) (back n₁ d₁ u₁ e₁ w) (back n₂ d₂ u₂ e₂ w ∙ ap (λ z. z * (Y * unit w)) py ∙ swap _ _ _)
+          ∙ agm-scale P (X * unit w) (Y * unit w * unit d) (≤_of_< _ _ (rat-pos ℝ _ (pow2-pos e₁))) (mul_nonneg _ _ X₀ u₀)
+              (mul_nonneg _ _ (mul_nonneg _ _ Y₀ u₀) (≤_of_< _ _ (unit-pos d)))
+          ∙ ap (λ z. z * G) pe ∙ assoc _ _ _ in
+    let c0 = r.0 /ₙ 2 ^ₙ g in
+    let co = cell-coarse c0 j _ _ (subst⁻¹ (λ v. InCell {R = ℝ} c0 (neg_ℤ (pos (p +ₙ 3)) +ℤ t) v) V sc) in
+    ( sb.0, sb.1, omega (sb.2, two-pow-le-two-pow (p +ₙ 1) (p +ₙ 2) omega)
+    , subst (λ i. InCell {R = ℝ} (c0 /ₙ 2 ^ₙ j) i (agm (rat (value n₁ d₁ u₁)) (rat (value n₂ d₂ u₂))))
+        {x = neg_ℤ (pos (p +ₙ 3)) +ℤ t +ℤ pos j} {y = k} (grind only (ke)) co )
+  where
+    assoc : (A B G : ℝ) → A * B * G ≡ A * (B * G)
+    assoc = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    swap : (P u y : ℝ) → P * u * y ≡ P * (y * u)
+    swap = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    double : (W H δ : ℝ) → W ≡ H * whole 2 → H * δ ≡ 𝟙 → W * δ ≡ whole 2
+    double = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e f. to_≡ (lin (multiple (var 2) (of_≡ e) & multiple (con (2 // 1)) (of_≡ f)) unfold follows in tt)

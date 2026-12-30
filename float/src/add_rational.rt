@@ -1,0 +1,983 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Addition and subtraction of a `Float` and a `Rational` (`specs/Rational.antt`), rounded once from the exact sum: near, the
+//! sum over the rational's denominator; far apart, the larger term and the sign of the smaller (`round_beside`).
+
+use core::cmp::Ordering;
+use core::ops::{Add, AddAssign, Sub, SubAssign};
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.big_exponent_float.specs.Value use pow2, signed };
+ghost { use Rattle.float.specs.Lemmas.Beside as RationalLemmas };
+ghost { from Rattle.rational.specs.Value use signed_fraction };
+ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌<◌ as ◌<ℚ◌ };
+ghost { use native.Rat as Q };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Bool use Bool };
+ghost { from std.Option use some };
+
+/// `(±a ± c) / d · 2^v`, rounded: the sum of two fractions of one denominator.
+fn round_sum<level l>(s: bool, a: &Natural, t: bool, c: &Natural, d: &Natural, v: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires a_pos { 0 < a.now }
+    requires c_pos { 0 < c.now }
+    requires den_pos { 0 < d.now }
+    requires v_small { (negsuc (2 ^ 98) <ℤ v) × (v <ℤ pos (2 ^ 98)) }
+    requires exact { specs.Range.allows_exact prec rm (some (fin (rat ((signed_fraction s a.now d.now +ℚ signed_fraction t c.now d.now) *ℚ pow2 v)))) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm)
+            (some (fin (rat ((signed_fraction s a.now d.now +ℚ signed_fraction t c.now d.now) *ℚ pow2 v)))) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if s == t {
+        return Float::round_ratio(s, &(a + c), d, v, prec, rm);
+    }
+    match a.cmp(c) {
+        Ordering::Greater => Float::round_ratio(s, &(a - c), d, v, prec, rm),
+        Ordering::Less => Float::round_ratio(t, &(c - a), d, v, prec, rm),
+        Ordering::Equal => {
+            let z = match rm {
+                RoundingMode::Floor => false,
+                _ => true,
+            };
+            (Float::Zero(z), Ordering::Equal)
+        }
+    }
+}
+
+/// `±(n / d ± y) · 2^u` rounded, for every `y > 0` too small to matter: with `h` the bits that `n / d` lacks to have
+/// `prec + 1`, every `y < 1 / (d · 2^h)`. The number `n / d ± y` is then strictly inside a cell of `prec + 1` or `prec + 2`
+/// bits, whose floor is a quotient of integers, `y` only having decided for `-` that `n` counts as `n − 1`. The sum is never a
+/// float of precision `prec`.
+fn round_beside<level l>(sign: bool, up: bool, n: &Natural, bn: u128, d: &Natural, bd: u128, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires num_bits { (1 ≤ bn) × (bn < 2 ^ 57) × (2 ^ (bn - 1) ≤ n.now) × (n.now < 2 ^ bn) }
+    requires den_bits { (1 ≤ bd) × (bd < 2 ^ 57) × (2 ^ (bd - 1) ≤ d.now) × (d.now < 2 ^ bd) }
+    requires prec_small { prec < 2 ^ 57 }
+    requires u_small { (negsuc (2 ^ 97) <ℤ u) × (u <ℤ pos (2 ^ 97)) }
+    requires inexact_mode { rm ≡ Exact → ⊥ }
+    ensures {
+        (y : ℚ) → Q.𝟘 <ℚ y → y *ℚ nat (d.now * 2 ^ (prec + 1 + bd - bn)) <ℚ Q.𝟙 → (zs : Bool)
+            → specs.Range.FitsVal {R = ℝ} prec rm zs
+                (some (fin (rat (Big.signed sign (specs.Add.combine up (n.now // d.now) y *ℚ pow2 u))))) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let want = prec as u128 + 1 + bd;
+    let one = bd == 1;
+    let (c, k) = if want >= bn {
+        let h = want - bn;
+        let x = n << h;
+        let x = if up { x } else { x - Natural::Small(1) };
+        let c = if one { x } else { &x / d };
+        (c, u + 1 - h as i128)
+    } else {
+        let h = bn - want;
+        let c = if up {
+            if one { n >> h } else { n / &(d << h) }
+        } else {
+            let x = n - &Natural::Small(1);
+            if one { x >> h } else { &x / &(d << h) }
+        };
+        (c, u + 1 + h as i128)
+    };
+    prove! { RationalLemmas.Floor up n.now d.now bn bd prec c × (k ≡ u +ℤ pos 1 -ℤ pos (prec + 1 + bd - bn) +ℤ pos (bn - (prec + 1 + bd))) };
+    let (e, m, o) = BigExponentFloat::round_guarded(sign, c, true, k, prec, rm);
+    Float::from_rounded_parts(sign, e, m, o, prec, rm)
+}
+
+/// `(±m · 2^u ± n / d) · 2^v`, for positive `m`, `n` and `d`, rounded to `prec` bits by `rm` and fitted into the range.
+///
+/// * If one of the two terms is too small to matter for the other (`round_beside`), only its sign is read, so the cost does not
+///   grow with the distance between them.
+/// * Otherwise the exact sum over the denominator `d` is formed and rounded once (`round_ratio`).
+pub(crate) fn add_scaled<level l>(s: bool, m: &Natural, u: i128, t: bool, n: &Natural, d: &Natural, v: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires m_pos { 0 < m.now }
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 70) <ℤ u) × (u <ℤ pos (2 ^ 70)) }
+    requires v_small { (negsuc (2 ^ 70) <ℤ v) × (v <ℤ pos (2 ^ 70)) }
+    requires exact { specs.Range.allows_exact prec rm (some (fin (rat ((signed s (nat m.now *ℚ pow2 u) +ℚ signed_fraction t n.now d.now) *ℚ pow2 v)))) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm) (some (fin (rat ((signed s (nat m.now *ℚ pow2 u) +ℚ signed_fraction t n.now d.now) *ℚ pow2 v)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let w = m.significant_bits();
+    let bn = n.significant_bits();
+    let bd = d.significant_bits();
+    if prec as u128 >= TOO_MANY_BITS || w >= TOO_MANY_BITS || bn >= TOO_MANY_BITS || bd >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    let want = prec as u128 + 1;
+    // `n / d < 2^(bn − bd + 1)`.
+    let h = if want + 1 > w { want + 1 - w } else { 0 };
+    if bn as i128 - bd as i128 + 1 + h as i128 <= u {
+        return round_beside(s, s == t, m, w, &Natural::Small(1), 1, u + v, prec, rm);
+    }
+    // `m · 2^u < 2^e`.
+    let e = u + w as i128;
+    let h = if want + bd > bn { want + bd - bn } else { 0 };
+    if e + bd as i128 + h as i128 <= 0 {
+        return round_beside(t, s == t, n, bn, d, bd, v, prec, rm);
+    }
+    let a = m * d;
+    if u >= 0 {
+        round_sum(s, &(a << u as u128), t, n, d, v, prec, rm)
+    } else {
+        round_sum(s, &a, t, &(n << (-u) as u128), d, u + v, prec, rm)
+    }
+}
+
+/// `±m · 2^(e − w) ± n / d`, for a finite float and a nonzero rational number, rounded to `prec` bits by `rm` and fitted into the
+/// range.
+fn add_ratio_finite<level l>(s: bool, e: i64, p: u64, m: &Natural, t: bool, n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires in_range { specs.Value.InRange e }
+    requires aligned { Big.Aligned p m.now }
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires exact { specs.Range.allows_exact prec rm (some (fin (rat (Big.finite_value s e p m.now +ℚ signed_fraction t n.now d.now)))) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm)
+            (some (fin (rat (Big.finite_value s e p m.now +ℚ signed_fraction t n.now d.now)))) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let w = p as i128 + ((64 - p % 64) % 64) as i128;
+    add_scaled(s, m, e as i128 - w, t, n, d, 0, prec, rm)
+}
+
+/// `±x ± n / d` (`−x` if `flip`), rounded to `prec` bits by `rm` and fitted into the range.
+fn add_ratio<level l>(flip: bool, x: &Float, t: bool, n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires den_pos { 0 < d.now }
+    requires exact { specs.Range.allows_exact prec rm (specs.Rational.sum {R = ℝ} (specs.Add.flipped flip x.now) (signed_fraction t n.now d.now)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.sum_zero_sign (specs.Add.flipped flip x.now) (signed_fraction t n.now d.now) rm)
+            (specs.Rational.sum (specs.Add.flipped flip x.now) (signed_fraction t n.now d.now)) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let none = n.significant_bits() == 0;
+    match x {
+        Float::NaN => (Float::NaN, Ordering::Equal),
+        Float::Infinity(s) => (Float::Infinity(*s != flip), Ordering::Equal),
+        Float::Zero(s) => {
+            if none {
+                return (Float::Zero(*s != flip), Ordering::Equal);
+            }
+            Float::round_ratio(t, n, d, 0, prec, rm)
+        }
+        Float::Finite { sign: s, exponent: e, precision: p, significand: m, .. } => {
+            if none {
+                return Float::round_finite(*s != flip, *e, *p, m, prec, rm);
+            }
+            add_ratio_finite(*s != flip, *e, *p, m, t, n, d, prec, rm)
+        }
+    }
+}
+
+impl Float {
+    /// `self + other`, rounded to `prec` bits by `rm` and fitted into the range, and how the result compares with it (Malachite's
+    /// `Float::add_rational_prec_round_ref_ref`). An exact zero is `+0`, or `-0` in
+    /// `Floor`, but a zero and the rational 0 give the float's zero. In `Exact`, the caller proves that the result is a float of
+    /// precision `prec`.
+    pub fn add_rational_prec_round_ref_ref<level l>(&self, other: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.sum {R = ℝ} self.now other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.sum_zero_sign self.now other.now rm) (specs.Rational.sum self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (t, n, d) = other.sign_and_parts_ref();
+        add_ratio(false, self, t, n, d, prec, rm)
+    }
+
+    /// `self + other`, rounded to `prec` bits by `rm`, taking both by value (Malachite's
+    /// `Float::add_rational_prec_round`).
+    pub fn add_rational_prec_round<level l>(self, other: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.sum {R = ℝ} self other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.sum_zero_sign self other rm) (specs.Rational.sum self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).add_rational_prec_round_ref_ref(&other, prec, rm)
+    }
+
+    /// `self + other`, rounded to `prec` bits by `rm`, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::add_rational_prec_round_val_ref`).
+    pub fn add_rational_prec_round_val_ref<level l>(self, other: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.sum {R = ℝ} self other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.sum_zero_sign self other.now rm) (specs.Rational.sum self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).add_rational_prec_round_ref_ref(other, prec, rm)
+    }
+
+    /// `self + other`, rounded to `prec` bits by `rm`, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::add_rational_prec_round_ref_val`).
+    pub fn add_rational_prec_round_ref_val<level l>(&self, other: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.sum {R = ℝ} self.now other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.sum_zero_sign self.now other rm) (specs.Rational.sum self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.add_rational_prec_round_ref_ref(&other, prec, rm)
+    }
+
+    /// `self += other`, rounded to `prec` bits by `rm`, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::add_rational_prec_round_assign`).
+    pub fn add_rational_prec_round_assign<level l>(&mut self, other: Rational, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.sum {R = ℝ} self.old other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.sum_zero_sign self.old other rm) (specs.Rational.sum self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.add_rational_prec_round_ref_ref(&other, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// `self += other`, rounded to `prec` bits by `rm`, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::add_rational_prec_round_assign_ref`).
+    pub fn add_rational_prec_round_assign_ref<level l>(&mut self, other: &Rational, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.sum {R = ℝ} self.old other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.sum_zero_sign self.old other.now rm) (specs.Rational.sum self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.add_rational_prec_round_ref_ref(other, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// `self + other` to the nearest float of precision `prec`, taking both by reference (Malachite's
+    /// `Float::add_rational_prec_ref_ref`).
+    pub fn add_rational_prec_ref_ref<level l>(&self, other: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.sum_zero_sign self.now other.now Nearest) (specs.Rational.sum self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.add_rational_prec_round_ref_ref(other, prec, RoundingMode::Nearest)
+    }
+
+    /// `self + other` to the nearest float of precision `prec`, taking both by value (Malachite's
+    /// `Float::add_rational_prec`).
+    pub fn add_rational_prec<level l>(self, other: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.sum_zero_sign self other Nearest) (specs.Rational.sum self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).add_rational_prec_ref_ref(&other, prec)
+    }
+
+    /// `self + other` to the nearest float of precision `prec`, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::add_rational_prec_val_ref`).
+    pub fn add_rational_prec_val_ref<level l>(self, other: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.sum_zero_sign self other.now Nearest) (specs.Rational.sum self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).add_rational_prec_ref_ref(other, prec)
+    }
+
+    /// `self + other` to the nearest float of precision `prec`, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::add_rational_prec_ref_val`).
+    pub fn add_rational_prec_ref_val<level l>(&self, other: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.sum_zero_sign self.now other Nearest) (specs.Rational.sum self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.add_rational_prec_ref_ref(&other, prec)
+    }
+
+    /// `self += other`, to the nearest float of precision `prec`, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::add_rational_prec_assign`).
+    pub fn add_rational_prec_assign<level l>(&mut self, other: Rational, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.sum_zero_sign self.old other Nearest) (specs.Rational.sum self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.add_rational_prec_ref_ref(&other, prec);
+        *self = r;
+        o
+    }
+
+    /// `self += other`, to the nearest float of precision `prec`, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::add_rational_prec_assign_ref`).
+    pub fn add_rational_prec_assign_ref<level l>(&mut self, other: &Rational, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.sum_zero_sign self.old other.now Nearest) (specs.Rational.sum self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.add_rational_prec_ref_ref(other, prec);
+        *self = r;
+        o
+    }
+
+    /// `self + other`, rounded by `rm` to the float's precision, taking both by reference (Malachite's
+    /// `Float::add_rational_round_ref_ref`).
+    pub fn add_rational_round_ref_ref<level l>(&self, other: &Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.Rational.sum {R = ℝ} self.now other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm (specs.Rational.sum_zero_sign self.now other.now rm) (specs.Rational.sum self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.add_rational_prec_round_ref_ref(other, self.prec_or_one(), rm)
+    }
+
+    /// `self + other`, rounded by `rm` to the float's precision, taking both by value (Malachite's
+    /// `Float::add_rational_round`).
+    pub fn add_rational_round<level l>(self, other: Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.Rational.sum {R = ℝ} self other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm (specs.Rational.sum_zero_sign self other rm) (specs.Rational.sum self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).add_rational_round_ref_ref(&other, rm)
+    }
+
+    /// `self + other`, rounded by `rm` to the float's precision, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::add_rational_round_val_ref`).
+    pub fn add_rational_round_val_ref<level l>(self, other: &Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.Rational.sum {R = ℝ} self other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm (specs.Rational.sum_zero_sign self other.now rm) (specs.Rational.sum self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).add_rational_round_ref_ref(other, rm)
+    }
+
+    /// `self + other`, rounded by `rm` to the float's precision, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::add_rational_round_ref_val`).
+    pub fn add_rational_round_ref_val<level l>(&self, other: Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.Rational.sum {R = ℝ} self.now other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm (specs.Rational.sum_zero_sign self.now other rm) (specs.Rational.sum self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.add_rational_round_ref_ref(&other, rm)
+    }
+
+    /// `self += other`, rounded by `rm` to `self`'s precision, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::add_rational_round_assign`).
+    pub fn add_rational_round_assign<level l>(&mut self, other: Rational, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.Rational.sum {R = ℝ} self.old other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm (specs.Rational.sum_zero_sign self.old other rm) (specs.Rational.sum self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.add_rational_round_ref_ref(&other, rm);
+        *self = r;
+        o
+    }
+
+    /// `self += other`, rounded by `rm` to `self`'s precision, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::add_rational_round_assign_ref`).
+    pub fn add_rational_round_assign_ref<level l>(&mut self, other: &Rational, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.Rational.sum {R = ℝ} self.old other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm (specs.Rational.sum_zero_sign self.old other.now rm) (specs.Rational.sum self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.add_rational_round_ref_ref(other, rm);
+        *self = r;
+        o
+    }
+}
+
+impl Float {
+    /// `self - other`, rounded to `prec` bits by `rm` and fitted into the range, and how the result compares with it (Malachite's
+    /// `Float::sub_rational_prec_round_ref_ref`). An exact zero is `+0`, or `-0` in
+    /// `Floor`, but a zero and the rational 0 give the float's zero. In `Exact`, the caller proves that the result is a float of
+    /// precision `prec`.
+    pub fn sub_rational_prec_round_ref_ref<level l>(&self, other: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.difference {R = ℝ} self.now other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.difference_zero_sign self.now other.now rm) (specs.Rational.difference self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (t, n, d) = other.sign_and_parts_ref();
+        add_ratio(false, self, !t, n, d, prec, rm)
+    }
+
+    /// `self - other`, rounded to `prec` bits by `rm`, taking both by value (Malachite's
+    /// `Float::sub_rational_prec_round`).
+    pub fn sub_rational_prec_round<level l>(self, other: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.difference {R = ℝ} self other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.difference_zero_sign self other rm) (specs.Rational.difference self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).sub_rational_prec_round_ref_ref(&other, prec, rm)
+    }
+
+    /// `self - other`, rounded to `prec` bits by `rm`, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::sub_rational_prec_round_val_ref`).
+    pub fn sub_rational_prec_round_val_ref<level l>(self, other: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.difference {R = ℝ} self other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.difference_zero_sign self other.now rm) (specs.Rational.difference self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).sub_rational_prec_round_ref_ref(other, prec, rm)
+    }
+
+    /// `self - other`, rounded to `prec` bits by `rm`, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::sub_rational_prec_round_ref_val`).
+    pub fn sub_rational_prec_round_ref_val<level l>(&self, other: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.difference {R = ℝ} self.now other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.difference_zero_sign self.now other rm) (specs.Rational.difference self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.sub_rational_prec_round_ref_ref(&other, prec, rm)
+    }
+
+    /// `self -= other`, rounded to `prec` bits by `rm`, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::sub_rational_prec_round_assign`).
+    pub fn sub_rational_prec_round_assign<level l>(&mut self, other: Rational, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.difference {R = ℝ} self.old other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.difference_zero_sign self.old other rm) (specs.Rational.difference self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.sub_rational_prec_round_ref_ref(&other, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// `self -= other`, rounded to `prec` bits by `rm`, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::sub_rational_prec_round_assign_ref`).
+    pub fn sub_rational_prec_round_assign_ref<level l>(&mut self, other: &Rational, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Rational.difference {R = ℝ} self.old other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Rational.difference_zero_sign self.old other.now rm) (specs.Rational.difference self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.sub_rational_prec_round_ref_ref(other, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// `self - other` to the nearest float of precision `prec`, taking both by reference (Malachite's
+    /// `Float::sub_rational_prec_ref_ref`).
+    pub fn sub_rational_prec_ref_ref<level l>(&self, other: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.difference_zero_sign self.now other.now Nearest) (specs.Rational.difference self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.sub_rational_prec_round_ref_ref(other, prec, RoundingMode::Nearest)
+    }
+
+    /// `self - other` to the nearest float of precision `prec`, taking both by value (Malachite's
+    /// `Float::sub_rational_prec`).
+    pub fn sub_rational_prec<level l>(self, other: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.difference_zero_sign self other Nearest) (specs.Rational.difference self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).sub_rational_prec_ref_ref(&other, prec)
+    }
+
+    /// `self - other` to the nearest float of precision `prec`, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::sub_rational_prec_val_ref`).
+    pub fn sub_rational_prec_val_ref<level l>(self, other: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.difference_zero_sign self other.now Nearest) (specs.Rational.difference self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).sub_rational_prec_ref_ref(other, prec)
+    }
+
+    /// `self - other` to the nearest float of precision `prec`, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::sub_rational_prec_ref_val`).
+    pub fn sub_rational_prec_ref_val<level l>(&self, other: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.difference_zero_sign self.now other Nearest) (specs.Rational.difference self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.sub_rational_prec_ref_ref(&other, prec)
+    }
+
+    /// `self -= other`, to the nearest float of precision `prec`, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::sub_rational_prec_assign`).
+    pub fn sub_rational_prec_assign<level l>(&mut self, other: Rational, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.difference_zero_sign self.old other Nearest) (specs.Rational.difference self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.sub_rational_prec_ref_ref(&other, prec);
+        *self = r;
+        o
+    }
+
+    /// `self -= other`, to the nearest float of precision `prec`, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::sub_rational_prec_assign_ref`).
+    pub fn sub_rational_prec_assign_ref<level l>(&mut self, other: &Rational, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.Rational.difference_zero_sign self.old other.now Nearest) (specs.Rational.difference self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.sub_rational_prec_ref_ref(other, prec);
+        *self = r;
+        o
+    }
+
+    /// `self - other`, rounded by `rm` to the float's precision, taking both by reference (Malachite's
+    /// `Float::sub_rational_round_ref_ref`).
+    pub fn sub_rational_round_ref_ref<level l>(&self, other: &Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.Rational.difference {R = ℝ} self.now other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm (specs.Rational.difference_zero_sign self.now other.now rm) (specs.Rational.difference self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.sub_rational_prec_round_ref_ref(other, self.prec_or_one(), rm)
+    }
+
+    /// `self - other`, rounded by `rm` to the float's precision, taking both by value (Malachite's
+    /// `Float::sub_rational_round`).
+    pub fn sub_rational_round<level l>(self, other: Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.Rational.difference {R = ℝ} self other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm (specs.Rational.difference_zero_sign self other rm) (specs.Rational.difference self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).sub_rational_round_ref_ref(&other, rm)
+    }
+
+    /// `self - other`, rounded by `rm` to the float's precision, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::sub_rational_round_val_ref`).
+    pub fn sub_rational_round_val_ref<level l>(self, other: &Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.Rational.difference {R = ℝ} self other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm (specs.Rational.difference_zero_sign self other.now rm) (specs.Rational.difference self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).sub_rational_round_ref_ref(other, rm)
+    }
+
+    /// `self - other`, rounded by `rm` to the float's precision, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::sub_rational_round_ref_val`).
+    pub fn sub_rational_round_ref_val<level l>(&self, other: Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.Rational.difference {R = ℝ} self.now other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm (specs.Rational.difference_zero_sign self.now other rm) (specs.Rational.difference self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.sub_rational_round_ref_ref(&other, rm)
+    }
+
+    /// `self -= other`, rounded by `rm` to `self`'s precision, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::sub_rational_round_assign`).
+    pub fn sub_rational_round_assign<level l>(&mut self, other: Rational, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.Rational.difference {R = ℝ} self.old other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm (specs.Rational.difference_zero_sign self.old other rm) (specs.Rational.difference self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.sub_rational_round_ref_ref(&other, rm);
+        *self = r;
+        o
+    }
+
+    /// `self -= other`, rounded by `rm` to `self`'s precision, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::sub_rational_round_assign_ref`).
+    pub fn sub_rational_round_assign_ref<level l>(&mut self, other: &Rational, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.Rational.difference {R = ℝ} self.old other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm (specs.Rational.difference_zero_sign self.old other.now rm) (specs.Rational.difference self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.sub_rational_round_ref_ref(other, rm);
+        *self = r;
+        o
+    }
+}
+
+impl<level l> Add<Rational> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives a b result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Float + Rational`).
+    fn add(self, other: Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).add_rational_round_ref_ref(&other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Add<&'a Rational> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives a b.now result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Float + Rational`).
+    fn add(self, other: &'a Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).add_rational_round_ref_ref(other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Add<Rational> for &'a Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives a.now b result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Float + Rational`).
+    fn add(self, other: Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.add_rational_round_ref_ref(&other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, 'b, level l> Add<&'b Rational> for &'a Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives a.now b.now result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Float + Rational`).
+    fn add(self, other: &'b Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.add_rational_round_ref_ref(other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> AddAssign<Rational> for Float where l >= 1, logic l {
+    ghost gives = { λ a b after. specs.Rational.SumGives a b after };
+
+    /// `self += other` to the nearest float of `self`'s precision (Malachite's `Float += Rational`).
+    fn add_assign(&mut self, other: Rational)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.add_rational_round_assign(other, RoundingMode::Nearest);
+    }
+}
+
+impl<'a, level l> AddAssign<&'a Rational> for Float where l >= 1, logic l {
+    ghost gives = { λ a b after. specs.Rational.SumGives a b.now after };
+
+    /// `self += other` to the nearest float of `self`'s precision (Malachite's `Float += Rational`).
+    fn add_assign(&mut self, other: &'a Rational)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.add_rational_round_assign_ref(other, RoundingMode::Nearest);
+    }
+}
+
+impl<level l> Add<Float> for Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives b a result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Rational + Float`).
+    fn add(self, other: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&other).add_rational_round_ref_ref(&self, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Add<&'a Float> for Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives b.now a result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Rational + Float`).
+    fn add(self, other: &'a Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = other.add_rational_round_ref_ref(&self, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Add<Float> for &'a Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives b a.now result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Rational + Float`).
+    fn add(self, other: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&other).add_rational_round_ref_ref(self, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, 'b, level l> Add<&'b Float> for &'a Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.SumGives b.now a.now result };
+
+    /// `self + other` to the nearest float of the float's precision (Malachite's `Rational + Float`).
+    fn add(self, other: &'b Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = other.add_rational_round_ref_ref(self, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> Sub<Rational> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.DifferenceGives a b result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Float - Rational`).
+    fn sub(self, other: Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).sub_rational_round_ref_ref(&other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Sub<&'a Rational> for Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.DifferenceGives a b.now result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Float - Rational`).
+    fn sub(self, other: &'a Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).sub_rational_round_ref_ref(other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Sub<Rational> for &'a Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.DifferenceGives a.now b result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Float - Rational`).
+    fn sub(self, other: Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.sub_rational_round_ref_ref(&other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, 'b, level l> Sub<&'b Rational> for &'a Float where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.DifferenceGives a.now b.now result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Float - Rational`).
+    fn sub(self, other: &'b Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.sub_rational_round_ref_ref(other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> SubAssign<Rational> for Float where l >= 1, logic l {
+    ghost gives = { λ a b after. specs.Rational.DifferenceGives a b after };
+
+    /// `self -= other` to the nearest float of `self`'s precision (Malachite's `Float -= Rational`).
+    fn sub_assign(&mut self, other: Rational)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.sub_rational_round_assign(other, RoundingMode::Nearest);
+    }
+}
+
+impl<'a, level l> SubAssign<&'a Rational> for Float where l >= 1, logic l {
+    ghost gives = { λ a b after. specs.Rational.DifferenceGives a b.now after };
+
+    /// `self -= other` to the nearest float of `self`'s precision (Malachite's `Float -= Rational`).
+    fn sub_assign(&mut self, other: &'a Rational)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.sub_rational_round_assign_ref(other, RoundingMode::Nearest);
+    }
+}
+
+/// `q - x` as `(-x) + q`, to the nearest float of `x`'s precision.
+fn rational_sub_float<level l>(q: &Rational, x: &Float) -> (Float, Ordering)
+    where l >= 1, logic l
+    ensures value {
+        specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one x.now) Nearest (specs.Rational.sum_zero_sign (specs.Value.negate x.now) q.now Nearest)
+            (specs.Rational.sum (specs.Value.negate x.now) q.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (t, n, d) = q.sign_and_parts_ref();
+    add_ratio(true, x, t, n, d, x.prec_or_one(), RoundingMode::Nearest)
+}
+
+impl<level l> Sub<Float> for Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.UnderSumGives a b result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Rational - Float`).
+    fn sub(self, other: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = rational_sub_float(&self, &other);
+        result
+    }
+}
+
+impl<'a, level l> Sub<&'a Float> for Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.UnderSumGives a b.now result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Rational - Float`).
+    fn sub(self, other: &'a Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = rational_sub_float(&self, other);
+        result
+    }
+}
+
+impl<'a, level l> Sub<Float> for &'a Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.UnderSumGives a.now b result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Rational - Float`).
+    fn sub(self, other: Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = rational_sub_float(self, &other);
+        result
+    }
+}
+
+impl<'a, 'b, level l> Sub<&'b Float> for &'a Rational where l >= 1, logic l {
+    type Output = Float;
+
+    ghost gives = { λ a b result. specs.Rational.UnderSumGives a.now b.now result };
+
+    /// `self - other` to the nearest float of the float's precision (Malachite's `Rational - Float`).
+    fn sub(self, other: &'b Float) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = rational_sub_float(self, other);
+        result
+    }
+}

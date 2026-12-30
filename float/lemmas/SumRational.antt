@@ -1,0 +1,191 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The exact sum `±m 2^u ± n/d` of a float and a rational number, as each branch of `add_ratio_finite` (`src/add_rational.rt`) has it:
+-- the larger term with a tiny one beside it (`Beside.antt`), or a sum over the common denominator `d`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.big_exponent_float.specs.Lemmas.Binade use float-has-neg, mul-le-pos, rat-negQ
+from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell, cell-not-float
+from Rattle.big_exponent_float.specs.Lemmas.Convert use sf-signed
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-lt, frac-mul, neg-signed, negQ-neg, pow2-add, pow2-le, pow2-pos
+from Rattle.big_exponent_float.specs.Lemmas.Scale use pow2-back, signed-scale
+from Rattle.big_exponent_float.specs.Target use is-float
+from Rattle.big_exponent_float.specs.Value use pow2, signed
+from Rattle.float.specs.Add use combine
+from Rattle.float.specs.Lemmas.Add use combine-scale, signed-combine
+from Rattle.float.specs.Lemmas.Beside use Floor, beside-inside, floor-size, scaled_den, scaled_num
+from Rattle.float.specs.Lemmas.Cells use negated
+from Rattle.float.specs.Lemmas.Ratio use fraction-pos
+from Rattle.rational.specs.Value use signed_fraction
+from native.Bits use two-pow-pos
+use native.Nat as Nat
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌//◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from reals.Field.FieldLaws use rat-lt
+from reals.Field.RatField use mul-lt-mul, ℚ_field
+from reals.Field.CompleteField use neg
+from std.Bool use Bool, beq, cond, false, not, true
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- signs
+
+other : (s t : Bool) → cond (beq s t) s (not s) ≡ t
+other true true = refl
+other true false = refl
+other false true = refl
+other false false = refl
+
+beq-comm : (s t : Bool) → beq s t ≡ beq t s
+beq-comm true true = refl
+beq-comm true false = refl
+beq-comm false true = refl
+beq-comm false false = refl
+
+pub sum-left : (s t : Bool) (B C : ℚ) → signed s B +ℚ signed t C ≡ signed s (combine (beq s t) B C)
+sum-left s t B C = ap (λ r. signed s B +ℚ signed r C) (sym (other s t)) ∙ sym (signed-combine s (beq s t) B C)
+
+pub sum-right : (s t : Bool) (B C : ℚ) → signed s B +ℚ signed t C ≡ signed t (combine (beq s t) C B)
+sum-right s t B C = Q.add_comm (signed s B) (signed t C) ∙ sum-left t s C B ∙ ap (λ c. signed t (combine c C B)) (beq-comm t s)
+
+pub add-times : (a b u : ℚ) → (a +ℚ b) *ℚ u ≡ a *ℚ u +ℚ b *ℚ u
+add-times a b u = Q.mul_comm (a +ℚ b) u ∙ Q.mul-add u a b ∙ ap₂ (λ x y. x +ℚ y) (Q.mul_comm u a) (Q.mul_comm u b)
+
+neg-times : (b u : ℚ) → Q.neg b *ℚ u ≡ Q.neg (b *ℚ u)
+neg-times b u = signed-scale false b u
+
+combine-times : (up : Bool) (a b u : ℚ) → combine up a b *ℚ u ≡ combine up (a *ℚ u) (b *ℚ u)
+combine-times true a b u = add-times a b u
+combine-times false a b u = add-times a (Q.neg b) u ∙ ap (λ t. a *ℚ u +ℚ t) (neg-times b u)
+
+-- `v` in units of `2^u` and back.
+there-back : (v : ℚ) (u : ℤ) → v *ℚ pow2 (neg_ℤ u) *ℚ pow2 u ≡ v
+there-back v u = Q.mul_assoc v (pow2 (neg_ℤ u)) (pow2 u) ∙ ap (λ t. v *ℚ t) (Q.mul_comm (pow2 (neg_ℤ u)) (pow2 u) ∙ pow2-back u) ∙ Q.mul-one v
+
+-- ---- far apart
+
+-- The float is the larger.
+pub far-left : (s t : Bool) (m n d : ℕ) (u : ℤ)
+    → signed s (nat m *ℚ pow2 u) +ℚ signed_fraction t n d ≡ signed s (combine (beq s t) (m // 1) (n // d *ℚ pow2 (neg_ℤ u)) *ℚ pow2 u)
+far-left s t m n d u =
+    ap (λ x. signed s (nat m *ℚ pow2 u) +ℚ x) (sf-signed t n d) ∙ sum-left s t (nat m *ℚ pow2 u) (n // d)
+      ∙ ap (λ x. signed s (combine (beq s t) (nat m *ℚ pow2 u) x)) (sym (there-back (n // d) u))
+      ∙ ap (signed s) (sym (combine-times (beq s t) (nat m) (n // d *ℚ pow2 (neg_ℤ u)) (pow2 u)))
+
+-- The rational number is.
+pub far-right : (s t : Bool) (m n d : ℕ) (u : ℤ)
+    → signed s (nat m *ℚ pow2 u) +ℚ signed_fraction t n d ≡ signed t (combine (beq s t) (n // d) (nat m *ℚ pow2 u) *ℚ pow2 (pos 0))
+far-right s t m n d u =
+    ap (λ x. signed s (nat m *ℚ pow2 u) +ℚ x) (sf-signed t n d) ∙ sum-right s t (nat m *ℚ pow2 u) (n // d)
+      ∙ ap (signed t) (sym (Q.mul-one (combine (beq s t) (n // d) (nat m *ℚ pow2 u))))
+
+power-ratio : (a b : ℕ) → 2 ^ a // 2 ^ b ≡ pow2 (pos a -ℤ pos b)
+power-ratio a b =
+    ap₂ (λ x y. x // y) (let z : 2 ^ a ≡ 2 ^ a * 1 = omega in z) (let z : 2 ^ b ≡ 1 * 2 ^ b = omega in z) ∙ sym (frac-mul (2 ^ a) 1 1 (2 ^ b))
+      ∙ ap (λ t. nat (2 ^ a) *ℚ t) (sym (negated b)) ∙ sym (pow2-add (pos a) (neg_ℤ (pos b))) ∙ ap pow2 (let z : pos a +ℤ neg_ℤ (pos b) ≡ pos a -ℤ pos b = grind in z)
+
+times-lt : (a b u : ℚ) → Q.𝟘 <ℚ u → a <ℚ b → a *ℚ u <ℚ b *ℚ u
+times-lt a b u up h = mul-lt-mul a b u up h
+
+times-le : (a b u : ℚ) → Q.𝟘 <ℚ u → a ≤ℚ b → a *ℚ u ≤ℚ b *ℚ u
+unfolding reals.Field.CompleteField.◌<◌ ℚ_field rat ◌//◌ reals.Field.CompleteField.◌≤◌ ◌≤ℚ◌ ◌*ℚ◌ reals.Field.CompleteField.◌*◌
+times-le a b u up h = mul-le-pos {R = ℚ} a b u up h
+
+-- `y K < 1` from powers of 2 above both.
+small : (y : ℚ) (K : ℕ) (a : ℤ) (b : ℕ) → y <ℚ pow2 a → 0 < K → K ≤ 2 ^ b → a +ℤ pos b ≤ℤ pos 0 → y *ℚ nat K <ℚ Q.𝟙
+small y K a b ya kp kb h =
+    let one = times-lt y (pow2 a) (nat K) (fraction-pos K 1 kp omega) ya in
+    let two : pow2 a *ℚ nat K ≤ℚ pow2 a *ℚ nat (2 ^ b) =
+        subst (λ t. t ≤ℚ pow2 a *ℚ nat (2 ^ b)) (Q.mul_comm (nat K) (pow2 a))
+          (subst (λ t. nat K *ℚ pow2 a ≤ℚ t) (Q.mul_comm (nat (2 ^ b)) (pow2 a)) (times-le (nat K) (nat (2 ^ b)) (pow2 a) (pow2-pos a) (Q.nat_mono K (2 ^ b) kb))) in
+    let three : pow2 a *ℚ nat (2 ^ b) ≤ℚ Q.𝟙 = subst (λ t. t ≤ℚ Q.𝟙) (pow2-add a (pos b)) (pow2-le (a +ℤ pos b) (pos 0) h) in
+    Q.<_of_<_of_≤ _ _ _ one (Q.≤_trans _ _ _ two three)
+
+pub left-small : (n d bn bd h : ℕ) (u : ℤ) → n < 2 ^ bn → 1 ≤ bd → 2 ^ (bd - 1) ≤ d → (pos bn -ℤ pos bd +ℤ pos 1) +ℤ pos h ≤ℤ u
+    → n // d *ℚ pow2 (neg_ℤ u) *ℚ nat (1 * 2 ^ h) <ℚ Q.𝟙
+left-small n d bn bd h u nh b1 dl le =
+    let dp : 0 < d = omega (dl, two-pow-pos (bd - 1)) in
+    let c : n * 2 ^ (bd - 1) < 2 ^ bn * d =
+        omega (Nat.mul-lt-mul_of_pos_right {m = n} {n = 2 ^ bn} {k = 2 ^ (bd - 1)} nh (two-pow-pos (bd - 1)), Nat.mul-le-mul_left (2 ^ bn) dl) in
+    let f : n // d <ℚ pow2 (pos bn -ℤ pos (bd - 1)) =
+        subst (λ t. n // d <ℚ t) (power-ratio bn (bd - 1)) (frac-lt n d (2 ^ bn) (2 ^ (bd - 1)) dp (two-pow-pos (bd - 1)) c) in
+    let y : n // d *ℚ pow2 (neg_ℤ u) <ℚ pow2 ((pos bn -ℤ pos (bd - 1)) +ℤ neg_ℤ u) =
+        subst (λ t. n // d *ℚ pow2 (neg_ℤ u) <ℚ t) (sym (pow2-add (pos bn -ℤ pos (bd - 1)) (neg_ℤ u)))
+          (times-lt (n // d) (pow2 (pos bn -ℤ pos (bd - 1))) (pow2 (neg_ℤ u)) (pow2-pos (neg_ℤ u)) f) in
+    small (n // d *ℚ pow2 (neg_ℤ u)) (1 * 2 ^ h) ((pos bn -ℤ pos (bd - 1)) +ℤ neg_ℤ u) h y (omega (two-pow-pos h)) omega (grind (le, b1))
+
+pub right-small : (m d w bd h : ℕ) (e u : ℤ) → m < 2 ^ w → 0 < d → d < 2 ^ bd → u ≡ e -ℤ pos w → (e +ℤ pos bd) +ℤ pos h ≤ℤ pos 0
+    → nat m *ℚ pow2 u *ℚ nat (d * 2 ^ h) <ℚ Q.𝟙
+right-small m d w bd h e u mh dp dh ue le =
+    let y : nat m *ℚ pow2 u <ℚ pow2 e =
+        subst (λ t. nat m *ℚ pow2 u <ℚ t) (sym (pow2-add (pos w) u) ∙ ap pow2 (let z : pos w +ℤ u ≡ e = grind (ue) in z))
+          (times-lt (nat m) (nat (2 ^ w)) (pow2 u) (pow2-pos u) (frac-lt m 1 (2 ^ w) 1 omega omega (omega mh))) in
+    small (nat m *ℚ pow2 u) (d * 2 ^ h) e (bd + h) y (Nat.mul-pos {m = d} {n = 2 ^ h} dp (two-pow-pos h))
+      (omega (Nat.mul-le-mul_right (2 ^ h) (let z : d ≤ 2 ^ bd = omega dh in z), Nat.pow-add 2 bd h)) (grind le)
+
+-- **Such a sum is no float** of precision `p`.
+unsigned : (s : Bool) (p : ℕ) (x : ℚ) → is-float {R = ℝ} p (fin (rat (signed s x))) → is-float {R = ℝ} p (fin (rat x))
+unsigned true p x h = h
+unsigned false p x h =
+    subst (λ t. is-float {R = ℝ} p (fin t)) (sym (rat-negQ (Q.neg x)) ∙ ap rat (negQ-neg x)) (float-has-neg p (fin (rat (Q.neg x))) h)
+
+pub beside-not-float : (s up : Bool) (n d bn bd p : ℕ) (u : ℤ) (y : ℚ) → 1 ≤ p → 1 ≤ bn → 2 ^ (bn - 1) ≤ n → n < 2 ^ bn → 1 ≤ bd → 2 ^ (bd - 1) ≤ d → d < 2 ^ bd
+    → Q.𝟘 <ℚ y → y *ℚ nat (d * 2 ^ (p + 1 + bd - bn)) <ℚ Q.𝟙 → is-float {R = ℝ} p (fin (rat (signed s (combine up (n // d) y *ℚ pow2 u)))) → ⊥
+beside-not-float s up n d bn bd p u y one b1 nl nh d1 dl dh yp y1 f =
+    let h1 = p + 1 + bd - bn in
+    let h2 = bn - (p + 1 + bd) in
+    let c = cond up (scaled_num n bn bd p) (scaled_num n bn bd p - 1) / scaled_den d bn bd p in
+    let X = combine up (n // d) y in
+    let g = pos h1 -ℤ pos h2 in
+    let j = u -ℤ g in
+    let i = beside-inside up n d h1 h2 c y (omega (nl, two-pow-pos (bn - 1))) (omega (dl, two-pow-pos (bd - 1))) yp y1 refl in
+    let e : X *ℚ pow2 g *ℚ pow2 j ≡ X *ℚ pow2 u =
+        Q.mul_assoc X (pow2 g) (pow2 j) ∙ ap (λ t. X *ℚ t) (sym (pow2-add g j) ∙ ap pow2 (let z : g +ℤ j ≡ u = grind in z)) in
+    let cell : InCell {R = ℝ} c j (rat (X *ℚ pow2 u)) =
+        ( (rat-lt ℝ (nat c *ℚ pow2 j) (X *ℚ pow2 u)).0 (subst (λ t. nat c *ℚ pow2 j <ℚ t) e (times-lt _ _ (pow2 j) (pow2-pos j) i.0))
+        , (rat-lt ℝ (X *ℚ pow2 u) (nat (suc c) *ℚ pow2 j)).0 (subst (λ t. t <ℚ nat (suc c) *ℚ pow2 j) e (times-lt _ _ (pow2 j) (pow2-pos j) i.1)) ) in
+    cell-not-float p c j (rat (X *ℚ pow2 u)) one (floor-size up n d bn bd p c b1 nl nh d1 dl dh refl).0 cell (unsigned s p (X *ℚ pow2 u) f)
+
+-- ---- near
+
+unit : (a d : ℕ) → a // d ≡ nat a *ℚ 1 // d
+unit a d = ap₂ (λ x y. x // y) (let z : a ≡ a * 1 = omega in z) (let z : d ≡ 1 * d = omega in z) ∙ sym (frac-mul a 1 1 d)
+
+-- Two fractions over `d`: the difference is taken from the larger.
+pub over-left : (s t : Bool) (a c d : ℕ) → (beq s t ≡ false → c ≤ a)
+    → signed_fraction s (cond (beq s t) (a + c) (a - c)) d ≡ signed_fraction s a d +ℚ signed_fraction t c d
+over-left s t a c d le =
+    sf-signed s _ d ∙ ap (signed s) (unit _ d ∙ sym (combine-scale (beq s t) a c (1 // d) le) ∙ ap₂ (combine (beq s t)) (sym (unit a d)) (sym (unit c d)))
+      ∙ sym (sum-left s t (a // d) (c // d)) ∙ ap₂ (λ x y. x +ℚ y) (sym (sf-signed s a d)) (sym (sf-signed t c d))
+
+pub over-right : (s t : Bool) (a c d : ℕ) → (beq s t ≡ false → a ≤ c)
+    → signed_fraction t (cond (beq s t) (c + a) (c - a)) d ≡ signed_fraction s a d +ℚ signed_fraction t c d
+over-right s t a c d le =
+    ap (λ b. signed_fraction t (cond b (c + a) (c - a)) d) (beq-comm s t) ∙ over-left t s c a d (λ h. le (beq-comm s t ∙ h)) ∙ Q.add_comm (signed_fraction t c d) (signed_fraction s a d)
+
+-- The float has a whole exponent.
+pub near-up : (s t : Bool) (m n d k : ℕ) → 0 < d
+    → (signed_fraction s (m * d * 2 ^ k) d +ℚ signed_fraction t n d) *ℚ pow2 (pos 0) ≡ signed s (nat m *ℚ pow2 (pos k)) +ℚ signed_fraction t n d
+near-up s t m n d k dp =
+    let e : (m * d * 2 ^ k) // d ≡ nat m *ℚ pow2 (pos k) =
+        frac-eq (m * d * 2 ^ k) d (m * 2 ^ k) 1 dp omega
+          (omega (Nat.mul_assoc m d (2 ^ k), ap (λ x. m * x) (Nat.mul_comm d (2 ^ k)), Nat.mul_assoc m (2 ^ k) d)) ∙ Q.nat-mul m (2 ^ k) in
+    Q.mul-one _ ∙ ap (λ x. x +ℚ signed_fraction t n d) (sf-signed s _ d ∙ ap (signed s) e)
+
+-- It has a negative one, `−j`.
+pub near-down : (s t : Bool) (m n d j : ℕ) (u : ℤ) → 0 < d → u ≡ neg_ℤ (pos j)
+    → (signed_fraction s (m * d) d +ℚ signed_fraction t (n * 2 ^ j) d) *ℚ pow2 u ≡ signed s (nat m *ℚ pow2 u) +ℚ signed_fraction t n d
+near-down s t m n d j u dp ue =
+    let a : (m * d) // d ≡ nat m = frac-eq (m * d) d m 1 dp omega omega in
+    let b : (n * 2 ^ j) // d *ℚ pow2 u ≡ n // d =
+        ap (λ x. (n * 2 ^ j) // d *ℚ x) (ap pow2 ue ∙ negated j) ∙ frac-mul (n * 2 ^ j) d 1 (2 ^ j)
+          ∙ frac-eq (n * 2 ^ j * 1) (d * 2 ^ j) n d (Nat.mul-pos {m = d} {n = 2 ^ j} dp (two-pow-pos j)) dp
+              (omega (Nat.mul_assoc n (2 ^ j) d, ap (λ x. n * x) (Nat.mul_comm (2 ^ j) d))) in
+    add-times _ _ (pow2 u)
+      ∙ ap₂ (λ x y. x +ℚ y) (ap (λ x. x *ℚ pow2 u) (sf-signed s _ d ∙ ap (signed s) a) ∙ signed-scale s (nat m) (pow2 u))
+          (ap (λ x. x *ℚ pow2 u) (sf-signed t _ d) ∙ signed-scale t _ (pow2 u) ∙ ap (signed t) b ∙ sym (sf-signed t n d))

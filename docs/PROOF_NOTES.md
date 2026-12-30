@@ -2665,3 +2665,19 @@ the Toom-3 notes:
   last nine files in 25 minutes. Most files were accepted on the first or second check.
 - **A `total_if` hypothesis of a callee is a goal `-ends` at the call.** With `agm_finite` at `total_if { ⊤ }`, its two calls of
   `agm_rounded` ask for `Apart (positive_mean …)`, which `mean-apart` gives from the two `Aligned` facts and the comparison.
+
+## Functions with a rational operand (2026-12-30)
+
+- **One core with a free scale.** `add_scaled` rounds `(±m · 2^u ± n / d) · 2^v`. The sum of a float and a rational is its case
+  `v = 0`, and `x ± y·q` and `x·y ± z·q` take the scale of the rational's product, so the fused functions needed only an
+  equation of exact values (`lemmas/FusedRational.antt`) and no new error analysis. The proof of the unscaled sum carried over by
+  one lemma (`scaled`) applied to its last equation.
+- **Compare a fraction with a power of 2 in a helper.** `n >= &(d << k)` written in line puts `partial_cmp`'s whole match into the
+  facts of every later goal; as a call of `at_least` it is one equation.
+- **`x == Some(Ordering::Equal)`** has no short contract either: a `match` in a small total function (`is_equal`) does.
+- **`signed_fraction s n d` is not `n // d`** by `refl`, for no value of `s`: use `sf-signed`, and `sf-zero` for a zero numerator.
+- **Take a rational's leading bits once for each try, by one division.** The binades of the operands of the AGM are found before
+  the loop, so the exponents' gap is the same in each try and `agm_fixed-shift` applies as for floats.
+- **A proof by text substitution.** The 70 forms and 58 trait answers of the fused functions were written from those of `add_mul`
+  and `mul_add_mul` by replacing one operand's type and the specs' names; all were accepted unread by the default tactic or by the
+  same lemma name in the new module.

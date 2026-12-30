@@ -1,0 +1,646 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The arithmetic-geometric mean of two `Rational`s, and of a `Float` and a `Rational` (`specs/AgmRational.antt`), correctly
+//! rounded to a precision in a mode, with the retry loop of `agm.rt`. The binades of the operands are found once. Then each try
+//! takes the top `w` bits of each operand with one division, rounding down, and gives them to `agm_fixed`, so the distance
+//! between the operands' binades is the same in every try. Rounding the operands down takes at most 64 units off the AGM
+//! (`lemmas/AgmRational.antt`), which the settling test allows for on that side.
+//!
+//! The AGM of two different positive rational numbers is apart from every rational number (Schneider's theorem), so the
+//! functions end for all operands. As those of `agm.rt`, they stop as a failed allocation does once a try would need `2^55` bits.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{Agm, AgmAssign};
+use base::rounding::RoundingMode;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::agm_fixed::agm_fixed;
+use crate::ziv::{TOO_MANY_BITS, cell, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Nearest };
+ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
+ghost { from Rattle.float.specs.Lemmas.Agm use agm };
+ghost { from Rattle.float.specs.Lemmas.Settles use Apart };
+ghost { from Rattle.core.specs.Traits.Cmp use is_tie };
+ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Option use some };
+
+#[total]
+fn at_least(x: &Natural, y: &Natural) -> bool
+    ensures yes { result ≡ true → y.now ≤ x.now }
+    ensures no { result ≡ false → x.now < y.now }
+{
+    x >= y
+}
+
+#[total]
+fn is_equal(o: Option<Ordering>) -> bool
+    ensures value { result ≡ is_tie o }
+{
+    match o {
+        Some(Ordering::Equal) => true,
+        _ => false,
+    }
+}
+
+/// The binade of a positive fraction: `e` with `2^(e−1) ≤ n / d < 2^e`.
+#[total]
+fn binade(n: &Natural, d: &Natural) -> i128
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    ensures is { specs.AgmRational.InBinade (n.now // d.now) result }
+    ensures small { (negsuc (2 ^ 57) <ℤ result) × (result <ℤ pos (2 ^ 57)) }
+{
+    let bn = n.significant_bits();
+    let bd = d.significant_bits();
+    if bn >= TOO_MANY_BITS || bd >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    // `2^(k−1) < n / d < 2^(k+1)`
+    if bn >= bd {
+        let k = bn - bd;
+        if at_least(n, &(d << k)) { k as i128 + 1 } else { k as i128 }
+    } else {
+        let k = bd - bn;
+        if at_least(&(n << k), d) { 1 - k as i128 } else { -(k as i128) }
+    }
+}
+
+/// `⌊n / d · 2^s⌋`.
+#[total]
+fn leading(n: &Natural, d: &Natural, s: i128) -> Natural
+    requires den_pos { 0 < d.now }
+    ensures value { result ≡ specs.AgmRational.leading n.now d.now s }
+{
+    let k = s.unsigned_abs();
+    if k >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    if s >= 0 { &(n << k) / d } else { &(n >> k) / d }
+}
+
+impl Float {
+    /// The AGM of `x = (n1 / d1) 2^u1`, in the binade `e1`, and `y = (n2 / d2) 2^u2`, in the binade `e2 ≤ e1`, rounded to `prec`
+    /// bits by `rm`.
+    fn agm_ratio_rounded<level l>(
+        n1: &Natural,
+        d1: &Natural,
+        u1: i128,
+        e1: i128,
+        n2: &Natural,
+        d2: &Natural,
+        u2: i128,
+        e2: i128,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires order { e2 ≤ℤ e1 }
+        requires den_pos_1 { 0 < d1.now }
+        requires den_pos_2 { 0 < d2.now }
+        requires in_1 { specs.AgmRational.InBinade (specs.AgmRational.value n1.now d1.now u1) e1 }
+        requires in_2 { specs.AgmRational.InBinade (specs.AgmRational.value n2.now d2.now u2) e2 }
+        requires u1_small { specs.AgmRational.Small u1 }
+        requires e1_small { specs.AgmRational.Small e1 }
+        requires u2_small { specs.AgmRational.Small u2 }
+        requires e2_small { specs.AgmRational.Small e2 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (agm (rat (specs.AgmRational.value n1.now d1.now u1)) (rat (specs.AgmRational.value n2.now d2.now u2))))) }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs
+                (some (fin (agm (rat (specs.AgmRational.value n1.now d1.now u1)) (rat (specs.AgmRational.value n2.now d2.now u2))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { Apart (agm (rat (specs.AgmRational.value n1.now d1.now u1)) (rat (specs.AgmRational.value n2.now d2.now u2))) }
+    {
+        let gap = e1 - e2;
+        if gap >= 1 << 64 {
+            // The fractions would have more than `2^62` bits.
+            out_of_memory();
+        }
+        let d = gap as u64;
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let w = prec as u128 + 3 + guard as u128;
+            if w >= TOO_MANY_BITS / 2 {
+                out_of_memory();
+            }
+            let m1 = leading(n1, d1, u1 + (w as i128 - e1));
+            let m2 = leading(n2, d2, u2 + (w as i128 - e2));
+            let (n, q) = agm_fixed(&m1, w as u64, &m2, w as u64, d, w as u64);
+            if let Some(c) = cell(&n, guard, (1 << 14) + 1, (1 << 14) + 65) {
+                let j = c.significant_bits() - (prec as u128 + 1);
+                let k = e1 - q as i128 + (j as i128 - (prec as i128 + 3));
+                return Float::round_cell(c >> j, k, prec, rm);
+            }
+            tries += 1;
+        }
+    }
+
+    /// The AGM of `(n1 / d1) 2^u1` and `(n2 / d2) 2^u2`, positive and different, rounded to `prec` bits by `rm`: the one in the
+    /// higher binade first.
+    fn agm_ratio<level l>(n1: &Natural, d1: &Natural, u1: i128, n2: &Natural, d2: &Natural, u2: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos_1 { 0 < n1.now }
+        requires den_pos_1 { 0 < d1.now }
+        requires num_pos_2 { 0 < n2.now }
+        requires den_pos_2 { 0 < d2.now }
+        requires u1_small { (negsuc (2 ^ 57) <ℤ u1) × (u1 <ℤ pos (2 ^ 57)) }
+        requires u2_small { (negsuc (2 ^ 57) <ℤ u2) × (u2 <ℤ pos (2 ^ 57)) }
+        requires different { specs.AgmRational.value n1.now d1.now u1 ≡ specs.AgmRational.value n2.now d2.now u2 → ⊥ }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (agm (rat (specs.AgmRational.value n1.now d1.now u1)) (rat (specs.AgmRational.value n2.now d2.now u2))))) }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs
+                (some (fin (agm (rat (specs.AgmRational.value n1.now d1.now u1)) (rat (specs.AgmRational.value n2.now d2.now u2))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let e1 = binade(n1, d1) + u1;
+        let e2 = binade(n2, d2) + u2;
+        if e2 <= e1 {
+            Float::agm_ratio_rounded(n1, d1, u1, e1, n2, d2, u2, e2, prec, rm)
+        } else {
+            Float::agm_ratio_rounded(n2, d2, u2, e2, n1, d1, u1, e1, prec, rm)
+        }
+    }
+}
+
+impl Float {
+    /// The AGM of `x` and `y`, rounded to `prec` bits by `rm`, taking both by reference (Malachite's
+    /// `Float::agm_rational_prec_round_ref_ref`). It is `+0` if either is 0, else NaN if either is below 0. In `Exact`, the caller
+    /// proves that the AGM is a float of precision `prec`, which that of two different positive numbers never is.
+    ///
+    /// If a try would need `2^55` bits (4 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn agm_rational_prec_round_ref_ref<level l>(x: &Rational, y: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.mean x.now y.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.mean x.now y.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (s, a, b) = x.sign_and_parts_ref();
+        let (t, c, d) = y.sign_and_parts_ref();
+        if a.significant_bits() == 0 || c.significant_bits() == 0 {
+            return (Float::Zero(true), Ordering::Equal);
+        }
+        if !s || !t {
+            return (Float::NaN, Ordering::Equal);
+        }
+        if x == y {
+            return Float::round_ratio(true, a, b, 0, prec, rm);
+        }
+        Float::agm_ratio(a, b, 0, c, d, 0, prec, rm)
+    }
+
+    /// The AGM of `x` and `y`, rounded to `prec` bits by `rm`, taking both by value (Malachite's
+    /// `Float::agm_rational_prec_round`).
+    pub fn agm_rational_prec_round<level l>(x: Rational, y: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.mean x y) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.mean x y) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::agm_rational_prec_round_ref_ref(&x, &y, prec, rm)
+    }
+
+    /// The AGM of `x` and `y`, rounded to `prec` bits by `rm`, taking `x` by value and `y` by reference (Malachite's
+    /// `Float::agm_rational_prec_round_val_ref`).
+    pub fn agm_rational_prec_round_val_ref<level l>(x: Rational, y: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.mean x y.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.mean x y.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::agm_rational_prec_round_ref_ref(&x, y, prec, rm)
+    }
+
+    /// The AGM of `x` and `y`, rounded to `prec` bits by `rm`, taking `x` by reference and `y` by value (Malachite's
+    /// `Float::agm_rational_prec_round_ref_val`).
+    pub fn agm_rational_prec_round_ref_val<level l>(x: &Rational, y: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.mean x.now y) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.mean x.now y) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::agm_rational_prec_round_ref_ref(x, &y, prec, rm)
+    }
+
+    /// The AGM of `x` and `y`, to the nearest float of precision `prec`, taking both by reference (Malachite's
+    /// `Float::agm_rational_prec_ref_ref`).
+    pub fn agm_rational_prec_ref_ref<level l>(x: &Rational, y: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.mean x.now y.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::agm_rational_prec_round_ref_ref(x, y, prec, RoundingMode::Nearest)
+    }
+
+    /// The AGM of `x` and `y`, to the nearest float of precision `prec`, taking both by value (Malachite's
+    /// `Float::agm_rational_prec`).
+    pub fn agm_rational_prec<level l>(x: Rational, y: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.mean x y) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::agm_rational_prec_round_ref_ref(&x, &y, prec, RoundingMode::Nearest)
+    }
+
+    /// The AGM of `x` and `y`, to the nearest float of precision `prec`, taking `x` by value and `y` by reference (Malachite's
+    /// `Float::agm_rational_prec_val_ref`).
+    pub fn agm_rational_prec_val_ref<level l>(x: Rational, y: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.mean x y.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::agm_rational_prec_round_ref_ref(&x, y, prec, RoundingMode::Nearest)
+    }
+
+    /// The AGM of `x` and `y`, to the nearest float of precision `prec`, taking `x` by reference and `y` by value (Malachite's
+    /// `Float::agm_rational_prec_ref_val`).
+    pub fn agm_rational_prec_ref_val<level l>(x: &Rational, y: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.mean x.now y) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::agm_rational_prec_round_ref_ref(x, &y, prec, RoundingMode::Nearest)
+    }
+}
+
+impl Float {
+    /// The AGM of `self` and `other`, rounded to `prec` bits by `rm` and fitted into the range, and how the result compares with it (Malachite's
+    /// `Float::agm_float_rational_prec_round_ref_ref`). It is NaN if `self` is NaN or `−∞`, if `∞`
+    /// meets a number that is not above 0, or if a number below 0 meets one that is not 0; otherwise `+0` if either is 0, and `∞` for
+    /// `∞`. In `Exact`, the caller proves that the AGM is a float of precision `prec`.
+    pub fn agm_float_rational_prec_round_ref_ref<level l>(&self, other: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.float_mean self.now other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.float_mean self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (t, n, d) = other.sign_and_parts_ref();
+        let none = n.significant_bits() == 0;
+        match self {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => {
+                if !*s || none || !t {
+                    return (Float::NaN, Ordering::Equal);
+                }
+                (Float::Infinity(true), Ordering::Equal)
+            }
+            Float::Zero(_) => (Float::Zero(true), Ordering::Equal),
+            Float::Finite { sign: s, exponent: e, precision: p, significand: m, .. } => {
+                if none {
+                    return (Float::Zero(true), Ordering::Equal);
+                }
+                if !*s || !t {
+                    return (Float::NaN, Ordering::Equal);
+                }
+                if is_equal(self.partial_cmp_rational(other)) {
+                    return Float::round_ratio(true, n, d, 0, prec, rm);
+                }
+                let w = *p as i128 + ((64 - *p % 64) % 64) as i128;
+                if w >= 1 << 56 {
+                    out_of_memory();
+                }
+                Float::agm_ratio(m, &Natural::Small(1), *e as i128 - w, n, d, 0, prec, rm)
+            }
+        }
+    }
+
+    /// The AGM of `self` and `other`, rounded to `prec` bits by `rm`, taking both by value (Malachite's
+    /// `Float::agm_float_rational_prec_round`).
+    pub fn agm_float_rational_prec_round<level l>(self, other: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.float_mean self other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.float_mean self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).agm_float_rational_prec_round_ref_ref(&other, prec, rm)
+    }
+
+    /// The AGM of `self` and `other`, rounded to `prec` bits by `rm`, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::agm_float_rational_prec_round_val_ref`).
+    pub fn agm_float_rational_prec_round_val_ref<level l>(self, other: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.float_mean self other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.float_mean self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).agm_float_rational_prec_round_ref_ref(other, prec, rm)
+    }
+
+    /// The AGM of `self` and `other`, rounded to `prec` bits by `rm`, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::agm_float_rational_prec_round_ref_val`).
+    pub fn agm_float_rational_prec_round_ref_val<level l>(&self, other: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.float_mean self.now other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.float_mean self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.agm_float_rational_prec_round_ref_ref(&other, prec, rm)
+    }
+
+    /// Replaces `self` by the AGM of `self` and `other`, rounded to `prec` bits by `rm`, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::agm_float_rational_prec_round_assign`).
+    pub fn agm_float_rational_prec_round_assign<level l>(&mut self, other: Rational, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.float_mean self.old other) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.float_mean self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.agm_float_rational_prec_round_ref_ref(&other, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// Replaces `self` by the AGM of `self` and `other`, rounded to `prec` bits by `rm`, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::agm_float_rational_prec_round_assign_ref`).
+    pub fn agm_float_rational_prec_round_assign_ref<level l>(&mut self, other: &Rational, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.AgmRational.float_mean self.old other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.AgmRational.float_mean self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.agm_float_rational_prec_round_ref_ref(other, prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The AGM of `self` and `other` to the nearest float of precision `prec`, taking both by reference (Malachite's
+    /// `Float::agm_float_rational_prec_ref_ref`).
+    pub fn agm_float_rational_prec_ref_ref<level l>(&self, other: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.float_mean self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.agm_float_rational_prec_round_ref_ref(other, prec, RoundingMode::Nearest)
+    }
+
+    /// The AGM of `self` and `other` to the nearest float of precision `prec`, taking both by value (Malachite's
+    /// `Float::agm_float_rational_prec`).
+    pub fn agm_float_rational_prec<level l>(self, other: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.float_mean self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).agm_float_rational_prec_ref_ref(&other, prec)
+    }
+
+    /// The AGM of `self` and `other` to the nearest float of precision `prec`, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::agm_float_rational_prec_val_ref`).
+    pub fn agm_float_rational_prec_val_ref<level l>(self, other: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.float_mean self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).agm_float_rational_prec_ref_ref(other, prec)
+    }
+
+    /// The AGM of `self` and `other` to the nearest float of precision `prec`, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::agm_float_rational_prec_ref_val`).
+    pub fn agm_float_rational_prec_ref_val<level l>(&self, other: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.float_mean self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.agm_float_rational_prec_ref_ref(&other, prec)
+    }
+
+    /// Replaces `self` by the AGM of `self` and `other`, to the nearest float of precision `prec`, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::agm_float_rational_prec_assign`).
+    pub fn agm_float_rational_prec_assign<level l>(&mut self, other: Rational, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.float_mean self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.agm_float_rational_prec_ref_ref(&other, prec);
+        *self = r;
+        o
+    }
+
+    /// Replaces `self` by the AGM of `self` and `other`, to the nearest float of precision `prec`, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::agm_float_rational_prec_assign_ref`).
+    pub fn agm_float_rational_prec_assign_ref<level l>(&mut self, other: &Rational, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.AgmRational.float_mean self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.agm_float_rational_prec_ref_ref(other, prec);
+        *self = r;
+        o
+    }
+
+    /// The AGM of `self` and `other`, rounded by `rm` to the float's precision, taking both by reference (Malachite's
+    /// `Float::agm_float_rational_round_ref_ref`).
+    pub fn agm_float_rational_round_ref_ref<level l>(&self, other: &Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.AgmRational.float_mean self.now other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm true (specs.AgmRational.float_mean self.now other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.agm_float_rational_prec_round_ref_ref(other, self.prec_or_one(), rm)
+    }
+
+    /// The AGM of `self` and `other`, rounded by `rm` to the float's precision, taking both by value (Malachite's
+    /// `Float::agm_float_rational_round`).
+    pub fn agm_float_rational_round<level l>(self, other: Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.AgmRational.float_mean self other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm true (specs.AgmRational.float_mean self other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).agm_float_rational_round_ref_ref(&other, rm)
+    }
+
+    /// The AGM of `self` and `other`, rounded by `rm` to the float's precision, taking `self` by value and `other` by reference (Malachite's
+    /// `Float::agm_float_rational_round_val_ref`).
+    pub fn agm_float_rational_round_val_ref<level l>(self, other: &Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.AgmRational.float_mean self other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm true (specs.AgmRational.float_mean self other.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).agm_float_rational_round_ref_ref(other, rm)
+    }
+
+    /// The AGM of `self` and `other`, rounded by `rm` to the float's precision, taking `self` by reference and `other` by value (Malachite's
+    /// `Float::agm_float_rational_round_ref_val`).
+    pub fn agm_float_rational_round_ref_val<level l>(&self, other: Rational, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.AgmRational.float_mean self.now other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm true (specs.AgmRational.float_mean self.now other) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.agm_float_rational_round_ref_ref(&other, rm)
+    }
+
+    /// Replaces `self` by the AGM of `self` and `other`, rounded by `rm` to `self`'s precision, taking `other` by value; how the result compares with
+    /// the exact value (Malachite's `Float::agm_float_rational_round_assign`).
+    pub fn agm_float_rational_round_assign<level l>(&mut self, other: Rational, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.AgmRational.float_mean self.old other) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm true (specs.AgmRational.float_mean self.old other) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.agm_float_rational_round_ref_ref(&other, rm);
+        *self = r;
+        o
+    }
+
+    /// Replaces `self` by the AGM of `self` and `other`, rounded by `rm` to `self`'s precision, taking `other` by reference; how the result compares with
+    /// the exact value (Malachite's `Float::agm_float_rational_round_assign_ref`).
+    pub fn agm_float_rational_round_assign_ref<level l>(&mut self, other: &Rational, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.AgmRational.float_mean self.old other.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm true (specs.AgmRational.float_mean self.old other.now) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.agm_float_rational_round_ref_ref(other, rm);
+        *self = r;
+        o
+    }
+}
+
+impl<level l> Agm<l, Rational> for Float where l >= 1 {
+    type Output = Float;
+
+    ghost agm_gives = { λ a b result. specs.AgmRational.FloatAgmGives a b result };
+
+    /// The AGM to the nearest float of the float's precision (Malachite's `Float::agm` of a `Rational`).
+    fn agm(self, other: Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).agm_float_rational_round_ref_ref(&other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Agm<l, &'a Rational> for Float where l >= 1 {
+    type Output = Float;
+
+    ghost agm_gives = { λ a b result. specs.AgmRational.FloatAgmGives a b.now result };
+
+    /// The AGM to the nearest float of the float's precision (Malachite's `Float::agm` of a `Rational`).
+    fn agm(self, other: &'a Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).agm_float_rational_round_ref_ref(other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Agm<l, Rational> for &'a Float where l >= 1 {
+    type Output = Float;
+
+    ghost agm_gives = { λ a b result. specs.AgmRational.FloatAgmGives a.now b result };
+
+    /// The AGM to the nearest float of the float's precision (Malachite's `Float::agm` of a `Rational`).
+    fn agm(self, other: Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.agm_float_rational_round_ref_ref(&other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, 'b, level l> Agm<l, &'b Rational> for &'a Float where l >= 1 {
+    type Output = Float;
+
+    ghost agm_gives = { λ a b result. specs.AgmRational.FloatAgmGives a.now b.now result };
+
+    /// The AGM to the nearest float of the float's precision (Malachite's `Float::agm` of a `Rational`).
+    fn agm(self, other: &'b Rational) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.agm_float_rational_round_ref_ref(other, RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> AgmAssign<l, Rational> for Float where l >= 1 {
+    ghost agm_assign_gives = { λ a b result. specs.AgmRational.FloatAgmGives a b result };
+
+    /// Replaces `self` by the AGM, to the nearest float of `self`'s precision (Malachite's `Float::agm_assign` of a `Rational`).
+    fn agm_assign(&mut self, other: Rational)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.agm_float_rational_round_assign(other, RoundingMode::Nearest);
+    }
+}
+
+impl<'a, level l> AgmAssign<l, &'a Rational> for Float where l >= 1 {
+    ghost agm_assign_gives = { λ a b result. specs.AgmRational.FloatAgmGives a b.now result };
+
+    /// Replaces `self` by the AGM, to the nearest float of `self`'s precision (Malachite's `Float::agm_assign` of a `Rational`).
+    fn agm_assign(&mut self, other: &'a Rational)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.agm_float_rational_round_assign_ref(other, RoundingMode::Nearest);
+    }
+}

@@ -1,0 +1,171 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The root of a fraction (`src/sqrt_rational.rt`'s `sqrt_ratio`). For `M / D = (n / d) / 4^k` and `q = ⌊√⌊M / D⌋⌋`, it is
+-- `q² D ≤ M < (q + 1)² D`, with equality only if `D` divides `M` and the quotient is a square. So `lemmas/Sqrt.antt` applies:
+-- `2 q` plus a sticky bit rounds as the root does.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.base.types use rounding-RoundingMode
+from Rattle.big_exponent_float.specs.Lemmas.Convert use sf-signed
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-mul
+from Rattle.big_exponent_float.specs.Lemmas.Scale use pow2-back
+from Rattle.big_exponent_float.specs.Lift use RoundsNum
+from Rattle.big_exponent_float.specs.Target use is-float, scaled
+from Rattle.big_exponent_float.specs.Value use BigFloat, pow2
+from Rattle.core.specs.Traits.Cmp use Ordering
+from Rattle.float.specs.Lemmas.Ratio use fraction-pos
+from Rattle.float.specs.Lemmas.ReciprocalSqrt use inv-root
+from Rattle.float.specs.Lemmas.Sqrt use Radicand, root-float, root-rounds
+from Rattle.float.specs.Range use FitsVal, allows_exact
+from Rattle.float.specs.Value use FloatModel
+from Rattle.rational.specs.Value use signed_fraction
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.Decide use dec_le
+from native.Nat use div-add-mod', mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-pos, mul_assoc, mul_comm, pow-add
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌//◌
+from reals.Analysis.Sqrt use inv_sqrt, sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- the two scales
+
+fraction-back : (n d : ℕ) → 0 < d → nat d *ℚ (n // d) ≡ nat n
+fraction-back n d dp = frac-mul d 1 n d ∙ frac-eq (d * n) (1 * d) n 1 (omega dp) omega (omega (mul_comm d n))
+
+-- `4^j 2^(−j) 2^(−j) = 1`.
+units : (j : ℕ) → nat (2 ^ (2 * j)) *ℚ (pow2 (neg_ℤ (pos j)) *ℚ pow2 (neg_ℤ (pos j))) ≡ Q.𝟙
+units j =
+    let U = pow2 (pos j) in
+    let V = pow2 (neg_ℤ (pos j)) in
+    let one : U *ℚ V ≡ Q.𝟙 = pow2-back (pos j) in
+    let two : nat (2 ^ (2 * j)) ≡ U *ℚ U =
+        ap (λ x. nat (2 ^ x)) {x = 2 * j} {y = j + j} omega ∙ ap nat (pow-add 2 j j) ∙ Q.nat-mul (2 ^ j) (2 ^ j) in
+    ap (λ x. x *ℚ (V *ℚ V)) two ∙ Q.mul_assoc U U (V *ℚ V)
+      ∙ ap (λ x. U *ℚ x) (sym (Q.mul_assoc U V V) ∙ ap (λ x. x *ℚ V) one ∙ Q.mul_comm Q.𝟙 V ∙ Q.mul-one V) ∙ one
+
+pub widened : (n d j : ℕ) → 0 < d → Radicand d (n * 2 ^ (2 * j)) (neg_ℤ (pos j)) (n // d)
+widened n d j dp = record {
+  some = dp;
+  nonneg = Q.//_nonneg n d;
+  scale =
+    let V = pow2 (neg_ℤ (pos j)) in
+    fraction-back n d dp ∙ sym (Q.mul-one (nat n)) ∙ ap (λ x. nat n *ℚ x) (sym (units j)) ∙ sym (Q.mul_assoc (nat n) (nat (2 ^ (2 * j))) (V *ℚ V))
+      ∙ ap (λ x. x *ℚ (V *ℚ V)) (sym (Q.nat-mul n (2 ^ (2 * j))));
+}
+
+pub narrowed : (n d j : ℕ) → 0 < d → Radicand (d * 2 ^ (2 * j)) n (pos j) (n // d)
+narrowed n d j dp = record {
+  some = mul-pos {m = d} {n = 2 ^ (2 * j)} dp (two-pow-pos (2 * j));
+  nonneg = Q.//_nonneg n d;
+  scale =
+    let P = nat (2 ^ (2 * j)) in
+    let two : P ≡ pow2 (pos j) *ℚ pow2 (pos j) =
+        ap (λ x. nat (2 ^ x)) {x = 2 * j} {y = j + j} omega ∙ ap nat (pow-add 2 j j) ∙ Q.nat-mul (2 ^ j) (2 ^ j) in
+    ap (λ x. x *ℚ (n // d)) (Q.nat-mul d (2 ^ (2 * j)) ∙ Q.mul_comm (nat d) P) ∙ Q.mul_assoc P (nat d) (n // d)
+      ∙ ap (λ x. P *ℚ x) (fraction-back n d dp) ∙ Q.mul_comm P (nat n) ∙ ap (λ x. nat n *ℚ x) two;
+}
+
+-- ---- the integers
+
+-- Enough bits in `M` above those of `D`.
+pub wide : (p D M a b : ℕ) → D < 2 ^ a → 2 ^ b ≤ M → 2 * p + a ≤ b → 2 ^ (2 * p) * D ≤ M
+wide p D M a b dl ml h =
+    let one : 2 ^ (2 * p) * D ≤ 2 ^ (2 * p) * 2 ^ a = mul-le-mul_left (2 ^ (2 * p)) (omega dl) in
+    omega (one, pow-add 2 (2 * p) a, two-pow-le-two-pow (2 * p + a) b h, ml)
+
+-- What the code has of `M / D`.
+pub record Rooted (D M p x r q s : ℕ) (g : Bool) : Type 0 where
+  pub den : 0 < D
+  pub quotient : x ≡ M / D
+  pub rest : r ≡ M % D
+  pub below : q * q ≤ x
+  pub above : x < (q + 1) * (q + 1)
+  pub large : 2 ^ (2 * p) * D ≤ M
+  pub inexact : g ≡ not (eqb r 0 && eqb (q * q) x)
+  pub sticky : s ≡ q * 2 ^ 1 + cond g 1 0
+
+mod _ (D M p x r q s : ℕ) (g : Bool) (T : Rooted D M p x r q s g) where
+  whole-is : M ≡ x * D + r
+  whole-is = rw (T.quotient, T.rest) (sym (div-add-mod' M D))
+
+  rest-small : r < D
+  rest-small = rw T.rest (mod-lt M T.den)
+
+  lower : q * q * D ≤ M
+  lower = omega (whole-is, mul-le-mul_right D T.below)
+
+  upper : M < (q + 1) * (q + 1) * D
+  upper =
+      let a : (x + 1) * D ≤ (q + 1) * (q + 1) * D = mul-le-mul_right D (omega T.above) in
+      omega (whole-is, rest-small, a)
+
+  size : 2 ^ p ≤ q
+  size = elim (dec_le (2 ^ p) q) [
+        yes h ↦ h
+      | no h ↦
+          let a : (q + 1) * (q + 1) ≤ 2 ^ p * 2 ^ p = (let l : q + 1 ≤ 2 ^ p = omega h in mul-le-mul l l) in
+          let b : 2 ^ (2 * p) ≡ 2 ^ p * 2 ^ p = ap (λ x. 2 ^ x) {x = 2 * p} {y = p + p} omega ∙ pow-add 2 p p in
+          let c : (x + 1) * D ≤ 2 ^ (2 * p) * D = mul-le-mul_right D (omega (a, b, T.above)) in
+          absurd (omega (c, T.large, whole-is, rest-small))
+      ]
+
+  exact-when : g ≡ not (eqb (q * q * D) M)
+  exact-when = T.inexact ∙ ap not (go (eqb r 0) refl (eqb (q * q) x) refl)
+    where
+      go : (a : Bool) → eqb r 0 ≡ a → (b : Bool) → eqb (q * q) x ≡ b → eqb r 0 && eqb (q * q) x ≡ eqb (q * q * D) M
+      go true ea true eb =
+          let r0 : r ≡ 0 = grind only (ea) in
+          let qx : q * q ≡ x = grind only (eb) in
+          let e : q * q * D ≡ M = ap (λ t. t * D) qx ∙ omega (whole-is, r0) in
+          rw (ea, eb) (grind only (e))
+      go true ea false eb =
+          let ne : q * q < x = let n : ¬ (q * q ≡ x) = grind only (eb) in omega (n, T.below) in
+          let a : (q * q + 1) * D ≤ x * D = mul-le-mul_right D (omega ne) in
+          let l : q * q * D < M = omega (a, whole-is, T.den) in
+          rw (ea, eb) (grind only (l))
+      go false ea b eb =
+          let rp : 0 < r = grind only (ea) in
+          let l : q * q * D < M = omega (mul-le-mul_right D T.below, whole-is, rp) in
+          rw ea (grind only (l))
+
+  mod _ (k : ℤ) (v : ℚ) (S : Radicand D M k v) (one : 1 ≤ p) where
+    code-is : scaled {R = ℝ} s (k -ℤ pos 1) ≡ rat (signed_fraction true s 1 *ℚ pow2 (k -ℤ pos 1))
+    code-is = ap (λ x. rat (x *ℚ pow2 (k -ℤ pos 1))) (sym (sf-signed true s 1))
+
+    w-is : k ≡ (k -ℤ pos 1) +ℤ pos 1
+    w-is = grind
+
+    over : (rm : rounding-RoundingMode) (b : BigFloat) (o : Ordering) → RoundsNum {R = ℝ} p rm (rat (signed_fraction true s 1 *ℚ pow2 (k -ℤ pos 1))) b o
+        → RoundsNum {R = ℝ} p rm (sqrt (rat v)) b o
+    over rm b o a =
+        root-rounds D M k v S q 1 s g (k -ℤ pos 1) omega w-is lower upper exact-when T.sticky p rm b o one size
+          (subst (λ x. RoundsNum {R = ℝ} p rm x b o) (sym code-is) a)
+
+    pub root-allowed : (rm : rounding-RoundingMode) → allows_exact p rm (some (fin (sqrt (rat v))))
+        → allows_exact p rm (some (fin (rat (signed_fraction true s 1 *ℚ pow2 (k -ℤ pos 1)))))
+    root-allowed rm f h =
+        let e = f h in
+        ( subst (λ x. is-float {R = ℝ} p (fin x)) code-is (root-float D M k v S q 1 s g (k -ℤ pos 1) omega w-is lower upper exact-when T.sticky p one size e.0)
+        , λ b ok a. e.1 b ok (over rm b.0 b.1 a) )
+
+    pub root-fits : (rm : rounding-RoundingMode) (zs : Bool) (z : FloatModel × Ordering)
+        → FitsVal {R = ℝ} p rm zs (some (fin (rat (signed_fraction true s 1 *ℚ pow2 (k -ℤ pos 1))))) z
+        → FitsVal {R = ℝ} p rm zs (some (fin (sqrt (rat v)))) z
+    root-fits rm zs z (b, a, e, ok) =
+        (b, over rm b.0 b.1 a, e, ok)
+
+-- ---- the reciprocal
+
+pub reciprocal-is : (n d : ℕ) → 0 < n → 0 < d → inv_sqrt (signed_fraction true n d) ≡ sqrt (rat (d // n))
+reciprocal-is n d np dp =
+    ap inv_sqrt (sf-signed true n d) ∙ inv-root (n // d) (d // n) (fraction-pos n d np dp)
+      (frac-mul n d d n ∙ frac-eq (n * d) (d * n) 1 1 (mul-pos {m = d} {n = n} dp np) omega (omega (mul_comm n d)))
