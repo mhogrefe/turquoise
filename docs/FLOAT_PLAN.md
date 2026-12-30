@@ -372,13 +372,13 @@ Next, in order:
     would round twice; Malachite's functions of these names give the exact result, rounded once. `Float` with `Rational`: the sum,
     difference, product and quotient, and the quotient the other way, with their operators; `max_rational` and `min_rational`; `add_mul_rational`,
     `sub_mul_rational`, `mul_add_mul_rational` and `mul_sub_mul_rational`; `agm_float_rational`. Of rationals alone: `sqrt_rational`,
-    `reciprocal_sqrt_rational`, `exp_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
+    `reciprocal_sqrt_rational`, `exp_rational`, `ln_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
     five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Two choices: `Rational - Float` of
     equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`), and no function panics on long operands.
-    A new function of a float gets its rational variants in the same step, `ln` first.
+    A new function of a float gets its rational variants in the same step, as `ln` did.
     `BigExponentFloat` has the same functions in Malachite. Turquoise's has no arithmetic yet, so they wait for it; the core
     (`round_ratio`, `add_scaled`) works on parts with an `i128` exponent, and needs only another last step.
-30. **Next**: Elementary functions: `π`, `ln 2`, `exp`, `ln`, each by the fastest algorithm known, not Azurite's where that
+30. **Done**: Elementary functions: `π`, `ln 2`, `exp`, `ln` and the AGM, each by the fastest algorithm known, not Azurite's where that
    is slower, however hard the proof is:
    - **`π`: Chudnovsky's series by binary splitting**, about 47 bits a term. Azurite sums Machin's formula (4.6 bits a
      term for `arctan(1/5)`) and doesn't prove Chudnovsky's identity (its `Theory/Chudnovsky` is another theorem, on algebraic
@@ -471,7 +471,6 @@ Next, in order:
      `exp_fixed-near`, `exp-positive`, `exp-negative` and `rest-bounds` (`0 ≤ r ≤ 3/4`) in `float/lemmas/ExpFixed.antt`. `k` depends on `x` alone, so all tries come close to one
      number. **Done**: the function (`float/src/exp.rt`), with overflow, underflow and tiny `x` answered
      without computing, and the retry loop, which ends by `exp-rat_apart`. It agrees with Malachite in five rounding modes on 41,000 numbers (`benches/float_exp`).
-     **Next**: `ln`.
    - **AGM** (`agm`, with Malachite's forms for two operands). Malachite, run as a black box, gives NaN if either operand is NaN;
      `+0` if either is a zero and the other finite, even negative; NaN for a zero with an infinity and for a negative operand otherwise;
      `+∞` for `+∞` with a positive number; and `x` for `agm(x, x)`, rounded. **Done**: the definition in the logic
@@ -510,8 +509,18 @@ Next, in order:
        every function has `total_if { ⊤ }`. Until 2026-12-29 the functions promised to end only if the AGM was apart from every
        rational. The loop's measure comes from its cap of 50 tries; the theorem is what `agm_rounded` asks of its
        caller before it promises to end.
-   - **`ln`**: argument reduction and the `atanh` series at low precision; the AGM above that, which needs its definition,
-     its convergence and its link to `ln` in the logic. The AGM is a public function too.
+   - **`ln`**: **done** (`float/src/ln.rt`, `ln_fixed.rt`, `ln_rational.rt`), in all of Malachite's forms, of floats and of rationals,
+     and it ends for all operands. The plan was the AGM at high precision; measurement decided against it. With `π` and `ln 2` free, the
+     AGM took 42 µs at 2048 bits, 1384 at 16384, 11341 at 65536 and 421626 at 1048576, where one exponential and a short series take 24, 917, 6791
+     and 271507. So `ln x = y + 2 artanh ((x − exp y) / (x + exp y))` from a `y` with 1/8 or 1/16 of the bits, at every precision, and
+     neither constant is needed. Next to 1 the series alone is used. It agrees with Malachite in five rounding modes on 33,000 floats and 36,000 rationals
+     (`benches/float_ln`, `benches/float_of_rational`).
+   - **What the contracts of a special function say.** The public one is always the correctly rounded real value. Internal ones are real
+     error bounds (`Near x B B w n`: `n` is within `B` units of `2^w · x`), not integer formulas that mirror the code. An integer spec is
+     a step of a proof, to be kept inside one module; for functions whose algorithm branches a lot, or changes, there will be none. A retry
+     loop needs none either: `lemmas/TriesNear.antt` ends it from three facts, that each failed try was within a bound of one real number,
+     that this number has a bounded size, and that it is apart from every rational. `ln_fixed` still has an integer spec, private
+     to it, and so does `exp`, which can move to this style.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from

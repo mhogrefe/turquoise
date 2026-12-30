@@ -1,0 +1,300 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `ln` in fixed point (`src/ln_fixed.rt`) computes what `specs/LnFixed.antt` says. The numbers are in `lemmas/LnRatio.antt` and
+-- `lemmas/LnFixed.antt`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod LnFixed ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.float.crate.needs use
+    ln_fixed-horner-loop-j-init-goal, ln_fixed-horner-loop-j-preserved-goal, ln_fixed-ln_fixed-loop-i-init-goal,
+    ln_fixed-ln_fixed-loop-i-preserved-goal, ln_fixed-ln_fixed-overflow_mul-next-goal, ln_fixed-ln_fixed-overflow_shr-next-goal, ln_fixed-ln_fixed-returns-goal,
+    ln_fixed-ln_fixed-step-y-requires-clause-v_small-goal, ln_fixed-ln_fixed-step-y-requires-clause-y_small-goal,
+    ln_fixed-log_series-div-t-allowed-goal, ln_fixed-log_series-returns-goal, ln_fixed-log_series-returns-then-bn-eq0-goal,
+    ln_fixed-moved-returns-goal, ln_fixed-refined-returns-goal, ln_fixed-step-moved-requires-goal, ln_fixed-step-returns-goal
+from Rattle.float.crate.proofs.ExpFixed use bits-is, down-shift, is, isn't, up-shift
+from Rattle.float.specs.ExpFixed use bits, exp_fixed, exponent
+from Rattle.float.specs.Lemmas.ExpFixed use bits-above, bits-exact, bits-small
+from Rattle.float.specs.Lemmas.LnRatio use bits-below
+from Rattle.float.specs.LnFixed use Fits, by_length, climb, cut, lead, ln_fixed, log_series, moved, places, quotient, refined, step, steps, stride, sums
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, ltb
+from native.Nat use div-add-mod', mod-lt, mul-le-mul_left, mul-le-mul_right
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- Horner's rule
+pub ln_fixed-horner-loop-j-init {𝓁} : ln_fixed-horner-loop-j-init-goal {𝓁}
+unfolding sums
+ln_fixed-horner-loop-j-init known =
+    let a = known.args in
+    (omega, sym (ap (λ m. sums a.q.now a.v a.r (suc a.n) m) {x = a.n - a.n} {y = 0} omega))
+
+one-more : (q v r n j s s' : ℕ) → 0 < j → j ≤ n → s ≡ sums q v r (suc j) (n - j)
+    → s' ≡ (2 ^ (v - 2 * r * j) / (2 * j + 1) + s) * (q / 2 ^ (2 * r * (j - 1))) / 2 ^ (v - 2 * r * j) → s' ≡ sums q v r (suc (j - 1)) (n - (j - 1))
+unfolding sums
+one-more q v r n zero s s' jp jn e f = absurd omega
+one-more q v r n (suc i) s s' jp jn e f =
+    f ∙ ap (λ t. (2 ^ (v - 2 * r * suc i) / (2 * suc i + 1) + t) * (q / 2 ^ (2 * r * (suc i - 1))) / 2 ^ (v - 2 * r * suc i)) e
+      ∙ ap (λ k. sums q v r (suc k) (suc (n - suc i))) {x = i} {y = suc i - 1} omega
+      ∙ ap (λ m. sums q v r (suc (suc i - 1)) m) {x = suc (n - suc i)} {y = n - (suc i - 1)} omega
+
+pub ln_fixed-horner-loop-j-preserved {𝓁} : ln_fixed-horner-loop-j-preserved-goal {𝓁}
+ln_fixed-horner-loop-j-preserved known =
+    let a = known.args in
+    let I = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let j' = known.j.result in
+    let ue : known.u.result ≡ a.v - 2 * a.r * j = known.u.is in
+    let ce = known.add-c.ensures.value ∙ ap (λ t. t + known.loop-j.s) (known.div.ensures.value.1 ∙ ap (λ t. t / (2 * j + 1)) (known.shl.ensures.value ∙ omega ∙ ap (λ t. 2 ^ t) ue)) in
+    let se = known.shr-s.ensures.value ∙ ap₂ (λ x y. x / 2 ^ y) (known.mul.ensures.value ∙ ap₂ (λ x y. x * y) ce known.shr.ensures.value) ue in
+    let l = one-more a.q.now a.v a.r a.n j known.loop-j.s known.shr-s.result known.loop-j-test.is I.0 I.1 se in
+    (omega (I.0, known.j.is), l ∙ sym (ap (λ i. sums a.q.now a.v a.r (suc i) (a.n - i)) known.j.is))
+
+pub ln_fixed-refined-returns {𝓁} : ln_fixed-refined-returns-goal {𝓁}
+unfolding refined
+ln_fixed-refined-returns known =
+    let a = known.args in
+    let W = 2 ^ (a.v - 2 * a.r) in
+    let xe = known.shr-x.ensures.value in
+    let qe = known.shr-q.ensures.value ∙ ap (λ t. t / W) (known.square.ensures.value ∙ ap₂ (λ x y. x * y) xe xe) in
+    let he = known.horner-h.ensures.value ∙ ap₂ (λ q n. sums q a.v a.r 1 n) qe known.n.is in
+    let ue = known.shr-2.ensures.value ∙ ap (λ t. t / W) (known.mul.ensures.value ∙ ap₂ (λ x y. x * y) xe (known.shr.ensures.value ∙ ap (λ t. t / 2 ^ a.r) he)) in
+    known.shl.ensures.value ∙ ap (λ t. t * 2) (known.add.ensures.value ∙ ap (λ t. a.t + t) ue)
+
+-- ---- the quotient
+pub ln_fixed-log_series-returns-then-bn-eq0 {𝓁} : ln_fixed-log_series-returns-then-bn-eq0-goal {𝓁}
+unfolding log_series
+ln_fixed-log_series-returns-then-bn-eq0 known =
+    let a = known.args in
+    let z : a.num.now ≡ 0 = omega (known.significant_bits-bn.ensures.below, ap (λ b. 2 ^ b) known.if-bn-eq0.is) in
+    sym (ap (λ b. cond b 0 (by_length (quotient a.num.now a.den.now a.v (lead a.num.now a.den.now a.v)) a.v (lead a.num.now a.den.now a.v))) (zero-is _ z))
+  where
+    zero-is : (n : ℕ) → n ≡ 0 → eqb n 0 ≡ true
+    zero-is n h = grind
+
+-- How far the shorter of the two lengths is from the longer, in the spec's words.
+lead-is : (num den v bn bd g r : ℕ) → bn ≡ bits num → bd ≡ bits den → g ≡ bd - (bn + 3) + 1 → ((g < v) × (r ≡ g)) ⊎ ((v ≤ g) × (r ≡ v)) → r ≡ lead num den v
+unfolding lead
+lead-is num den v bn bd g r ne de ge h =
+    let e : g ≡ bits den - bits num - 3 + 1 = omega (ne, de, ge) in
+    pick _ e h
+  where
+    pick : (G : ℕ) → g ≡ G → ((g < v) × (r ≡ g)) ⊎ ((v ≤ g) × (r ≡ v)) → r ≡ cond (ltb G v) G v
+    pick G e h = grind only (e, h)
+
+-- Some bits of `den` are left.
+some-left : (den k b : ℕ) → 1 ≤ den → b ≡ bits den → 1 ≤ den / 2 ^ (b - (k + 8))
+some-left den k b h be =
+    let c = b - (k + 8) in
+    let l : 2 ^ c ≤ den = omega (bits-below den h, two-pow-le-two-pow c (bits den - 1) (omega (be, below-one den h))) in
+    let d = div-add-mod' den (2 ^ c) in
+    let m = mod-lt den {m = 2 ^ c} (two-pow-pos c) in
+    at-least (den / 2 ^ c) (2 ^ c) d m l
+  where
+    below-one : (n : ℕ) → 1 ≤ n → 1 ≤ bits n
+    below-one n h = omega (bits-small-one n h)
+      where
+        bits-small-one : (n : ℕ) → 1 ≤ n → 1 ≤ bits n
+        bits-small-one n h =
+            let cases : (1 ≤ bits n) ⊎ (bits n ≡ 0) = omega in
+            elim cases [ inl c ↦ c | inr z ↦ absurd (omega (h, bits-above n, ap (λ b. 2 ^ b) z)) ]
+    at-least : (q D : ℕ) → {n : ℕ} → q * D + n % D ≡ n → n % D < D → D ≤ n → 1 ≤ q
+    at-least zero D d m l = absurd (omega (d, m, l))
+    at-least (suc q) D d m l = omega
+
+pub ln_fixed-log_series-div-t-allowed {𝓁} : ln_fixed-log_series-div-t-allowed-goal {𝓁}
+ln_fixed-log_series-div-t-allowed known h =
+    let a = known.args in
+    let bd = bits-exact a.den.now _ known.significant_bits-bd.ensures.below known.significant_bits-bd.ensures.needed in
+    absurd (omega (h, known.shr.ensures.value ∙ ap (λ c. a.den.now / 2 ^ c) known.saturating_sub-cut.ensures.value,
+      some-left a.den.now (a.v - known.if-gap-v.r) known.significant_bits-bd.result known.requires.unnamed-1 bd))
+
+pub ln_fixed-log_series-returns {𝓁} : ln_fixed-log_series-returns-goal {𝓁}
+unfolding log_series by_length quotient cut
+ln_fixed-log_series-returns known =
+    let a = known.args in
+    let num = a.num.now in
+    let den = a.den.now in
+    let bn = bits-exact num _ known.significant_bits-bn.ensures.below known.significant_bits-bn.ensures.needed in
+    let bd = bits-exact den _ known.significant_bits-bd.ensures.below known.significant_bits-bd.ensures.needed in
+    let r = known.if-gap-v.r in
+    let c = known.saturating_sub-cut.result in
+    let re : r ≡ lead num den a.v = lead-is num den a.v _ _ known.gap.result r bn bd (known.gap.is ∙ ap (λ t. t + 1) known.saturating_sub.ensures.value)
+        (elim known.if-gap-v.branch [ inl way ↦ inl (way.if-gap-v.is, way.r-is ∙ way.r.is) | inr way ↦ inr (way.if-gap-v.is, way.r-is) ]) in
+    let ce : c ≡ bits den - (a.v - r + 8) = known.saturating_sub-cut.ensures.value ∙ ap (λ b. b - (a.v - r + 8)) bd in
+    let te : known.if-v-cut.top ≡ num * 2 ^ a.v / 2 ^ c = elim known.if-v-cut.branch [
+        inl way ↦ way.top-is ∙ way.shl-top.ensures.value ∙ up-shift num c a.v way.if-v-cut.is
+      | inr way ↦ way.top-is ∙ way.shr-top.ensures.value ∙ down-shift num c a.v (omega way.if-v-cut.is)
+      ] in
+    let qe : known.div-t.result ≡ quotient num den a.v r =
+        known.div-t.ensures.value.1 ∙ ap₂ (λ x y. x / y) te known.shr.ensures.value ∙ ap (λ c. num * 2 ^ a.v / 2 ^ c / (den / 2 ^ c)) ce in
+    let some : eqb num 0 ≡ false = not-zero num known.significant_bits-bn.result known.if-bn-eq0.is (known.significant_bits-bn.ensures.needed) in
+    let last : known.if-r-v.value ≡ by_length (known.div-t.result) a.v r = elim known.if-r-v.branch [
+        inl way ↦ way.value-is ∙ way.shl.ensures.value ∙ omega ∙ sym (ap (λ b. cond b (known.div-t.result * 2) (refined known.div-t.result a.v r)) (is a.v (3 * r) way.if-r-v.is))
+      | inr way ↦ way.value-is ∙ way.refined.ensures.value ∙ sym (ap (λ b. cond b (known.div-t.result * 2) (refined known.div-t.result a.v r)) (isn't a.v (3 * r) way.if-r-v.is))
+      ] in
+    last ∙ ap (λ q. by_length q a.v r) qe ∙ ap (λ r. by_length (quotient num den a.v r) a.v r) re
+      ∙ sym (ap (λ b. cond b 0 (by_length (quotient num den a.v (lead num den a.v)) a.v (lead num den a.v))) some)
+  where
+    not-zero : (n b : ℕ) → ¬ (b ≡ 0) → (0 < b → 2 ^ (b - 1) ≤ n) → eqb n 0 ≡ false
+    not-zero n b h k =
+        let p : 0 < b = omega in
+        let l : 1 ≤ n = omega (k p, two-pow-pos (b - 1)) in
+        grind only (l)
+
+pub ln_fixed-moved-returns {𝓁} : ln_fixed-moved-returns-goal {𝓁}
+unfolding moved
+ln_fixed-moved-returns known =
+    let a = known.args in
+    let x = a.a.now in
+    let y = a.b.now in
+    let de = known.add-den.ensures.value in
+    elim known.if-at_least.branch [
+      inl way ↦
+        way.value-is ∙ way.add.ensures.value ∙ ap (λ t. a.y + t) (way.log_series.ensures.value ∙ ap₂ (λ p q. log_series p q a.v) way.sub.ensures.value.1 de)
+          ∙ sym (ap (λ b. cond b (a.y + log_series (x - y) (x + y) a.v) (a.y - log_series (y - x) (x + y) a.v)) (is y x (known.at_least.ensures.yes way.if-at_least.is)))
+    | inr way ↦
+        way.value-is ∙ way.saturating_sub.ensures.value ∙ ap (λ t. a.y - t) (way.log_series-else-at_least.ensures.value ∙ ap₂ (λ p q. log_series p q a.v) way.sub-else-at_least.ensures.value.1 de)
+          ∙ sym (ap (λ b. cond b (a.y + log_series (x - y) (x + y) a.v) (a.y - log_series (y - x) (x + y) a.v)) (isn't y x (known.at_least.ensures.no way.if-at_least.is)))
+    ]
+
+-- ---- a step
+at-least-one : (q D : ℕ) → {n : ℕ} → q * D + n % D ≡ n → n % D < D → D ≤ n → 1 ≤ q
+at-least-one zero D d m l = absurd (omega (d, m, l))
+at-least-one (suc q) D d m l = omega
+
+pub ln_fixed-step-moved-requires {𝓁} : ln_fixed-step-moved-requires-goal {𝓁}
+ln_fixed-step-moved-requires known =
+    let a = known.args in
+    record { unnamed-1 = elim known.if-up.branch [
+          inl way ↦ omega (way.value-field-0-is, some-of _ _ _ way.shl.ensures.value (left known.shr-u.ensures.value))
+        | inr way ↦ omega (way.value-field-1-is, some-of _ _ _ way.shl-else-up-2.ensures.value (left known.shr-u.ensures.value)) ]; unnamed-2 = known.requires.v_pos; unnamed-3 = omega (known.requires.v_small, known.requires.l_small) }
+  where
+    some-of : (n m s : ℕ) → n ≡ m * 2 ^ s → 1 ≤ m → 1 ≤ n
+    some-of n m s e h = omega (e, mul-le-mul_right (2 ^ s) h, two-pow-pos s)
+    left : {x : ℕ} → x ≡ known.args.u.now / 2 ^ (known.args.l - known.args.v) → 1 ≤ x
+    left {x} e =
+        let D = 2 ^ (known.args.l - known.args.v) in
+        let n = known.args.u.now in
+        let l : D ≤ n = omega (known.requires.u_large, two-pow-le-two-pow (known.args.l - known.args.v) known.args.l omega) in
+        omega (e, at-least-one (n / D) D (div-add-mod' n D) (mod-lt n {m = D} (two-pow-pos _)) l)
+
+pub ln_fixed-step-returns {𝓁} : ln_fixed-step-returns-goal {𝓁}
+unfolding step
+ln_fixed-step-returns known =
+    let a = known.args in
+    let k = exponent a.up a.y.now a.p in
+    let ke = known.exponent-k.ensures.value in
+    let ue = known.shr-u.ensures.value in
+    let ze = known.exp_fixed-z.ensures.value in
+    let P = known.saturating_sub-up_by.ensures.value ∙ ap (λ k. a.e - k) ke in
+    let Q = known.saturating_sub-down_by.ensures.value ∙ ap (λ k. k - a.e) ke in
+    let ye : known.if-v-p.y ≡ a.y.now * 2 ^ (a.v - a.p) / 2 ^ (a.p - a.v) = elim known.if-v-p.branch [
+        inl way ↦ way.y-is ∙ way.shl-y.ensures.value ∙ up-only (a.y.now * 2 ^ (a.v - a.p)) (a.p - a.v) (omega way.if-v-p.is)
+      | inr way ↦ way.y-is ∙ way.shr-y.ensures.value ∙ ap (λ t. t / 2 ^ (a.p - a.v)) (down-only a.y.now (a.v - a.p) (omega way.if-v-p.is))
+      ] in
+    let u' = a.u.now / 2 ^ (a.l - a.v) in
+    let z = exp_fixed a.up a.y.now a.p a.v in
+    let ae : (known.if-up.value-field-0 ≡ cond a.up u' z * 2 ^ (a.e - k)) × (known.if-up.value-field-1 ≡ cond a.up z u' * 2 ^ (k - a.e)) = elim known.if-up.branch [
+        inl way ↦
+          ( way.value-field-0-is ∙ way.shl.ensures.value ∙ ap₂ (λ x y. x * 2 ^ y) (ue ∙ sym (ap (λ b. cond b u' z) way.if-up.is)) P
+          , way.value-field-1-is ∙ way.shl-then-up.ensures.value ∙ ap₂ (λ x y. x * 2 ^ y) (ze ∙ sym (ap (λ b. cond b z u') way.if-up.is)) Q )
+      | inr way ↦
+          ( way.value-field-0-is ∙ way.shl-else-up.ensures.value ∙ ap₂ (λ x y. x * 2 ^ y) (ze ∙ sym (ap (λ b. cond b u' z) way.if-up.is)) P
+          , way.value-field-1-is ∙ way.shl-else-up-2.ensures.value ∙ ap₂ (λ x y. x * 2 ^ y) (ue ∙ sym (ap (λ b. cond b z u') way.if-up.is)) Q )
+      ] in
+    known.moved.ensures.value ∙ ap₂ (λ x y. moved x y known.if-v-p.y a.v) ae.0 ae.1 ∙ ap (λ y. moved (cond a.up u' z * 2 ^ (a.e - k)) (cond a.up z u' * 2 ^ (k - a.e)) y a.v) ye
+  where
+    up-only : (n s : ℕ) → s ≡ 0 → n ≡ n / 2 ^ s
+    up-only n s e = sym (ap (λ s. n / 2 ^ s) e ∙ omega)
+    down-only : (n s : ℕ) → s ≡ 0 → n ≡ n * 2 ^ s
+    down-only n s e = sym (ap (λ s. n * 2 ^ s) e ∙ omega)
+
+-- ---- all steps
+stride-is : (v s : ℕ) → ((v ≤ 9000) × (s ≡ 3)) ⊎ ((9000 < v) × (s ≡ 4)) → s ≡ stride v
+stride-is v s h = grind only (h)
+
+-- One step less: what is left, and what it needs.
+one-less : (up : Bool) (e u v s y p i i' n : ℕ) → i' ≡ i - 1 → 0 < i → ((i' ≡ 0) × (n ≡ v)) ⊎ (¬ (i' ≡ 0) × (n ≡ v / 2 ^ (s * i') + 4)) → Fits up e u v s y p i
+    → (y < 2 ^ (p + 30)) × (1 ≤ n) × (n ≤ v) × Fits up e u v s (step up e u v y p n) n i' × (climb up e u v s y p i ≡ climb up e u v s (step up e u v y p n) n i')
+unfolding Fits climb
+one-less up e u v s y p zero i' n h lt w f = absurd omega
+one-less up e u v s y p (suc i) i' n h lt w f =
+    let a : i ≡ i' = omega h in
+    let b : places v s i ≡ n = ap (places v s) a ∙ sym (next-is i' n w) in
+    ( f.0, subst (λ x. 1 ≤ x) b f.1, subst (λ x. x ≤ v) b f.2
+    , subst (λ x. Fits up e u v s (step up e u v y p n) n x) a (subst (λ x. Fits up e u v s (step up e u v y p x) x i) b f.3)
+    , ap₂ (λ x j. climb up e u v s (step up e u v y p x) x j) b a )
+  where
+    next-is : (i n : ℕ) → ((i ≡ 0) × (n ≡ v)) ⊎ (¬ (i ≡ 0) × (n ≡ v / 2 ^ (s * i) + 4)) → n ≡ places v s i
+    next-is i n h = grind only (h)
+
+few-turns : (v s i i' : ℕ) → s ≡ stride v → v < 2 ^ 55 → i ≤ steps v → i' ≡ i - 1 → s * i' < 64
+few-turns v s i i' se h k e =
+    let b = bits-small v 55 h in
+    let q = (bits v - 8) / stride v in
+    let l : s * i' ≤ s * q = mul-le-mul_left s omega in
+    let d = div-add-mod' (bits v - 8) (stride v) in
+    let c = ap (λ t. t * q) se in
+    omega (l, d, b, c)
+
+pub ln_fixed-ln_fixed-loop-i-init {𝓁} : ln_fixed-ln_fixed-loop-i-init-goal {𝓁}
+ln_fixed-ln_fixed-loop-i-init known =
+    let a = known.args in
+    let se = stride-is a.v _ (elim known.if-v-le9000.branch [ inl way ↦ inl (way.if-v-le9000.is, way.s-is) | inr way ↦ inr (way.if-v-le9000.is, way.s-is) ]) in
+    let be = bits-is a.v _ _ known.leading_zeros.ensures.value known.bits.is in
+    let ie : known.i.result ≡ steps a.v = known.i.is ∙ ap₂ (λ x y. x / y + 1) (known.saturating_sub.ensures.value ∙ ap (λ b. b - 8) be) se in
+    ( omega, omega ie, sym (ap (climb a.up a.e a.u.now a.v known.if-v-le9000.s a.y 60) ie)
+    , subst₂ (λ s i. Fits a.up a.e a.u.now a.v s a.y 60 i) (sym se) (sym ie) known.requires.fits )
+
+pub ln_fixed-ln_fixed-overflow_shr-next {𝓁} : ln_fixed-ln_fixed-overflow_shr-next-goal {𝓁}
+ln_fixed-ln_fixed-overflow_shr-next known =
+    let a = known.args in
+    let se = stride-is a.v _ (elim known.if-v-le9000.branch [ inl way ↦ inl (way.if-v-le9000.is, way.s-is) | inr way ↦ inr (way.if-v-le9000.is, way.s-is) ]) in
+    few-turns a.v _ known.loop-i.i _ se (omega known.requires.v_small) known.loop-i.invariant.1 known.i-2.is
+
+pub ln_fixed-ln_fixed-overflow_mul-next {𝓁} : ln_fixed-ln_fixed-overflow_mul-next-goal {𝓁}
+ln_fixed-ln_fixed-overflow_mul-next known =
+    let a = known.args in
+    let se = stride-is a.v _ (elim known.if-v-le9000.branch [ inl way ↦ inl (way.if-v-le9000.is, way.s-is) | inr way ↦ inr (way.if-v-le9000.is, way.s-is) ]) in
+    omega (few-turns a.v _ known.loop-i.i _ se (omega known.requires.v_small) known.loop-i.invariant.1 known.i-2.is)
+
+pub ln_fixed-ln_fixed-step-y-requires-clause-y_small {𝓁} : ln_fixed-ln_fixed-step-y-requires-clause-y_small-goal {𝓁}
+ln_fixed-ln_fixed-step-y-requires-clause-y_small known =
+    let a = known.args in
+    let I = known.loop-i.invariant in
+    let next = one-less a.up a.e a.u.now a.v known.if-v-le9000.s known.loop-i.y known.loop-i.p known.loop-i.i _ known.if-i-eq0.next known.i-2.is known.loop-i-test.is
+        (elim known.if-i-eq0.branch [ inl way ↦ inl (way.if-i-eq0.is, way.next-is) | inr way ↦ inr (way.if-i-eq0.is, way.next-is ∙ way.next.is) ]) I.3 in
+    next.0
+
+pub ln_fixed-ln_fixed-step-y-requires-clause-v_small {𝓁} : ln_fixed-ln_fixed-step-y-requires-clause-v_small-goal {𝓁}
+ln_fixed-ln_fixed-step-y-requires-clause-v_small known =
+    let a = known.args in
+    let I = known.loop-i.invariant in
+    let next = one-less a.up a.e a.u.now a.v known.if-v-le9000.s known.loop-i.y known.loop-i.p known.loop-i.i _ known.if-i-eq0.next known.i-2.is known.loop-i-test.is
+        (elim known.if-i-eq0.branch [ inl way ↦ inl (way.if-i-eq0.is, way.next-is) | inr way ↦ inr (way.if-i-eq0.is, way.next-is ∙ way.next.is) ]) I.3 in
+    next.2
+
+pub ln_fixed-ln_fixed-loop-i-preserved {𝓁} : ln_fixed-ln_fixed-loop-i-preserved-goal {𝓁}
+ln_fixed-ln_fixed-loop-i-preserved known =
+    let a = known.args in
+    let I = known.loop-i.invariant in
+    let next = one-less a.up a.e a.u.now a.v known.if-v-le9000.s known.loop-i.y known.loop-i.p known.loop-i.i _ known.if-i-eq0.next known.i-2.is known.loop-i-test.is
+        (elim known.if-i-eq0.branch [ inl way ↦ inl (way.if-i-eq0.is, way.next-is) | inr way ↦ inr (way.if-i-eq0.is, way.next-is ∙ way.next.is) ]) I.3 in
+    let ye = known.step-y.ensures.value in
+    ( omega (next.2, known.requires.v_small), omega (I.1, known.i-2.is)
+    , I.2 ∙ next.4 ∙ ap (λ y. climb a.up a.e a.u.now a.v known.if-v-le9000.s y known.if-i-eq0.next known.i-2.result) (sym ye)
+    , subst⁻¹ (λ y. Fits a.up a.e a.u.now a.v known.if-v-le9000.s y known.if-i-eq0.next known.i-2.result) ye next.3 )
+
+pub ln_fixed-ln_fixed-returns {𝓁} : ln_fixed-ln_fixed-returns-goal {𝓁}
+unfolding ln_fixed climb
+ln_fixed-ln_fixed-returns known =
+    let a = known.args in
+    let I = known.loop-i.invariant in
+    let z : known.loop-i.i ≡ 0 = omega known.loop-i-test.is in
+    let se = stride-is a.v _ (elim known.if-v-le9000.branch [ inl way ↦ inl (way.if-v-le9000.is, way.s-is) | inr way ↦ inr (way.if-v-le9000.is, way.s-is) ]) in
+    sym (ap (λ s. climb a.up a.e a.u.now a.v s a.y 60 (steps a.v)) (sym se) ∙ I.2 ∙ ap (climb a.up a.e a.u.now a.v known.if-v-le9000.s known.loop-i.y known.loop-i.p) z)

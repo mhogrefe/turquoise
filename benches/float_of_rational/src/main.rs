@@ -74,7 +74,7 @@ fn some_rational(state: &mut u64, max_n: u64, max_d: u64) -> Rational {
 }
 
 
-const NAMES: [&str; 4] = ["sqrt", "reciprocal_sqrt", "exp", "agm"];
+const NAMES: [&str; 5] = ["sqrt", "reciprocal_sqrt", "exp", "agm", "ln"];
 
 // `1 / q`, or 0 for 0.
 fn turned(q: &Rational) -> Rational {
@@ -95,7 +95,8 @@ fn apply(which: u64, q: &Rational, prec: u64, m: u64) -> (Float, Ordering) {
         0 => Float::sqrt_rational_prec_round_ref(q, prec, mode),
         1 => Float::reciprocal_sqrt_rational_prec_round_ref(q, prec, mode),
         2 => Float::exp_rational_prec_round_ref(q, prec, mode),
-        _ => Float::agm_rational_prec_round_ref_ref(q, &turned(q), prec, mode),
+        3 => Float::agm_rational_prec_round_ref_ref(q, &turned(q), prec, mode),
+        _ => Float::ln_rational_prec_round_ref(q, prec, mode),
     }
 }
 
@@ -231,7 +232,7 @@ fn times() {
                     for _ in 0..rounds {
                         for i in 0..16usize {
                             let (z, _) = apply(which as u64, &qs[i], w, 4);
-                            checksum = checksum.wrapping_add(z.get_exponent().unwrap() as u64);
+                            checksum = checksum.wrapping_add(z.get_exponent().unwrap_or(1) as u64);
                         }
                     }
                     let t = start.elapsed().as_secs_f64() * 1e9 / rounds as f64 / 16.0;

@@ -2681,3 +2681,22 @@ the Toom-3 notes:
 - **A proof by text substitution.** The 70 forms and 58 trait answers of the fused functions were written from those of `add_mul`
   and `mul_add_mul` by replacing one operand's type and the specs' names; all were accepted unread by the default tactic or by the
   same lemma name in the new module.
+
+## The natural logarithm (2026-12-30)
+
+- **State error bounds, not integer specs.** `ln_reduced` and `ln_by_exp` promise `Near (abs_ln …) (2^33) (2^33) v result` and nothing of
+  how the number was made. Three ways of computing it (by `exp`, by the series alone, with `ln 2` apart) then meet in one contract, and
+  the loop doesn't know which one ran. An integer spec would have had to repeat each branch.
+- **A retry loop ends without knowing its result as a function.** The older `Tries.antt` takes the tries' numbers from a spec; the invariant of
+  `ln_loop` says only that *for each earlier try there was some number* near the real value that didn't settle (`Failed` in
+  `TriesNear.antt`). Since the value is apart from every rational, only so many can fail, whatever they were.
+- **The sign of the result**: `cell-rounds-neg` (`big_exponent_float/lemmas/CellBelow.antt`) rounds `−x` from a cell of `x`, by
+  duality of the modes; `round_signed_cell` in `ziv.rt` uses it. Work with `|ln x|` everywhere else.
+- **`x` next to 1** needs `v = w + lift` bits, for `|ln x| ≈ 2^(−lift)`; far from 1, `v = w − drop`. One scale `2^(lift − drop)` puts `|ln x|`
+  between 1/8 and 16, and one lemma (`rescaled`) moves the bound over.
+- **Parameters used only in contracts**, such as `u` of `ln_loop`, are not in a loop's state: an invariant reads them as `now.args.u`.
+- **In `lin`, `multiple` is for equations.** Inequalities go in as they are, or as products `h ✕ k`, and `lin` finds their factors.
+- **A pattern named `some`** is the constructor of `Option` if that is imported, and the message speaks of the matched type. Name a
+  hypothesis otherwise.
+- **`integer_le` of a clause** is `leb_ℤ` of `RattleIntegers.Integer`. It doesn't compute on `pos k` for a variable `k`; prove `integer_le (pos 0) (pos k) ≡ true` by `grind` and
+  rewrite with it.

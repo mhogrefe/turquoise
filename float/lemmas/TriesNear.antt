@@ -1,0 +1,132 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- When a retry loop ends (`src/ziv.rt`), from the error bound of its tries alone: nothing is asked of how a try is computed, not even
+-- that it is a function of the precision. `y` is any positive number that is apart from the rational ones.
+--
+-- An ideal approximation of `y` settles with a margin of `3 B` at some try. Whatever is within `B` units of `y` is within `2 B` of the
+-- ideal one, so it settles there with a margin of `B`. The first such try bounds the loop.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌ as ◌%ₙ◌, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from Rattle.float.specs.Lemmas.ExpFixed use loosen
+from Rattle.float.specs.Lemmas.ExpTable use one-is
+from Rattle.float.specs.Lemmas.Ln2Digits use whole-≤-reflects
+from Rattle.float.specs.Lemmas.Settles use Apart, IsFirst, Near, cell, least, some_try, unit-pos, unit-power
+from Rattle.float.specs.Ziv use guard, settled
+from native.Bits use two-pow-pos
+from native.Bool use leb, ltb
+from native.Decide use dec_lt
+from native.Rat use ◌//◌
+from native.Nat use div-add-mod', mod-lt, mul-le-mul_right
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use whole, 𝟘, 𝟙, ◌+◌, ◌<◌, ◌≤◌, ◌*◌
+from reals.Field.FieldLaws use <_of_gap, algebra, fold-rat, reify, ≤_of_<
+from reals.Field.Size use whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg
+from reals.Solver.Linear use lin, multiple, of_≡, over, ◌&◌, ◌✕◌
+from reals.Solver.Poly use follows, var, ⊖
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- Try number `j` at precision `p` gave some number within the bound that didn't settle the rounding.
+abbrev pub Failed : (y : ℝ) (B p j : ℕ) → Type 0
+Failed y B p j = (n : ℕ) × Near y B B (p +ₙ guard j) n × (settled B B n (guard j) ≡ false)
+
+-- Two approximations are near each other.
+between : (y : ℝ) (A B w m n : ℕ) → Near y A A w m → Near y B B w n → n ≤ₙ m +ₙ (A +ₙ B)
+between y A B w m n h k =
+    whole-≤-reflects _ _ (subst (λ t. whole n ≤ t) (sym (whole-add m (A +ₙ B) ∙ ap (λ t. whole m + t) (whole-add A B))) (go _ _ _ _ _ k.0 h.1))
+  where
+    go : (n m x a b : ℝ) → n ≤ x + b → x ≤ m + a → n ≤ m + (a + b)
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- **A wide margin leaves a margin to all that is near.**
+narrower : (B m n g : ℕ) → n ≤ₙ m +ₙ 2 *ₙ B → m ≤ₙ n +ₙ 2 *ₙ B → settled (3 *ₙ B) (3 *ₙ B) m g ≡ true → settled B B n g ≡ true
+unfolding settled
+narrower B m n g h k e =
+    let G = 2 ^ₙ g in
+    let r = m %ₙ G in
+    let low : 3 *ₙ B ≤ₙ r = left (3 *ₙ B) r _ e in
+    let high : r +ₙ 3 *ₙ B <ₙ G = right (r +ₙ 3 *ₙ B) G _ e in
+    let d = div-add-mod' m G in
+    let d' = div-add-mod' n G in
+    let l' = mod-lt n {m = G} (two-pow-pos g) in
+    let cases : (n /ₙ G ≡ m /ₙ G) ⊎ (suc (n /ₙ G) ≤ₙ m /ₙ G) ⊎ (suc (m /ₙ G) ≤ₙ n /ₙ G) = omega in
+    elim cases [
+      inl s ↦
+        let t = ap (λ q. q *ₙ G) s in
+        both _ _ _ _ (let o : B ≤ₙ n %ₙ G = omega (d, d', t, h, k, low) in o) (let o : n %ₙ G +ₙ B <ₙ G = omega (d, d', t, h, k, high) in o)
+    | inr (inl s) ↦ absurd (omega (mul-le-mul_right G s, d, d', l', k, low))
+    | inr (inr s) ↦ absurd (omega (mul-le-mul_right G s, d, d', h, high))
+    ]
+  where
+    left : (a r : ℕ) (b : Bool) → leb a r && b ≡ true → a ≤ₙ r
+    left a r b e = grind only (e)
+    right : (a G : ℕ) (b : Bool) → b && ltb a G ≡ true → a <ₙ G
+    right a G b e = grind only (e)
+    both : (a r c G : ℕ) → a ≤ₙ r → c <ₙ G → leb a r && ltb c G ≡ true
+    both a r c G h k = grind only (h, k)
+
+-- One more than `2^w · y`, rounded down. It exists, but no code computes it.
+ideal : (y : ℝ) (N w : ℕ) → Apart y → 𝟘 < y → y ≤ whole N → (n : ℕ) × Near y 1 1 w n
+ideal y N w a p h =
+    let (n, (l, u)) = cell y (1 // 2 ^ₙ w) a p (suc (N *ₙ 2 ^ₙ w))
+        (room _ _ _ _ _ _ (whole-suc _) (whole-mul N (2 ^ₙ w)) (unit-power w) (unit-pos w) h) in
+    let W₀ = whole_nonneg ℝ (2 ^ₙ w) in
+    (n, ( subst (λ o. whole n ≤ whole (2 ^ₙ w) * y + o) (sym one-is) (low _ _ _ _ (unit-power w) (≤_of_< _ _ l) W₀)
+        , subst (λ o. whole (2 ^ₙ w) * y ≤ whole n + o) (sym one-is) (high _ _ _ _ _ (unit-power w) (whole-suc n) (≤_of_< _ _ u) W₀) ))
+  where
+    room : (y N W u n s : ℝ) → s ≡ n + 𝟙 → n ≡ N * W → W * u ≡ 𝟙 → 𝟘 < u → y ≤ N → y < s * u
+    room y N W u n s e₁ e₂ e₃ up h = <_of_gap _ _ u up (go y N W u n s e₁ e₂ e₃ h)
+      where
+        go : (y N W u n s : ℝ) → s ≡ n + 𝟙 → n ≡ N * W → W * u ≡ 𝟙 → y ≤ N → y + u ≤ s * u
+        go = over (algebra ℝ) 6 _ λ ρ.
+            simp (reify, fold-rat ρ) λ a b c h.
+              lin (h & multiple (var 3) (of_≡ a) & multiple (var 3) (of_≡ b) & multiple (var 1) (of_≡ c)) unfold follows in tt
+    low : (y W u n : ℝ) → W * u ≡ 𝟙 → n * u ≤ y → 𝟘 ≤ W → n ≤ W * y + 𝟙
+    low = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) λ e h w. lin (h ✕ w & multiple (⊖ (var 3)) (of_≡ e)) unfold follows in tt
+    high : (y W u n s : ℝ) → W * u ≡ 𝟙 → s ≡ n + 𝟙 → y ≤ s * u → 𝟘 ≤ W → W * y ≤ n + 𝟙
+    high = over (algebra ℝ) 5 _ λ ρ.
+        simp (reify, fold-rat ρ) λ e f h w. lin (h ✕ w & multiple (var 4) (of_≡ e) & of_≡ f) unfold follows in tt
+
+mod _ (y : ℝ) (B N : ℕ) (apart : Apart y) (above : 𝟘 < y) (small : y ≤ whole N) (large : 1 ≤ₙ B) where
+
+  ideals : (w : ℕ) → (n : ℕ) × Near y B B w n
+  ideals w =
+      let i = ideal y N w apart above small in
+      let b = whole_mono ℝ _ _ large in
+      (i.0, loosen _ _ _ _ _ w i.0 b b i.1)
+
+  Wide : (p : ℕ) → ℕ → Bool
+  Wide p j = settled (3 *ₙ B) (3 *ₙ B) (ideals (p +ₙ guard j)).0 (guard j)
+
+  first : (p : ℕ) → (n : ℕ) × IsFirst (Wide p) n
+  unfolding Wide
+  first p = least (Wide p)
+      (some_try y (3 *ₙ B) (3 *ₙ B) p (λ j. (ideals (p +ₙ guard j)).0) apart above
+        (λ j. let b = whole_mono ℝ B (3 *ₙ B) omega in loosen _ _ _ _ _ _ _ b b (ideals (p +ₙ guard j)).1))
+
+  -- A try by which every approximation within `B` units settles.
+  pub enough : (p : ℕ) → ℕ
+  enough p = (first p).0
+
+  -- **While all tries failed, it is still to come.**
+  pub still-to-come : (p t : ℕ) → ((i : ℕ) → i <ₙ t → Failed y B p i) → t ≤ₙ enough p
+  unfolding enough Wide
+  still-to-come p t failed =
+      let F = first p in
+      let i = F.0 in
+      let m = ideals (p +ₙ guard i) in
+      elim (dec_lt i t) [
+        yes l ↦
+          let (n, near, fails) = failed i l in
+          let a = between y B B (p +ₙ guard i) m.0 n m.1 near in
+          let b = between y B B (p +ₙ guard i) n m.0 near m.1 in
+          absurd (clash (sym (narrower B m.0 n (guard i) (omega a) (omega b) F.1.0) ∙ fails))
+      | no l ↦ omega
+      ]
+    where
+      clash : true ≡ false → ⊥
+      clash e = grind only (e)

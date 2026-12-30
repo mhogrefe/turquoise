@@ -1,0 +1,586 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **`log_series num den v` is within 64 units of `2^v · x`**, for `exp x = (den + num) / (den − num)` and `8 num < den`
+-- (`log_series-near`).
+--
+-- With `τ = num / den < 2^(−r − 1)`, every sum of Horner's rule is multiplied by `2^(2r) τ² ≤ 1/4`, so its error stays below 6
+-- units however many terms there are (`sums-near`). The rest of the series, `3 τ^(2n + 3)`, is less than a unit.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from Rattle.float.specs.ExpFixed use bits
+from Rattle.float.specs.Lemmas.ExpFixed use Within, bits-above, bits-of, power-over, power-split, shift-near
+from Rattle.float.specs.Lemmas.LogSeries use G, log-high, log-low, odd_inv
+from Rattle.float.specs.Lemmas.Taylor use floor-high, floor-low, inverse, whole-pos
+from Rattle.float.specs.LnFixed use by_length, cut, horner, lead, log_series, quotient, refined, sums, terms
+from native.Bits use log2_self-le, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, leb, ltb
+from native.Nat use div-add-mod', mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, pow-add
+from reals.Analysis.Exp use exp, exp-zero, exp_injective
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul_nonneg, not-≤_of_<, reify, ≤_antisymm
+from reals.Field.Size use ^_nonneg, mul_cancel, whole-add, whole-mul, whole_mono, whole_nonneg, ≤_of_≡
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use lin, multiple, of_≡, over, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊗◌, ◌⊕◌
+from reals.Solver.Ring use ring
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- the series by Horner's rule
+tail : (τ : ℝ) (j m : ℕ) → ℝ
+tail τ j zero = 𝟘
+tail τ j (suc m) = odd_inv j + τ * τ * tail τ (suc j) m
+
+-- One term more at the end.
+tail-snoc : (τ : ℝ) (j m : ℕ) → tail τ j (suc m) ≡ tail τ j m + (τ * τ) ^ m * odd_inv (j +ₙ m)
+unfolding tail
+tail-snoc τ j zero = go _ _ ∙ ap (λ i. 𝟘 + 𝟙 * odd_inv i) {x = j} {y = j +ₙ 0} omega
+  where
+    go : (o t : ℝ) → o + t * t * 𝟘 ≡ 𝟘 + 𝟙 * o
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+tail-snoc τ j (suc m) =
+    ap (λ x. odd_inv j + τ * τ * x) (tail-snoc τ (suc j) m) ∙ go _ _ _ _ _
+      ∙ ap (λ i. odd_inv j + τ * τ * tail τ (suc j) m + (τ * τ) ^ suc m * odd_inv i) {x = suc j +ₙ m} {y = j +ₙ suc m} omega
+  where
+    go : (o t s p c : ℝ) → o + t * t * (s + p * c) ≡ o + t * t * s + t * t * p * c
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+G-is : (τ : ℝ) (n : ℕ) → G n τ ≡ whole 2 * (τ + τ * (τ * τ * tail τ 1 n))
+unfolding tail
+G-is τ zero = go _
+  where
+    go : (t : ℝ) → whole 2 * t ≡ whole 2 * (t + t * (t * t * 𝟘))
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+G-is τ (suc n) =
+    ap (λ x. x + whole 2 * odd_inv (suc n) * (τ * (τ * τ) ^ suc n)) (G-is τ n) ∙ go _ _ _ _
+      ∙ ap (λ x. whole 2 * (τ + τ * (τ * τ * x))) (ap (λ i. tail τ 1 n + (τ * τ) ^ n * odd_inv i) {x = suc n} {y = 1 +ₙ n} omega ∙ sym (tail-snoc τ 1 n))
+  where
+    go : (t s o p : ℝ) → whole 2 * (t + t * (t * t * s)) + whole 2 * o * (t * (t * t * p)) ≡ whole 2 * (t + t * (t * t * (s + p * o)))
+    go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+third : (j : ℕ) → 1 ≤ₙ j → (𝟘 ≤ odd_inv j) × (odd_inv j ≤ rat (1 // 3))
+third j h = go _ _ (inverse (suc (2 *ₙ j)) omega) (whole_mono ℝ 3 _ omega) (whole_nonneg ℝ (suc (2 *ₙ j)))
+  where
+    go : (d i : ℝ) → d * i ≡ 𝟙 → whole 3 ≤ d → 𝟘 ≤ d → (𝟘 ≤ i) × (i ≤ rat (1 // 3))
+    go d i e h k = let i₀ = pos d i e k in (i₀, up d i e h i₀)
+      where
+        pos : (d i : ℝ) → d * i ≡ 𝟙 → 𝟘 ≤ d → 𝟘 ≤ i
+        pos = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e k. lin (k ✕ square (var 1) & multiple (var 1) (of_≡ e)) unfold follows in tt
+        up : (d i : ℝ) → d * i ≡ 𝟙 → whole 3 ≤ d → 𝟘 ≤ i → i ≤ rat (1 // 3)
+        up = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e h k. lin (h ✕ k & of_≡ e) unfold follows in tt
+
+tail-bounds : (τ : ℝ) (j m : ℕ) → 𝟘 ≤ τ → τ ≤ rat (1 // 8) → 1 ≤ₙ j → (𝟘 ≤ tail τ j m) × (tail τ j m ≤ rat (1 // 2))
+unfolding tail
+tail-bounds τ j zero h k one = go 𝟘
+  where
+    go : (x : ℝ) → (𝟘 ≤ 𝟘 {R = ℝ}) × (𝟘 {R = ℝ} ≤ rat (1 // 2))
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (1 // 1))) unfold follows in tt, lin (square (con (1 // 1))) unfold follows in tt)
+tail-bounds τ j (suc m) h k one =
+    let b = tail-bounds τ (suc j) m h k omega in
+    let o = third j one in
+    (low _ _ _ o.0 b.0, high _ _ _ h k o.1 b.0 b.1)
+  where
+    low : (o t s : ℝ) → 𝟘 ≤ o → 𝟘 ≤ s → 𝟘 ≤ o + t * t * s
+    low = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a & b ✕ square (var 1)) unfold follows in tt
+    sq : (t : ℝ) → 𝟘 ≤ t → t ≤ rat (1 // 8) → t * t ≤ rat (1 // 64)
+    sq = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a ✕ b & b) unfold follows in tt
+    high' : (o z s : ℝ) → z ≤ rat (1 // 64) → o ≤ rat (1 // 3) → 𝟘 ≤ s → s ≤ rat (1 // 2) → o + z * s ≤ rat (1 // 2)
+    high' = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d. lin (a ✕ c & b & d) unfold follows in tt
+    high : (o t s : ℝ) → 𝟘 ≤ t → t ≤ rat (1 // 8) → o ≤ rat (1 // 3) → 𝟘 ≤ s → s ≤ rat (1 // 2) → o + t * t * s ≤ rat (1 // 2)
+    high o t s h k a b c = high' o (t * t) s (sq t h k) a b c
+
+-- `4 q ≤ 2^(v − 2r)` stays so after the cut.
+quarter : (q W A V : ℕ) → 1 ≤ₙ A → W ≡ V *ₙ A → 4 *ₙ q ≤ₙ W → 4 *ₙ (q /ₙ A) ≤ₙ V
+quarter q W A V a e h =
+    let d = div-add-mod' q A in
+    let cases : (4 *ₙ (q /ₙ A) ≤ₙ V) ⊎ (suc V ≤ₙ 4 *ₙ (q /ₙ A)) = omega in
+    elim cases [ inl k ↦ k | inr k ↦ absurd (omega (mul-le-mul_right A k, d, e, h, a)) ]
+
+-- **The sums stay within 6 units.**
+sums-near : (τ : ℝ) (q v r j m : ℕ) → 𝟘 ≤ τ → τ ≤ rat (1 // 8) → 1 ≤ₙ r → 1 ≤ₙ j → 2 *ₙ r *ₙ (j -ₙ 1 +ₙ m) ≤ₙ v
+    → Within (τ * τ) 𝟙 (whole 4) v q → 4 *ₙ q ≤ₙ 2 ^ₙ (v -ₙ 2 *ₙ r)
+    → Within (τ * τ * tail τ j m) (whole 6) (whole 6) (v -ₙ 2 *ₙ r *ₙ (j -ₙ 1)) (sums q v r j m)
+unfolding sums tail
+sums-near τ q v r j zero h k r₁ j₁ room near small = go _ _
+  where
+    go : (V t : ℝ) → (whole 0 ≤ V * (t * t * 𝟘) + whole 6) × (V * (t * t * 𝟘) ≤ whole 0 + whole 6)
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (1 // 1))) unfold follows in tt, lin (square (con (1 // 1))) unfold follows in tt)
+sums-near τ q v zero j (suc m) h k r₁ j₁ room near small = elim r₁ [ ]
+sums-near τ q v (suc r₀) zero (suc m) h k r₁ j₁ room near small = elim j₁ [ ]
+sums-near τ q v (suc r₀) (suc i) (suc m) h k r₁ j₁ room near small =
+    let r = suc r₀ in
+    let j = suc i in
+    let w = v -ₙ 2 *ₙ r *ₙ j in
+    let a = 2 *ₙ r *ₙ (j -ₙ 1) in
+    let S = sums q v r (suc j) m in
+    let i₁ : 2 *ₙ r *ₙ (suc i -ₙ 1) ≡ 2 *ₙ r *ₙ i = ap (λ x. 2 *ₙ r *ₙ x) {x = suc i -ₙ 1} {y = i} omega in
+    let i₂ : 2 *ₙ r *ₙ (suc (suc i) -ₙ 1) ≡ 2 *ₙ r *ₙ suc i = ap (λ x. 2 *ₙ r *ₙ x) {x = suc (suc i) -ₙ 1} {y = suc i} omega in
+    let i₃ : 2 *ₙ r *ₙ (suc (suc i) -ₙ 1 +ₙ m) ≡ 2 *ₙ r *ₙ (suc i -ₙ 1 +ₙ suc m) = ap (λ x. 2 *ₙ r *ₙ x) {x = suc (suc i) -ₙ 1 +ₙ m} {y = suc i -ₙ 1 +ₙ suc m} omega in
+    let i₄ : 2 *ₙ r *ₙ (suc i -ₙ 1 +ₙ suc m) ≡ 2 *ₙ r *ₙ (suc i +ₙ m) = ap (λ x. 2 *ₙ r *ₙ x) {x = suc i -ₙ 1 +ₙ suc m} {y = suc i +ₙ m} omega in
+    let D = 2 *ₙ j +ₙ 1 in
+    let f = 2 ^ₙ w /ₙ D in
+    let Q = q /ₙ 2 ^ₙ a in
+    let n = (f +ₙ S) *ₙ Q in
+    let ih : Within (τ * τ * tail τ (suc j) m) (whole 6) (whole 6) w S =
+        subst (λ x. Within (τ * τ * tail τ (suc j) m) (whole 6) (whole 6) x S) {x = v -ₙ 2 *ₙ r *ₙ (suc j -ₙ 1)} {y = w} (omega i₂)
+          (sums-near τ q v r (suc j) m h k r₁ omega (omega (i₃, room)) near small) in
+    let P = tail-bounds τ j (suc m) h k omega in
+    let Qn : Within (τ * τ) 𝟙 (whole 4 + 𝟙) (v -ₙ a) Q =
+        shift-near (τ * τ) 𝟙 (whole 4) (v -ₙ a) a q (one₀ 𝟘) (whole_nonneg ℝ 4) (subst (λ x. Within (τ * τ) 𝟙 (whole 4) x q) {x = v} {y = v -ₙ a +ₙ a} (omega (room, i₁, i₄)) near) in
+    let Q₄ : 4 *ₙ Q ≤ₙ 2 ^ₙ w = quarter q (2 ^ₙ (v -ₙ 2 *ₙ r)) (2 ^ₙ a) (2 ^ₙ w) (two-pow-pos a)
+        (ap (λ x. 2 ^ₙ x) {x = v -ₙ 2 *ₙ r} {y = w +ₙ a} (omega (room, i₁, i₄)) ∙ pow-add 2 w a) small in
+    let up = power-split w (2 *ₙ r) (v -ₙ a) (omega (room, i₁, i₄)) in
+    let odd : D ≡ suc (2 *ₙ j) = omega in
+    let inv = subst (λ x. whole x * odd_inv j ≡ 𝟙) (sym odd) (inverse (suc (2 *ₙ j)) omega) in
+    let fl = floor-low (2 ^ₙ w) D in
+    let fh = floor-high (2 ^ₙ w) D omega in
+    let nl = subst (λ x. whole (n /ₙ 2 ^ₙ w) * whole (2 ^ₙ w) ≤ x) (whole-mul _ _ ∙ ap (λ x. x * whole Q) (whole-add _ _)) (floor-low n (2 ^ₙ w)) in
+    let nh = subst (λ x. x ≤ whole (n /ₙ 2 ^ₙ w) * whole (2 ^ₙ w) + whole (2 ^ₙ w)) (whole-mul _ _ ∙ ap (λ x. x * whole Q) (whole-add _ _)) (floor-high n (2 ^ₙ w) (two-pow-pos w)) in
+    let Q₅ = subst (λ x. x ≤ whole (2 ^ₙ w)) (whole-mul 4 Q) (whole_mono ℝ _ _ Q₄) in
+    let o₀ = (third j omega).0 in
+    let c₁ = part-up _ _ _ _ _ fl inv o₀ ih.0 in
+    let c₂ = part-down _ _ _ _ _ fh inv o₀ ih.1 in
+    ( mul_cancel (whole (2 ^ₙ w)) _ _ (power-over w) (high _ _ _ _ _ _ _ up nl c₁ Qn.0 Q₅ (whole_nonneg ℝ Q) P.0 P.1 (whole_nonneg ℝ (2 ^ₙ w)))
+    , mul_cancel (whole (2 ^ₙ w)) _ _ (power-over w) (low _ _ _ _ _ _ _ up nh c₂ Qn.1 Q₅ (whole_nonneg ℝ Q) P.0 P.1 (whole_nonneg ℝ (2 ^ₙ w))) )
+  where
+    one₀ : (x : ℝ) → 𝟘 ≤ 𝟙 {R = ℝ}
+    one₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (1 // 1))) unfold follows in tt)
+    -- the coefficient and the sum before it
+    part-up : (W f D o s : ℝ) → {S : ℝ} → f * D ≤ W → D * o ≡ 𝟙 → 𝟘 ≤ o → S ≤ W * s + whole 6 → f + S ≤ W * (o + s) + whole 6
+    part-up W f D o s {S} = go W f D o s S
+      where
+        go : (W f D o s S : ℝ) → f * D ≤ W → D * o ≡ 𝟙 → 𝟘 ≤ o → S ≤ W * s + whole 6 → f + S ≤ W * (o + s) + whole 6
+        go = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ a e b c. lin (a ✕ b & c & multiple (⊖ (var 1)) (of_≡ e)) unfold follows in tt
+    part-down : (W f D o s : ℝ) → {S : ℝ} → W ≤ f * D + D → D * o ≡ 𝟙 → 𝟘 ≤ o → W * s ≤ S + whole 6 → W * (o + s) ≤ f + S + whole 7
+    part-down W f D o s {S} = go W f D o s S
+      where
+        go : (W f D o s S : ℝ) → W ≤ f * D + D → D * o ≡ 𝟙 → 𝟘 ≤ o → W * s ≤ S + whole 6 → W * (o + s) ≤ f + S + whole 7
+        go = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ a e b c. lin (a ✕ b & c & multiple (var 1 ⊕ con (1 // 1)) (of_≡ e)) unfold follows in tt
+    high : (V W R s c P : ℝ) (z : ℝ) → {Q : ℝ} → V ≡ W * R → s * W ≤ c * Q → c ≤ W * P + whole 6 → Q ≤ V * z + 𝟙 → whole 4 * Q ≤ W → 𝟘 ≤ Q → 𝟘 ≤ P → P ≤ rat (1 // 2) → 𝟘 ≤ W
+        → W * s ≤ W * (V * (z * P) + whole 6)
+    high V W R s c P z {Q} _ = go V W s c P z Q
+      where
+        go : (V W s c P z Q : ℝ) → s * W ≤ c * Q → c ≤ W * P + whole 6 → Q ≤ V * z + 𝟙 → whole 4 * Q ≤ W → 𝟘 ≤ Q → 𝟘 ≤ P → P ≤ rat (1 // 2) → 𝟘 ≤ W → W * s ≤ W * (V * (z * P) + whole 6)
+        go V W s c P z Q a b d e q p p' w = join _ _ _ _ (a₁ W s c P Q a b q) (a₂ V W P z Q d p w) (a₃ W Q P e p' w)
+          where
+            a₁ : (W s c P Q : ℝ) → s * W ≤ c * Q → c ≤ W * P + whole 6 → 𝟘 ≤ Q → W * s ≤ W * P * Q + whole 6 * Q
+            a₁ = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b q. lin (a & b ✕ q) unfold follows in tt
+            a₂ : (V W P z Q : ℝ) → Q ≤ V * z + 𝟙 → 𝟘 ≤ P → 𝟘 ≤ W → W * P * Q ≤ W * (V * (z * P)) + W * P
+            a₂ = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ d p w. lin (d ✕ p ✕ w) unfold follows in tt
+            a₃ : (W Q P : ℝ) → whole 4 * Q ≤ W → P ≤ rat (1 // 2) → 𝟘 ≤ W → whole 6 * Q + W * P ≤ W * whole 6
+            a₃ = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e p w. lin (e & p ✕ w & w) unfold follows in tt
+            join : (W s A X : ℝ) → {U B : ℝ} → W * s ≤ U + A → U ≤ W * X + B → A + B ≤ W * whole 6 → W * s ≤ W * (X + whole 6)
+            join W s A X {U} {B} = on W s A X U B
+              where
+                on : (W s A X U B : ℝ) → W * s ≤ U + A → U ≤ W * X + B → A + B ≤ W * whole 6 → W * s ≤ W * (X + whole 6)
+                on = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (a & b & c) unfold follows in tt
+    low : (V W R s c P : ℝ) (z : ℝ) → {Q : ℝ} → V ≡ W * R → c * Q ≤ s * W + W → W * P ≤ c + whole 7 → V * z ≤ Q + (whole 4 + 𝟙) → whole 4 * Q ≤ W → 𝟘 ≤ Q → 𝟘 ≤ P → P ≤ rat (1 // 2) → 𝟘 ≤ W
+        → W * (V * (z * P)) ≤ W * (s + whole 6)
+    low V W R s c P z {Q} _ = go V W s c P z Q
+      where
+        go : (V W s c P z Q : ℝ) → c * Q ≤ s * W + W → W * P ≤ c + whole 7 → V * z ≤ Q + (whole 4 + 𝟙) → whole 4 * Q ≤ W → 𝟘 ≤ Q → 𝟘 ≤ P → P ≤ rat (1 // 2) → 𝟘 ≤ W → W * (V * (z * P)) ≤ W * (s + whole 6)
+        go V W s c P z Q a b d e q p p' w = join _ _ _ _ _ _ (a₁ W s c P Q a b q) (a₂ V W P z Q d p w) (a₃ W Q P e p' w)
+          where
+            a₁ : (W s c P Q : ℝ) → c * Q ≤ s * W + W → W * P ≤ c + whole 7 → 𝟘 ≤ Q → W * P * Q ≤ W * s + W + whole 7 * Q
+            a₁ = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b q. lin (a & b ✕ q) unfold follows in tt
+            a₂ : (V W P z Q : ℝ) → V * z ≤ Q + (whole 4 + 𝟙) → 𝟘 ≤ P → 𝟘 ≤ W → W * (V * (z * P)) ≤ W * P * Q + whole 5 * (W * P)
+            a₂ = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ d p w. lin (d ✕ p ✕ w) unfold follows in tt
+            a₃ : (W Q P : ℝ) → whole 4 * Q ≤ W → P ≤ rat (1 // 2) → 𝟘 ≤ W → W + whole 7 * Q + whole 5 * (W * P) ≤ W * whole 6
+            a₃ = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e p w. lin (e & p ✕ w & w) unfold follows in tt
+            join : (W s X U A B : ℝ) → U ≤ W * s + W + A → X ≤ U + B → W + A + B ≤ W * whole 6 → X ≤ W * (s + whole 6)
+            join = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (a & b & c) unfold follows in tt
+
+-- ---- the quotient
+pub bits-below : (n : ℕ) → 1 ≤ₙ n → 2 ^ₙ (bits n -ₙ 1) ≤ₙ n
+bits-below n h = omega (subst (λ i. 2 ^ₙ i ≤ₙ n) {x = log2 n} {y = bits n -ₙ 1} (omega (bits-of n h)) (log2_self-le n h))
+
+lead-is : (num den v : ℕ) → 8 *ₙ num <ₙ den → 1 ≤ₙ num → 1 ≤ₙ v
+    → (1 ≤ₙ lead num den v) × (lead num den v ≤ₙ v) × (bits num +ₙ lead num den v +ₙ 2 ≤ₙ bits den)
+unfolding lead
+lead-is num den v h one v₁ =
+    let far : bits num +ₙ 3 ≤ₙ bits den =
+        let cases : (bits num +ₙ 3 ≤ₙ bits den) ⊎ (bits den ≤ₙ bits num -ₙ 1 +ₙ 3) = omega in
+        elim cases [
+          inl c ↦ c
+        | inr c ↦ absurd (omega (h, bits-above den, bits-below num one, pow-add 2 (bits num -ₙ 1) 3, two-pow-le-two-pow (bits den) (bits num -ₙ 1 +ₙ 3) c))
+        ] in
+    go (bits den -ₙ bits num -ₙ 3 +ₙ 1) v (omega far) v₁ far refl
+  where
+    go : (g v : ℕ) → 1 ≤ₙ g → 1 ≤ₙ v → bits num +ₙ 3 ≤ₙ bits den
+        → g ≡ bits den -ₙ bits num -ₙ 3 +ₙ 1 → (1 ≤ₙ cond (ltb g v) g v) × (cond (ltb g v) g v ≤ₙ v) × (bits num +ₙ cond (ltb g v) g v +ₙ 2 ≤ₙ bits den)
+    go g v a b c e = grind only (a, b, c, e)
+
+-- `num · 2^(r + 1)` is not above the bits of `den` that are kept.
+kept : (num den v r : ℕ) → 1 ≤ₙ num → 1 ≤ₙ den → bits num +ₙ r +ₙ 2 ≤ₙ bits den → num *ₙ 2 ^ₙ (r +ₙ 1) ≤ₙ den /ₙ 2 ^ₙ cut den v r *ₙ 2 ^ₙ cut den v r
+unfolding cut
+kept num den v r one d₁ h =
+    let K = 2 ^ₙ (bits den -ₙ (v -ₙ r +ₙ 8)) in
+    let b = bits den -ₙ 1 in
+    let e : 2 ^ₙ b ≡ 2 ^ₙ (b -ₙ (bits den -ₙ (v -ₙ r +ₙ 8))) *ₙ K = ap (λ i. 2 ^ₙ i) {x = b} {y = b -ₙ (bits den -ₙ (v -ₙ r +ₙ 8)) +ₙ (bits den -ₙ (v -ₙ r +ₙ 8))} omega ∙ pow-add 2 _ _ in
+    let q : 2 ^ₙ (b -ₙ (bits den -ₙ (v -ₙ r +ₙ 8))) ≤ₙ den /ₙ K = at-least den K _ (two-pow-pos _) (omega (bits-below den d₁, e)) in
+    let m : num *ₙ 2 ^ₙ (r +ₙ 1) ≤ₙ 2 ^ₙ bits num *ₙ 2 ^ₙ (r +ₙ 1) = mul-le-mul_right (2 ^ₙ (r +ₙ 1)) (omega (bits-above num)) in
+    omega (m, pow-add 2 (bits num) (r +ₙ 1), two-pow-le-two-pow (bits num +ₙ (r +ₙ 1)) b omega, e, mul-le-mul_right K q)
+  where
+    at-least : (n K q : ℕ) → 1 ≤ₙ K → q *ₙ K ≤ₙ n → q ≤ₙ n /ₙ K
+    at-least n K q k h =
+        let d = div-add-mod' n K in
+        let m = mod-lt n {m = K} k in
+        let cases : (q ≤ₙ n /ₙ K) ⊎ (suc (n /ₙ K) ≤ₙ q) = omega in
+        elim cases [ inl c ↦ c | inr c ↦ absurd (omega (mul-le-mul_right K c, d, m, h)) ]
+
+kept-long : (den v r : ℕ) → 1 ≤ₙ den → 1 ≤ₙ cut den v r → 2 ^ₙ (v -ₙ r) ≤ₙ den /ₙ 2 ^ₙ cut den v r
+unfolding cut
+kept-long den v r one h =
+    let c = bits den -ₙ (v -ₙ r +ₙ 8) in
+    let K = 2 ^ₙ c in
+    let e : 2 ^ₙ (bits den -ₙ 1) ≡ 2 ^ₙ (v -ₙ r) *ₙ 2 ^ₙ 7 *ₙ K =
+        ap (λ i. 2 ^ₙ i) {x = bits den -ₙ 1} {y = v -ₙ r +ₙ 7 +ₙ c} omega ∙ pow-add 2 (v -ₙ r +ₙ 7) c ∙ ap (λ t. t *ₙ K) (pow-add 2 (v -ₙ r) 7) in
+    let d = div-add-mod' den K in
+    let m = mod-lt den {m = K} (two-pow-pos c) in
+    let A = 2 ^ₙ (v -ₙ r) in
+    let cases : (A ≤ₙ den /ₙ K) ⊎ (suc (den /ₙ K) ≤ₙ A) = omega in
+    elim cases [ inl k ↦ k | inr k ↦ absurd (omega (mul-le-mul_right K k, d, m, e, bits-below den one, two-pow-pos c, two-pow-pos (v -ₙ r))) ]
+
+mod _ (num den v : ℕ) (τ : ℝ) (small : 8 *ₙ num <ₙ den) (some : 1 ≤ₙ num) (one : 1 ≤ₙ v) (is : whole num ≡ τ * whole den) where
+
+  abbrev r : ℕ
+  r = lead num den v
+
+  K : ℕ
+  K = 2 ^ₙ cut den v r
+
+  D : ℕ
+  D = den /ₙ K
+
+  abbrev t : ℕ
+  t = quotient num den v r
+
+  facts : (1 ≤ₙ r) × (r ≤ₙ v) × (bits num +ₙ r +ₙ 2 ≤ₙ bits den)
+  unfolding r
+  facts = lead-is num den v small some one
+
+  keeps : num *ₙ 2 ^ₙ (r +ₙ 1) ≤ₙ D *ₙ K
+  unfolding D K
+  keeps = kept num den v r some omega facts.2
+
+  D₁ : 1 ≤ₙ D
+  D₁ = go D (mul-le-mul some (two-pow-pos (r +ₙ 1))) keeps
+    where
+      go : (d : ℕ) → 1 *ₙ 1 ≤ₙ num *ₙ 2 ^ₙ (r +ₙ 1) → num *ₙ 2 ^ₙ (r +ₙ 1) ≤ₙ d *ₙ K → 1 ≤ₙ d
+      go zero h k = absurd (omega (h, k))
+      go (suc d) h k = omega
+
+  -- `t` is at most `2^(v − r − 1)`.
+  t-below : t *ₙ 2 ^ₙ (r +ₙ 1) ≤ₙ 2 ^ₙ v
+  unfolding t quotient K D
+  t-below =
+      let top = num *ₙ 2 ^ₙ v /ₙ K in
+      let a : t *ₙ D ≤ₙ top = omega (div-add-mod' top D) in
+      let b : top *ₙ K ≤ₙ num *ₙ 2 ^ₙ v = omega (div-add-mod' (num *ₙ 2 ^ₙ v) K) in
+      let R = 2 ^ₙ (r +ₙ 1) in
+      let V = 2 ^ₙ v in
+      let cases : (t *ₙ R ≤ₙ V) ⊎ (suc V ≤ₙ t *ₙ R) = omega in
+      elim cases [
+        inl c ↦ c
+      | inr c ↦
+          let DK : 1 ≤ₙ D *ₙ K = mul-le-mul D₁ (two-pow-pos (cut den v r)) in
+          let x : suc V *ₙ (D *ₙ K) ≤ₙ t *ₙ R *ₙ (D *ₙ K) = mul-le-mul_right (D *ₙ K) c in
+          let y : t *ₙ D *ₙ (K *ₙ R) ≤ₙ top *ₙ (K *ₙ R) = mul-le-mul_right (K *ₙ R) a in
+          let z : top *ₙ K *ₙ R ≤ₙ num *ₙ V *ₙ R = mul-le-mul_right R b in
+          let w : num *ₙ R *ₙ V ≤ₙ D *ₙ K *ₙ V = mul-le-mul_right V keeps in
+          absurd (omega (DK, x, y, z, w))
+      ]
+
+  den₁ : 𝟙 ≤ whole {R = ℝ} den
+  den₁ = subst (λ x. x ≤ whole den) (one-is' 𝟘) (whole_mono ℝ 1 den omega)
+    where
+      one-is' : (x : ℝ) → whole 1 ≡ 𝟙 {R = ℝ}
+      one-is' = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  τ₀ : 𝟘 ≤ τ
+  τ₀ = mul_cancel (whole den) _ _ (not-≤_of_< _ _ (whole-pos den omega)) (go _ _ _ is (whole_nonneg ℝ num))
+    where
+      go : (n t d : ℝ) → n ≡ t * d → 𝟘 ≤ n → d * 𝟘 ≤ d * t
+      go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e h. lin (h & of_≡ e) unfold follows in tt
+
+  -- `2^(r + 1) τ ≤ 1`
+  below-den : D *ₙ K ≤ₙ den
+  unfolding D
+  below-den = omega (div-add-mod' den K)
+
+  τ-lead : whole (2 ^ₙ (r +ₙ 1)) * τ ≤ 𝟙
+  τ-lead =
+      let h : num *ₙ 2 ^ₙ (r +ₙ 1) ≤ₙ den = omega (keeps, below-den) in
+      mul_cancel (whole den) _ _ (not-≤_of_< _ _ (whole-pos den omega)) (go _ _ _ _ is (subst (λ x. x ≤ whole den) (whole-mul _ _) (whole_mono ℝ _ _ h)))
+    where
+      go : (n t d R : ℝ) → n ≡ t * d → n * R ≤ d → d * (R * t) ≤ d * 𝟙
+      go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h. lin (h & multiple (var 3) (of_≡ e)) unfold follows in tt
+
+  τ₁ : τ ≤ rat (1 // 8)
+  τ₁ = mul_cancel (whole den) _ _ (not-≤_of_< _ _ (whole-pos den omega)) (go _ _ _ is (subst (λ x. x ≤ whole den) (whole-mul 8 num) (whole_mono ℝ (8 *ₙ num) den omega)))
+    where
+      go : (n t d : ℝ) → n ≡ t * d → whole 8 * n ≤ d → d * t ≤ d * rat (1 // 8)
+      go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e h. lin (h & of_≡ e) unfold follows in tt
+
+  -- What was cut off `den`.
+  lost : whole (2 ^ₙ v) * τ * (whole den - whole D * whole K) ≤ whole D * whole K
+  unfolding D K
+  lost =
+      let c = cut den v r in
+      let cases : (c ≡ 0) ⊎ (1 ≤ₙ c) = omega in
+      elim cases [
+        inl z ↦
+          let e : den ≡ D *ₙ K = omega (div-add-mod' den K, mod-lt den {m = K} (two-pow-pos c), ap (λ i. 2 ^ₙ i) z) in
+          none _ _ _ _ _ (ap whole e ∙ whole-mul _ _) (mul_nonneg _ _ (whole_nonneg ℝ D) (whole_nonneg ℝ K))
+      | inr h ↦
+          some-lost _ _ _ _ _ _ _ (power-split (v -ₙ r) r v (omega facts.1)) (power-split r 1 (r +ₙ 1) refl) τ-lead
+            (whole_mono ℝ _ _ (kept-long den v r omega h)) (floor-high den K (two-pow-pos c)) (whole_nonneg ℝ K) τ₀ (whole_nonneg ℝ (2 ^ₙ v)) (whole_nonneg ℝ (2 ^ₙ (v -ₙ r)))
+      ]
+    where
+      none : (V t d D K : ℝ) → d ≡ D * K → 𝟘 ≤ D * K → V * t * (d - D * K) ≤ D * K
+      none = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e h. lin (h & multiple (var 0 ⊗ var 1) (of_≡ e)) unfold follows in tt
+      small-part : (V A R R' t : ℝ) → V ≡ A * R → R' ≡ R * whole (2 ^ₙ 1) → R' * t ≤ 𝟙 → 𝟘 ≤ A → 𝟘 ≤ t → 𝟘 ≤ V → V * t ≤ A
+      small-part = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e f h a t v.
+          lin (h ✕ a & v ✕ t & a & multiple (con (2 // 1) ⊗ var 4) (of_≡ e) & multiple (⊖ (var 1 ⊗ var 4)) (of_≡ f)) unfold follows in tt
+      over-part : (T A d D K : ℝ) → T ≤ A → A ≤ D → d ≤ D * K + K → 𝟘 ≤ K → 𝟘 ≤ T → T * (d - D * K) ≤ D * K
+      over-part = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b h k t. lin (h ✕ t & a ✕ k & b ✕ k) unfold follows in tt
+      some-lost : (V A R R' t D K : ℝ) → {d : ℝ} → V ≡ A * R → R' ≡ R * whole (2 ^ₙ 1) → R' * t ≤ 𝟙 → A ≤ D → d ≤ D * K + K → 𝟘 ≤ K → 𝟘 ≤ t → 𝟘 ≤ V → 𝟘 ≤ A
+          → V * t * (d - D * K) ≤ D * K
+      some-lost V A R R' t D K {d} e f h a b k t₀ v₀ a₀ = over-part (V * t) A d D K (small-part V A R R' t e f h a₀ t₀ v₀) a b k (mul_nonneg _ _ v₀ t₀)
+
+  t-near : Within τ 𝟙 (whole 2) v t
+  unfolding t quotient K D
+  t-near =
+      let V = 2 ^ₙ v in
+      let top = num *ₙ V /ₙ K in
+      let DK = subst (λ x. 𝟙 ≤ x) (whole-mul D K) (subst (λ x. x ≤ whole (D *ₙ K)) (one-is' 𝟘) (whole_mono ℝ 1 _ (mul-le-mul D₁ (two-pow-pos (cut den v r))))) in
+      let over-zero = not-≤_of_< _ _ (whole-pos (D *ₙ K) (mul-le-mul D₁ (two-pow-pos (cut den v r)))) in
+      let P = whole_nonneg ℝ (2 ^ₙ v) in
+      ( mul_cancel (whole (D *ₙ K)) _ _ over-zero (rw (whole-mul D K) (up _ _ _ _ _ _ _ _ is (floor-low top D)
+          (subst (λ x. whole top * whole K ≤ x) (whole-mul _ _) (floor-low (num *ₙ V) K)) (whole_nonneg ℝ K) lost))
+      , mul_cancel (whole (D *ₙ K)) _ _ over-zero (rw (whole-mul D K) (down _ _ _ _ _ _ _ _ is (floor-high top D D₁)
+          (subst (λ x. x ≤ whole top * whole K + whole K) (whole-mul _ _) (floor-high (num *ₙ V) K (two-pow-pos (cut den v r)))) (whole_nonneg ℝ K)
+          (subst (λ x. x ≤ whole den) (whole-mul D K) (whole_mono ℝ _ _ below-den)) (mul_nonneg _ _ P τ₀) (subst (λ x. x ≤ whole D) (one-is' 𝟘) (whole_mono ℝ 1 D D₁)))) )
+    where
+      one-is' : (x : ℝ) → whole 1 ≡ 𝟙 {R = ℝ}
+      one-is' = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+      up : (n V top D K t τ d : ℝ) → n ≡ τ * d → t * D ≤ top → top * K ≤ n * V → 𝟘 ≤ K → V * τ * (d - D * K) ≤ D * K → D * K * t ≤ D * K * (V * τ + 𝟙)
+      up = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ e a b k l. lin (a ✕ k & b & l & multiple (var 1) (of_≡ e)) unfold follows in tt
+      down : (n V top D K t τ d : ℝ) → n ≡ τ * d → top ≤ t * D + D → n * V ≤ top * K + K → 𝟘 ≤ K → D * K ≤ d → 𝟘 ≤ V * τ → 𝟙 ≤ D → D * K * (V * τ) ≤ D * K * (t + whole 2)
+      down = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ e a b k l p o.
+          lin (a ✕ k & b & l ✕ p & o ✕ k & multiple (⊖ (var 1)) (of_≡ e)) unfold follows in tt
+
+  -- ---- what is left of the series
+  powers-small : (k : ℕ) → (τ * τ) ^ k * whole (2 ^ₙ (2 *ₙ (r +ₙ 1) *ₙ k)) ≤ 𝟙
+  powers-small zero = base _ (ap (λ i. whole (2 ^ₙ i)) {x = 2 *ₙ (r +ₙ 1) *ₙ 0} {y = 0} omega)
+    where
+      base : (w : ℝ) → w ≡ whole (2 ^ₙ 0) → 𝟙 * w ≤ 𝟙
+      base = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ e. lin (of_≡ e) unfold follows in tt
+  powers-small (suc k) =
+      let R = 2 ^ₙ (r +ₙ 1) in
+      let e : whole {R = ℝ} (2 ^ₙ (2 *ₙ (r +ₙ 1) *ₙ suc k)) ≡ whole (2 ^ₙ (2 *ₙ (r +ₙ 1) *ₙ k)) * (whole R * whole R) =
+          power-split (2 *ₙ (r +ₙ 1) *ₙ k) (r +ₙ 1 +ₙ (r +ₙ 1)) _ omega ∙ ap (λ x. whole (2 ^ₙ (2 *ₙ (r +ₙ 1) *ₙ k)) * x) (power-split (r +ₙ 1) (r +ₙ 1) _ refl) in
+      rw e (go _ _ _ _ (powers-small k) (square-small _ τ-lead (mul_nonneg _ _ (whole_nonneg ℝ R) τ₀)) (mul_nonneg _ _ (^_nonneg _ k (mul_nonneg _ _ τ₀ τ₀)) (whole_nonneg ℝ (2 ^ₙ (2 *ₙ (r +ₙ 1) *ₙ k)))))
+    where
+      square-small : (x : ℝ) → x ≤ 𝟙 → 𝟘 ≤ x → x * x ≤ 𝟙
+      square-small = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a ✕ b & a) unfold follows in tt
+      go : (t p w R : ℝ) → p * w ≤ 𝟙 → R * t * (R * t) ≤ 𝟙 → 𝟘 ≤ p * w → t * t * p * (w * (R * R)) ≤ 𝟙
+      go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (a & b ✕ c) unfold follows in tt
+
+  rest-small : (n : ℕ) → v ≤ₙ r *ₙ (2 *ₙ n +ₙ 3) → whole (2 ^ₙ v) * (whole 3 * (τ * τ) ^ suc n * τ) ≤ 𝟙
+  rest-small n h =
+      let k = suc n in
+      let E = 2 *ₙ (r +ₙ 1) *ₙ k in
+      let e : whole {R = ℝ} (2 ^ₙ (E +ₙ (r +ₙ 1))) ≡ whole (2 ^ₙ E) * whole (2 ^ₙ (r +ₙ 1)) = power-split E (r +ₙ 1) _ refl in
+      let big : 8 *ₙ 2 ^ₙ v ≤ₙ 2 ^ₙ (E +ₙ (r +ₙ 1)) = omega (pow-add 2 v 3, two-pow-le-two-pow (v +ₙ 3) (E +ₙ (r +ₙ 1)) (omega h)) in
+      let p₀ = ^_nonneg (τ * τ) k (mul_nonneg _ _ τ₀ τ₀) in
+      go _ _ _ _ _ (subst (λ x. x ≤ whole (2 ^ₙ E) * whole (2 ^ₙ (r +ₙ 1))) (whole-mul 8 _) (subst (λ x. whole (8 *ₙ 2 ^ₙ v) ≤ x) e (whole_mono ℝ _ _ big)))
+        (powers-small k) τ-lead (mul_nonneg _ _ p₀ τ₀) (mul_nonneg _ _ (whole_nonneg ℝ (2 ^ₙ (r +ₙ 1))) τ₀)
+    where
+      go : (V E R p t : ℝ) → whole 8 * V ≤ E * R → p * E ≤ 𝟙 → R * t ≤ 𝟙 → 𝟘 ≤ p * t → 𝟘 ≤ R * t → V * (whole 3 * p * t) ≤ 𝟙
+      go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d f. lin (a ✕ d & b ✕ f & c) unfold follows in tt
+
+  -- ---- the two ways to end
+  mod _ (x : ℝ) (exact : exp x * (𝟙 - τ) ≡ 𝟙 + τ) where
+
+    direct : v ≤ₙ 3 *ₙ r → Within x (whole 64) (whole 64) v (t *ₙ 2)
+    direct h =
+        let s = rest-small 0 (omega h) in
+        rw (whole-mul t 2) (go _ _ _ _ _ t-near.0 t-near.1 (log-low τ τ₀ τ₁ 0 x exact) (log-high τ τ₀ τ₁ 0 x exact) s (whole_nonneg ℝ (2 ^ₙ v)))
+      where
+        go : (V t τ x p : ℝ) → t ≤ V * τ + 𝟙 → V * τ ≤ t + whole 2 → whole 2 * τ ≤ x → x ≤ whole 2 * τ + p → V * p ≤ 𝟙 → 𝟘 ≤ V
+            → (t * whole 2 ≤ V * x + whole 64) × (V * x ≤ t * whole 2 + whole 64)
+        go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d e v. (lin (a & c ✕ v) unfold follows in tt, lin (b & d ✕ v & e) unfold follows in tt)
+
+    by-sums : 3 *ₙ r <ₙ v → Within x (whole 64) (whole 64) v (refined t v r)
+    unfolding refined
+    by-sums h =
+        let n = terms v r in
+        let R = 2 ^ₙ r in
+        let W = 2 ^ₙ (v -ₙ 2 *ₙ r) in
+        let y = t /ₙ R in
+        let q = y *ₙ y /ₙ W in
+        let H = horner q v r n in
+        let g = H /ₙ R in
+        let u = y *ₙ g /ₙ W in
+        let c = count v r facts.0 h in
+        let W₀ = two-pow-pos (v -ₙ 2 *ₙ r) in
+        let vr = power-split (v -ₙ 2 *ₙ r) r (v -ₙ r) (omega h) in
+        let vv = power-split (v -ₙ r) r v (omega h) in
+        let room : 2 *ₙ y ≤ₙ W = halved t R W (two-pow-pos r) (omega (t-below, ap (λ i. t *ₙ i) (pow-add 2 r 1)))
+            (ap (λ i. 2 ^ₙ i) {x = v} {y = v -ₙ 2 *ₙ r +ₙ (r +ₙ r)} (omega h) ∙ pow-add 2 _ _ ∙ ap (λ i. W *ₙ i) (pow-add 2 r r)) in
+        let y-near : Within τ 𝟙 (whole 2 + 𝟙) (v -ₙ r) y =
+            shift-near τ 𝟙 (whole 2) (v -ₙ r) r t (one₀ 𝟘) (whole_nonneg ℝ 2) (subst (λ i. Within τ 𝟙 (whole 2) i t) {x = v} {y = v -ₙ r +ₙ r} (omega h) t-near) in
+        let X = whole (2 ^ₙ (v -ₙ r)) * τ in
+        let X₀ : 𝟘 ≤ X = mul_nonneg _ _ (whole_nonneg ℝ (2 ^ₙ (v -ₙ r))) τ₀ in
+        let X-half : whole 2 * X ≤ whole W = half-of _ _ _ _ _ vr (power-split r 1 (r +ₙ 1) refl) τ-lead (whole_nonneg ℝ W) in
+        let y-half = subst (λ i. i ≤ whole W) (whole-mul 2 y) (whole_mono ℝ _ _ room) in
+        let y₀ = whole_nonneg ℝ y in
+        let over-W = power-over (v -ₙ 2 *ₙ r) in
+        let ql = subst (λ i. whole q * whole W ≤ i) (whole-mul _ _) (floor-low (y *ₙ y) W) in
+        let qh = subst (λ i. i ≤ whole q * whole W + whole W) (whole-mul _ _) (floor-high (y *ₙ y) W W₀) in
+        let square-is : whole (2 ^ₙ v) * (τ * τ) * whole W ≡ X * X = squared _ _ _ _ _ vv vr in
+        let q-near : Within (τ * τ) 𝟙 (whole 4) v q =
+            ( mul_cancel (whole W) _ _ over-W (q-up _ _ _ _ _ square-is ql y-near.0 X₀ y₀ X-half y-half)
+            , mul_cancel (whole W) _ _ over-W (q-down _ _ _ _ _ square-is qh y-near.1 X₀ y₀ X-half y-half) ) in
+        let q-small : 4 *ₙ q ≤ₙ W = four y W W₀ room in
+        let P = tail τ 1 n in
+        let Pb = tail-bounds τ 1 n τ₀ τ₁ omega in
+        let H-near : Within (τ * τ * P) (whole 6) (whole 6) v H =
+            subst (λ i. Within (τ * τ * P) (whole 6) (whole 6) i H) {x = v -ₙ 2 *ₙ r *ₙ (1 -ₙ 1)} {y = v} omega
+              (sums-near τ q v r 1 n τ₀ τ₁ facts.0 omega (omega (c.0, ap (λ i. 2 *ₙ r *ₙ i) {x = 1 -ₙ 1 +ₙ n} {y = n} omega)) q-near q-small) in
+        let g-near : Within (τ * τ * P) (whole 6) (whole 6 + 𝟙) (v -ₙ r) g =
+            shift-near (τ * τ * P) (whole 6) (whole 6) (v -ₙ r) r H (whole_nonneg ℝ 6) (whole_nonneg ℝ 6)
+              (subst (λ i. Within (τ * τ * P) (whole 6) (whole 6) i H) {x = v} {y = v -ₙ r +ₙ r} (omega h) H-near) in
+        let Z = whole (2 ^ₙ (v -ₙ r)) * (τ * τ * P) in
+        let Z-small : (𝟘 ≤ Z) × (whole 32 * Z ≤ whole W) = z-small X τ P _ X₀ τ₀ τ₁ Pb.0 Pb.1 X-half in
+        let ul = subst (λ i. whole u * whole W ≤ i) (whole-mul _ _) (floor-low (y *ₙ g) W) in
+        let uh = subst (λ i. i ≤ whole u * whole W + whole W) (whole-mul _ _) (floor-high (y *ₙ g) W W₀) in
+        let cube-is : whole (2 ^ₙ v) * (τ * (τ * τ * P)) * whole W ≡ X * Z = cubed _ _ _ _ _ _ vv vr in
+        let W₂ = subst (λ i. i ≤ whole W) refl (whole_mono ℝ 2 W (omega (two-pow-le-two-pow 1 (v -ₙ 2 *ₙ r) (omega (h, facts.0))))) in
+        let u-near : (whole u ≤ whole (2 ^ₙ v) * (τ * (τ * τ * P)) + whole 14) × (whole (2 ^ₙ v) * (τ * (τ * τ * P)) ≤ whole u + whole 14) =
+            ( mul_cancel (whole W) _ _ over-W (u-up _ _ _ _ _ _ _ cube-is ul y-near.0 g-near.0 y₀ Z-small.0 Z-small.1 y-half)
+            , mul_cancel (whole W) _ _ over-W (u-down _ _ _ _ _ _ _ cube-is uh y-near.1 g-near.1 g-near.0 X₀ (whole_nonneg ℝ g) Z-small.1 X-half W₂) ) in
+        rw (whole-mul (t +ₙ u) 2, whole-add {R = ℝ} t u)
+          (end _ _ _ _ _ _ t-near.0 t-near.1 u-near.0 u-near.1 (subst (λ i. i ≤ x) (G-is τ n) (log-low τ τ₀ τ₁ n x exact))
+            (subst (λ i. x ≤ i + whole 3 * (τ * τ) ^ suc n * τ) (G-is τ n) (log-high τ τ₀ τ₁ n x exact)) (rest-small n c.1) (whole_nonneg ℝ (2 ^ₙ v)))
+      where
+        one₀ : (x : ℝ) → 𝟘 ≤ 𝟙 {R = ℝ}
+        one₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (1 // 1))) unfold follows in tt)
+        count : (v r : ℕ) → 1 ≤ₙ r → 3 *ₙ r <ₙ v → (2 *ₙ r *ₙ terms v r ≤ₙ v) × (v ≤ₙ r *ₙ (2 *ₙ terms v r +ₙ 3))
+        count v r r₁ h =
+            let c = (v -ₙ 1) /ₙ r in
+            let n = (c -ₙ 1) /ₙ 2 in
+            let d = div-add-mod' (v -ₙ 1) r in
+            let m = mod-lt (v -ₙ 1) {m = r} r₁ in
+            let c₁ : 2 *ₙ n ≤ₙ c = omega in
+            let c₂ : c +ₙ 1 ≤ₙ 2 *ₙ n +ₙ 3 = omega in
+            (omega (mul-le-mul_left r c₁, d, h), omega (mul-le-mul_left r c₂, d, m, h))
+        halved : (t R W : ℕ) → 1 ≤ₙ R → t *ₙ (R *ₙ 2) ≤ₙ 2 ^ₙ v → 2 ^ₙ v ≡ W *ₙ (R *ₙ R) → 2 *ₙ (t /ₙ R) ≤ₙ W
+        halved t R W a b e =
+            let y = t /ₙ R in
+            let cases : (2 *ₙ y ≤ₙ W) ⊎ (suc W ≤ₙ 2 *ₙ y) = omega in
+            let R₂ : 1 ≤ₙ R *ₙ R = mul-le-mul a a in
+            let l : y *ₙ R ≤ₙ t = omega (div-add-mod' t R) in
+            elim cases [ inl k ↦ k | inr k ↦ absurd (omega (mul-le-mul_right (R *ₙ R) k, mul-le-mul_right (R *ₙ 2) l, b, e, R₂)) ]
+        four : (y W : ℕ) → 1 ≤ₙ W → 2 *ₙ y ≤ₙ W → 4 *ₙ (y *ₙ y /ₙ W) ≤ₙ W
+        four y W p k =
+            let q = y *ₙ y /ₙ W in
+            let l : q *ₙ W ≤ₙ y *ₙ y = omega (div-add-mod' (y *ₙ y) W) in
+            let cases : (4 *ₙ q ≤ₙ W) ⊎ (suc W ≤ₙ 4 *ₙ q) = omega in
+            elim cases [ inl c ↦ c | inr c ↦ absurd (omega (mul-le-mul_right W c, l, mul-le-mul k k, p)) ]
+        half-of : (Vr W R R' t : ℝ) → Vr ≡ W * R → R' ≡ R * whole (2 ^ₙ 1) → R' * t ≤ 𝟙 → 𝟘 ≤ W → whole 2 * (Vr * t) ≤ W
+        half-of = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e f h w.
+            lin (h ✕ w & multiple (con (2 // 1) ⊗ var 4) (of_≡ e) & multiple (⊖ (var 1 ⊗ var 4)) (of_≡ f)) unfold follows in tt
+        squared : (V Vr W R t : ℝ) → V ≡ Vr * R → Vr ≡ W * R → V * (t * t) * W ≡ Vr * t * (Vr * t)
+        squared V Vr W R t e f = ap (λ i. i * (t * t) * W) e ∙ a Vr R t W ∙ ap (λ i. Vr * t * (i * t)) (sym f)
+          where
+            a : (Vr R t W : ℝ) → Vr * R * (t * t) * W ≡ Vr * t * (W * R * t)
+            a = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+        cubed : (V Vr W R t p : ℝ) → V ≡ Vr * R → Vr ≡ W * R → V * (t * (t * t * p)) * W ≡ Vr * t * (Vr * (t * t * p))
+        cubed V Vr W R t p e f = ap (λ i. i * (t * (t * t * p)) * W) e ∙ a Vr R t W p ∙ ap (λ i. Vr * t * (i * (t * t * p))) (sym f)
+          where
+            a : (Vr R t W p : ℝ) → Vr * R * (t * (t * t * p)) * W ≡ Vr * t * (W * R * (t * t * p))
+            a = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+        q-up : (A W X y q : ℝ) → A * W ≡ X * X → q * W ≤ y * y → y ≤ X + 𝟙 → 𝟘 ≤ X → 𝟘 ≤ y → whole 2 * X ≤ W → whole 2 * y ≤ W → W * q ≤ W * (A + 𝟙)
+        q-up = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e a b x y h k. lin (a & b ✕ y & b ✕ x & h & k & of_≡ e) unfold follows in tt
+        q-down : (A W X y q : ℝ) → A * W ≡ X * X → y * y ≤ q * W + W → X ≤ y + (whole 2 + 𝟙) → 𝟘 ≤ X → 𝟘 ≤ y → whole 2 * X ≤ W → whole 2 * y ≤ W → W * A ≤ W * (q + whole 4)
+        q-down = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e a b x y h k. lin (a & b ✕ y & b ✕ x & h & k & of_≡ e) unfold follows in tt
+        z-small : (X t p W : ℝ) → {Vr : ℝ} → 𝟘 ≤ Vr * t → 𝟘 ≤ t → t ≤ rat (1 // 8) → 𝟘 ≤ p → p ≤ rat (1 // 2) → whole 2 * (Vr * t) ≤ W
+            → (𝟘 ≤ Vr * (t * t * p)) × (whole 32 * (Vr * (t * t * p)) ≤ W)
+        z-small _ t p W {Vr} x t₀ t₁ p₀ p₁ h =
+            let s = part t p t₀ t₁ p₀ p₁ in
+            (low Vr t p x s.0, high Vr t p W x s.1 h)
+          where
+            part : (t p : ℝ) → 𝟘 ≤ t → t ≤ rat (1 // 8) → 𝟘 ≤ p → p ≤ rat (1 // 2) → (𝟘 ≤ t * p) × (t * p ≤ rat (1 // 16))
+            part = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d. (lin (a ✕ c) unfold follows in tt, lin (b ✕ c & d) unfold follows in tt)
+            low : (V t p : ℝ) → 𝟘 ≤ V * t → 𝟘 ≤ t * p → 𝟘 ≤ V * (t * t * p)
+            low = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b. lin (a ✕ b) unfold follows in tt
+            high : (V t p W : ℝ) → 𝟘 ≤ V * t → t * p ≤ rat (1 // 16) → whole 2 * (V * t) ≤ W → whole 32 * (V * (t * t * p)) ≤ W
+            high = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (b ✕ a & c) unfold follows in tt
+        u-up : (A W X Z y g u : ℝ) → A * W ≡ X * Z → u * W ≤ y * g → y ≤ X + 𝟙 → g ≤ Z + whole 6 → 𝟘 ≤ y → 𝟘 ≤ Z → whole 32 * Z ≤ W → whole 2 * y ≤ W
+            → W * u ≤ W * (A + whole 14)
+        u-up = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ e a b c y z h k. lin (a & c ✕ y & b ✕ z & h & k & z & of_≡ e) unfold follows in tt
+        u-down : (A W X Z y g u : ℝ) → A * W ≡ X * Z → y * g ≤ u * W + W → X ≤ y + (whole 2 + 𝟙) → Z ≤ g + (whole 6 + 𝟙) → g ≤ Z + whole 6 → 𝟘 ≤ X → 𝟘 ≤ g → whole 32 * Z ≤ W → whole 2 * X ≤ W → whole 2 ≤ W
+            → W * A ≤ W * (u + whole 14)
+        u-down = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ e a b c d x g h k w. lin (a & c ✕ x & b ✕ g & d & h & k & w & of_≡ e) unfold follows in tt
+        end : (V t u T C p : ℝ) → {x : ℝ} → t ≤ V * T + 𝟙 → V * T ≤ t + whole 2 → u ≤ V * C + whole 14 → V * C ≤ u + whole 14 → whole 2 * (T + C) ≤ x → x ≤ whole 2 * (T + C) + p
+            → V * p ≤ 𝟙 → 𝟘 ≤ V → ((t + u) * whole 2 ≤ V * x + whole 64) × (V * x ≤ (t + u) * whole 2 + whole 64)
+        end V t u T C p {x} = go V t u T C p x
+          where
+            go : (V t u T C p x : ℝ) → t ≤ V * T + 𝟙 → V * T ≤ t + whole 2 → u ≤ V * C + whole 14 → V * C ≤ u + whole 14 → whole 2 * (T + C) ≤ x → x ≤ whole 2 * (T + C) + p
+                → V * p ≤ 𝟙 → 𝟘 ≤ V → ((t + u) * whole 2 ≤ V * x + whole 64) × (V * x ≤ (t + u) * whole 2 + whole 64)
+            go = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d e f g v.
+                (lin (a & c & e ✕ v) unfold follows in tt, lin (b & d & f ✕ v & g) unfold follows in tt)
+
+-- **The error of `log_series`.**
+pub log_series-near : (num den v : ℕ) → 8 *ₙ num <ₙ den → 1 ≤ₙ v → (x : ℝ) → exp x * (whole den - whole num) ≡ whole den + whole num
+    → Within x (whole 64) (whole 64) v (log_series num den v)
+unfolding log_series by_length
+log_series-near num den v h one x e = go (eqb num 0) refl
+  where
+    not-zero : (n : ℕ) → eqb n 0 ≡ false → 1 ≤ₙ n
+    not-zero n e = grind only (e)
+    is-zero : (n : ℕ) → eqb n 0 ≡ true → n ≡ 0
+    is-zero n e = grind only (e)
+    longer : (v r : ℕ) → leb v (3 *ₙ r) ≡ false → 3 *ₙ r <ₙ v
+    longer v r e = grind only (e)
+    shorter : (v r : ℕ) → leb v (3 *ₙ r) ≡ true → v ≤ₙ 3 *ₙ r
+    shorter v r e = grind only (e)
+    zero-of : (n d x : ℝ) → n ≡ 𝟘 → x * (d - n) ≡ d + n → d * x ≡ d * 𝟙
+    zero-of = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e f. to_≡ (lin (of_≡ f & multiple (var 2 ⊕ con (1 // 1)) (of_≡ e)) unfold follows in tt)
+    ratio-is : (n d i x : ℝ) → d * i ≡ 𝟙 → x * (d - n) ≡ d + n → x * (𝟙 - n * i) ≡ 𝟙 + n * i
+    ratio-is = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e f.
+        to_≡ (lin (multiple (var 2) (of_≡ f) & multiple (con (1 // 1) ⊕ ⊖ (var 3)) (of_≡ e)) unfold follows in tt)
+    whole-of : (n d i : ℝ) → d * i ≡ 𝟙 → n ≡ n * i * d
+    whole-of = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (⊖ (var 0)) (of_≡ e)) unfold follows in tt)
+    i : ℝ
+    i = rat (1 // den)
+    go : (b : Bool) → eqb num 0 ≡ b
+        → Within x (whole 64) (whole 64) v (cond b 0 (cond (leb v (3 *ₙ lead num den v)) (quotient num den v (lead num den v) *ₙ 2) (refined (quotient num den v (lead num den v)) v (lead num den v))))
+    go true z =
+        let n₀ : whole {R = ℝ} num ≡ 𝟘 = ap whole (is-zero num z) ∙ nought 𝟘 in
+        let k = zero-of _ _ _ n₀ e in
+        let over-den = not-≤_of_< _ _ (whole-pos den omega) in
+        let e₁ : exp x ≡ 𝟙 = ≤_antisymm _ _ (mul_cancel (whole den) _ _ over-den (≤_of_≡ _ _ k)) (mul_cancel (whole den) _ _ over-den (≤_of_≡ _ _ (sym k))) in
+        let x₀ : x ≡ 𝟘 = exp_injective _ _ (e₁ ∙ sym exp-zero) in
+        near-zero _ _ x₀
+      where
+        nought : (x : ℝ) → whole 0 ≡ 𝟘 {R = ℝ}
+        nought = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+        near-zero : (V x : ℝ) → x ≡ 𝟘 → (whole 0 ≤ V * x + whole 64) × (V * x ≤ whole 0 + whole 64)
+        near-zero = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e. (lin (multiple (⊖ (var 0)) (of_≡ e)) unfold follows in tt, lin (multiple (var 0) (of_≡ e)) unfold follows in tt)
+    go false z = last (leb v (3 *ₙ lead num den v)) refl
+      where
+        τ-is : whole num ≡ whole num * i * whole den
+        τ-is = whole-of _ _ _ (inverse den omega)
+        exact : exp x * (𝟙 - whole num * i) ≡ 𝟙 + whole num * i
+        exact = ratio-is _ _ _ _ (inverse den omega) e
+        last : (b : Bool) → leb v (3 *ₙ lead num den v) ≡ b
+            → Within x (whole 64) (whole 64) v (cond b (quotient num den v (lead num den v) *ₙ 2) (refined (quotient num den v (lead num den v)) v (lead num den v)))
+        last true k = direct num den v (whole num * i) h (not-zero num z) one τ-is x exact (shorter v _ k)
+        last false k = by-sums num den v (whole num * i) h (not-zero num z) one τ-is x exact (longer v _ k)

@@ -1,0 +1,83 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `|ln x|` in fixed point (`src/ln_fixed.rt`), as the code computes it: integers. How close they are is in `lemmas/LnRatio.antt`
+-- (`log_series`) and `lemmas/LnFixed.antt`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.float.specs.ExpFixed use bits, exp_fixed, exponent
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond
+
+-- `2^90 ln 2`, rounded down.
+abbrev pub ln_2_word : ℕ
+ln_2_word = 858074647932929271111585486
+
+-- `m` terms from `t^(2j)` on, by Horner's rule: near `2^(v − 2 r (j − 1)) · t² (1 / (2j + 1) + t² (1 / (2j + 3) + …))`.
+unfoldable pub sums : (q v r j m : ℕ) → ℕ
+sums q v r j zero = 0
+sums q v r j (suc m) =
+    (2 ^ (v - 2 * r * j) / (2 * j + 1) + sums q v r (suc j) m) * (q / 2 ^ (2 * r * (j - 1))) / 2 ^ (v - 2 * r * j)
+
+abbrev pub horner : (q v r n : ℕ) → ℕ
+horner q v r n = sums q v r 1 n
+
+-- `r` with `num / den < 2^(−r − 1)`, by the lengths of the two, for `8 num < den`. It is never 0.
+unfoldable pub lead : (num den v : ℕ) → ℕ
+lead num den v = let gap = bits den - bits num - 3 + 1 in cond (ltb gap v) gap v
+
+-- How many low bits of `den` don't matter.
+unfoldable pub cut : (den v r : ℕ) → ℕ
+cut den v r = bits den - (v - r + 8)
+
+unfoldable pub quotient : (num den v r : ℕ) → ℕ
+quotient num den v r = num * 2 ^ v / 2 ^ cut den v r / (den / 2 ^ cut den v r)
+
+abbrev pub terms : (v r : ℕ) → ℕ
+terms v r = ((v - 1) / r - 1) / 2
+
+unfoldable pub refined : (t v r : ℕ) → ℕ
+refined t v r =
+    let x = t / 2 ^ r in
+    (t + x * (horner (x * x / 2 ^ (v - 2 * r)) v r (terms v r) / 2 ^ r) / 2 ^ (v - 2 * r)) * 2
+
+unfoldable pub by_length : (t v r : ℕ) → ℕ
+by_length t v r = cond (leb v (3 * r)) (t * 2) (refined t v r)
+
+-- Near `2^v · ln ((den + num) / (den − num))`.
+unfoldable pub log_series : (num den v : ℕ) → ℕ
+log_series num den v = cond (eqb num 0) 0 (by_length (quotient num den v (lead num den v)) v (lead num den v))
+
+-- From `y`, near `2^p · |ln x|`, and `l` places of `u`, for `x = 2^e u` or `2^(−e) u`.
+unfoldable pub moved : (a b y v : ℕ) → ℕ
+moved a b y v = cond (leb b a) (y + log_series (a - b) (a + b) v) (y - log_series (b - a) (a + b) v)
+
+unfoldable pub step : (up : Bool) (e u l y p v : ℕ) → ℕ
+step up e u l y p v =
+    let k = exponent up y p in
+    let z = exp_fixed up y p v in
+    let u' = u / 2 ^ (l - v) in
+    moved (cond up u' z * 2 ^ (e - k)) (cond up z u' * 2 ^ (k - e)) (y * 2 ^ (v - p) / 2 ^ (p - v)) v
+
+-- The places after the step that `i` more follow.
+abbrev pub places : (v s i : ℕ) → ℕ
+places v s i = cond (eqb i 0) v (v / 2 ^ (s * i) + 4)
+
+unfoldable pub climb : (up : Bool) (e u v s y p i : ℕ) → ℕ
+climb up e u v s y p zero = y
+climb up e u v s y p (suc i) = climb up e u v s (step up e u v y p (places v s i)) (places v s i) i
+
+abbrev pub stride : ℕ → ℕ
+stride v = cond (leb v 9000) 3 4
+
+abbrev pub steps : ℕ → ℕ
+steps v = (bits v - 8) / stride v + 1
+
+-- What the code needs of the numbers on the way: `lemmas/LnFixed.antt` shows it of all that start near `|ln x|`.
+unfoldable pub Fits : (up : Bool) (e u v s y p i : ℕ) → Type 0
+Fits up e u v s y p zero = Unit {0}
+Fits up e u v s y p (suc i) =
+    (y < 2 ^ (p + 30)) × (1 ≤ places v s i) × (places v s i ≤ v) × Fits up e u v s (step up e u v y p (places v s i)) (places v s i) i
+
+unfoldable pub ln_fixed : (up : Bool) (e u y v : ℕ) → ℕ
+ln_fixed up e u y v = climb up e u v (stride v) y 60 (steps v)

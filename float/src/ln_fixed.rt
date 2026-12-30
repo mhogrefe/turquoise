@@ -1,0 +1,223 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `|ln x|` in fixed point, for `x = 2^e · u` or `2^(−e) · u` with `u` from 1 to 2 and `e < 2^30`. A number `y` near `|ln x|`
+//! becomes one with 8 or 16 times as many bits by one exponential: with `x / exp y = a / b`,
+//!
+//! `ln x = y + 2 (t + t³/3 + t⁵/5 + …)`, `t = (a − b) / (a + b)`.
+//!
+//! `y` is short, so `exp_fixed` takes it without `ln 2` at high precision, and faster than a long number. The steps before the last one cost
+//! little. All of it takes 1.1 to 1.6 times as long as one exponential, and neither `π` nor `ln 2` is needed.
+//!
+//! The first `y` comes from a table and a polynomial, in words. How good it is only matters for the speed: it is moved into
+//! bounds that are proved, and each step counts the bits that `t` has.
+//!
+//! `specs/LnFixed.antt` says what is computed, and `lemmas/LnRatio.antt` and `lemmas/LnFixed.antt` how close it comes.
+
+use base::arithmetic::{SaturatingSub, Square};
+use natural::Natural;
+
+use crate::agm_rational::at_least;
+use crate::exp_fixed::{exp_fixed, exponent};
+
+ghost { from std.Bool use cond };
+
+/// `2^63 / (1 + i / 64)`, rounded up.
+const INVERSE: [u64; 64] = [
+    9223372036854775808, 9081474005518548488, 8943875914525843208, 8810385229234412713, 8680820740569200761,
+    8555011744329067417, 8432797290838652168, 8314025498009938757, 8198552921648689608, 8086243977516515777,
+    7976970410252779078, 7870610804782742023, 7767050136298758576, 7666179355307865607, 7567895004598790407,
+    7472098865300071541, 7378697629483820647, 7287602597021057429, 7198729394618361607, 7111997715165128334,
+    7027331075698876807, 6944656592455360609, 6863904771612856416, 6785009314467881055, 6707906935894382406,
+    6632537195041636537, 6558842337318951686, 6486767146798963206, 6416258808246800563, 6347266778050598406,
+    6279742663390485657, 6213640109039006861, 6148914691236517206, 6085523818130986101, 6023426636313322977,
+    5962583943017228806, 5902958103587056518, 5844512973848570810, 5787213827046133841, 5731027285035977202,
+    5675921253449092805, 5621864860559101445, 5568828399610430677, 5516783274380426652, 5465701947765793072,
+    5415557893199134420, 5366325548715505925, 5317980273501852719, 5270498306774157605, 5223856728838103113,
+    5178033424199172384, 5133007046597440450, 5088756985850910791, 5045263336399193605, 5002506867446658066,
+    4960468994610971864, 4919131752989213765, 4878477771559550841, 4838490248841849605, 4799152929745574405,
+    4760450083537948805, 4722366482869645214, 4684887383799251205, 4647998506761461825,
+];
+
+/// `2^64 · ln(2^63 / INVERSE[i])`, rounded down.
+const LOG: [u64; 64] = [
+    0, 286001761100004473, 567636912149151762, 845036787304660513, 1118326883213202223, 1387627199918624912,
+    1653052557241306010, 1914712888716911459, 2172713514977912295, 2427155398279344844, 2678135379708233366,
+    2925746400471432399, 3170077708527314830, 3411215051710927414, 3649240858398386411, 3884234406663022000,
+    4116271982791902038, 4345427029955824594, 4571770287757743384, 4795369923323071869, 5016291654539687948,
+    5234598866005104263, 5450352718192624238, 5663612250306881306, 5874434477261523443, 6082874481177572388,
+    6288985497769814337, 6492818997960162063, 6694424765030996592, 6893850967607807377, 7091144228738788053,
+    7286349691319216870, 7479511080090283976, 7670670760425367090, 7859869794101463601, 8047147992239435739,
+    8232543965583804077, 8416095172280931716, 8597837963303486201, 8777807625658965899, 8956038423510758093,
+    9132563637331589990, 9307415601201280563, 9480625738353345137, 9652224595068196274, 9822241873004378092,
+    9990706460053425483, 10157646459798517343, 10323089219652059629, 10487061357742658581, 10649588788617598809,
+    10810696747822898634, 10970409815419252988, 11128751938488670389, 11285746452683345227, 11441416102865261852,
+    11595783062882186016, 11748868954523046886, 11900694865693235214, 12051281367848027362, 12200648532720179056,
+    12348815948375706119, 12495802734629971925, 12641627557854423940,
+];
+
+/// `2^90 · ln 2`, rounded down.
+const LN_2: u128 = 858074647932929271111585486;
+
+/// The high half of a product.
+#[total]
+fn high(x: u64, y: u64) -> u64 {
+    ((x as u128 * y as u128) >> 64) as u64
+}
+
+/// About `2^60 · ln u`, for `u = a / 2^63` from 1 to 2: at least `2/3 (u − 1)`, and at most `3/40` more.
+#[total]
+fn first_log(a: u64) -> u64
+    requires { 2 ^ 63 ≤ a }
+    ensures low { (a - 2 ^ 63) / 12 ≤ result }
+    ensures high { result ≤ (a - 2 ^ 63) / 12 + 86469112845513236 }
+{
+    let i = ((a >> 57) % 64) as usize;
+    // `u · INVERSE[i] = 1 + x`, with `x < 1/64`
+    let x = (((a as u128 * INVERSE[i] as u128) >> 62) % (1 << 64)) as u64;
+    let mut g: u64 = 2049638230412172401;
+    let mut j = 8;
+    while j > 1 {
+        g = (u64::MAX / j).wrapping_sub(high(x, g));
+        j -= 1;
+    }
+    let y = LOG[i].wrapping_add(x.wrapping_sub(high(x, high(x, g)))) >> 4;
+    let low = (a - (1 << 63)) / 12;
+    let top = low + 86469112845513236;
+    if y < low {
+        low
+    } else if y > top {
+        top
+    } else {
+        y
+    }
+}
+
+/// About `2^60 · (e ln 2 ± ln u)`, for the first 64 bits `a` of `u`.
+#[total]
+pub(crate) fn first(up: bool, e: u64, a: u64) -> Natural
+    requires { 2 ^ 63 ≤ a }
+    requires { e ≤ 2 ^ 30 }
+    ensures {
+        (c : ℕ) × ((a - 2 ^ 63) / 12 ≤ c) × (c ≤ (a - 2 ^ 63) / 12 + 86469112845513236)
+        × (result ≡ cond up (e * specs.LnFixed.ln_2_word / 2 ^ 30 + c) (e * specs.LnFixed.ln_2_word / 2 ^ 30 - c))
+    }
+{
+    let turns = (e as u128 * LN_2) >> 30;
+    let c = first_log(a) as u128;
+    Natural::from_u128(if up { turns + c } else { turns.saturating_sub(c) })
+}
+
+/// About `2^v · t² (1/3 + t² (1/5 + …))`, with `n` terms, for `q` near `2^v · t²` and `t < 2^(−r)`. Each sum is kept to the bits
+/// that count.
+#[total]
+fn horner(q: &Natural, v: u64, r: u64, n: u64) -> Natural
+    requires { 2 * r * n ≤ v }
+    requires { v < 2 ^ 56 }
+    requires { 1 ≤ r }
+    ensures { result ≡ specs.LnFixed.horner q.now v r n }
+{
+    let mut s = Natural::Small(0);
+    let mut j = n;
+    while j > 0 {
+        let u = v - 2 * r * j;
+        let c = &(Natural::Small(1) << u) / &Natural::Small(2 * j + 1) + s;
+        s = (&c * &(q >> (2 * r * (j - 1)))) >> u;
+        j -= 1;
+    }
+    s
+}
+
+/// `log_series` for `t`, near `2^v · num / den` and below `2^(v − r − 1)`, if the terms from `t³` on count.
+#[total]
+fn refined(t: Natural, v: u64, r: u64) -> Natural
+    requires { 1 ≤ r }
+    requires { 3 * r < v }
+    requires { v < 2 ^ 56 }
+    ensures { result ≡ specs.LnFixed.refined t v r }
+{
+    let n = ((v - 1) / r - 1) / 2;
+    let x = &t >> r;
+    let q = (&x).square() >> (v - 2 * r);
+    let h = horner(&q, v, r, n);
+    (t + ((&x * &(h >> r)) >> (v - 2 * r))) << 1u64
+}
+
+/// About `2^v · ln((den + num) / (den − num))`, for `8 num < den`.
+#[total]
+pub(crate) fn log_series(num: &Natural, den: &Natural, v: u64) -> Natural
+    requires { 1 ≤ den.now }
+    requires { 1 ≤ v }
+    requires { v < 2 ^ 56 }
+    ensures { result ≡ specs.LnFixed.log_series num.now den.now v }
+{
+    let bn = num.significant_bits();
+    if bn == 0 {
+        return Natural::Small(0);
+    }
+    let bd = den.significant_bits();
+    // `num / den < 2^(−r − 1)`
+    let gap = bd.saturating_sub(bn + 3) + 1;
+    let r = if gap < v as u128 { gap as u64 } else { v };
+    let cut = bd.saturating_sub((v - r + 8) as u128);
+    let top = if v as u128 >= cut { num << (v as u128 - cut) } else { num >> (cut - v as u128) };
+    let t = &top / &(den >> cut);
+    if 3 * r >= v { t << 1u64 } else { refined(t, v, r) }
+}
+
+/// From `y` with `v` places to one more exact by the logarithm of `a / b`.
+#[total]
+fn moved(a: &Natural, b: &Natural, y: Natural, v: u64) -> Natural
+    requires { 1 ≤ a.now + b.now }
+    requires { 1 ≤ v }
+    requires { v < 2 ^ 56 }
+    ensures { result ≡ specs.LnFixed.moved a.now b.now y v }
+{
+    let den = a + b;
+    if at_least(a, b) { y + log_series(&(a - b), &den, v) } else { y.saturating_sub(log_series(&(b - a), &den, v)) }
+}
+
+/// About `2^v · |ln x|`, from `y`, about `2^p · |ln x|`, and the first `l` places of `u`.
+#[total]
+fn step(up: bool, e: u64, u: &Natural, l: u64, y: &Natural, p: u64, v: u64) -> Natural
+    requires y_small { y.now < 2 ^ (p + 30) }
+    requires u_large { 2 ^ l ≤ u.now }
+    requires p_small { p < 2 ^ 55 }
+    requires v_pos { 1 ≤ v }
+    requires v_small { v ≤ l }
+    requires l_small { l < 2 ^ 55 }
+    ensures { result ≡ specs.LnFixed.step up e u.now l y.now p v }
+{
+    let k = exponent(up, y, p);
+    let z = exp_fixed(up, y, p, v);
+    let u = u >> (l - v);
+    let up_by = e.saturating_sub(k);
+    let down_by = k.saturating_sub(e);
+    let (a, b) = if up { (u << up_by, z << down_by) } else { (z << up_by, u << down_by) };
+    let y = if v >= p { y << (v - p) } else { y >> (p - v) };
+    moved(&a, &b, y, v)
+}
+
+/// About `2^v · |ln x|`, for `x = 2^e · u` (`up`) or `2^(−e) · u`, given `y`, about `2^60 · |ln x|`, and `v` places of `u`. A step
+/// multiplies the precision by 8, or by 16 at lengths where `exp_fixed` gains from a short number.
+#[total]
+pub fn ln_fixed(up: bool, e: u64, u: &Natural, y: Natural, v: u64) -> Natural
+    requires u_large { 2 ^ v ≤ u.now }
+    requires v_pos { 36 ≤ v }
+    requires v_small { v < 2 ^ 55 }
+    requires fits { specs.LnFixed.Fits up e u.now v (specs.LnFixed.stride v) y 60 (specs.LnFixed.steps v) }
+    ensures { result ≡ specs.LnFixed.ln_fixed up e u.now y v }
+{
+    let s: u64 = if v <= 9000 { 3 } else { 4 };
+    let bits = (64 - v.leading_zeros()) as u64;
+    let mut i = bits.saturating_sub(8) / s + 1;
+    let mut y = y;
+    let mut p: u64 = 60;
+    while i > 0 {
+        i -= 1;
+        let next = if i == 0 { v } else { (v >> (s * i)) + 4 };
+        y = step(up, e, u, v, &y, p, next);
+        p = next;
+    }
+    y
+}
