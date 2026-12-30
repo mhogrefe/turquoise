@@ -24,7 +24,8 @@ Euclid's algorithm with Lehmer's steps. Binary floats, after Azurite's `AzFloat`
 `AzBigExpFloat`, have begun: `Float` has its representation, special values, negation,
 comparison, shifts, and correctly rounded conversion from integers and rationals, addition,
 subtraction, multiplication, squaring, division, reciprocals, square roots and their reciprocals,
-fused products and sums, π, ln 2, the exponential, the natural logarithm and the arithmetic-geometric mean,
+fused products and sums, π, ln 2, the exponential and the natural logarithm, also as `exp x − 1` and
+`ln (1 + x)`, and the arithmetic-geometric mean,
 the functions also for rational operands, rounded once ([plan](docs/FLOAT_PLAN.md)).
 
 "Proved" means that `bazel build` checks, for every function, a proof that its code meets its

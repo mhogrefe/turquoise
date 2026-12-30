@@ -1,0 +1,536 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `exp x − 1` (`specs/ExpMinusOne.antt`), correctly rounded in every mode, for floats and for rational numbers.
+//!
+//! * If `x` is tiny and has few bits, the result is next to `x`, and nothing is computed. If `x` is far below 0, it is next to -1.
+//! * Otherwise `exp_fixed` gives the exponential, and 1 is taken off. For a small `x` as many leading bits cancel as `x` has zeros after
+//!   its point, and a try gets that many more bits.
+//! * If those are more bits than the try has without them, `x` itself is near enough, and no exponential is taken.
+//!
+//! `|x| = n / D`, where `D` is `2^f` (`dyadic`) or `d`. The internal functions promise real error bounds. `lemmas/ExpMinusOne.antt` has
+//! the numbers, and why the retry loop ends.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{ExpXMinus1, ExpXMinus1Assign, SaturatingSub};
+use base::rounding::RoundingMode;
+use natural::Natural;
+use rational::Rational;
+
+use crate::{Float, MAX_EXPONENT};
+use crate::exp_fixed::{exp_fixed, exponent};
+use crate::exp_rational::is_large;
+use crate::power_of_2::least_significand;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom, fall, less_one, turn };
+ghost { from Rattle.float.specs.ExpRational use ERROR as error };
+ghost { from Rattle.float.specs.Lemmas.ExpRational use remainder, turns_of };
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from RattleIntegers.Integer use ◌-ℤ◌, pos };
+ghost { use native.Rat as Q };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Analysis.Exp use exp };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use neg, rat };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Option use some };
+
+/// Whether `n / D` is `2^30` or more.
+#[total]
+fn is_far(n: &Natural, d: &Natural, f: u64, dyadic: bool) -> bool
+    requires den_pos { 1 ≤ d.now }
+    ensures yes { result ≡ true → bottom dyadic f d.now * 2 ^ 30 ≤ n.now }
+    ensures no { result ≡ false → n.now < bottom dyadic f d.now * 2 ^ 30 }
+{
+    if dyadic { n.significant_bits() > f as u128 + 30 } else { is_large(n, d) }
+}
+
+/// The `v` leading bits after the point of `n / D`, and what is before it.
+#[total]
+fn cut(n: &Natural, d: &Natural, f: u64, dyadic: bool, v: u64) -> Natural
+    requires den_pos { 1 ≤ d.now }
+    ensures { result ≡ n.now * 2 ^ v / bottom dyadic f d.now }
+{
+    let long = n << v;
+    if dyadic { long >> f } else { &long / d }
+}
+
+/// `exp r`, for `exp(± n / D) = 2^(± k) · exp r`, and that `k`.
+#[total]
+fn exp_near(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, v: u64) -> (Natural, u64)
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now < bottom dyadic f d.now * 2 ^ 30 }
+    requires places { f < 2 ^ 63 }
+    requires v_low { 64 ≤ v }
+    requires v_high { v < 2 ^ 55 }
+    ensures near { Near (exp (remainder positive n.now (bottom dyadic f d.now))) error error v result.0 }
+    ensures turns { result.1 ≡ turns_of positive n.now (bottom dyadic f d.now) }
+{
+    if dyadic {
+        return (exp_fixed(positive, n, f, v), exponent(positive, n, f));
+    }
+    let p = v + 3;
+    let m = &(n << p) / d;
+    (exp_fixed(positive, &m, p, v), exponent(positive, &m, p))
+}
+
+/// `exp(−n / D)`. If `n / D` is out of the reach of `exp_fixed`, a part of it is taken, and the exponential of that squared.
+#[total]
+fn exp_down(n: &Natural, d: &Natural, f: u64, dyadic: bool, v: u64) -> Natural
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now < bottom dyadic f d.now * 2 ^ 66 }
+    requires places { f < 2 ^ 62 }
+    requires v_low { 64 ≤ v }
+    requires v_high { v < 2 ^ 55 }
+    ensures near { Near (exp (neg (rat (n.now // bottom dyadic f d.now)))) (2 ^ 33) (2 ^ 33) v result }
+{
+    if !is_far(n, d, f, dyadic) {
+        let (x, k) = exp_near(false, n, d, f, dyadic, v);
+        return x >> k;
+    }
+    let bits = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+    let s = (n.significant_bits() - bits - 28) as u64;
+    let long = d << s;
+    let (x, k) = exp_near(false, n, &long, f + s, dyadic, v);
+    let mut y = x >> k;
+    let mut left = s;
+    while left > 0 {
+        y = (&y * &y) >> v;
+        left -= 1;
+    }
+    y
+}
+
+/// `2^(lift − k) |exp x − 1|`, for `x = ± n / D`, and `k`. `n / D` is at least `2^(−lift − 1)`, and at most `2^(1 − lift)` if `lift` is
+/// not 0.
+#[total]
+fn fall_near(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, lift: u64, w: u64) -> (Natural, u64)
+    requires den_pos { 1 ≤ d.now }
+    requires reach { positive ≡ true → n.now < bottom dyadic f d.now * 2 ^ 30 }
+    requires below { n.now < bottom dyadic f d.now * 2 ^ 66 }
+    requires places { f < 2 ^ 62 }
+    requires size_high { 1 ≤ lift → 2 ^ lift * n.now ≤ 2 * bottom dyadic f d.now }
+    requires w_low { 64 ≤ w }
+    requires v_high { w + lift < 2 ^ 55 }
+    ensures near {
+        Near (Reals.◌*◌ (rat (pow2 (pos lift -ℤ pos (turn positive n.now (bottom dyadic f d.now))))) (fall positive (n.now // bottom dyadic f d.now))) (2 ^ 34) (2 ^ 34) w result.0
+    }
+    ensures turns { result.1 ≡ turn positive n.now (bottom dyadic f d.now) }
+{
+    let v = w + lift;
+    if lift >= w {
+        return (cut(n, d, f, dyadic, v), 0);
+    }
+    let one = Natural::Small(1) << v;
+    if positive {
+        let (x, k) = exp_near(true, n, d, f, dyadic, v);
+        (x.saturating_sub(one >> k), k)
+    } else {
+        (one.saturating_sub(exp_down(n, d, f, dyadic, v)), 0)
+    }
+}
+
+impl Float {
+    /// `exp x − 1` rounded to `prec` bits by `rm`, for `x = ± n / D` and a `lift` as in `fall_near`.
+    fn exp_less_one_loop<level l>(
+        positive: bool,
+        n: &Natural,
+        d: &Natural,
+        f: u64,
+        dyadic: bool,
+        lift: u64,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires reach { positive ≡ true → n.now < bottom dyadic f d.now * 2 ^ 30 }
+        requires below { n.now < bottom dyadic f d.now * 2 ^ 66 }
+        requires places { f < 2 ^ 62 }
+        requires size_low { bottom dyadic f d.now ≤ 2 ^ (lift + 1) * n.now }
+        requires size_high { 1 ≤ lift → 2 ^ lift * n.now ≤ 2 * bottom dyadic f d.now }
+        requires lift_small { lift < 2 ^ 54 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (Big.signed positive (n.now // bottom dyadic f d.now))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let w = prec as u128 + 3 + guard as u128;
+            if w >= TOO_MANY_BITS / 4 {
+                out_of_memory();
+            }
+            let (x, k) = fall_near(positive, n, d, f, dyadic, lift, w as u64);
+            if let Some(r) = Float::settle(positive, &x, guard, lift as i128 - k as i128, prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// A number out of range above.
+    fn exp_less_one_over<level l>(prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (n d : ℕ) (zs : Bool) → 1 ≤ n → 1 ≤ d → d * 2 ^ 30 ≤ n → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (n // d)))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::from_rounded_parts(true, MAX_EXPONENT as i128 + 1, least_significand(prec), Ordering::Less, prec, rm)
+    }
+
+    /// `exp(−q) − 1` for a `q` so large that this is next to -1.
+    fn exp_less_one_under<level l>(prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (n d : ℕ) (zs : Bool) → 1 ≤ d → (d * (prec + 2) ≤ n) ⊎ (d * 2 ^ 64 ≤ n) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (Q.neg (n // d))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let places = prec + 1;
+        Float::round_signed_cell(false, (Natural::Small(1) << places) - Natural::Small(1), -(places as i128), prec, rm)
+    }
+
+    /// `exp x − 1` rounded to `prec` bits by `rm`, for `x = ± n / D` other than 0.
+    fn exp_less_one<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (Big.signed positive (n.now // bottom dyadic f d.now))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let bn = n.significant_bits();
+        let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+        if positive {
+            if is_far(n, d, f, dyadic) {
+                return Float::exp_less_one_over(prec, rm);
+            }
+        } else if bn > bd + (128 - (prec as u128 + 1).leading_zeros()) as u128 {
+            return Float::exp_less_one_under(prec, rm);
+        }
+        if dyadic {
+            let long = bn + (prec as u128 + 2).saturating_sub(bn);
+            if f as u128 > bn + long {
+                return Float::round_next_to(positive, !positive, n, bn as u64, -(f as i128), prec, rm);
+            }
+        }
+        let lift = bd.saturating_sub(bn);
+        if lift >= TOO_MANY_BITS / 4 {
+            out_of_memory();
+        }
+        Float::exp_less_one_loop(positive, n, d, f, dyadic, lift as u64, prec, rm)
+    }
+
+    /// The same for `x = ± m / 2^f`.
+    fn exp_less_one_dyadic<level l>(positive: bool, m: &Natural, f: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires some { 1 ≤ m.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (Big.signed positive (m.now // 2 ^ f))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec > 8000 {
+            // At these lengths `exp_fixed` gains from a short `m`.
+            if let Some(zeros) = m.trailing_zeros() {
+                let z = if zeros < f as u128 { zeros as u64 } else { f };
+                if z > 0 {
+                    return Float::exp_less_one(positive, &(m >> z), &Natural::Small(1), f - z, true, prec, rm);
+                }
+            }
+        }
+        Float::exp_less_one(positive, m, &Natural::Small(1), f, true, prec, rm)
+    }
+
+    /// The same for a finite float other than 0.
+    fn exp_less_one_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (Big.finite_value sign e p m.now)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if e > 64 {
+            // `|x| ≥ 2^64`, which is more than `prec`.
+            return if sign { Float::exp_less_one_over(prec, rm) } else { Float::exp_less_one_under(prec, rm) };
+        }
+        let width = p as u128 + ((64 - p % 64) % 64) as u128;
+        let places = (width as i128 - e as i128) as u128;
+        if places >= 1 << 62 {
+            out_of_memory();
+        }
+        Float::exp_less_one_dyadic(sign, m, places as u64, prec, rm)
+    }
+
+    /// The exponential of `self` less 1, rounded to `prec` bits by `rm`, and how the result compares with the exact value (Malachite's
+    /// `Float::exp_x_minus_1_prec_round_ref`). The exponential is not rounded. The result for `±0` is `±0`, for `+∞` it is `+∞`, and for
+    /// `-∞` it is -1. In `Exact`, the caller proves that the result is a float of precision `prec`, which that for a finite number other
+    /// than 0 never is.
+    ///
+    /// If a try would need about `2^54` bits (2 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn exp_x_minus_1_prec_round_ref<level l>(&self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.ExpMinusOne.exp_minus_1 self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.LnOnePlus.kept_zero_sign self.now) (specs.ExpMinusOne.exp_minus_1 self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => {
+                if *s { (Float::Infinity(true), Ordering::Equal) } else { (Float::negative_one_prec(prec), Ordering::Equal) }
+            }
+            Float::Zero(s) => (Float::Zero(*s), Ordering::Equal),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::exp_less_one_finite(*sign, *e, *p, m, prec, rm),
+        }
+    }
+
+    /// The exponential of `self` less 1, to the nearest float of precision `prec` (Malachite's
+    /// `Float::exp_x_minus_1_prec_ref`).
+    pub fn exp_x_minus_1_prec_ref<level l>(&self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.LnOnePlus.kept_zero_sign self.now) (specs.ExpMinusOne.exp_minus_1 self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_x_minus_1_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// The exponential of `self` less 1, rounded by `rm` to `self`'s precision (Malachite's
+    /// `Float::exp_x_minus_1_round_ref`).
+    pub fn exp_x_minus_1_round_ref<level l>(&self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.ExpMinusOne.exp_minus_1 self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm (specs.LnOnePlus.kept_zero_sign self.now) (specs.ExpMinusOne.exp_minus_1 self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_x_minus_1_prec_round_ref(self.prec_or_one(), rm)
+    }
+}
+
+impl Float {
+    /// The exponential of `self` less 1, rounded to `prec` bits by `rm`, taking `self` by value (Malachite's `Float::exp_x_minus_1_prec_round`).
+    pub fn exp_x_minus_1_prec_round<level l>(self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.ExpMinusOne.exp_minus_1 self) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.LnOnePlus.kept_zero_sign self) (specs.ExpMinusOne.exp_minus_1 self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).exp_x_minus_1_prec_round_ref(prec, rm)
+    }
+
+    /// Replaces `self` by its exponential less 1, rounding to `prec` bits by `rm`; how the result compares with the exact value (Malachite's `Float::exp_x_minus_1_prec_round_assign`).
+    pub fn exp_x_minus_1_prec_round_assign<level l>(&mut self, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.ExpMinusOne.exp_minus_1 self.old) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.LnOnePlus.kept_zero_sign self.old) (specs.ExpMinusOne.exp_minus_1 self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.exp_x_minus_1_prec_round_ref(prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The exponential of `self` less 1, to the nearest float of precision `prec`, taking `self` by value (Malachite's `Float::exp_x_minus_1_prec`).
+    pub fn exp_x_minus_1_prec<level l>(self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.LnOnePlus.kept_zero_sign self) (specs.ExpMinusOne.exp_minus_1 self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).exp_x_minus_1_prec_ref(prec)
+    }
+
+    /// Replaces `self` by its exponential less 1, to the nearest float of precision `prec`; how the result compares with the exact value (Malachite's `Float::exp_x_minus_1_prec_assign`).
+    pub fn exp_x_minus_1_prec_assign<level l>(&mut self, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.LnOnePlus.kept_zero_sign self.old) (specs.ExpMinusOne.exp_minus_1 self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.exp_x_minus_1_prec_ref(prec);
+        *self = r;
+        o
+    }
+
+    /// The exponential of `self` less 1, rounded by `rm` to `self`'s precision, taking `self` by value (Malachite's `Float::exp_x_minus_1_round`).
+    pub fn exp_x_minus_1_round<level l>(self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.ExpMinusOne.exp_minus_1 self) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm (specs.LnOnePlus.kept_zero_sign self) (specs.ExpMinusOne.exp_minus_1 self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).exp_x_minus_1_round_ref(rm)
+    }
+
+    /// Replaces `self` by its exponential less 1, rounding by `rm` to its precision; how the result compares with the exact value (Malachite's `Float::exp_x_minus_1_round_assign`).
+    pub fn exp_x_minus_1_round_assign<level l>(&mut self, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.ExpMinusOne.exp_minus_1 self.old) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm (specs.LnOnePlus.kept_zero_sign self.old) (specs.ExpMinusOne.exp_minus_1 self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.exp_x_minus_1_round_ref(rm);
+        *self = r;
+        o
+    }
+}
+
+impl<level l> ExpXMinus1<l> for Float where l >= 1 {
+    type Output = Float;
+
+    ghost exp_x_minus_1_gives = { λ a result. specs.ExpMinusOne.ExpXMinus1Gives a result };
+
+    /// The exponential of `self` less 1, to the nearest float of `self`'s precision (Malachite's `Float::exp_x_minus_1`).
+    fn exp_x_minus_1(self) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).exp_x_minus_1_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> ExpXMinus1<l> for &'a Float where l >= 1 {
+    type Output = Float;
+
+    ghost exp_x_minus_1_gives = { λ a result. specs.ExpMinusOne.ExpXMinus1Gives a.now result };
+
+    /// The exponential of `self` less 1, to the nearest float of `self`'s precision (Malachite's `(&Float)::exp_x_minus_1`).
+    fn exp_x_minus_1(self) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.exp_x_minus_1_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> ExpXMinus1Assign<l> for Float where l >= 1 {
+    ghost exp_x_minus_1_assign_gives = { λ before after. specs.ExpMinusOne.ExpXMinus1Gives before after };
+
+    /// Replaces `self` by its exponential less 1, to the nearest float of its precision (Malachite's
+    /// `Float::exp_x_minus_1_assign`).
+    fn exp_x_minus_1_assign(&mut self)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_x_minus_1_round_assign(RoundingMode::Nearest);
+    }
+}
+
+impl Float {
+    /// The exponential of a rational number less 1, rounded to `prec` bits by `rm`, taking the rational number by reference
+    /// (Malachite's `Float::exp_x_minus_1_rational_prec_round_ref`). The
+    /// exponential is not rounded. The result for 0 is `+0`. In `Exact`, the caller proves that the result is a float of precision `prec`,
+    /// which that for a number other than 0 never is.
+    ///
+    /// If a try would need about `2^54` bits (2 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn exp_x_minus_1_rational_prec_round_ref<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.ExpMinusOne.rational_exp_minus_1 q.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.ExpMinusOne.rational_exp_minus_1 q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (positive, n, d) = q.sign_and_parts_ref();
+        if n.significant_bits() == 0 {
+            return (Float::Zero(true), Ordering::Equal);
+        }
+        let bd = d.significant_bits();
+        if bd <= 1 << 60 {
+            if let Some(zeros) = d.trailing_zeros() {
+                if zeros == bd - 1 {
+                    return Float::exp_less_one_dyadic(positive, n, zeros as u64, prec, rm);
+                }
+            }
+        }
+        Float::exp_less_one(positive, n, d, 0, false, prec, rm)
+    }
+
+    /// The exponential of a rational number less 1, rounded to `prec` bits by `rm`, taking the rational number by value
+    /// (Malachite's `Float::exp_x_minus_1_rational_prec_round`).
+    pub fn exp_x_minus_1_rational_prec_round<level l>(q: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.ExpMinusOne.rational_exp_minus_1 q) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.ExpMinusOne.rational_exp_minus_1 q) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::exp_x_minus_1_rational_prec_round_ref(&q, prec, rm)
+    }
+
+    /// The exponential of a rational number less 1, to the nearest float of precision `prec`, taking the rational number by reference
+    /// (Malachite's `Float::exp_x_minus_1_rational_prec_ref`).
+    pub fn exp_x_minus_1_rational_prec_ref<level l>(q: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.ExpMinusOne.rational_exp_minus_1 q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::exp_x_minus_1_rational_prec_round_ref(q, prec, RoundingMode::Nearest)
+    }
+
+    /// The exponential of a rational number less 1, to the nearest float of precision `prec`, taking the rational number by value
+    /// (Malachite's `Float::exp_x_minus_1_rational_prec`).
+    pub fn exp_x_minus_1_rational_prec<level l>(q: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.ExpMinusOne.rational_exp_minus_1 q) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::exp_x_minus_1_rational_prec_round_ref(&q, prec, RoundingMode::Nearest)
+    }
+}

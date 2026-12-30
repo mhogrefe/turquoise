@@ -372,7 +372,7 @@ Next, in order:
     would round twice; Malachite's functions of these names give the exact result, rounded once. `Float` with `Rational`: the sum,
     difference, product and quotient, and the quotient the other way, with their operators; `max_rational` and `min_rational`; `add_mul_rational`,
     `sub_mul_rational`, `mul_add_mul_rational` and `mul_sub_mul_rational`; `agm_float_rational`. Of rationals alone: `sqrt_rational`,
-    `reciprocal_sqrt_rational`, `exp_rational`, `ln_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
+    `reciprocal_sqrt_rational`, `exp_rational`, `ln_rational`, `ln_1_plus_x_rational`, `exp_x_minus_1_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
     five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Two choices: `Rational - Float` of
     equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`), and no function panics on long operands.
     A new function of a float gets its rational variants in the same step, as `ln` did.
@@ -519,8 +519,12 @@ Next, in order:
      error bounds (`Near x B B w n`: `n` is within `B` units of `2^w · x`), not integer formulas that mirror the code. An integer spec is
      a step of a proof, to be kept inside one module; for functions whose algorithm branches a lot, or changes, there will be none. A retry
      loop needs none either: `lemmas/TriesNear.antt` ends it from three facts, that each failed try was within a bound of one real number,
-     that this number has a bounded size, and that it is apart from every rational. `ln_fixed` still has an integer spec, private
-     to it, and so does `exp`, which can move to this style.
+     that this number has a bounded size, and that it is apart from every rational. `exp` and `ln` promise bounds; `exp_fixed` and `ln_fixed`
+     still have an integer spec each, private to them.
+   - **`ln (1 + x)` and `exp x − 1`**: **done** (`float/src/ln_1_plus_x.rt`, `exp_x_minus_1.rt`), in all of Malachite's forms, of floats and of
+     rationals (`ln_1_plus_x_rational_…` is new; Malachite has none), and they end for all operands. They agree with Malachite in five rounding modes on
+     32,000 floats each and on the 36,000 rationals of `benches/float_of_rational` (`benches/float_one_off`). Next: logarithms and powers with bases 2 and 10, whose exact
+     cases have to be found first.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from

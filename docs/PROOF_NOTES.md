@@ -2605,8 +2605,8 @@ the Toom-3 notes:
 - **Keep the exponent a variable in such a proof.** `overflows` takes `k` with `max_exponent ≤ k` and `whole k ≤ x`; nothing then tries to write out `2^(2^30)`.
 - **`2^k ≤ exp k` is just too weak for the underflow**, by a factor of 4 at `−2^30`. `2^(5 j) ≤ exp (4 j)`, from `(5/4)^16 > 32`, has room to spare.
 - **An error bound that holds only up to some length** (`w ≤ 2^55`) doesn't fit `some_try`, which wants every length. Above it the proof uses an ideal approximation, again from
-  `cell`, and the loop's invariant says that each try so far was below the bound (`ExpMissed`). So the loop ends for a reason in the numbers, not because of the limit on tries.
-- **A measure may not see the function's `requires`.** `tries_needed` decides them itself and is 0 where they fail; `tries-left` is stated under them.
+  `cell`, and the loop's invariant says that each try so far was below the bound (`Failed` in `lemmas/TriesNear.antt`; it was `ExpMissed` until 2026-12-30). So the loop ends for a reason in the numbers, not because of the limit on tries.
+- **A measure may not see the function's `requires`.** The number of tries (`exp_tries`, `ln_tries`, `fall_tries`) decides them itself and is 0 where they fail; `tries-left` is stated under them.
 - **`omega` proves `≤` and `<` between integers, but not `≡`, nor bounds under `+ℤ` unless given the parts.** `grind` does all of them, with the equation's ends written out (`{x = …} {y = …}`).
 
 ## The AGM and its series (2026-12-29)
@@ -2700,3 +2700,20 @@ the Toom-3 notes:
   hypothesis otherwise.
 - **`integer_le` of a clause** is `leb_ℤ` of `RattleIntegers.Integer`. It doesn't compute on `pos k` for a variable `k`; prove `integer_le (pos 0) (pos k) ≡ true` by `grind` and
   rewrite with it.
+
+## `ln (1 + x)` and `exp x − 1` (2026-12-30)
+
+- **The end of a try is one function.** `settle` (`float/src/ziv.rt`) takes the approximation, its scale and the sign, and gives the rounded result or `None`. Its contract
+  speaks of any real `L` with `Approached L t w x`: `L` is apart from the rationals, `2^t L` is from 1/8 to 16, and `x` is within `2^34` units. A new function has to prove
+  those three facts and nothing about cells. `exp`'s own loop has moved to real error bounds too, and `Tries.antt`, which took the tries' numbers from an integer spec, is gone.
+- **Results next to an operand are one function too**, `round_next_to`: from `NextTo below a y` (`y` is `a`, and off it by at most `2 a²` on a known side) and the lengths it finds
+  the cell of `y`. `exp`, `ln`, and later `sin`, `tan` and their inverses meet that condition.
+- **One function for `± n / 2^f` and `± n / d`.** `exp_less_one` takes a flag, and its contracts speak of `bottom dyadic f d`. Floats and rationals then share the loop, the sizes and the
+  proof of its end; only the cut of the argument has two cases.
+- **Cancellation needs no lemma of its own.** The try gets `lift` more bits and the bound is stated for `2^lift · (exp x − 1)`; `rescaled` moves it over. That the exponential's leading bits
+  cancel shows up only in `fall-sizes`.
+- **Saturating subtraction keeps an error bound** if the true value isn't negative (`less-near`), so the code needs no check and the proof no case for a try that comes out below 0.
+- **Squaring numbers below 1/8 doesn't lose bits**: an error of `2^33` units stays one of `2^33` (`square-near`), so the invariant of a loop of squarings is the same bound throughout.
+- **Leave a unit for strictness.** `exp(−q) ≤ 2^(−q)` is what the library gives, and a cell wants `<`. Asking for `q ≥ p + 2` where `p + 1` would do costs the code nothing.
+- **Look before writing a file.** `lemmas/Beside.antt` was the name of an existing module; a new one written over it broke the sums of rationals until the old one was restored from git.
+- **Facts from a branch go into helpers as data.** `known` of one step isn't `known` of another, so a helper takes the numbers and a sum type of what each branch knows (`bottom-bits`, `halved`).

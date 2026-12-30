@@ -1,0 +1,342 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `ln (1 + x)` (`specs/LnOnePlus.antt`), correctly rounded in every mode.
+//!
+//! * If `x` is tiny, the result is next to `x`, and nothing is computed.
+//! * If `x` is so large that the 1 is lost in the error, one try takes `ln x` instead. It settles almost always.
+//! * Otherwise `1 + x` is computed exactly, and `ln_ratio` of `ln.rt` does the rest. Next to 1 it uses the series of `x` itself, so
+//!   nothing cancels.
+//!
+//! Only `ln_ratio` has a loop, and that ends for all operands.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{Ln1PlusX, Ln1PlusXAssign, SaturatingSub};
+use base::rounding::RoundingMode;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::ln::ln_by_exp;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.Ln use ln, rational_logarithm };
+ghost { from RattleIntegers.Integer use ◌+ℤ◌, ◌-ℤ◌, neg_ℤ, pos };
+ghost { use native.Rat as Q };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from std.Option use some };
+
+impl Float {
+    /// `ln (1 + x)` for `x = m · 2^(e + 1 − w)`, from `2^e` to `2^(e + 1)`, rounded to `prec` bits by `rm`, by one try with `ln x`,
+    /// which is less by at most `2^(−e)`. `None` if that doesn't settle the rounding.
+    #[total]
+    fn ln_1_plus_large<level l>(e: u64, m: &Natural, w: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires width { (1 ≤ w) × (w < 2 ^ 56) }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires large { prec + 66 ≤ e }
+        requires e_small { e ≤ 2 ^ 30 }
+        ensures {
+            (zs : Bool) (r : _) → result ≡ Some r
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (ln (Q.◌+◌ Q.𝟙 (value m.now 1 (pos e +ℤ pos 1 -ℤ pos w)))))) r
+        }
+    {
+        let drop = (64 - e.leading_zeros()) as u64;
+        let x = ln_by_exp(true, e, m, &Natural::Small(1), w as i128, prec + 66 - drop);
+        Float::settle(true, &x, 63, -(drop as i128), prec, rm)
+    }
+
+    /// `ln (1 + x)` for `x = ± (n / d) 2^(−k)`, rounded to `prec` bits by `rm`, from the exact sum. That of 1 is `+0`.
+    fn ln_1_plus_ratio<level l>(sign: bool, n: &Natural, d: &Natural, k: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 0 < d.now }
+        requires k_small { k < 2 ^ 57 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.signed sign (value n.now d.now (neg_ℤ (pos k)))))) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm true (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.signed sign (value n.now d.now (neg_ℤ (pos k)))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let one = d << k as u128;
+        if sign {
+            return Float::ln_ratio(&(one + n), d, -(k as i128), prec, rm);
+        }
+        match one.cmp(n) {
+            Ordering::Less => (Float::NaN, Ordering::Equal),
+            Ordering::Equal => (Float::Infinity(false), Ordering::Equal),
+            Ordering::Greater => Float::ln_ratio(&(&one).saturating_sub(n), d, -(k as i128), prec, rm),
+        }
+    }
+
+    /// The same for a finite float other than 0.
+    fn ln_1_plus_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let width = p as u128 + ((64 - p % 64) % 64) as u128;
+        if width >= 1 << 56 {
+            out_of_memory();
+        }
+        let w = width as u64;
+        let long = width + (prec as u128 + 2).saturating_sub(width);
+        if (e as i128) + long as i128 + 1 <= 0 {
+            return Float::round_next_to(sign, sign, m, w, e as i128 - width as i128, prec, rm);
+        }
+        if e > 1 {
+            if !sign {
+                // `x ≤ −2`
+                return (Float::NaN, Ordering::Equal);
+            }
+            let g = (e - 1) as u64;
+            if g as u128 >= prec as u128 + 66 {
+                if let Some(r) = Float::ln_1_plus_large(g, m, w, prec, rm) {
+                    return r;
+                }
+            }
+        }
+        let t = e as i128 - width as i128;
+        if t >= 0 {
+            Float::ln_1_plus_ratio(sign, &(m << t as u128), &Natural::Small(1), 0, prec, rm)
+        } else {
+            Float::ln_1_plus_ratio(sign, m, &Natural::Small(1), (-t) as u64, prec, rm)
+        }
+    }
+
+    /// The natural logarithm of `1 + self`, rounded to `prec` bits by `rm`, and how the result compares with the exact value
+    /// (Malachite's `Float::ln_1_plus_x_prec_round_ref`). The sum is not rounded. The result for `±0` is `±0`, for `+∞` it is `+∞`, for
+    /// -1 it is `-∞`, and for a number below -1 it is NaN. In `Exact`, the caller proves that the logarithm is a float of precision
+    /// `prec`, which that for a finite number above -1 other than 0 never is.
+    ///
+    /// If a try would need about `2^54` bits (2 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn ln_1_plus_x_prec_round_ref<level l>(&self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.LnOnePlus.ln_1_plus self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.LnOnePlus.kept_zero_sign self.now) (specs.LnOnePlus.ln_1_plus self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => {
+                if *s { (Float::Infinity(true), Ordering::Equal) } else { (Float::NaN, Ordering::Equal) }
+            }
+            Float::Zero(s) => (Float::Zero(*s), Ordering::Equal),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::ln_1_plus_finite(*sign, *e, *p, m, prec, rm),
+        }
+    }
+
+    /// The natural logarithm of `1 + self` to the nearest float of precision `prec` (Malachite's
+    /// `Float::ln_1_plus_x_prec_ref`).
+    pub fn ln_1_plus_x_prec_ref<level l>(&self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.LnOnePlus.kept_zero_sign self.now) (specs.LnOnePlus.ln_1_plus self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.ln_1_plus_x_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// The natural logarithm of `1 + self` rounded by `rm` to `self`'s precision (Malachite's
+    /// `Float::ln_1_plus_x_round_ref`).
+    pub fn ln_1_plus_x_round_ref<level l>(&self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.now) rm (specs.LnOnePlus.ln_1_plus self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm (specs.LnOnePlus.kept_zero_sign self.now) (specs.LnOnePlus.ln_1_plus self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.ln_1_plus_x_prec_round_ref(self.prec_or_one(), rm)
+    }
+}
+
+impl Float {
+    /// The natural logarithm of `1 + self`, rounded to `prec` bits by `rm`, taking `self` by value (Malachite's `Float::ln_1_plus_x_prec_round`).
+    pub fn ln_1_plus_x_prec_round<level l>(self, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.LnOnePlus.ln_1_plus self) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.LnOnePlus.kept_zero_sign self) (specs.LnOnePlus.ln_1_plus self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).ln_1_plus_x_prec_round_ref(prec, rm)
+    }
+
+    /// Replaces `self` by the natural logarithm of `1 + self`, rounding to `prec` bits by `rm`; how the result compares with the exact value (Malachite's `Float::ln_1_plus_x_prec_round_assign`).
+    pub fn ln_1_plus_x_prec_round_assign<level l>(&mut self, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.LnOnePlus.ln_1_plus self.old) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.LnOnePlus.kept_zero_sign self.old) (specs.LnOnePlus.ln_1_plus self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.ln_1_plus_x_prec_round_ref(prec, rm);
+        *self = r;
+        o
+    }
+
+    /// The natural logarithm of `1 + self` to the nearest float of precision `prec`, taking `self` by value (Malachite's `Float::ln_1_plus_x_prec`).
+    pub fn ln_1_plus_x_prec<level l>(self, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.LnOnePlus.kept_zero_sign self) (specs.LnOnePlus.ln_1_plus self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).ln_1_plus_x_prec_ref(prec)
+    }
+
+    /// Replaces `self` by the natural logarithm of `1 + self`, to the nearest float of precision `prec`; how the result compares with the exact value (Malachite's `Float::ln_1_plus_x_prec_assign`).
+    pub fn ln_1_plus_x_prec_assign<level l>(&mut self, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest (specs.LnOnePlus.kept_zero_sign self.old) (specs.LnOnePlus.ln_1_plus self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.ln_1_plus_x_prec_ref(prec);
+        *self = r;
+        o
+    }
+
+    /// The natural logarithm of `1 + self` rounded by `rm` to `self`'s precision, taking `self` by value (Malachite's `Float::ln_1_plus_x_round`).
+    pub fn ln_1_plus_x_round<level l>(self, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self) rm (specs.LnOnePlus.ln_1_plus self) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self) rm (specs.LnOnePlus.kept_zero_sign self) (specs.LnOnePlus.ln_1_plus self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        (&self).ln_1_plus_x_round_ref(rm)
+    }
+
+    /// Replaces `self` by the natural logarithm of `1 + self`, rounding by `rm` to its precision; how the result compares with the exact value (Malachite's `Float::ln_1_plus_x_round_assign`).
+    pub fn ln_1_plus_x_round_assign<level l>(&mut self, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { specs.Range.allows_exact (specs.Add.prec_or_one self.old) rm (specs.LnOnePlus.ln_1_plus self.old) }
+        ensures { specs.Range.FitsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm (specs.LnOnePlus.kept_zero_sign self.old) (specs.LnOnePlus.ln_1_plus self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (r, o) = self.ln_1_plus_x_round_ref(rm);
+        *self = r;
+        o
+    }
+}
+
+impl<level l> Ln1PlusX<l> for Float where l >= 1 {
+    type Output = Float;
+
+    ghost ln_1_plus_x_gives = { λ a result. specs.LnOnePlus.Ln1PlusXGives a result };
+
+    /// The natural logarithm of `1 + self` to the nearest float of `self`'s precision (Malachite's `Float::ln_1_plus_x`).
+    fn ln_1_plus_x(self) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).ln_1_plus_x_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> Ln1PlusX<l> for &'a Float where l >= 1 {
+    type Output = Float;
+
+    ghost ln_1_plus_x_gives = { λ a result. specs.LnOnePlus.Ln1PlusXGives a.now result };
+
+    /// The natural logarithm of `1 + self` to the nearest float of `self`'s precision (Malachite's `(&Float)::ln_1_plus_x`).
+    fn ln_1_plus_x(self) -> Float
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.ln_1_plus_x_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> Ln1PlusXAssign<l> for Float where l >= 1 {
+    ghost ln_1_plus_x_assign_gives = { λ before after. specs.LnOnePlus.Ln1PlusXGives before after };
+
+    /// Replaces `self` by the natural logarithm of `1 + self`, to the nearest float of its precision (Malachite's
+    /// `Float::ln_1_plus_x_assign`).
+    fn ln_1_plus_x_assign(&mut self)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.ln_1_plus_x_round_assign(RoundingMode::Nearest);
+    }
+}
+
+impl Float {
+    /// The natural logarithm of 1 plus a rational number, rounded to `prec` bits by `rm`, taking the rational number by reference. That
+    /// for 0 is `+0`, that for -1 is `-∞`, and that for a number below -1 is NaN. In `Exact`, the caller proves that the logarithm is a
+    /// float of precision `prec`, which that for a number above -1 other than 0 never is. Malachite has no such function for rational
+    /// numbers.
+    ///
+    /// If a try would need about `2^54` bits (2 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn ln_1_plus_x_rational_prec_round_ref<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.LnOnePlus.rational_ln_1_plus q.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.LnOnePlus.rational_ln_1_plus q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (s, n, d) = q.sign_and_parts_ref();
+        Float::ln_1_plus_ratio(s, n, d, 0, prec, rm)
+    }
+
+    /// The natural logarithm of 1 plus a rational number, rounded to `prec` bits by `rm`, taking the rational number by value.
+    pub fn ln_1_plus_x_rational_prec_round<level l>(q: Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.LnOnePlus.rational_ln_1_plus q) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.LnOnePlus.rational_ln_1_plus q) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::ln_1_plus_x_rational_prec_round_ref(&q, prec, rm)
+    }
+
+    /// The natural logarithm of 1 plus a rational number, to the nearest float of precision `prec`, taking the rational number by reference.
+    pub fn ln_1_plus_x_rational_prec_ref<level l>(q: &Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.LnOnePlus.rational_ln_1_plus q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::ln_1_plus_x_rational_prec_round_ref(q, prec, RoundingMode::Nearest)
+    }
+
+    /// The natural logarithm of 1 plus a rational number, to the nearest float of precision `prec`, taking the rational number by value.
+    pub fn ln_1_plus_x_rational_prec<level l>(q: Rational, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Range.FitsVal {R = ℝ} prec Nearest true (specs.LnOnePlus.rational_ln_1_plus q) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::ln_1_plus_x_rational_prec_round_ref(&q, prec, RoundingMode::Nearest)
+    }
+}
