@@ -2768,3 +2768,23 @@ the Toom-3 notes:
 - **The forms that assign should call each other.** `*self = f(..).0` leaves a goal about the pair of the new `self` and the ordering that no `_` fits. Through `…_round_assign` the default
   tactic proves it.
 - **Test exact results at long precisions.** `x^3` was right at once, and took 8 µs at 65536 bits, because a division by 1 rounded it. `magnitude_parts`, which shifts, takes 0.4.
+
+## The trigonometric functions (2026-12-30)
+
+- **Bounds by real numbers, all the way down.** `sin_cos_fixed` promises `Near (sin (y / 2^w)) 32 32 w`, and so do three different methods under it. Adding the tables later changed no
+  caller: one `if`, and one goal of three lines.
+- **Quantify over the angle, not over the real.** Order on `ℝ` is a `Type 0` and equality on `ℝ` a `Type 1`, so a contract that says "for some real `x`" gets the wrong level. `(k t : ℕ) → Parts … k t`
+  says it with the whole numbers that make the angle.
+- **Choose the quarter turn once.** If each try of a loop chose its own `j`, two tries would approach different numbers, and no measure would come from apartness.
+- **A static of 12,288 words has no value in `crate.contracts`**, and one of 6,144 has: split a table. The checker computes 512 sines and cosines to 768 bits again in seconds, by
+  `refl`, with every function that takes part under `unfolding`.
+- **Slices of arrays that are written and read again** came up some 40 times. One lemma answers it (`front`): what is read from `[..n]` is what was written to `[..n]`, given the four facts that a call
+  prints. Prove such a lemma before the first use, not after the third.
+- **The same `let`s for every goal of a function**: each goal has a `known` of its own type, so they can't be shared in AnTT. A small script that writes the block of `let`s in front of each goal keeps
+  them alike.
+- **`divides`-like facts for shortened terms.** Horner's rule with lower terms cut to fewer limbs needs that the low limbs are 0. The invariant says it as `V ≡ m · 2^(64 s)`, and one lemma takes the
+  number apart at limb `s`.
+- **Time angles with many zeros and short ones too.** Random operands hid that bit-burst pays from 16,500 bits on for small angles, where the common threshold is 60,000: a `cos` at 32,768 bits went from 2.27
+  to 1.09 ms.
+- **A comparison that can't fail proves nothing.** Two reruns of the hashes compared old files, because an argument with a space had swallowed the redirection, and one timing used an old binary, because
+  `grep success` also finds "did NOT complete successfully". Delete the outputs first, and go by exit codes.

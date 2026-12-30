@@ -1,0 +1,170 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The sine and the cosine of an angle of at most 1, in fixed point.
+//!
+//! * The versed sine `1 − cos y` is summed for a smaller angle `y / 2^h` (`natural::taylor::waves`), and `h` doublings `x ↦ 4 x − 2 x²` take it
+//!   to `y`. The sine is `√(x (2 − x))`. As `x` has twice as many zeros after its point as `y`, there are `2 h` more bits, and as many again as
+//!   the angle has zeros, which the root would lose.
+//! * From 60,000 bits on, or 16,500 for an angle below 2^-15, the versed sine of the smaller angle comes from `sin_cos_burst`.
+//! * If `y` has many zeros after its point already, both series are short, and are summed at `y`.
+//! * Up to 764 bits, except for an angle that fills all of its bits, `sin_cos_table` looks up the leading 16 bits of the angle instead.
+//!
+//! The functions promise real error bounds; `lemmas/SinCosFixed.antt` has the numbers.
+
+use base::arithmetic::{FloorSqrt, SaturatingSub, Square};
+use natural::Natural;
+use natural::exp_halved::count;
+use natural::taylor::waves;
+
+use crate::sin_cos_burst::burst_versine;
+use crate::sin_cos_table::sin_cos_table;
+
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Analysis.Trig use cos, sin };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { use reals.Field.CompleteField as Reals };
+
+/// About `2^v (1 − cos (t / 2^v))`, for `t / 2^v` at most `2^(-s)`.
+#[total]
+pub(crate) fn small_versine(t: &Natural, v: u64, s: u64) -> Natural
+    requires s_low { 8 ≤ s }
+    requires s_high { s < 2 ^ 29 }
+    requires v_high { v < 2 ^ 29 }
+    requires few { v ≤ 65536 ⊎ v ≤ s * s }
+    requires small { t.now * 2 ^ s ≤ 2 ^ v }
+    ensures { Near (Reals.◌-◌ Reals.𝟙 (cos (rat (t.now // 2 ^ v)))) 4 4 v result }
+{
+    let u = t.square() >> v;
+    let n = count(v + 2, 2 * s);
+    (&waves(false, &u, v, n, (6 + n / 32) / 2 * 2, 2 * s) * &u) >> (v + 1)
+}
+
+/// About `2^v sin (t / 2^v)`, for `t / 2^v` at most `2^(-s)`.
+#[total]
+pub(crate) fn small_sine(t: &Natural, v: u64, s: u64) -> Natural
+    requires s_low { 8 ≤ s }
+    requires s_high { s < 2 ^ 29 }
+    requires v_high { v < 2 ^ 29 }
+    requires few { v ≤ s * s }
+    requires small { t.now * 2 ^ s ≤ 2 ^ v }
+    ensures { Near (sin (rat (t.now // 2 ^ v))) 4 4 v result }
+{
+    let u = t.square() >> v;
+    let n = count(v + 2, 2 * s);
+    (&waves(true, &u, v, n, (6 + n / 32) / 2 * 2, 2 * s) * t) >> v
+}
+
+/// From the versed sine of `t / 2^v` that of `2^h` times the angle, which is at most 1. Each doubling takes 4 times the error, and 2 units.
+#[total]
+fn doubled(x: Natural, t: &Natural, v: u64, h: u64) -> Natural
+    requires v_low { 4 * h + 8 ≤ v }
+    requires v_high { v < 2 ^ 57 }
+    requires small { t.now * 2 ^ h ≤ 2 ^ v }
+    requires near { Near (Reals.◌-◌ Reals.𝟙 (cos (rat (t.now // 2 ^ v)))) 4 4 v x }
+    ensures { Near (Reals.◌-◌ Reals.𝟙 (cos (rat ((t.now * 2 ^ h) // 2 ^ v)))) (5 * 4 ^ h) (5 * 4 ^ h) v result }
+{
+    let mut x = x;
+    let mut i = 0;
+    while i < h {
+        let less = (&x).square() >> (v - 1);
+        x = (x << 2u64).saturating_sub(less);
+        i += 1;
+    }
+    x
+}
+
+/// Whether the versed sine of the smaller angle comes from `sin_cos_burst`: always from 60,000 bits on, and from 16,500 on if the angle has many
+/// zeros after its point, which leaves few doublings.
+#[total]
+fn bursts(w: u64, zeros: u64) -> bool
+    ensures long { 60000 < w → result ≡ true }
+    ensures low { result ≡ true → 16500 < w }
+{
+    w > 60000 || w > 16500 && zeros >= 16
+}
+
+/// How often to halve the angle for `w` bits, by measurement.
+#[total]
+fn halvings(w: u64, burst: bool) -> u64
+    requires low { 64 ≤ w }
+    requires short { 60000 < w → burst ≡ true }
+    requires long { burst ≡ true → 16500 < w }
+    ensures high { result ≤ 71 }
+    ensures bursts { burst ≡ true → result ≡ 24 }
+    ensures low { 8 ≤ result }
+    ensures few { 2 * result + 8 ≤ w }
+{
+    if burst {
+        24
+    } else if w < 1024 {
+        8 + w / 256
+    } else {
+        11 + w / 1100
+    }
+}
+
+/// About `2^w sin (y / 2^w)` and `2^w cos (y / 2^w)`, each if it is asked for, for an angle of at most `2^(-zeros)`, by a series for each.
+#[total]
+fn by_series(y: &Natural, w: u64, zeros: u64, sine: bool, cosine: bool) -> (Natural, Natural)
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 29 }
+    requires zeros_high { zeros < 2 ^ 29 }
+    requires few { w ≤ zeros * zeros }
+    requires angle { y.now * 2 ^ zeros ≤ 2 ^ w }
+    ensures sine { sine ≡ true → Near (sin (rat (y.now // 2 ^ w))) 32 32 w result.0 }
+    ensures cosine { cosine ≡ true → Near (cos (rat (y.now // 2 ^ w))) 32 32 w result.1 }
+{
+    let s = if sine { small_sine(y, w, zeros) } else { Natural::Small(0) };
+    let c = if cosine { (Natural::Small(1) << w).saturating_sub(small_versine(y, w, zeros)) } else { Natural::Small(0) };
+    (s, c)
+}
+
+/// The same for an angle of more than half of `2^(-zeros)`, by halvings.
+#[total]
+fn by_halvings(y: &Natural, w: u64, zeros: u64, sine: bool, cosine: bool) -> (Natural, Natural)
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 55 }
+    requires zeros_high { zeros ≤ w }
+    requires zeros_few { zeros * zeros ≤ w ⊎ 2 ^ 29 ≤ w }
+    requires angle_high { y.now * 2 ^ zeros ≤ 2 ^ w }
+    requires angle_low { 2 ^ w ≤ y.now * 2 ^ (zeros + 1) }
+    ensures sine { sine ≡ true → Near (sin (rat (y.now // 2 ^ w))) 32 32 w result.0 }
+    ensures cosine { cosine ≡ true → Near (cos (rat (y.now // 2 ^ w))) 32 32 w result.1 }
+{
+    let burst = bursts(w, zeros);
+    let h = halvings(w, burst).saturating_sub(zeros);
+    let extra = 2 * h + zeros + 2;
+    let v = w + extra;
+    let t = y << (h + zeros + 2);
+    let less = if burst { burst_versine(&t, v) } else { small_versine(&t, v, h + zeros) };
+    let x = doubled(less, &t, v, h);
+    let s = if sine { ((&x << (v + 1)).saturating_sub((&x).square())).floor_sqrt() >> extra } else { Natural::Small(0) };
+    let c = if cosine { (Natural::Small(1) << v).saturating_sub(x) >> extra } else { Natural::Small(0) };
+    (s, c)
+}
+
+/// About `2^w sin (y / 2^w)` and `2^w cos (y / 2^w)`, each if it is asked for, for an angle of at most 1.
+#[total]
+pub(crate) fn sin_cos_fixed(y: &Natural, w: u64, sine: bool, cosine: bool) -> (Natural, Natural)
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 55 }
+    requires angle { y.now ≤ 2 ^ w }
+    ensures sine { sine ≡ true → Near (sin (rat (y.now // 2 ^ w))) 32 32 w result.0 }
+    ensures cosine { cosine ≡ true → Near (cos (rat (y.now // 2 ^ w))) 32 32 w result.1 }
+{
+    let bits = y.significant_bits();
+    if w <= 764 && bits <= w as u128 {
+        return sin_cos_table(y, w, sine, cosine);
+    }
+    let zeros = (w as u128).saturating_sub(bits) as u64;
+    if w < 1 << 29 && w <= zeros * zeros {
+        return by_series(y, w, zeros, sine, cosine);
+    }
+    if *y == Natural::Small(0) {
+        return (Natural::Small(0), Natural::Small(1) << w);
+    }
+    by_halvings(y, w, zeros, sine, cosine)
+}

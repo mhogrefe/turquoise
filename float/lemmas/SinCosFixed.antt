@@ -1,0 +1,552 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Sine and cosine in fixed point (`src/sin_cos_fixed.rt`): how near each step comes.
+--
+-- The versed sine `1 − cos y` of a small angle is summed. From it, that of the double angle is `4 x − 2 x²`, and the sine is
+-- `√(x (2 − x))`. An error grows by 4 with each doubling, and so do the bits that the angle's halving asks for.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-eq, frac-mul
+from Rattle.float.specs.Lemmas.ExpHalved use Counted, count-counted, left-out
+from Rattle.float.specs.Lemmas.ExpTable use one-is, unit
+from Rattle.float.specs.Lemmas.Ln2Digits use whole-≤-reflects
+from Rattle.float.specs.Lemmas.Settles use Near, unit-pos, unit-power
+from Rattle.float.specs.Lemmas.Taylor use floor-high, floor-low, t, wave_tail, wave_tail-size, waves-near, whole-pos
+from Rattle.float.specs.Lemmas.Waves use sin-tail, versine-tail, wave-slope
+from Rattle.natural.specs.ExpHalved use count, power_count
+from Rattle.natural.specs.Taylor use waves
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Decide use dec_le
+from native.Nat use div-add-mod', mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, pow-add, pow-suc
+from reals.Analysis.Series use divided
+from reals.Analysis.Trig use cos, cos-add, cos_lower, cos_size, half-≤-cos, half-≤-sin, pythagoras, sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, rat, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul_nonneg, not-≤_of_<, rat-mul, reify, ≤_of_<, ≤_refl, ≤_stable, ≤_trans
+from reals.Field.Size use mul_cancel, whole-add, whole-mul, whole-suc, whole_mono, whole_nonneg, ½, ½_nonneg
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use lin, multiple, of_<, of_≡, over, refute, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Order use ≤_of_squares
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊗◌, ◌⊕◌
+from reals.Solver.Ring use ring
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- ---- few terms
+double-power : (s : ℕ) → 2 ^ₙ (2 *ₙ s) ≡ 2 ^ₙ s *ₙ 2 ^ₙ s
+double-power s = ap (λ i. 2 ^ₙ i) {x = 2 *ₙ s} {y = s +ₙ s} omega ∙ pow-add 2 s s
+
+pub squares-below : (u T M P : ℕ) → 0 <ₙ P → u *ₙ P ≤ₙ T *ₙ T → T *ₙ M ≤ₙ P → u *ₙ (M *ₙ M) ≤ₙ P
+squares-below u T M P p h k =
+    let cases : (u *ₙ (M *ₙ M) ≤ₙ P) ⊎ (P +ₙ 1 ≤ₙ u *ₙ (M *ₙ M)) = omega in
+    elim cases [ inl l ↦ l | inr g ↦ absurd (omega (p, mul-le-mul_right P g, mul-le-mul_right (M *ₙ M) h, mul-le-mul k k)) ]
+
+line : (s : ℕ) → 8 ≤ₙ s → 14 *ₙ s +ₙ 46 ≤ₙ 2 ^ₙ s
+line s h = subst (λ s. 14 *ₙ s +ₙ 46 ≤ₙ 2 ^ₙ s) {x = 8 +ₙ (s -ₙ 8)} {y = s} omega (go (s -ₙ 8))
+  where
+    go : (k : ℕ) → 14 *ₙ (8 +ₙ k) +ₙ 46 ≤ₙ 2 ^ₙ (8 +ₙ k)
+    go zero = omega
+    go (suc k) = omega (go k, pow-suc 2 (8 +ₙ k), ap (λ i. 2 ^ₙ i) {x = 8 +ₙ suc k} {y = suc (8 +ₙ k)} omega)
+
+pub few-long : (s n w : ℕ) → 8 ≤ₙ s → w ≤ₙ s *ₙ s → 2 *ₙ s *ₙ (n -ₙ 1) ≤ₙ w +ₙ 2 → 14 *ₙ n +ₙ 1 ≤ₙ 2 ^ₙ s
+few-long s n w a b c =
+    let cases : (n -ₙ 1 ≤ₙ s) ⊎ (s +ₙ 1 ≤ₙ n -ₙ 1) = omega in
+    elim cases [
+      inl l ↦ omega (l, line s a)
+    | inr g ↦ absurd (omega (a, b, c, mul-le-mul_left (2 *ₙ s) g, mul-le-mul_right s a))
+    ]
+
+pub few-short : (s n w : ℕ) → 8 ≤ₙ s → w ≤ₙ 65536 → 2 *ₙ s *ₙ (n -ₙ 1) ≤ₙ w +ₙ 2 → 14 *ₙ n +ₙ 1 ≤ₙ 2 ^ₙ (2 *ₙ s)
+few-short s n w a b c = omega (mul-le-mul_right (n -ₙ 1) a, two-pow-le-two-pow 16 (2 *ₙ s) omega)
+
+-- ---- the sum
+one-sum : (w s : ℕ) → ℕ
+one-sum w s = count (w +ₙ 2) (2 *ₙ s)
+
+abbrev pub Enough : (w s : ℕ) → Type 0
+Enough w s = 14 *ₙ count (w +ₙ 2) (2 *ₙ s) +ₙ 1 ≤ₙ 2 ^ₙ (2 *ₙ s)
+
+-- What both sums share: `u` is `y²` rounded down, `S` the alternating sum at `u`, and `N` its error.
+Summed : Bool → (T w s : ℕ) → Type 0
+Summed odd T w s =
+    let u = T *ₙ T /ₙ 2 ^ₙ w in
+    let n = count (w +ₙ 2) (2 *ₙ s) in
+    let y = whole T * unit w in
+    let S = waves odd u w n (power_count n) (2 *ₙ s) in
+    let A = wave_tail odd (whole u * unit w) 0 n in
+    let B = wave_tail odd (y * y) 0 n in
+    (𝟘 ≤ y) × (y * whole (2 ^ₙ s) ≤ 𝟙) × (y ≤ 𝟙) × (whole u * unit w ≤ y * y) × (y * y ≤ whole u * unit w + unit w)
+      × (whole u * unit w * whole (2 ^ₙ (2 *ₙ s)) ≤ 𝟙) × (B - A ≤± y * y - whole u * unit w) × (𝟘 ≤ B) × (B ≤ 𝟙)
+      × (whole S ≤ whole (2 ^ₙ w) * A + whole (14 *ₙ n)) × (whole (2 ^ₙ w) * A ≤ whole S + whole (14 *ₙ n))
+
+summed : (odd : Bool) (T w s : ℕ) → 1 ≤ₙ s → T *ₙ 2 ^ₙ s ≤ₙ 2 ^ₙ w → Summed odd T w s
+unfolding Summed t
+summed odd T w s s₁ small =
+    let W = whole {R = ℝ} (2 ^ₙ w) in
+    let U = unit w in
+    let y = whole T * U in
+    let P = 2 ^ₙ w in
+    let u = T *ₙ T /ₙ P in
+    let v = whole u * U in
+    let n = count (w +ₙ 2) (2 *ₙ s) in
+    let c = count-counted (w +ₙ 2) (2 *ₙ s) omega omega in
+    let WU = unit-power w in
+    let U₀ = ≤_of_< _ _ (unit-pos w) in
+    let y₀ = mul_nonneg _ _ (whole_nonneg ℝ T) U₀ in
+    let ys : y * whole (2 ^ₙ s) ≤ 𝟙 = scaled _ _ _ _ (subst (λ x. x ≤ W) (whole-mul T (2 ^ₙ s)) (whole_mono ℝ _ _ small)) WU U₀ in
+    let two = subst (λ x. x ≤ whole (2 ^ₙ s)) one-is (whole_mono ℝ 1 _ (two-pow-pos s)) in
+    let y₁ = below-one _ _ ys y₀ two in
+    let lo = subst (λ x. whole u * W ≤ x) (whole-mul T T) (floor-low (T *ₙ T) P) in
+    let hi = subst (λ x. x ≤ whole u * W + W) (whole-mul T T) (floor-high (T *ₙ T) P (two-pow-pos w)) in
+    let vy = under _ _ _ _ lo WU U₀ in
+    let yv = over-by _ _ _ _ hi WU U₀ in
+    let v₀ = mul_nonneg _ _ (whole_nonneg ℝ u) U₀ in
+    let yy₀ = mul_nonneg _ _ y₀ y₀ in
+    let yy₁ = square-one _ y₀ y₁ in
+    let us : u *ₙ 2 ^ₙ (2 *ₙ s) ≤ₙ P =
+        subst (λ q. u *ₙ q ≤ₙ P) (sym (double-power s)) (squares-below u T (2 ^ₙ s) P (two-pow-pos w) (omega (div-add-mod' (T *ₙ T) P)) small) in
+    let near = waves-near u w (2 *ₙ s) omega us n (power_count n) omega odd in
+    let B = wave_tail-size odd (y * y) yy₀ yy₁ 0 n in
+    ( y₀, ys, y₁, vy, yv
+    , scaled _ _ _ _ (subst (λ x. x ≤ W) (whole-mul u (2 ^ₙ (2 *ₙ s))) (whole_mono ℝ _ _ us)) WU U₀
+    , wave-slope odd v (y * y) 0 n v₀ vy yy₁, B.0, B.1, near.0, near.1 )
+  where
+    scaled : (T W U M : ℝ) → T * M ≤ W → W * U ≡ 𝟙 → 𝟘 ≤ U → T * U * M ≤ 𝟙
+    scaled = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h e u. lin (h ✕ u & of_≡ e) unfold follows in tt
+    below-one : (z B : ℝ) → z * B ≤ 𝟙 → 𝟘 ≤ z → 𝟙 ≤ B → z ≤ 𝟙
+    below-one = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h z₀ k. lin (h & z₀ ✕ k) unfold follows in tt
+    square-one : (y : ℝ) → 𝟘 ≤ y → y ≤ 𝟙 → y * y ≤ 𝟙
+    square-one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k & k) unfold follows in tt
+    under : (u T W U : ℝ) → u * W ≤ T * T → W * U ≡ 𝟙 → 𝟘 ≤ U → u * U ≤ T * U * (T * U)
+    under = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u.
+          lin (h ✕ u ✕ u & multiple (var 0 ⊗ var 3) (of_≡ e) & multiple (⊖ (var 0 ⊗ var 3)) (of_≡ e)) unfold follows in tt
+    over-by : (u T W U : ℝ) → T * T ≤ u * W + W → W * U ≡ 𝟙 → 𝟘 ≤ U → T * U * (T * U) ≤ u * U + U
+    over-by = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u.
+          lin (h ✕ u ✕ u & multiple ((var 0 ⊕ con (1 // 1)) ⊗ var 3) (of_≡ e)) unfold follows in tt
+
+-- **The versed sine of a small angle.**
+unfoldable pub versine : (T w s : ℕ) → ℕ
+versine T w s =
+    let n = count (w +ₙ 2) (2 *ₙ s) in
+    let u = T *ₙ T /ₙ 2 ^ₙ w in
+    waves false u w n (power_count n) (2 *ₙ s) *ₙ u /ₙ 2 ^ₙ (w +ₙ 1)
+
+pub versine-near : (T w s : ℕ) → 1 ≤ₙ s → Enough w s → T *ₙ 2 ^ₙ s ≤ₙ 2 ^ₙ w → Near (𝟙 - cos (whole T * unit w)) 4 4 w (versine T w s)
+unfolding versine Summed
+versine-near T w s s₁ few small =
+    let W = whole {R = ℝ} (2 ^ₙ w) in
+    let U = unit w in
+    let u = T *ₙ T /ₙ 2 ^ₙ w in
+    let n = count (w +ₙ 2) (2 *ₙ s) in
+    let S = waves false u w n (power_count n) (2 *ₙ s) in
+    let c = count-counted (w +ₙ 2) (2 *ₙ s) omega omega in
+    let (y₀, ys, y₁, vy, yv, vM, slope, B₀, B₁, sh, sl) = summed false T w s s₁ small in
+    let WU = unit-power w in
+    let U₀ = ≤_of_< _ _ (unit-pos w) in
+    let W₀ = whole_nonneg ℝ (2 ^ₙ w) in
+    let v₀ = mul_nonneg _ _ (whole_nonneg ℝ u) U₀ in
+    let nm = whole_mono ℝ _ _ (let q : 14 *ₙ n ≤ₙ 2 ^ₙ (2 *ₙ s) = omega few in q) in
+    let P2 = ap whole (pow-add 2 w 1) ∙ whole-mul _ _ in
+    let lo = subst₂ (λ a b. whole (S *ₙ u /ₙ 2 ^ₙ (w +ₙ 1)) * a ≤ b) P2 (whole-mul S u) (floor-low (S *ₙ u) (2 ^ₙ (w +ₙ 1))) in
+    let hi = subst₂ (λ a b. b ≤ whole (S *ₙ u /ₙ 2 ^ₙ (w +ₙ 1)) * a + a) P2 (whole-mul S u) (floor-high (S *ₙ u) (2 ^ₙ (w +ₙ 1)) (two-pow-pos (w +ₙ 1))) in
+    let far = versine-tail n _ y₀ y₁ c.0 in
+    let out = left-out w s n _ y₀ ys c.1 in
+    ( high _ _ _ _ _ _ _ _ _ _ _ (half-low _ _ _ _ _ lo WU U₀) sh slope.0 vy yv (times-few _ _ _ nm vM v₀) WU (≤_trans _ _ _ vy (square-one _ y₀ y₁)) v₀ W₀ B₀ far.0 out
+    , low _ _ _ _ _ _ _ _ _ _ _ (half-high _ _ _ _ _ hi WU U₀) sl slope.1 yv (times-few _ _ _ nm vM v₀) WU B₀ B₁ v₀ (≤_trans _ _ _ vy (square-one _ y₀ y₁)) W₀ U₀ far.1 out )
+  where
+    square-one : (y : ℝ) → 𝟘 ≤ y → y ≤ 𝟙 → y * y ≤ 𝟙
+    square-one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h ✕ k & k) unfold follows in tt
+    times-few : (N M v : ℝ) → N ≤ M → v * M ≤ 𝟙 → 𝟘 ≤ v → N * v ≤ 𝟙
+    times-few = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k v. lin (h ✕ v & k) unfold follows in tt
+    -- `V · 2 W ≤ S u`
+    half-low : (V S u W U : ℝ) → V * (W * whole 2) ≤ S * u → W * U ≡ 𝟙 → 𝟘 ≤ U → whole 2 * V ≤ S * (u * U)
+    half-low = over (algebra ℝ) 5 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u. lin (h ✕ u & multiple (⊖ (con (2 // 1) ⊗ var 0)) (of_≡ e)) unfold follows in tt
+    half-high : (V S u W U : ℝ) → S * u ≤ V * (W * whole 2) + W * whole 2 → W * U ≡ 𝟙 → 𝟘 ≤ U → S * (u * U) ≤ whole 2 * V + whole 2
+    half-high = over (algebra ℝ) 5 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u. lin (h ✕ u & multiple (con (2 // 1) ⊗ var 0 ⊕ con (2 // 1)) (of_≡ e)) unfold follows in tt
+    high : (V S v W A B N U y c D : ℝ) → whole 2 * V ≤ S * v → S ≤ W * A + N → neg (y * y - v) ≤ B - A → v ≤ y * y → y * y ≤ v + U → N * v ≤ 𝟙 → W * U ≡ 𝟙
+        → v ≤ 𝟙 → 𝟘 ≤ v → 𝟘 ≤ W → 𝟘 ≤ B → neg (whole 2 * D) ≤ 𝟙 - c - ½ * (y * y) * B → W * (whole 4 * D) ≤ 𝟙 → V ≤ W * (𝟙 - c) + whole 4
+    high = over (algebra ℝ) 11 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h s d vy g n e v₁ v₀ w B₀ f o.
+            lin (h & s ✕ v₀ & d ✕ w ✕ v₀ & g ✕ w ✕ v₀ & vy ✕ w ✕ B₀ & n & v₁ & f ✕ w & o & multiple (var 2) (of_≡ e)) unfold follows in tt
+    low : (V S v W A B N U y c D : ℝ) → S * v ≤ whole 2 * V + whole 2 → W * A ≤ S + N → B - A ≤ y * y - v → y * y ≤ v + U → N * v ≤ 𝟙 → W * U ≡ 𝟙 → 𝟘 ≤ B → B ≤ 𝟙 → 𝟘 ≤ v → v ≤ 𝟙 → 𝟘 ≤ W → 𝟘 ≤ U
+        → 𝟙 - c - ½ * (y * y) * B ≤ whole 2 * D → W * (whole 4 * D) ≤ 𝟙 → W * (𝟙 - c) ≤ V + whole 4
+    low = over (algebra ℝ) 11 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h s d g n e B₀ B₁ v₀ v₁ w u f o.
+            lin (h & s ✕ v₀ & d ✕ w ✕ v₀ & g ✕ w ✕ v₀ & g ✕ w ✕ B₀ & n & B₁ & v₁ & f ✕ w & o & multiple (var 5) (of_≡ e) & multiple (var 2) (of_≡ e)) unfold follows in tt
+
+-- **The sine of a small angle.**
+unfoldable pub sine : (T w s : ℕ) → ℕ
+sine T w s =
+    let n = count (w +ₙ 2) (2 *ₙ s) in
+    waves true (T *ₙ T /ₙ 2 ^ₙ w) w n (power_count n) (2 *ₙ s) *ₙ T /ₙ 2 ^ₙ w
+
+pub sine-near : (T w s : ℕ) → 1 ≤ₙ s → 14 *ₙ count (w +ₙ 2) (2 *ₙ s) +ₙ 1 ≤ₙ 2 ^ₙ s → T *ₙ 2 ^ₙ s ≤ₙ 2 ^ₙ w → Near (sin (whole T * unit w)) 4 4 w (sine T w s)
+unfolding sine Summed
+sine-near T w s s₁ few small =
+    let W = whole {R = ℝ} (2 ^ₙ w) in
+    let U = unit w in
+    let u = T *ₙ T /ₙ 2 ^ₙ w in
+    let n = count (w +ₙ 2) (2 *ₙ s) in
+    let S = waves true u w n (power_count n) (2 *ₙ s) in
+    let c = count-counted (w +ₙ 2) (2 *ₙ s) omega omega in
+    let (y₀, ys, y₁, vy, yv, vM, slope, B₀, B₁, sh, sl) = summed true T w s s₁ small in
+    let WU = unit-power w in
+    let U₀ = ≤_of_< _ _ (unit-pos w) in
+    let W₀ = whole_nonneg ℝ (2 ^ₙ w) in
+    let nm = whole_mono ℝ _ _ (let q : 14 *ₙ n ≤ₙ 2 ^ₙ s = omega few in q) in
+    let lo = subst (λ b. whole (S *ₙ T /ₙ 2 ^ₙ w) * W ≤ b) (whole-mul S T) (floor-low (S *ₙ T) (2 ^ₙ w)) in
+    let hi = subst (λ b. b ≤ whole (S *ₙ T /ₙ 2 ^ₙ w) * W + W) (whole-mul S T) (floor-high (S *ₙ T) (2 ^ₙ w) (two-pow-pos w)) in
+    let far = sin-tail n _ y₀ y₁ c.0 in
+    let out = left-out w s n _ y₀ ys c.1 in
+    let few' = times-few _ _ _ nm ys y₀ in
+    ( high _ _ _ _ _ _ _ _ _ _ _ (times-high _ _ _ _ _ lo WU U₀) sh slope.0 yv few' WU y₀ y₁ W₀ far.0 out
+    , low _ _ _ _ _ _ _ _ _ _ _ (times-low _ _ _ _ _ hi WU U₀) sl slope.1 yv few' WU y₀ y₁ W₀ far.1 out )
+  where
+    times-few : (N M v : ℝ) → N ≤ M → v * M ≤ 𝟙 → 𝟘 ≤ v → N * v ≤ 𝟙
+    times-few = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k v. lin (h ✕ v & k) unfold follows in tt
+    times-high : (h W S T U : ℝ) → h * W ≤ S * T → W * U ≡ 𝟙 → 𝟘 ≤ U → h ≤ S * (T * U)
+    times-high = over (algebra ℝ) 5 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u. lin (h ✕ u & multiple (⊖ (var 0)) (of_≡ e) & multiple (var 0) (of_≡ e)) unfold follows in tt
+    times-low : (h W S T U : ℝ) → S * T ≤ h * W + W → W * U ≡ 𝟙 → 𝟘 ≤ U → S * (T * U) ≤ h + 𝟙
+    times-low = over (algebra ℝ) 5 _ λ ρ.
+        simp (reify, fold-rat ρ) λ h e u. lin (h ✕ u & multiple (var 0 ⊕ con (1 // 1)) (of_≡ e)) unfold follows in tt
+    high : (H S v W A B N U y s D : ℝ) → H ≤ S * y → S ≤ W * A + N → neg (y * y - v) ≤ B - A → y * y ≤ v + U → N * y ≤ 𝟙 → W * U ≡ 𝟙 → 𝟘 ≤ y → y ≤ 𝟙 → 𝟘 ≤ W
+        → neg (whole 2 * D) ≤ s - y * B → W * (whole 4 * D) ≤ 𝟙 → H ≤ W * s + whole 4
+    high = over (algebra ℝ) 11 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h s d g n e y₀ y₁ w f o. lin (h & s ✕ y₀ & d ✕ w ✕ y₀ & g ✕ w ✕ y₀ & n & y₁ & f ✕ w & o & multiple (var 8) (of_≡ e)) unfold follows in tt
+    low : (H S v W A B N U y s D : ℝ) → S * y ≤ H + 𝟙 → W * A ≤ S + N → B - A ≤ y * y - v → y * y ≤ v + U → N * y ≤ 𝟙 → W * U ≡ 𝟙 → 𝟘 ≤ y → y ≤ 𝟙 → 𝟘 ≤ W
+        → s - y * B ≤ whole 2 * D → W * (whole 4 * D) ≤ 𝟙 → W * s ≤ H + whole 4
+    low = over (algebra ℝ) 11 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h s d g n e y₀ y₁ w f o. lin (h & s ✕ y₀ & d ✕ w ✕ y₀ & g ✕ w ✕ y₀ & n & y₁ & f ✕ w & o & multiple (var 8) (of_≡ e)) unfold follows in tt
+
+-- ---- the double angle
+-- `2 − 2 cos 2y`-free: `1 − cos 2y = 4 x − 2 x²` for `x = 1 − cos y`.
+versine-double : (y : ℝ) → 𝟙 - cos (y + y) ≡ whole 4 * (𝟙 - cos y) - whole 2 * ((𝟙 - cos y) * (𝟙 - cos y))
+versine-double y = go _ _ _ (cos-add y y) (pythagoras y)
+  where
+    go : (c s d : ℝ) → d ≡ c * c - s * s → s * s + c * c ≡ 𝟙 → 𝟙 - d ≡ whole 4 * (𝟙 - c) - whole 2 * ((𝟙 - c) * (𝟙 - c))
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e f. to_≡ (lin (multiple (⊖ (con (1 // 1))) (of_≡ e) & of_≡ f) unfold follows in tt)
+
+versine₀ : (y : ℝ) → 𝟘 ≤ 𝟙 - cos y
+versine₀ y = go _ (cos_size y).1
+  where
+    go : (c : ℝ) → c ≤ 𝟙 → 𝟘 ≤ 𝟙 - c
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+pub versine₁ : (y : ℝ) → 𝟘 ≤ y → y ≤ 𝟙 → 𝟙 - cos y ≤ 𝟙
+versine₁ y a b = go _ _ (cos_lower y) a b
+  where
+    go : (y c : ℝ) → 𝟙 - ½ * (y * y) ≤ c → 𝟘 ≤ y → y ≤ 𝟙 → 𝟙 - c ≤ 𝟙
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h a b. lin (h & a ✕ b & b) unfold follows in tt
+
+-- One doubling, in integers: `4 V − V² / 2^(v − 1)`.
+abbrev pub twice : (V v : ℕ) → ℕ
+twice V v = V *ₙ 2 ^ₙ 2 -ₙ V *ₙ V /ₙ 2 ^ₙ (v -ₙ 1)
+
+pub twice-near : (y : ℝ) (V v e : ℕ) → 1 ≤ₙ v → 𝟘 ≤ y → y ≤ 𝟙 → 2 *ₙ (e *ₙ e) ≤ₙ 2 ^ₙ v → e ≤ₙ 2 ^ₙ v → Near (𝟙 - cos y) e e v V
+    → Near (𝟙 - cos (y + y)) (4 *ₙ e +ₙ 2) (4 *ₙ e +ₙ 2) v (twice V v)
+twice-near y V v e v₁ y₀ y₁ sm em (hi, lo) =
+    let W = whole {R = ℝ} (2 ^ₙ v) in
+    let H = 2 ^ₙ (v -ₙ 1) in
+    let x = 𝟙 - cos y in
+    let Q = V *ₙ V /ₙ H in
+    let P : 2 ^ₙ v ≡ 2 *ₙ H = ap (λ i. 2 ^ₙ i) {x = v} {y = suc (v -ₙ 1)} omega ∙ pow-suc 2 (v -ₙ 1) ∙ omega in
+    let W2 = ap whole P ∙ whole-mul {R = ℝ} 2 H in
+    let x₀ = versine₀ y in
+    let x₁ = versine₁ y y₀ y₁ in
+    let W₀ = whole_nonneg ℝ (2 ^ₙ v) in
+    let Hp = whole-pos H (two-pow-pos (v -ₙ 1)) in
+    let e₀ = whole_nonneg ℝ e in
+    let V₀ = whole_nonneg ℝ V in
+    let big = whole-≤ (V) (2 ^ₙ v +ₙ e) (subst (λ z. whole V ≤ z) (sym (whole-add _ _)) (bounded _ _ _ _ hi x₁ W₀)) in
+    let fits : Q ≤ₙ V *ₙ 2 ^ₙ 2 = fits' V H Q (2 ^ₙ v) (two-pow-pos (v -ₙ 1)) P (omega (big, em)) (omega (div-add-mod' (V *ₙ V) H)) in
+    let sum : whole (twice V v) + whole Q ≡ whole 4 * whole V =
+        sym (whole-add _ _) ∙ ap whole {y = 4 *ₙ V} (omega fits) ∙ whole-mul 4 V in
+    let ql = subst (λ a. whole Q * whole H ≤ a) (whole-mul V V) (floor-low (V *ₙ V) H) in
+    let qh = subst (λ a. a ≤ whole Q * whole H + whole H) (whole-mul V V) (floor-high (V *ₙ V) H (two-pow-pos (v -ₙ 1))) in
+    let sm' = subst₂ (λ a b. a ≤ b) (whole-mul 2 (e *ₙ e) ∙ ap (λ z. whole 2 * z) (whole-mul e e)) refl (whole_mono ℝ _ _ sm) in
+    let E = whole-add (4 *ₙ e) 2 ∙ ap (λ z. z + whole 2) (whole-mul 4 e) in
+    let D = versine-double y in
+    ( subst₂ (λ d g. whole (twice V v) ≤ W * d + g) (sym D) (sym E)
+        (mul_cancel _ _ _ (not-≤_of_< _ _ Hp) (up _ _ _ _ _ _ _ W2 sum qh hi lo sm' x₀ x₁ e₀ W₀ (≤_of_< _ _ Hp)))
+    , subst₂ (λ d g. W * d ≤ whole (twice V v) + g) (sym D) (sym E)
+        (mul_cancel _ _ _ (not-≤_of_< _ _ Hp) (down _ _ _ _ _ _ _ W2 sum ql hi lo sm' x₀ x₁ e₀ W₀ (≤_of_< _ _ Hp))) )
+  where
+    whole-≤ : (a b : ℕ) → whole {R = ℝ} a ≤ whole b → a ≤ₙ b
+    whole-≤ = whole-≤-reflects
+    bounded : (V W x e : ℝ) → V ≤ W * x + e → x ≤ 𝟙 → 𝟘 ≤ W → V ≤ W + e
+    bounded = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k w. lin (h & k ✕ w) unfold follows in tt
+    fits' : (V H Q P : ℕ) → 0 <ₙ H → P ≡ 2 *ₙ H → V ≤ₙ 2 *ₙ P → Q *ₙ H ≤ₙ V *ₙ V → Q ≤ₙ V *ₙ 2 ^ₙ 2
+    fits' V H Q P p e h k =
+        let cases : (Q ≤ₙ V *ₙ 4) ⊎ (V *ₙ 4 +ₙ 1 ≤ₙ Q) = omega in
+        elim cases [ inl l ↦ omega l | inr g ↦ absurd (omega (p, k, mul-le-mul_right H g, mul-le-mul_left V h, ap (λ p. V *ₙ (2 *ₙ p)) e)) ]
+    up : (V W x e H Q R : ℝ) → W ≡ whole 2 * H → R + Q ≡ whole 4 * V → V * V ≤ Q * H + H → V ≤ W * x + e → W * x ≤ V + e → whole 2 * (e * e) ≤ W → 𝟘 ≤ x → x ≤ 𝟙 → 𝟘 ≤ e → 𝟘 ≤ W → 𝟘 ≤ H
+        → H * R ≤ H * (W * (whole 4 * x - whole 2 * (x * x)) + (whole 4 * e + whole 2))
+    up = over (algebra ℝ) 7 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ q s h k l m x₀ x₁ e₀ w g.
+            lin (h & k ✕ w ✕ x₁ & x₀ ✕ e₀ ✕ w & w & g & square (var 0 ⊕ ⊖ (var 1 ⊗ var 2))
+                & multiple (var 4) (of_≡ s) & multiple (⊖ (var 4)) (of_≡ s) & multiple (var 0) (of_≡ q) & multiple (⊖ (var 0)) (of_≡ q) & multiple (var 1 ⊗ var 2) (of_≡ q) & multiple (⊖ (var 1 ⊗ var 2)) (of_≡ q) & multiple (var 1 ⊗ var 2 ⊗ var 2) (of_≡ q) & multiple (⊖ (var 1 ⊗ var 2 ⊗ var 2)) (of_≡ q) & multiple (var 3) (of_≡ q) & multiple (⊖ (var 3)) (of_≡ q) & multiple (con (1 // 1)) (of_≡ q) & multiple (⊖ (con (1 // 1))) (of_≡ q)) unfold follows in tt
+    down : (V W x e H Q R : ℝ) → W ≡ whole 2 * H → R + Q ≡ whole 4 * V → Q * H ≤ V * V → V ≤ W * x + e → W * x ≤ V + e → whole 2 * (e * e) ≤ W → 𝟘 ≤ x → x ≤ 𝟙 → 𝟘 ≤ e → 𝟘 ≤ W → 𝟘 ≤ H
+        → H * (W * (whole 4 * x - whole 2 * (x * x))) ≤ H * (R + (whole 4 * e + whole 2))
+    down = over (algebra ℝ) 7 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ q s h k l m x₀ x₁ e₀ w g.
+            lin (h & l ✕ w ✕ x₁ & x₀ ✕ e₀ ✕ w & w & g & m & k ✕ l
+                & multiple (var 4) (of_≡ s) & multiple (⊖ (var 4)) (of_≡ s) & multiple (var 0) (of_≡ q) & multiple (⊖ (var 0)) (of_≡ q) & multiple (var 1 ⊗ var 2) (of_≡ q) & multiple (⊖ (var 1 ⊗ var 2)) (of_≡ q) & multiple (var 1 ⊗ var 2 ⊗ var 2) (of_≡ q) & multiple (⊖ (var 1 ⊗ var 2 ⊗ var 2)) (of_≡ q) & multiple (var 3) (of_≡ q) & multiple (⊖ (var 3)) (of_≡ q) & multiple (con (1 // 1)) (of_≡ q) & multiple (⊖ (con (1 // 1))) (of_≡ q)) unfold follows in tt
+
+-- From an inequality of squares with a linear term, one of the numbers.
+pub apart : (z r b A : ℝ) → A ≤ b * b → z * z ≤ A + r * z → 𝟘 ≤ r → 𝟙 ≤ b → z ≤ r + b
+apart z r b A h k r₀ b₁ = ≤_stable _ _ (go z r b A h k r₀ b₁)
+  where
+    go : (z r b A : ℝ) → A ≤ b * b → z * z ≤ A + r * z → 𝟘 ≤ r → 𝟙 ≤ b → ¬ (¬ (z ≤ r + b))
+    go = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ h k r₀ b₁ n. refute (h & k & of_< n ✕ b₁ & of_< n ✕ of_< n & r₀ ✕ b₁ & r₀ & of_< n & of_< n ✕ r₀) unfold follows in tt
+
+-- ---- the sine from the versed sine
+pub root-near : (y : ℝ) (V R v e K : ℕ) → 𝟘 ≤ sin y → 𝟙 - cos y ≤ 𝟙 → 𝟙 ≤ whole K * sin y → e ≤ₙ 2 ^ₙ v → Near (𝟙 - cos y) e e v V
+    → R *ₙ R ≤ₙ V *ₙ 2 ^ₙ (v +ₙ 1) -ₙ V *ₙ V → V *ₙ 2 ^ₙ (v +ₙ 1) -ₙ V *ₙ V <ₙ (R +ₙ 1) *ₙ (R +ₙ 1)
+    → Near (sin y) (3 *ₙ (e *ₙ K) +ₙ 1) (3 *ₙ (e *ₙ K) +ₙ 1) v R
+root-near y V R v e K s₀ x₁ sk em (hi, lo) rl rh =
+    let W = whole {R = ℝ} (2 ^ₙ v) in
+    let A = V *ₙ 2 ^ₙ (v +ₙ 1) -ₙ V *ₙ V in
+    let W₀ = whole_nonneg ℝ (2 ^ₙ v) in
+    let e₀ = whole_nonneg ℝ e in
+    let K₀ = whole_nonneg ℝ K in
+    let R₀ = whole_nonneg ℝ R in
+    let big = whole-≤-reflects (V) (2 ^ₙ v +ₙ e) (subst (λ z. whole V ≤ z) (sym (whole-add _ _)) (bounded _ _ _ _ hi x₁ W₀)) in
+    let P : 2 ^ₙ (v +ₙ 1) ≡ 2 ^ₙ v *ₙ 2 = pow-add 2 v 1 in
+    let fits : V *ₙ V ≤ₙ V *ₙ 2 ^ₙ (v +ₙ 1) = mul-le-mul_left V (omega (big, em, P)) in
+    let sum : whole A + whole V * whole V ≡ whole V * (W * whole 2) =
+        ap (λ z. whole A + z) (sym (whole-mul V V)) ∙ sym (whole-add _ _) ∙ ap whole {y = V *ₙ 2 ^ₙ (v +ₙ 1)} (omega fits) ∙ whole-mul _ _
+          ∙ ap (λ z. whole V * z) (ap whole P ∙ whole-mul _ _) in
+    let l = subst (λ z. z ≤ whole A) (whole-mul R R) (whole_mono ℝ _ _ rl) in
+    let h = subst (λ z. whole A ≤ z) (whole-mul (R +ₙ 1) (R +ₙ 1) ∙ ap (λ z. z * z) (whole-add R 1)) (whole_mono ℝ _ _ (omega rh)) in
+    let em' = whole_mono ℝ _ _ em in
+    let E = whole-add (3 *ₙ (e *ₙ K)) 1 ∙ ap (λ z. z + whole 1) (whole-mul 3 (e *ₙ K) ∙ ap (λ z. whole 3 * z) (whole-mul e K)) in
+    let py = pythagoras y in
+    let ah = above _ _ _ _ _ _ 𝟘 sum hi lo py W₀ e₀ (versine₀ y) x₁ in
+    let al = below _ _ _ _ _ _ 𝟘 sum hi lo py em' W₀ e₀ (versine₀ y) x₁ in
+    ( subst⁻¹ (λ g. whole R ≤ W * sin y + g) E
+        (≤_of_squares (algebra ℝ) _ _ (sum₀ _ _ _ _ W₀ s₀ e₀ K₀) (up _ _ _ _ _ _ l ah sk W₀ s₀ e₀ K₀))
+    , subst⁻¹ (λ g. W * sin y ≤ whole R + g) E
+        (back _ _ _ _ (apart _ _ _ _ (≤_trans _ _ _ h (one _)) (over' _ _ _ _ _ al sk W₀ e₀) (three₀ _ _ e₀ K₀) (one₀ _ R₀))) )
+  where
+    bounded : (V W x e : ℝ) → V ≤ W * x + e → x ≤ 𝟙 → 𝟘 ≤ W → V ≤ W + e
+    bounded = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k w. lin (h & k ✕ w) unfold follows in tt
+    above : (A V W c s e o : ℝ) → A + V * V ≡ V * (W * whole 2) → V ≤ W * (𝟙 - c) + e → W * (𝟙 - c) ≤ V + e → s * s + c * c ≡ 𝟙 → 𝟘 ≤ W → 𝟘 ≤ e → 𝟘 ≤ 𝟙 - c → 𝟙 - c ≤ 𝟙
+        → A ≤ W * s * (W * s) + whole 2 * W * e
+    above = over (algebra ℝ) 7 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ q h k p w e x₀ x₁.
+            lin (of_≡ q & h ✕ w ✕ x₁ & x₀ ✕ e ✕ w & square (var 1 ⊕ ⊖ (var 2 ⊗ (con (1 // 1) ⊕ ⊖ (var 3)))) & multiple (⊖ (var 2 ⊗ var 2)) (of_≡ p) & multiple (var 2 ⊗ var 2) (of_≡ p)) unfold follows in tt
+    below : (A V W c s e o : ℝ) → A + V * V ≡ V * (W * whole 2) → V ≤ W * (𝟙 - c) + e → W * (𝟙 - c) ≤ V + e → s * s + c * c ≡ 𝟙 → e ≤ W → 𝟘 ≤ W → 𝟘 ≤ e → 𝟘 ≤ 𝟙 - c → 𝟙 - c ≤ 𝟙
+        → W * s * (W * s) ≤ A + whole 3 * (W * e)
+    below = over (algebra ℝ) 7 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ q h k p m w e x₀ x₁.
+            lin (multiple (⊖ (con (1 // 1))) (of_≡ q) & k ✕ w ✕ x₁ & x₀ ✕ e ✕ w & h ✕ k & m ✕ e & multiple (⊖ (var 2 ⊗ var 2)) (of_≡ p) & multiple (var 2 ⊗ var 2) (of_≡ p)) unfold follows in tt
+    sum₀ : (W s e K : ℝ) → 𝟘 ≤ W → 𝟘 ≤ s → 𝟘 ≤ e → 𝟘 ≤ K → 𝟘 ≤ W * s + (whole 3 * (e * K) + whole 1)
+    sum₀ = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ w s e k. lin (w ✕ s & e ✕ k) unfold follows in tt
+    three₀ : (e K : ℝ) → 𝟘 ≤ e → 𝟘 ≤ K → 𝟘 ≤ whole 3 * (e * K)
+    three₀ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e k. lin (e ✕ k) unfold follows in tt
+    one₀ : (R : ℝ) → 𝟘 ≤ R → 𝟙 ≤ R + 𝟙
+    one₀ = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    one : (R : ℝ) → (R + whole 1) * (R + whole 1) ≤ (R + 𝟙) * (R + 𝟙)
+    one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (0 // 1))) unfold follows in tt)
+    up : (R A W s e K : ℝ) → R * R ≤ A → A ≤ W * s * (W * s) + whole 2 * W * e → 𝟙 ≤ K * s → 𝟘 ≤ W → 𝟘 ≤ s → 𝟘 ≤ e → 𝟘 ≤ K
+        → R * R ≤ (W * s + (whole 3 * (e * K) + whole 1)) * (W * s + (whole 3 * (e * K) + whole 1))
+    up = over (algebra ℝ) 6 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ l a k w s e K. lin (l & a & k ✕ w ✕ e & w ✕ e & w ✕ s & e ✕ K & square (var 4 ⊗ var 5)) unfold follows in tt
+    over' : (A W s e K : ℝ) → W * s * (W * s) ≤ A + whole 3 * (W * e) → 𝟙 ≤ K * s → 𝟘 ≤ W → 𝟘 ≤ e → W * s * (W * s) ≤ A + whole 3 * (e * K) * (W * s)
+    over' = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ h k w e. lin (h & k ✕ w ✕ e) unfold follows in tt
+    back : (z e K R : ℝ) → z ≤ whole 3 * (e * K) + (R + 𝟙) → z ≤ R + (whole 3 * (e * K) + whole 1)
+    back = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- ---- fewer bits
+pub shorter : (x : ℝ) (e e' w k n : ℕ) → e ≤ₙ e' *ₙ 2 ^ₙ k → Near x e e (w +ₙ k) n → Near x e' (e' +ₙ 1) w (n /ₙ 2 ^ₙ k)
+shorter x e e' w k n h (hi, lo) =
+    let D = 2 ^ₙ k in
+    let P = ap whole (pow-add 2 w k) ∙ whole-mul {R = ℝ} _ _ in
+    let Dp = not-≤_of_< _ _ (whole-pos D (two-pow-pos k)) in
+    let em = subst (λ z. whole e ≤ z) (whole-mul e' D) (whole_mono ℝ _ _ h) in
+    ( mul_cancel _ _ _ Dp (up _ _ _ _ _ _ _ _ P (floor-low n D) hi em)
+    , subst⁻¹ (λ z. whole (2 ^ₙ w) * x ≤ whole (n /ₙ D) + z) (whole-add e' 1) (mul_cancel _ _ _ Dp (down _ _ _ _ _ _ _ _ P (floor-high n D (two-pow-pos k)) lo em)) )
+  where
+    up : (V W D q n x e' e : ℝ) → V ≡ W * D → q * D ≤ n → n ≤ V * x + e → e ≤ e' * D → D * q ≤ D * (W * x + e')
+    up = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ p l h e. lin (l & h & e & multiple (var 5) (of_≡ p)) unfold follows in tt
+    down : (V W D q n x e' e : ℝ) → V ≡ W * D → n ≤ q * D + D → V * x ≤ n + e → e ≤ e' * D → D * (W * x) ≤ D * (q + (e' + whole 1))
+    down = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ p l h e. lin (l & h & e & multiple (⊖ (var 5)) (of_≡ p)) unfold follows in tt
+
+-- The angle, as a rational number.
+pub angle : (T w : ℕ) → whole T * unit w ≡ rat {R = ℝ} (T // 2 ^ₙ w)
+angle T w = sym (rat-mul _ _) ∙ ap rat (frac-mul T 1 1 (2 ^ₙ w) ∙ frac-eq (T *ₙ 1) (1 *ₙ 2 ^ₙ w) T (2 ^ₙ w) omega (two-pow-pos w) omega)
+
+-- ---- the steps together
+-- An error may be stated larger than it is.
+pub looser : (x : ℝ) (b a b' a' w n : ℕ) → b ≤ₙ b' → a ≤ₙ a' → Near x b a w n → Near x b' a' w n
+looser x b a b' a' w n hb ha (hi, lo) = (go _ _ _ _ hi (whole_mono ℝ _ _ hb), go _ _ _ _ lo (whole_mono ℝ _ _ ha))
+  where
+    go : (x y b c : ℝ) → x ≤ y + b → b ≤ c → x ≤ y + c
+    go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- The cosine from the versed sine.
+pub cosine-near : (y : ℝ) (e w V : ℕ) → 𝟘 ≤ cos y → Near (𝟙 - cos y) e e w V → Near (cos y) e e w (2 ^ₙ w -ₙ V)
+cosine-near y e w V c₀ (hi, lo) =
+    elim (dec_le V (2 ^ₙ w)) [
+    | yes h ↦
+        let s : whole (2 ^ₙ w -ₙ V) + whole V ≡ whole (2 ^ₙ w) = sym (whole-add _ _) ∙ ap whole (omega h) in
+        (up _ _ _ _ _ s lo, down _ _ _ _ _ s hi)
+    | no h ↦
+        let z : 2 ^ₙ w -ₙ V ≡ 0 = omega h in
+        subst⁻¹ (Near (cos y) e e w) z
+          (over' _ _ _ (whole_nonneg ℝ (2 ^ₙ w)) c₀ (whole_nonneg ℝ e), under' _ _ _ _ hi (whole_mono ℝ (2 ^ₙ w) V omega))
+    ]
+  where
+    up : (N V W c e : ℝ) → N + V ≡ W → W * (𝟙 - c) ≤ V + e → N ≤ W * c + e
+    up = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ s h. lin (h & of_≡ s) unfold follows in tt
+    down : (N V W c e : ℝ) → N + V ≡ W → V ≤ W * (𝟙 - c) + e → W * c ≤ N + e
+    down = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ s h. lin (h & multiple (⊖ (con (1 // 1))) (of_≡ s)) unfold follows in tt
+    over' : (W c e : ℝ) → 𝟘 ≤ W → 𝟘 ≤ c → 𝟘 ≤ e → whole 0 ≤ W * c + e
+    over' = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ w c e. lin (w ✕ c & e) unfold follows in tt
+    under' : (V W c e : ℝ) → V ≤ W * (𝟙 - c) + e → W ≤ V → W * c ≤ whole 0 + e
+    under' = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- `y / 2^w` with more bits after its point.
+pub same-angle : (y w a : ℕ) → (y *ₙ 2 ^ₙ a) // 2 ^ₙ (w +ₙ a) ≡ y // 2 ^ₙ w
+same-angle y w a = frac-eq _ _ _ _ (two-pow-pos _) (two-pow-pos w) (omega (ap (λ p. y *ₙ p) (pow-add 2 w a), assoc y (2 ^ₙ a) (2 ^ₙ w)))
+  where
+    assoc : (y a w : ℕ) → y *ₙ a *ₙ w ≡ y *ₙ (w *ₙ a)
+    assoc y a w = omega
+
+pub unit-range : (y w : ℕ) → y ≤ₙ 2 ^ₙ w → (𝟘 ≤ rat {R = ℝ} (y // 2 ^ₙ w)) × (rat {R = ℝ} (y // 2 ^ₙ w) ≤ 𝟙)
+unit-range y w h =
+    subst (λ a. (𝟘 ≤ a) × (a ≤ 𝟙)) (angle y w)
+      ( mul_nonneg _ _ (whole_nonneg ℝ y) (≤_of_< _ _ (unit-pos w))
+      , go _ _ _ (whole_mono ℝ _ _ h) (unit-power w) (≤_of_< _ _ (unit-pos w)) )
+  where
+    go : (y W U : ℝ) → y ≤ W → W * U ≡ 𝟙 → 𝟘 ≤ U → y * U ≤ 𝟙
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h e u. lin (h ✕ u & of_≡ e) unfold follows in tt
+
+abbrev pub Steps : (h zeros : ℕ) → ℕ
+Steps h zeros = 2 *ₙ h +ₙ zeros +ₙ 2
+
+pub halved-sine : (y w z h V R : ℕ) → y ≤ₙ 2 ^ₙ w → 2 ^ₙ w ≤ₙ y *ₙ 2 ^ₙ (z +ₙ 1) → 5 *ₙ 4 ^ₙ h ≤ₙ 2 ^ₙ (w +ₙ Steps h z)
+    → Near (𝟙 - cos (rat (y // 2 ^ₙ w))) (5 *ₙ 4 ^ₙ h) (5 *ₙ 4 ^ₙ h) (w +ₙ Steps h z) V
+    → R *ₙ R ≤ₙ V *ₙ 2 ^ₙ (w +ₙ Steps h z +ₙ 1) -ₙ V *ₙ V → V *ₙ 2 ^ₙ (w +ₙ Steps h z +ₙ 1) -ₙ V *ₙ V <ₙ (R +ₙ 1) *ₙ (R +ₙ 1)
+    → Near (sin (rat (y // 2 ^ₙ w))) 32 32 w (R /ₙ 2 ^ₙ Steps h z)
+halved-sine y w z h V R y₁ yz em near rl rh =
+    let a = rat {R = ℝ} (y // 2 ^ₙ w) in
+    let v = w +ₙ Steps h z in
+    let (a₀, a₁) = unit-range y w y₁ in
+    let half = half-≤-sin a (a₀, a₁) in
+    let K = 2 ^ₙ (z +ₙ 2) in
+    let ka = subst (λ x. x ≤ whole y * whole (2 ^ₙ (z +ₙ 1))) refl (subst (λ x. whole {R = ℝ} (2 ^ₙ w) ≤ x) (whole-mul y (2 ^ₙ (z +ₙ 1))) (whole_mono ℝ _ _ yz)) in
+    let ks : 𝟙 ≤ whole K * sin a =
+        size _ _ _ _ _ _ (ap whole (ap (λ i. 2 ^ₙ i) {x = z +ₙ 2} {y = z +ₙ 1 +ₙ 1} omega ∙ pow-add 2 (z +ₙ 1) 1) ∙ whole-mul _ _) ka (unit-power w) (≤_of_< _ _ (unit-pos w)) (whole_nonneg ℝ (2 ^ₙ (z +ₙ 1)))
+          (subst (λ x. ½ * x ≤ sin a) (sym (angle y w)) half) in
+    let r = root-near a V R v (5 *ₙ 4 ^ₙ h) K (≤_trans _ _ _ (pos _ a₀) half) (versine₁ a a₀ a₁) ks em near rl rh in
+    let fits : 3 *ₙ (5 *ₙ 4 ^ₙ h *ₙ K) +ₙ 1 ≤ₙ 16 *ₙ 2 ^ₙ Steps h z =
+        omega (powers' h, two-pow-pos (Steps h z)) in
+    looser _ 16 17 32 32 w _ omega omega (shorter _ _ 16 w (Steps h z) R fits r)
+  where
+    powers' : (h : ℕ) → 4 ^ₙ h *ₙ 2 ^ₙ (z +ₙ 2) ≡ 2 ^ₙ Steps h z
+    powers' h = ap (λ p. p *ₙ 2 ^ₙ (z +ₙ 2)) (four h) ∙ sym (pow-add 2 (2 *ₙ h) (z +ₙ 2)) ∙ ap (λ i. 2 ^ₙ i) {x = 2 *ₙ h +ₙ (z +ₙ 2)} {y = Steps h z} omega
+      where
+        four : (h : ℕ) → 4 ^ₙ h ≡ 2 ^ₙ (2 *ₙ h)
+        four zero = refl
+        four (suc h) = omega (pow-suc 4 h, four h, pow-add 2 (2 *ₙ h) 2, ap (λ i. 2 ^ₙ i) {x = 2 *ₙ suc h} {y = 2 *ₙ h +ₙ 2} omega)
+    pos : (a : ℝ) → 𝟘 ≤ a → 𝟘 ≤ ½ * a
+    pos = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    size : (K L W U y s : ℝ) → K ≡ L * whole 2 → W ≤ y * L → W * U ≡ 𝟙 → 𝟘 ≤ U → 𝟘 ≤ L → ½ * (y * U) ≤ s → 𝟙 ≤ K * s
+    size = over (algebra ℝ) 6 _ λ ρ.
+        simp (reify, fold-rat ρ)
+          λ e h u u₀ l₀ s. lin (h ✕ u₀ & s ✕ l₀ & multiple (⊖ (con (1 // 1))) (of_≡ u) & multiple (var 5) (of_≡ e) & multiple (⊖ (var 5)) (of_≡ e)) unfold follows in tt
+
+pub halved-cosine : (y w z h V : ℕ) → y ≤ₙ 2 ^ₙ w → Near (𝟙 - cos (rat (y // 2 ^ₙ w))) (5 *ₙ 4 ^ₙ h) (5 *ₙ 4 ^ₙ h) (w +ₙ Steps h z) V
+    → Near (cos (rat (y // 2 ^ₙ w))) 32 32 w ((2 ^ₙ (w +ₙ Steps h z) -ₙ V) /ₙ 2 ^ₙ Steps h z)
+halved-cosine y w z h V y₁ near =
+    let (a₀, a₁) = unit-range y w y₁ in
+    looser _ 5 6 32 32 w _ omega omega
+      (shorter _ _ 5 w (Steps h z) _ (small h) (cosine-near _ _ _ _ (≤_trans _ _ _ half₀ (half-≤-cos _ (a₀, a₁))) near))
+  where
+    half₀ : 𝟘 ≤ ½ {R = ℝ}
+    half₀ = ½_nonneg ℝ
+    small : (h : ℕ) → 5 *ₙ 4 ^ₙ h ≤ₙ 5 *ₙ 2 ^ₙ Steps h z
+    small zero = omega (two-pow-pos (Steps 0 z))
+    small (suc h) = omega (pow-suc 4 h, small h, pow-add 2 (Steps h z) 2, ap (λ i. 2 ^ₙ i) {x = Steps (suc h) z} {y = Steps h z +ₙ 2} omega)
+
+-- ---- the loop of doublings
+abbrev pub doubled-error : ℕ → ℕ
+doubled-error i = 5 *ₙ 4 ^ₙ i -ₙ 1
+
+-- After `i` doublings.
+abbrev pub Doubled : (t v i x : ℕ) → Type 0
+Doubled t v i x = Near (𝟙 - cos (rat ((t *ₙ 2 ^ₙ i) // 2 ^ₙ v))) (doubled-error i) (doubled-error i) v x
+
+four-power : (i : ℕ) → 4 ^ₙ i ≡ 2 ^ₙ (2 *ₙ i)
+four-power zero = refl
+four-power (suc i) = omega (pow-suc 4 i, four-power i, pow-add 2 (2 *ₙ i) 2, ap (λ i. 2 ^ₙ i) {x = 2 *ₙ suc i} {y = 2 *ₙ i +ₙ 2} omega)
+
+pub double-start : (t v x : ℕ) → Near (𝟙 - cos (rat (t // 2 ^ₙ v))) 4 4 v x → Doubled t v 0 x
+double-start t v x = subst (λ s. Near (𝟙 - cos (rat (s // 2 ^ₙ v))) 4 4 v x) {x = t} {y = t *ₙ 2 ^ₙ 0} omega
+
+pub double-step : (t v i x : ℕ) → 4 *ₙ i +ₙ 8 ≤ₙ v → t *ₙ 2 ^ₙ i ≤ₙ 2 ^ₙ v → Doubled t v i x → Doubled t v (suc i) (twice x v)
+double-step t v i x iv small near =
+    let y = rat {R = ℝ} ((t *ₙ 2 ^ₙ i) // 2 ^ₙ v) in
+    let (y₀, y₁) = unit-range (t *ₙ 2 ^ₙ i) v small in
+    let p = 4 ^ₙ i in
+    let pp : 64 *ₙ (p *ₙ p) *ₙ 2 ≤ₙ 2 ^ₙ v = omega (two-pow-le-two-pow (4 *ₙ i +ₙ 8) v iv, pow-add 2 (4 *ₙ i) 8, squares-of) in
+    let p₁ : 1 ≤ₙ p = subst⁻¹ (λ q. 1 ≤ₙ q) (four-power i) (two-pow-pos (2 *ₙ i)) in
+    let e = doubled-error i in
+    let ee : 2 *ₙ (e *ₙ e) ≤ₙ 2 ^ₙ v = (let q : e ≤ₙ 5 *ₙ p = omega in omega (pp, mul-le-mul q q)) in
+    let ev : e ≤ₙ 2 ^ₙ v = omega (ee, self e) in
+    let next = twice-near y x v e omega y₀ y₁ ee ev near in
+    let turn : y + y ≡ rat ((t *ₙ 2 ^ₙ suc i) // 2 ^ₙ v) =
+        ap₂ (λ a b. a + b) (sym (angle _ v)) (sym (angle _ v)) ∙ go _ _ ∙ ap (λ a. a * unit v) (sym (whole-mul 2 (t *ₙ 2 ^ₙ i)) ∙ ap whole (omega (ap (λ q. t *ₙ q) (pow-suc 2 i)))) ∙ angle _ v in
+    looser _ _ _ _ _ v _ (omega (pow-suc 4 i, p₁)) (omega (pow-suc 4 i, p₁)) (subst (λ a. Near (𝟙 - cos a) (4 *ₙ e +ₙ 2) (4 *ₙ e +ₙ 2) v (twice x v)) turn next)
+  where
+    squares-of : 4 ^ₙ i *ₙ 4 ^ₙ i ≡ 2 ^ₙ (4 *ₙ i)
+    squares-of = ap (λ q. q *ₙ q) (four-power i) ∙ sym (pow-add 2 (2 *ₙ i) (2 *ₙ i)) ∙ ap (λ i. 2 ^ₙ i) {x = 2 *ₙ i +ₙ 2 *ₙ i} {y = 4 *ₙ i} omega
+    self : (e : ℕ) → e ≤ₙ e *ₙ e
+    self zero = omega
+    self (suc e) = omega
+    go : (a u : ℝ) → a * u + a * u ≡ whole 2 * a * u
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- ---- what the code asks and gives
+pub versine-by : (T w s : ℕ) → 8 ≤ₙ s → (w ≤ₙ 65536) ⊎ (w ≤ₙ s *ₙ s) → T *ₙ 2 ^ₙ s ≤ₙ 2 ^ₙ w → Near (𝟙 - cos (rat (T // 2 ^ₙ w))) 4 4 w (versine T w s)
+versine-by T w s s₈ few small =
+    let c = count-counted (w +ₙ 2) (2 *ₙ s) omega omega in
+    let n = count (w +ₙ 2) (2 *ₙ s) in
+    let enough : 14 *ₙ n +ₙ 1 ≤ₙ 2 ^ₙ (2 *ₙ s) = elim few [
+          inl l ↦ few-short s n w s₈ l c.2
+        | inr l ↦ omega (few-long s n w s₈ l c.2, two-pow-le-two-pow s (2 *ₙ s) omega)
+        ] in
+    subst (λ a. Near (𝟙 - cos a) 4 4 w (versine T w s)) (angle T w) (versine-near T w s omega enough small)
+
+pub sine-by : (T w s : ℕ) → 8 ≤ₙ s → w ≤ₙ s *ₙ s → T *ₙ 2 ^ₙ s ≤ₙ 2 ^ₙ w → Near (sin (rat (T // 2 ^ₙ w))) 4 4 w (sine T w s)
+sine-by T w s s₈ l small =
+    let c = count-counted (w +ₙ 2) (2 *ₙ s) omega omega in
+    subst (λ a. Near (sin a) 4 4 w (sine T w s)) (angle T w) (sine-near T w s omega (few-long s _ w s₈ l c.2) small)
+
+pub cosine-by : (y w V : ℕ) → y ≤ₙ 2 ^ₙ w → Near (𝟙 - cos (rat (y // 2 ^ₙ w))) 4 4 w V → Near (cos (rat (y // 2 ^ₙ w))) 32 32 w (2 ^ₙ w -ₙ V)
+cosine-by y w V y₁ near =
+    let (a₀, a₁) = unit-range y w y₁ in
+    looser _ 4 4 32 32 w _ omega omega (cosine-near _ _ _ _ (≤_trans _ _ _ (½_nonneg ℝ) (half-≤-cos _ (a₀, a₁))) near)
+
+pub error-power : (h : ℕ) → 5 *ₙ 4 ^ₙ h ≤ₙ 2 ^ₙ (2 *ₙ h +ₙ 3)
+error-power h = omega (four-power h, pow-add 2 (2 *ₙ h) 3)

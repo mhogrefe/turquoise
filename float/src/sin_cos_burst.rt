@@ -1,0 +1,114 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The versed sine from about 60,000 bits on (16,500 for a small angle), by the bit-burst method (R. P. Brent and P. Zimmermann, Modern Computer Arithmetic,
+//! §4.9): the angle is a sum of chunks, each with twice the bits of the one before. The sine of a chunk is summed by binary splitting, its
+//! cosine is `√(1 − sin²)`, and the chunks are put together by the angle sums. What is left after 1/128 of the bits is one last chunk, whose
+//! series are summed term by term.
+//!
+//! The functions promise real error bounds; `lemmas/SinCosBurst.antt` has the numbers.
+
+use base::arithmetic::{FloorSqrt, SaturatingSub, Square};
+use natural::Natural;
+use natural::exp_burst::term_count;
+
+use crate::sin_cos_fixed::{small_sine, small_versine};
+
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from Rattle.float.specs.Lemmas.SinCosBurst use Summed, factors };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Analysis.Trig use cos, sin };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { use reals.Field.CompleteField as Reals };
+
+/// The `n` terms from `l` on of `u / (2·3) − u² / (2·3·4·5) + …`, for `u = b / 2^s`: `bⁿ` if it is asked for, the product of the divisors, and
+/// the numerator of the sum over that product and `2^(s n)`.
+#[total]
+fn split(b: &Natural, s: u64, l: u64, n: u64, power: bool) -> (Natural, Natural, Natural)
+    requires small { b.now ≤ 2 ^ s }
+    requires few { l + n ≤ 2 ^ 58 }
+    requires shift { s * n < 2 ^ 63 }
+    ensures power { power ≡ true → result.0 ≡ b.now ^ n }
+    ensures divisors { result.1 ≡ factors l n }
+    ensures sum { Summed b.now s l n result.2 }
+{
+    if n == 0 {
+        return (Natural::Small(1), Natural::Small(1), Natural::Small(0));
+    }
+    if n == 1 {
+        return (b.clone(), Natural::from_u128((2 * l + 2) as u128 * (2 * l + 3) as u128), b.clone());
+    }
+    let h = n / 2;
+    let m = n - h;
+    let (p1, d1, t1) = split(b, s, l, h, true);
+    let (p2, d2, t2) = split(b, s, l + h, m, power);
+    let left = (&t1 * &d2) << (s * m);
+    let right = &p1 * &t2;
+    let t = if h % 2 == 0 { left + right } else { left.saturating_sub(right) };
+    let p = if power { &p1 * &p2 } else { Natural::Small(0) };
+    (p, &d1 * &d2, t)
+}
+
+/// About `2^w sin (a / 2^q)` and `2^w cos (a / 2^q)`, for an angle of at most `2^(-lo)`.
+#[total]
+fn chunk(a: &Natural, q: u64, lo: u64, w: u64) -> (Natural, Natural)
+    requires lo_low { 8 ≤ lo }
+    requires lo_high { lo ≤ q }
+    requires q_high { q ≤ 3 * lo }
+    requires w_low { 64 ≤ w }
+    requires inside { q ≤ w }
+    requires w_high { w < 2 ^ 58 }
+    requires small { a.now * 2 ^ lo ≤ 2 ^ q }
+    ensures sine { Near (sin (rat (a.now // 2 ^ q))) 8 8 w result.0 }
+    ensures cosine { Near (cos (rat (a.now // 2 ^ q))) 8 8 w result.1 }
+{
+    let z = match a.trailing_zeros() {
+        Some(z) => z as u64,
+        None => return (Natural::Small(0), Natural::Small(1) << w),
+    };
+    let a = a >> z;
+    let q = q - z;
+    let s = 2 * q;
+    let n = term_count(w, lo) / 2;
+    let (_, d, t) = split(&(&a).square(), s, 0, n, false);
+    let all = s * n;
+    let g = w - lo;
+    let r = ((t << g.saturating_sub(all)) >> all.saturating_sub(g)) / d;
+    let less = (&a * &r) >> (q - lo);
+    let sine = (a << (w - q)).saturating_sub(less);
+    let cosine = (Natural::Small(1) << (2 * w)).saturating_sub((&sine).square()).floor_sqrt();
+    (sine, cosine)
+}
+
+/// About `2^w (1 − cos (t / 2^w))`, for an angle of at most `2^(-24)`.
+#[total]
+pub(crate) fn burst_versine(t: &Natural, w: u64) -> Natural
+    requires w_low { 16500 ≤ w }
+    requires w_high { w < 2 ^ 57 }
+    requires small { t.now * 2 ^ 24 ≤ 2 ^ w }
+    ensures { Near (Reals.◌-◌ Reals.𝟙 (cos (rat (t.now // 2 ^ w)))) 4 4 w result }
+{
+    let v = w + 12;
+    let t = t << 12u64;
+    let last = if v < 1 << 29 { v / 128 } else { v };
+    let (mut s, mut c) = chunk(&(&t >> (v - 64)), 64, 24, v);
+    let mut lo = 64;
+    while lo < last {
+        let hi = if v - lo <= lo + 16 { v } else { 2 * lo + 16 };
+        let a = (&t >> (v - hi)).mod_power_of_two((hi - lo) as u128);
+        if a != Natural::Small(0) {
+            let (sa, ca) = chunk(&a, hi, lo, v);
+            let more = (&s * &ca + &c * &sa) >> v;
+            c = (&c * &ca).saturating_sub(&s * &sa) >> v;
+            s = more;
+        }
+        lo = hi;
+    }
+    if v < 1 << 29 {
+        let a = t.mod_power_of_two((v - lo) as u128);
+        let ca = (Natural::Small(1) << v).saturating_sub(small_versine(&a, v, lo));
+        c = (&c * &ca).saturating_sub(&s * &small_sine(&a, v, lo)) >> v;
+    }
+    (Natural::Small(1) << v).saturating_sub(c) >> 12u64
+}

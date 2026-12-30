@@ -542,7 +542,11 @@ Next, in order:
      unique factorization, and any other is apart from every such number. They agree with Malachite's repository version of 2026-12-29 in five rounding modes, with every pair of
      special values among some 25,000 pairs of operands for each of the 11 functions, and on four more sets of as many random ones (`benches/float_pow`). The traits are `RealPow` and
      `RealPowAssign`, beside `Pow`, whose claim stays one about whole numbers.
-     Next: the trigonometric functions.
+   - **`sin`, `cos`, `tan`, `cot`, `sec`, `csc` and `sin_cos`**: **done** (`float/src/quarter_turns.rt`, `sin_cos_table.rt`, `sin_cos_fixed.rt`, `sin_cos_burst.rt`, `trig.rt`,
+     and a file of forms for each), in all of Malachite's forms, of floats and of rationals. They end for all operands: `float/lemmas/CosApart.antt` proves by Hermite's method
+     that `cos q` is apart from every rational for `q ≠ 0`, and `TrigApart.antt` derives the others. They agree with Malachite's repository version (commit `3fc9838e1`) in five
+     rounding modes, to 70,000 bits, on three sets of operands (`benches/float_trig`): random, short, tiny, huge, and next to multiples of `π/2`.
+     Next: the same of multiples of `π` and with a period (`sin_pi`, `sin_with_period`), then the inverse functions.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
