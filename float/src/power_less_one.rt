@@ -1,0 +1,396 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `b^x − 1` for the bases 2 and 10 (`specs/PowerMinusOne.antt`), correctly rounded in every mode, for floats and for rational numbers.
+//!
+//! * If `x` is not whole, `power_near` (`power_base.rt`) gives `b^x`, and 1 is taken off. For a small `x` as many leading bits cancel as
+//!   `x` has zeros after its point, and a try gets that many more bits. If those are more bits than the try has without them, `x ln b` is
+//!   near enough, and no exponential is taken.
+//! * For a whole `x` the result is rational. It is computed exactly if it is short. If not, `2^x − 1` is just below `2^x`, and `10^x − 1`
+//!   is rounded as `10^x` is, since no float and no number halfway between two floats is near them.
+//! * If `x` is far below 0, the result is next to -1. From `2^32` on it is out of range.
+//!
+//! `|x| = n / D`, where `D` is `2^f` (`dyadic`) or `d`. The internal functions promise real error bounds. `lemmas/PowerMinusOne.antt` has
+//! the numbers, and why the retry loop ends.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{Pow, SaturatingSub};
+use base::rounding::RoundingMode;
+use natural::Natural;
+use rational::Rational;
+
+use crate::{Float, MAX_EXPONENT};
+use crate::exp_x_minus_1::is_far;
+use crate::power_base::{power_near, rest_near, turns};
+use crate::power_of_2::least_significand;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from Rattle.float.specs.Ln use ln };
+ghost { from Rattle.float.specs.LogBase use base };
+ghost { from Rattle.float.specs.PowerBase use rest };
+ghost { from Rattle.float.specs.PowerMinusOne use power_fall, power_less_one };
+ghost { from RattleIntegers.Integer use ◌-ℤ◌, pos };
+ghost { from native.Rat use ◌//◌, nat };
+ghost { from reals.Analysis.Exp use exp };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use neg, rat, 𝟘, ◌≤◌ as ◌≤ᵣ◌ };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from std.Bool use Bool };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Option use some };
+
+/// `b^(−n / D)`. If `n / D` is out of the reach of `power_near`, a part of it is taken, and the power of that squared.
+#[total]
+fn power_down(ten: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, v: u64) -> Natural
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now < bottom dyadic f d.now * 2 ^ 66 }
+    requires places { f < 2 ^ 62 }
+    requires v_low { 64 ≤ v }
+    requires v_high { v < 2 ^ 53 }
+    ensures near { Near (exp (neg (Reals.◌*◌ (rat (n.now // bottom dyadic f d.now)) (ln (nat (base ten)))))) (2 ^ 33) (2 ^ 33) v result }
+{
+    if !is_far(n, d, f, dyadic) {
+        let k = turns(ten, false, n, d, f, dyadic);
+        return power_near(ten, false, n, d, f, dyadic, k, v) >> k;
+    }
+    let bits = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+    let s = (n.significant_bits() - bits - 28) as u64;
+    let long = d << s;
+    let k = turns(ten, false, n, &long, f + s, dyadic);
+    let mut y = power_near(ten, false, n, &long, f + s, dyadic, k, v) >> k;
+    let mut left = s;
+    while left > 0 {
+        y = (&y * &y) >> v;
+        left -= 1;
+    }
+    y
+}
+
+/// `2^(lift − k) |b^x − 1|`, for `x = ± n / D`. `n / D` is at least `2^(−lift − 1)`, and at most `2^(1 − lift)` if `lift` is not 0. `k` is
+/// that of `turns` for a positive `x`, and 0 for a negative one.
+#[total]
+fn gap_near(ten: bool, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, k: u64, lift: u64, w: u64) -> Natural
+    requires den_pos { 1 ≤ d.now }
+    requires reach { positive ≡ true → n.now < bottom dyadic f d.now * 2 ^ 32 }
+    requires reduced {
+        positive ≡ true → (𝟘 ≤ᵣ rest true ten (n.now // bottom dyadic f d.now) k) × (rest true ten (n.now // bottom dyadic f d.now) k ≤ᵣ rat (3 // 4))
+    }
+    requires unturned { positive ≡ false → k ≡ 0 }
+    requires k_small { k ≤ 2 ^ 34 }
+    requires below { n.now < bottom dyadic f d.now * 2 ^ 66 }
+    requires places { f < 2 ^ 62 }
+    requires lift_dyadic { dyadic ≡ true → lift ≤ f }
+    requires size_high { 1 ≤ lift → 2 ^ lift * n.now ≤ 2 * bottom dyadic f d.now }
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 52 }
+    ensures near {
+        Near (Reals.◌*◌ (rat (pow2 (pos lift -ℤ pos k))) (power_fall positive ten (n.now // bottom dyadic f d.now))) (2 ^ 34 - 1) (2 ^ 34 - 1) w result
+    }
+{
+    if lift >= w {
+        return if dyadic {
+            rest_near(ten, true, n, d, f - lift, true, 0, w)
+        } else {
+            rest_near(ten, true, &(n << lift), d, f, false, 0, w)
+        };
+    }
+    let v = w + lift;
+    let one = Natural::Small(1) << v;
+    if positive {
+        power_near(ten, true, n, d, f, dyadic, k, v).saturating_sub(one >> k)
+    } else {
+        one.saturating_sub(power_down(ten, n, d, f, dyadic, v))
+    }
+}
+
+/// `2^q − 1` or `10^q − 1`, and the odd part of the power.
+#[total]
+fn whole_gap(ten: bool, q: u64) -> (Natural, Natural)
+    requires some { 1 ≤ q }
+    ensures odd { base ten ^ q ≡ result.1 * 2 ^ q }
+    ensures gap { result.0 + 1 ≡ base ten ^ q }
+    ensures num_pos { 1 ≤ result.0 }
+    ensures den_pos { 1 ≤ result.1 }
+{
+    let odd = if ten { Natural::Small(5).pow(q) } else { Natural::Small(1) };
+    let power = &odd << q;
+    (power - Natural::Small(1), odd)
+}
+
+impl Float {
+    /// `b^x − 1` rounded to `prec` bits by `rm`, for an `x = ± n / D` that is not whole, and a `k` and a `lift` as in `gap_near`.
+    fn power_less_one_loop<level l>(
+        ten: bool,
+        positive: bool,
+        n: &Natural,
+        d: &Natural,
+        f: u64,
+        dyadic: bool,
+        k: u64,
+        lift: u64,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 1 ≤ d.now }
+        requires broken { n.now % bottom dyadic f d.now ≡ 0 → ⊥ }
+        requires reach { positive ≡ true → n.now < bottom dyadic f d.now * 2 ^ 32 }
+        requires reduced {
+            positive ≡ true → (𝟘 ≤ᵣ rest true ten (n.now // bottom dyadic f d.now) k) × (rest true ten (n.now // bottom dyadic f d.now) k ≤ᵣ rat (3 // 4))
+        }
+        requires unturned { positive ≡ false → k ≡ 0 }
+        requires k_small { k ≤ 2 ^ 34 }
+        requires below { n.now < bottom dyadic f d.now * 2 ^ 66 }
+        requires places { f < 2 ^ 62 }
+        requires lift_dyadic { dyadic ≡ true → lift ≤ f }
+        requires size_low { bottom dyadic f d.now ≤ 2 ^ (lift + 1) * n.now }
+        requires size_high { 1 ≤ lift → 2 ^ lift * n.now ≤ 2 * bottom dyadic f d.now }
+        requires lift_small { lift < 2 ^ 63 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (Big.signed positive (n.now // bottom dyadic f d.now))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let w = prec as u128 + 3 + guard as u128;
+            if w >= TOO_MANY_BITS / 16 {
+                out_of_memory();
+            }
+            let x = gap_near(ten, positive, n, d, f, dyadic, k, lift, w as u64);
+            if let Some(r) = Float::settle(positive, &x, guard, lift as i128 - k as i128, prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// A number out of range above.
+    fn power_less_one_over<level l>(ten: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (n D : ℕ) (zs : Bool) → 1 ≤ D → D * 2 ^ 31 ≤ n → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (n // D)))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::from_rounded_parts(true, MAX_EXPONENT as i128 + 1, least_significand(prec), Ordering::Less, prec, rm)
+    }
+
+    /// `b^(−q) − 1` for a `q` so large that this is next to -1.
+    fn power_less_one_under<level l>(ten: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (n D : ℕ) (zs : Bool) → 1 ≤ D → (D * (prec + 2) ≤ n) ⊎ (D * 2 ^ 57 ≤ n) ⊎ ((D ≡ 1) × (2 ^ (prec + 2) ≤ base ten ^ n))
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (Big.signed false (n // D))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let places = prec + 1;
+        Float::round_signed_cell(false, (Natural::Small(1) << places) - Natural::Small(1), -(places as i128), prec, rm)
+    }
+
+    /// `b^x − 1` rounded to `prec` bits by `rm`, for an `x = ± n / D` that is not whole.
+    fn power_less_one_broken<level l>(ten: bool, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 1 ≤ d.now }
+        requires broken { n.now % bottom dyadic f d.now ≡ 0 → ⊥ }
+        requires reach { positive ≡ true → n.now < bottom dyadic f d.now * 2 ^ 32 }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (Big.signed positive (n.now // bottom dyadic f d.now))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let bn = n.significant_bits();
+        let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+        if !positive && bn > bd + (128 - (prec as u128 + 1).leading_zeros()) as u128 {
+            return Float::power_less_one_under(ten, prec, rm);
+        }
+        let lift = bd.saturating_sub(bn);
+        if lift >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let k = if positive { turns(ten, true, n, d, f, dyadic) } else { 0 };
+        Float::power_less_one_loop(ten, positive, n, d, f, dyadic, k, lift as u64, prec, rm)
+    }
+
+    /// `b^x − 1` for a whole `x = ± q`, if it is not needed exactly and there is a faster way than to compute it so.
+    fn power_less_one_short<level l>(ten: bool, positive: bool, q: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires some { 1 ≤ q }
+        requires reach { positive ≡ true → q < 2 ^ 32 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (zs : Bool) (r : _) → result ≡ Some r
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (Big.signed positive (q // 1))))) r
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if !positive {
+            // `10^q > 2^(3 q)`.
+            if (if ten { q as u128 * 3 } else { q as u128 }) >= prec as u128 + 2 {
+                return Some(Float::power_less_one_under(ten, prec, rm));
+            }
+            return None;
+        }
+        if ten {
+            if q as u128 * 2 >= prec as u128 + 2 {
+                // `5^q` has more than `prec + 1` bits, so that neither `10^q` nor `10^q − 1` is a float or halfway between two, nor is
+                // anything between them: they are rounded alike.
+                return Some(Float::power_whole(true, true, q, prec, rm));
+            }
+            return None;
+        }
+        if q as u128 > prec as u128 + 1 {
+            let places = prec + 1;
+            return Some(Float::round_signed_cell(true, (Natural::Small(1) << places) - Natural::Small(1), q as i128 - places as i128, prec, rm));
+        }
+        None
+    }
+
+    /// `b^x − 1` rounded to `prec` bits by `rm`, for a whole `x = ± q` other than 0.
+    fn power_less_one_whole<level l>(ten: bool, positive: bool, q: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires some { 1 ≤ q.now }
+        requires reach { positive ≡ true → q.now < 2 ^ 32 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (power_less_one (base ten) (Big.signed positive (q.now // 1))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (Big.signed positive (q.now // 1))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let exact = match rm {
+            RoundingMode::Exact => true,
+            _ => false,
+        };
+        if q.significant_bits() > 57 {
+            // `q ≥ 2^57`, and the exact result has at least that many bits.
+            if exact {
+                out_of_memory();
+            }
+            return Float::power_less_one_under(ten, prec, rm);
+        }
+        let q = q.low_u128().0 as u64;
+        if !exact {
+            if let Some(r) = Float::power_less_one_short(ten, positive, q, prec, rm) {
+                return r;
+            }
+        }
+        let (gap, odd) = whole_gap(ten, q);
+        if positive { Float::round_ratio(true, &gap, &Natural::Small(1), 0, prec, rm) } else { Float::round_ratio(false, &gap, &odd, -(q as i128), prec, rm) }
+    }
+
+    /// `b^(± m / 2^f) − 1` rounded to `prec` bits by `rm`.
+    fn power_less_one_dyadic<level l>(ten: bool, positive: bool, m: &Natural, f: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires some { 1 ≤ m.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (power_less_one (base ten) (Big.signed positive (m.now // 2 ^ f))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (Big.signed positive (m.now // 2 ^ f))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if positive && m.significant_bits() > f as u128 + 32 {
+            return Float::power_less_one_over(ten, prec, rm);
+        }
+        match m.trailing_zeros() {
+            None => (Float::NaN, Ordering::Equal),
+            Some(zeros) => {
+                if zeros >= f as u128 {
+                    return Float::power_less_one_whole(ten, positive, &(m >> f), prec, rm);
+                }
+                let z = zeros as u64;
+                Float::power_less_one_broken(ten, positive, &(m >> z), &Natural::Small(1), f - z, true, prec, rm)
+            }
+        }
+    }
+
+    /// `b^x − 1` rounded to `prec` bits by `rm`, for the base 10 (`ten`) or 2 and a finite float other than 0.
+    pub(crate) fn power_less_one_finite<level l>(ten: bool, sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (power_less_one (base ten) (Big.finite_value sign e p m.now)))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (power_less_one (base ten) (Big.finite_value sign e p m.now)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if e > 64 {
+            if sign {
+                return Float::power_less_one_over(ten, prec, rm);
+            }
+            match rm {
+                // `|x| ≥ 2^64`, and the exact result has at least that many bits.
+                RoundingMode::Exact => out_of_memory(),
+                _ => {}
+            }
+            return Float::power_less_one_under(ten, prec, rm);
+        }
+        let width = p as u128 + ((64 - p % 64) % 64) as u128;
+        let places = (width as i128 - e as i128) as u128;
+        if places >= 1 << 62 {
+            out_of_memory();
+        }
+        Float::power_less_one_dyadic(ten, sign, m, places as u64, prec, rm)
+    }
+
+    /// `b^q − 1` rounded to `prec` bits by `rm`, for the base 10 (`ten`) or 2 and any rational `q`.
+    pub(crate) fn power_less_one_rational<level l>(ten: bool, q: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.PowerMinusOne.rational_power_minus_1 (base ten) q.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (specs.PowerMinusOne.rational_power_minus_1 (base ten) q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (positive, n, d) = q.sign_and_parts_ref();
+        let bn = n.significant_bits();
+        if bn == 0 {
+            return (Float::Zero(true), Ordering::Equal);
+        }
+        let bd = d.significant_bits();
+        if bd >= TOO_MANY_BITS / 4 {
+            out_of_memory();
+        }
+        if let Some(zeros) = d.trailing_zeros() {
+            if zeros == bd - 1 {
+                return Float::power_less_one_dyadic(ten, positive, n, zeros as u64, prec, rm);
+            }
+        }
+        if positive && bn >= bd + 32 {
+            return Float::power_less_one_over(ten, prec, rm);
+        }
+        Float::power_less_one_broken(ten, positive, n, d, 0, false, prec, rm)
+    }
+}

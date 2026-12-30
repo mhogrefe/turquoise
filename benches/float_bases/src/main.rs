@@ -1,9 +1,9 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Logarithms and powers with base 2 and 10 of floats: hashes the `prec_round_ref` forms in five rounding modes, for comparison with other
-//! libraries: special values, short numbers, numbers of all sizes, powers of 10 and their neighbours, numbers next to whole ones, tiny and
-//! huge ones, and long results. Arguments name the functions to run. After the argument `time` it times them instead, in microseconds,
+//! Logarithms and powers with base 2, 10 and others of floats, the same of `1 + x`, and powers less 1: hashes the
+//! `prec_round_ref` forms in five rounding modes, for comparison with other libraries: special values, short numbers, numbers of all
+//! sizes, powers of 10 and of other bases and their neighbours, numbers next to whole ones, tiny and huge ones, and long results. Arguments name the functions to run. After the argument `time` it times them instead, in microseconds,
 //! best of three.
 
 use base::rounding::RoundingMode;
@@ -22,10 +22,63 @@ fn specials() -> Vec<Float> {
     vec![Float::nan(), Float::infinity(), Float::negative_infinity(), Float::zero(), Float::negative_zero()]
 }
 
-const NAMES: [&str; 4] = ["log_base_2", "log_base_10", "power_of_2", "power_of_10"];
+const NAMES: [&str; 12] = ["log_base_2", "log_base_10", "power_of_2", "power_of_10", "log_base_2_1_plus_x", "log_base_10_1_plus_x", "power_of_2_x_minus_1", "power_of_10_x_minus_1", "log_base", "log_base_1_plus_x", "log_base_power_of_2", "log_base_power_of_2_1_plus_x"];
 
-fn rounded(which: usize, x: &Float, prec: u64, mode: u64) -> (Float, Ordering) {
+/// Which functions are defined for numbers below 0.
+fn takes_negative(which: usize) -> bool {
+    which >= 2 && which != 8 && which != 10
+}
+
+/// Which functions are powers, or powers less 1.
+fn is_power(which: usize) -> bool {
+    which == 2 || which == 3 || which == 6 || which == 7
+}
+
+/// A base, and the exponent of a base that is a power of 2. The hashes take them from the precision.
+fn base_of(k: u64) -> u64 {
+    match k % 16 {
+        0 => 3,
+        1 => 5,
+        2 => 6,
+        3 => 7,
+        4 => 9,
+        5 => 10,
+        6 => 12,
+        7 => 36,
+        8 => 100,
+        9 => 1000,
+        10 => 4,
+        11 => 8,
+        12 => 2,
+        13 => 1000003,
+        14 => 1 << 63,
+        _ => u64::MAX,
+    }
+}
+
+fn pow_of(k: u64) -> i64 {
+    match k % 12 {
+        0 => 3,
+        1 => -1,
+        2 => 1,
+        3 => -3,
+        4 => 7,
+        5 => 64,
+        6 => -100,
+        7 => 1000003,
+        8 => -1000003,
+        9 => 2,
+        10 => 10,
+        _ => i64::MAX,
+    }
+}
+
+fn rounded(which: usize, x: &Float, k: u64, prec: u64, mode: u64) -> (Float, Ordering) {
     let prec = if prec == 0 { 1 } else { prec };
+    let base = base_of(k);
+    let base = if base < 2 { 2 } else { base };
+    let pow = pow_of(k);
+    let pow = if pow == 0 { 1 } else { pow };
     let mode = match mode {
         0 => RoundingMode::Floor,
         1 => RoundingMode::Ceiling,
@@ -37,7 +90,15 @@ fn rounded(which: usize, x: &Float, prec: u64, mode: u64) -> (Float, Ordering) {
         0 => x.log_base_2_prec_round_ref(prec, mode),
         1 => x.log_base_10_prec_round_ref(prec, mode),
         2 => Float::power_of_2_of_float_prec_round_ref(x, prec, mode),
-        _ => Float::power_of_10_of_float_prec_round_ref(x, prec, mode),
+        3 => Float::power_of_10_of_float_prec_round_ref(x, prec, mode),
+        4 => x.log_base_2_1_plus_x_prec_round_ref(prec, mode),
+        5 => x.log_base_10_1_plus_x_prec_round_ref(prec, mode),
+        6 => x.power_of_2_x_minus_1_prec_round_ref(prec, mode),
+        7 => x.power_of_10_x_minus_1_prec_round_ref(prec, mode),
+        8 => x.log_base_prec_round_ref(base, prec, mode),
+        9 => x.log_base_1_plus_x_prec_round_ref(base, prec, mode),
+        10 => x.log_base_power_of_2_prec_round_ref(pow, prec, mode),
+        _ => x.log_base_power_of_2_1_plus_x_prec_round_ref(pow, prec, mode),
     }
 }
 
@@ -100,7 +161,7 @@ fn mix(h: u64, x: u64) -> u64 {
 fn hash_of(h: u64, which: usize, x: &Float, prec: u64) -> u64 {
     let mut h = h;
     for m in 0..5u64 {
-        let (y, o) = rounded(which, x, prec, m);
+        let (y, o) = rounded(which, x, prec, prec, m);
         h = mix(h, match o {
             Ordering::Less => 1,
             Ordering::Equal => 2,
@@ -112,13 +173,13 @@ fn hash_of(h: u64, which: usize, x: &Float, prec: u64) -> u64 {
 }
 
 
-/// `10^k`, or a number next to it, and `2^e` times it.
-fn power_of_ten(k: u64, off: u64, shift: i64) -> Float {
+/// `root^k`, or a number next to it, and `2^e` times it.
+fn power_of(root: u64, k: u64, off: u64, shift: i64) -> Float {
     let mut n = Natural::Small(1);
     for _ in 0..k {
-        n = n * Natural::Small(10);
+        n = n * Natural::Small(root);
     }
-    let n = if off == 1 { n + Natural::Small(1) } else { n };
+    let n = if off == 1 { n + Natural::Small(1) } else if off == 2 && k > 0 { n - Natural::Small(1) } else { n };
     let bits = n.significant_bits() as u64;
     Float::from_natural_prec_round(n, bits + 1, RoundingMode::Nearest).0 << shift
 }
@@ -165,7 +226,7 @@ fn hashes(which: usize) {
     for i in 0..16000 {
         let bits = 1 + next(&mut state) % 300;
         let e = match i % 3 { 0 => 3 - (next(&mut state) % 10) as i64, 1 => 5 - (next(&mut state) % 400) as i64, _ => (next(&mut state) % 35) as i64 };
-        let negative = if which < 2 { i % 50 == 0 } else { next(&mut state) % 2 == 0 };
+        let negative = if !takes_negative(which) { i % 50 == 0 } else { next(&mut state) % 2 == 0 };
         let x = random(&mut state, bits, e - bits as i64, negative);
         h = hash_of(h, which, &x, 1 + next(&mut state) % 300);
     }
@@ -173,14 +234,28 @@ fn hashes(which: usize) {
     // Powers of 10, numbers next to them, and both times powers of 2.
     h = 0;
     for k in 0..300u64 {
-        for off in 0..2u64 {
+        for off in 0..3u64 {
             let shift = if k % 3 == 0 { next(&mut state) as i64 >> 40 } else { 0 };
-            let x = power_of_ten(k, off, shift);
+            let x = power_of(10, k, off, shift);
             h = hash_of(h, which, &x, 1 + next(&mut state) % 12);
             h = hash_of(h, which, &x, 1 + next(&mut state) % 200);
         }
     }
     println!("tens {:016x}", h);
+    // Powers of other bases, 1 below and 1 above them; and next to -1.
+    h = 0;
+    for i in 0..4000u64 {
+        let root = [2u64, 3, 5, 6, 7, 10, 12, 1000003][(i % 8) as usize];
+        let x = power_of(root, next(&mut state) % 60, i % 3, 0);
+        h = hash_of(h, which, &x, 1 + next(&mut state) % 200);
+        if i % 4 == 0 {
+            let one = Natural::Small(1) << 200;
+            let e = next(&mut state) % 200;
+            let x = Float::from_natural_prec_round(one - (Natural::Small(1) << e), 201, RoundingMode::Nearest).0 << (-200i64);
+            h = hash_of(h, which, &(-x), 1 + next(&mut state) % 200);
+        }
+    }
+    println!("roots {:016x}", h);
     // Next to 1 and next to other whole numbers.
     h = 0;
     for i in 0..6000u64 {
@@ -191,7 +266,7 @@ fn hashes(which: usize) {
         let m = if i % 5 == 0 { Natural::Small(1 << 63) } else { Natural::Small(m) };
         let x = if i % 2 == 0 { one + m } else { one - m };
         let x = Float::from_natural_prec_round(x, long + 11, RoundingMode::Nearest).0 << (-(long as i64));
-        let x = if which >= 2 && i % 7 < 3 { -x } else { x };
+        let x = if takes_negative(which) && i % 7 < 3 { -x } else { x };
         h = hash_of(h, which, &x, 1 + next(&mut state) % 300);
     }
     println!("near {:016x}", h);
@@ -205,36 +280,21 @@ fn hashes(which: usize) {
             2 | 3 => (next(&mut state) % 1000000000) as i64,
             _ => 5 - (next(&mut state) % if i % 2 == 0 { 1000000000 } else { 600 }) as i64,
         };
-        let negative = which >= 2 && next(&mut state) % 2 == 0;
+        let negative = takes_negative(which) && next(&mut state) % 2 == 0;
         let x = random(&mut state, bits, e - bits as i64, negative);
         h = hash_of(h, which, &x, 1 + next(&mut state) % 200);
     }
     println!("far {:016x}", h);
-    // Whole numbers, and where results leave the range.
-    h = 0;
-    for i in 0..600u64 {
-        let k = if i < 300 { i } else if which == 3 { 323228400 + i % 100 } else { 1073741760 + i % 100 };
-        let x = build(vec![2 * k + if i % 4 == 0 { 1 } else { 0 }], 40, -1, i % 3 == 0);
-        if i < 300 || i % 10 == 0 {
-            h = hash_of(h, which, &x, 1 + next(&mut state) % if i < 300 { 700 } else { 60 });
-        }
+    if is_power(which) {
+        whole_powers(which, &mut state);
     }
-    println!("whole {:016x}", h);
-    // Longer whole powers, some of them computed and some approximated.
-    h = 0;
-    for i in 0..3000u64 {
-        let k = 200 + next(&mut state) % if i % 2 == 0 { 2000 } else { 30000 };
-        let x = build(vec![k], 40, 0, i % 3 == 0);
-        h = hash_of(h, which, &x, 1 + next(&mut state) % 700);
-    }
-    println!("powers {:016x}", h);
     // Longer results, of long and of short numbers.
     h = 0;
     for i in 0..120u64 {
         let prec = 300 + next(&mut state) % if i % 3 == 0 { 36000 } else { 12000 };
         let bits = 1 + next(&mut state) % if i % 2 == 0 { 64 } else { prec + 500 };
         let e = 12 - (next(&mut state) % if i % 5 == 0 { 9000 } else { 24 }) as i64;
-        let negative = which >= 2 && next(&mut state) % 2 == 0;
+        let negative = takes_negative(which) && next(&mut state) % 2 == 0;
         let x = random(&mut state, bits, e - bits as i64, negative);
         h = hash_of(h, which, &x, prec);
     }
@@ -260,13 +320,13 @@ fn times(which: usize) {
             v[n - 1] |= 1 << 63;
             let cut = n as u64 * 64 - q;
             v[0] = v[0] >> cut << cut;
-            let x = build(v, q, -(64 * n as i64) + if shape == 2 { if which < 2 { 100 } else { 9 } } else { 0 }, false);
+            let x = build(v, q, -(64 * n as i64) + if shape == 2 { if is_power(which) { 9 } else { 100 } } else { 0 }, false);
             let rounds = core::cmp::max(1, 5000000 / (w * 40 + 4000));
             let mut best = f64::MAX;
             for _ in 0..3 {
                 let start = Instant::now();
                 for _ in 0..rounds {
-                    checksum = checksum.wrapping_add(match rounded(which, &x, w, 4).1 {
+                    checksum = checksum.wrapping_add(match rounded(which, &x, 0, w, 4).1 {
                         Ordering::Less => 1,
                         _ => 2,
                     });
@@ -281,7 +341,7 @@ fn times(which: usize) {
         println!();
     }
     println!("checksum {}", if checksum == 0 { 0 } else { 1 });
-    if which >= 2 {
+    if is_power(which) {
         println!("whole exponents");
         println!("{:>8} {:>12} {:>12} {:>12} {:>12}", "exponent", "53 bits", "1024 bits", "4096 bits", "16384 bits");
         let exponents: Vec<u64> = vec![22, 100, 250, 260, 500, 1000, 3000, 10000, 30000, 100000, 1000000];
@@ -294,7 +354,7 @@ fn times(which: usize) {
                 for _ in 0..3 {
                     let start = Instant::now();
                     for _ in 0..rounds {
-                        checksum = checksum.wrapping_add(match rounded(which, &x, w, 4).1 {
+                        checksum = checksum.wrapping_add(match rounded(which, &x, 0, w, 4).1 {
                             Ordering::Less => 1,
                             _ => 2,
                         });
@@ -309,4 +369,40 @@ fn times(which: usize) {
             println!();
         }
     }
+}
+
+/// Whole exponents.
+fn whole_powers(which: usize, state: &mut u64) {
+    // Whole numbers, and where results leave the range.
+    let mut h: u64 = 0;
+    for i in 0..600u64 {
+        let k = if i < 300 { i } else if which % 4 == 3 { 323228400 + i % 100 } else { 1073741760 + i % 100 };
+        let x = build(vec![2 * k + if i % 4 == 0 { 1 } else { 0 }], 40, -1, i % 3 == 0);
+        if i < 300 || i % 10 == 0 {
+            h = hash_of(h, which, &x, 1 + next(state) % if i < 300 { 700 } else { 60 });
+        }
+    }
+    println!("whole {:016x}", h);
+    // Longer whole powers, some of them computed and some approximated.
+    h = 0;
+    for i in 0..3000u64 {
+        let k = 200 + next(state) % if i % 2 == 0 { 2000 } else { 30000 };
+        let x = build(vec![k], 40, 0, i % 3 == 0);
+        h = hash_of(h, which, &x, 1 + next(state) % 700);
+    }
+    println!("powers {:016x}", h);
+    // Precisions at which a whole power, or one less 1, starts to be a float or to be next to one.
+    h = 0;
+    for k in 1..160u64 {
+        for times in 1..5u64 {
+            for off in 0..9u64 {
+                let prec = k * times + off;
+                if prec > 5 {
+                    h = hash_of(h, which, &build(vec![k], 40, 0, false), prec - 5);
+                    h = hash_of(h, which, &build(vec![k], 40, 0, true), prec - 5);
+                }
+            }
+        }
+    }
+    println!("edges {:016x}", h);
 }

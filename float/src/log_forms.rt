@@ -1,0 +1,337 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! What the logarithms with a whole base share: `log x` and `log (1 + x)` of floats and rational numbers with a base `b = g^e` or `1 / b`,
+//! correctly rounded in every mode, with `log_ratio` of `log_base.rt`.
+//!
+//! `log (1 + x)` is taken as in `ln_1_plus_x.rt`:
+//!
+//! * If `x` is tiny, one try takes `x / ln b`.
+//! * If `x` is so large that the 1 is lost in the error, one try takes `log x`. That can't settle if `x` is a power of `g`, whose logarithm
+//!   may lie on a boundary, and then the result is next to that.
+//! * Otherwise, and if a try doesn't settle, `1 + x` is computed exactly.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::SaturatingSub;
+use base::rounding::RoundingMode;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::ln::{ln_by_exp, shape};
+use crate::log_base::{Base, even_log, odd_log, over_base};
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.Lemmas.LogRoot use Based };
+ghost { from Rattle.float.specs.Ln use signed };
+ghost { from Rattle.float.specs.LogBase use NoPower, PowerOf, float_root_logarithm, log_root, root_logarithm, root_logarithm_1_plus, turned_zero_sign };
+ghost { from RattleIntegers.Integer use ◌+ℤ◌, ◌-ℤ◌, neg_ℤ, negsuc, pos };
+ghost { use native.Rat as Q };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from std.Bool use cond };
+ghost { from std.Option use some };
+
+/// The `k` with `m 2^t = g^k`, if there is one and it isn't below 0, for the root `g` of the base.
+#[total]
+fn whole_log(b: &Base, m: &Natural, t: i128) -> Option<u128>
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires some { 0 < m.now }
+    requires t_small { (negsuc (2 ^ 57) <ℤ t) × (t <ℤ pos (2 ^ 57)) }
+    ensures { (k : _) → result ≡ Some k → PowerOf b.now.root m.now 1 t (pos k) × (k < 2 ^ 70) }
+{
+    let one = Natural::Small(1);
+    let k = if b.root % 2 == 0 {
+        even_log(b.root, m, &one, t)
+    } else {
+        match shape(m, &one, t) {
+            None => None,
+            Some(s) => odd_log(b, &s, m, &one, t),
+        }
+    };
+    match k {
+        Some((true, k)) => Some(k),
+        _ => None,
+    }
+}
+
+impl Float {
+    /// The logarithm of `(n / d) 2^u` with base `b` (`up`) or `1 / b`, rounded to `prec` bits by `rm`. That of 1 is `+0`.
+    fn log_turned<level l>(up: bool, b: &Base, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires num_pos { 0 < n.now }
+        requires den_pos { 0 < d.now }
+        requires u_small { (negsuc (2 ^ 57 - 1) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (signed up (log_root b.now.root b.now.degree (value n.now d.now u))))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin (signed up (log_root b.now.root b.now.degree (value n.now d.now u))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if up { Float::log_ratio(b, n, d, u, prec, rm) } else { Float::log_ratio(b, d, n, -u, prec, rm) }
+    }
+
+    /// The logarithm of `self` with base `b` (`up`) or `1 / b`, rounded to `prec` bits by `rm`.
+    pub(crate) fn log_of<level l>(&self, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (float_root_logarithm up b.now.root b.now.degree self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (float_root_logarithm up b.now.root b.now.degree self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => {
+                if *s { (Float::Infinity(up), Ordering::Equal) } else { (Float::NaN, Ordering::Equal) }
+            }
+            Float::Zero(_) => (Float::Infinity(!up), Ordering::Equal),
+            Float::Finite { sign: s, exponent: e, precision: p, significand: m, .. } => {
+                if !*s {
+                    return (Float::NaN, Ordering::Equal);
+                }
+                let w = *p as i128 + ((64 - *p % 64) % 64) as i128;
+                if w >= 1 << 56 {
+                    out_of_memory();
+                }
+                Float::log_turned(up, b, m, &Natural::Small(1), *e as i128 - w, prec, rm)
+            }
+        }
+    }
+
+    /// The same for a rational number.
+    pub(crate) fn log_of_rational<level l>(q: &Rational, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (root_logarithm up b.now.root b.now.degree q.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (root_logarithm up b.now.root b.now.degree q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (s, n, d) = q.sign_and_parts_ref();
+        if n.significant_bits() == 0 {
+            return (Float::Infinity(!up), Ordering::Equal);
+        }
+        if !s {
+            return (Float::NaN, Ordering::Equal);
+        }
+        Float::log_turned(up, b, n, d, 0, prec, rm)
+    }
+
+    /// `log (1 ± a)` for `a = m · 2^(−e − w)`, from `2^(−e − 1)` to `2^(−e)`, by one try with `a / ln b`, which is off by less than `a²`.
+    /// `None` if that doesn't settle the rounding.
+    #[total]
+    fn log_1_plus_tiny<level l>(up: bool, sign: bool, b: &Base, e: u64, m: &Natural, w: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires width { (1 ≤ w) × (w < 2 ^ 56) }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires tiny { prec + 68 ≤ e }
+        requires e_small { e ≤ 2 ^ 30 }
+        ensures {
+            (r : _) → result ≡ Some r
+            → specs.Range.FitsVal {R = ℝ} prec rm true
+                (some (fin (signed up (log_root b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.signed sign (value m.now 1 (neg_ℤ (pos (e + w)))))))))) r
+        }
+    {
+        let v = prec + 66;
+        let y = if v <= w { m >> (w - v) } else { m << (v - w) };
+        let x = over_base(b, y, v);
+        Float::settle_firm(sign == up, &x, 63, b.size as i128 + e as i128, prec, rm)
+    }
+
+    /// `log (1 + a)` for `a = m · 2^(e + 1 − w)`, from `2^e` to `2^(e + 1)`, by one try with `log a`, which is less by at most `2^(1 − e)`.
+    /// `None` if that doesn't settle the rounding.
+    #[total]
+    fn log_1_plus_large<level l>(up: bool, b: &Base, e: u64, m: &Natural, w: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires width { (1 ≤ w) × (w < 2 ^ 56) }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires large { prec + 66 ≤ e }
+        requires e_small { e ≤ 2 ^ 30 }
+        ensures {
+            (r : _) → result ≡ Some r
+            → specs.Range.FitsVal {R = ℝ} prec rm true
+                (some (fin (signed up (log_root b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (value m.now 1 (pos e +ℤ pos 1 -ℤ pos w))))))) r
+        }
+    {
+        let drop = (64 - e.leading_zeros()) as u64;
+        let v = prec + 66;
+        let y = ln_by_exp(true, e, m, &Natural::Small(1), w as i128, v - drop);
+        let x = over_base(b, y, v);
+        Float::settle_firm(up, &x, 63, b.size as i128 - drop as i128, prec, rm)
+    }
+
+    /// `log (1 + g^k)` for `g^k ≥ 2^(prec + 130)`, which is next to `k / e` for the base `g^e`.
+    fn log_1_plus_power<level l>(up: bool, b: &Base, k: u128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires prec_small { prec ≤ 2 ^ 31 }
+        requires k_small { k < 2 ^ 70 }
+        requires large { 2 ^ (prec + 130) ≤ b.now.root ^ k }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm true
+                (some (fin (signed up (log_root b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Q.nat (b.now.root ^ k))))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let s = prec as u128 + 64;
+        let c = (Natural::from(k) << s) / Natural::Small(b.degree);
+        let j = c.significant_bits() - (prec as u128 + 1);
+        Float::round_signed_cell(up, c >> j, j as i128 - s as i128, prec, rm)
+    }
+
+    /// `log (1 + x)` for `x = ± (n / d) 2^(−k)`, from the exact sum. That of 1 is `+0`.
+    fn log_1_plus_ratio<level l>(up: bool, b: &Base, sign: bool, n: &Natural, d: &Natural, k: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires den_pos { 0 < d.now }
+        requires k_small { k < 2 ^ 57 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.signed sign (value n.now d.now (neg_ℤ (pos k)))))) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm true (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.signed sign (value n.now d.now (neg_ℤ (pos k)))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let one = d << k as u128;
+        if sign {
+            return Float::log_turned(up, b, &(one + n), d, -(k as i128), prec, rm);
+        }
+        match one.cmp(n) {
+            Ordering::Less => (Float::NaN, Ordering::Equal),
+            Ordering::Equal => (Float::Infinity(!up), Ordering::Equal),
+            Ordering::Greater => Float::log_turned(up, b, &(&one).saturating_sub(n), d, -(k as i128), prec, rm),
+        }
+    }
+
+    /// The tries that need no exact sum, for a finite float other than 0.
+    #[total]
+    fn log_1_plus_try<level l>(up: bool, b: &Base, sign: bool, e: i64, m: &Natural, w: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires range { specs.Value.InRange e }
+        requires width { (1 ≤ w) × (w < 2 ^ 56) }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (r : _) → result ≡ Some r
+            → specs.Range.FitsVal {R = ℝ} prec rm true
+                (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.signed sign (Q.◌*◌ (Q.nat m.now) (Big.pow2 (e -ℤ pos w)))))) r
+        }
+    {
+        let least = prec as u128 + 68;
+        if e < 0 {
+            let f = -(e as i128);
+            if f as u128 >= least {
+                return Float::log_1_plus_tiny(up, sign, b, f as u64, m, w, prec, rm);
+            }
+            return None;
+        }
+        if !sign || (e as u128) < least {
+            return None;
+        }
+        let f = (e - 1) as u64;
+        if let Some(r) = Float::log_1_plus_large(up, b, f, m, w, prec, rm) {
+            return Some(r);
+        }
+        if f as u128 >= prec as u128 + 130 {
+            if let Some(k) = whole_log(b, m, e as i128 - w as i128) {
+                return Some(Float::log_1_plus_power(up, b, k, prec, rm));
+            }
+        }
+        None
+    }
+
+    /// `log (1 + x)` for a finite float other than 0.
+    fn log_1_plus_finite<level l>(up: bool, b: &Base, sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let width = p as u128 + ((64 - p % 64) % 64) as u128;
+        if width >= 1 << 56 {
+            out_of_memory();
+        }
+        let w = width as u64;
+        if e > 1 && !sign {
+            // `x ≤ −2`
+            return (Float::NaN, Ordering::Equal);
+        }
+        match rm {
+            RoundingMode::Exact => {}
+            _ => {
+                if let Some(r) = Float::log_1_plus_try(up, b, sign, e, m, w, prec, rm) {
+                    return r;
+                }
+            }
+        }
+        let t = e as i128 - width as i128;
+        if t >= 0 {
+            Float::log_1_plus_ratio(up, b, sign, &(m << t as u128), &Natural::Small(1), 0, prec, rm)
+        } else {
+            Float::log_1_plus_ratio(up, b, sign, m, &Natural::Small(1), (-t) as u64, prec, rm)
+        }
+    }
+
+    /// The logarithm of `1 + self` with base `b` (`up`) or `1 / b`, rounded to `prec` bits by `rm`.
+    pub(crate) fn log_1_plus_of<level l>(&self, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (root_logarithm_1_plus up b.now.root b.now.degree self.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (turned_zero_sign up self.now) (root_logarithm_1_plus up b.now.root b.now.degree self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => {
+                if *s { (Float::Infinity(up), Ordering::Equal) } else { (Float::NaN, Ordering::Equal) }
+            }
+            Float::Zero(s) => (Float::Zero(if up { *s } else { !*s }), Ordering::Equal),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::log_1_plus_finite(up, b, *sign, *e, *p, m, prec, rm),
+        }
+    }
+
+    /// The same for a rational number. That for 0 is `+0`.
+    pub(crate) fn log_1_plus_of_rational<level l>(q: &Rational, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 q.now)) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 q.now)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (s, n, d) = q.sign_and_parts_ref();
+        Float::log_1_plus_ratio(up, b, s, n, d, 0, prec, rm)
+    }
+}

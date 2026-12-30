@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Float-valued functions of rational numbers: hashes them in five rounding modes, for comparison with other libraries: small
-//! numbers, mixed random numbers, squares and their neighbors, and long and short ones. With the argument `time` it times them
-//! to the nearest, in nanoseconds, best of six: on operands of the result's precision, and on small ones.
+//! numbers, mixed random numbers, squares and powers and their neighbors, and long and short ones. With the argument `time` it times them
+//! instead, to the nearest, in nanoseconds, best of six: on operands of the result's precision, and on small ones. After `hash` or
+//! `time`, arguments name the functions to run.
 
 use base::rounding::RoundingMode;
 use core::cmp::Ordering;
@@ -74,7 +75,46 @@ fn some_rational(state: &mut u64, max_n: u64, max_d: u64) -> Rational {
 }
 
 
-const NAMES: [&str; 11] = ["sqrt", "reciprocal_sqrt", "exp", "agm", "ln", "ln_1_plus_x", "exp_x_minus_1", "log_base_2", "log_base_10", "power_of_2", "power_of_10"];
+const NAMES: [&str; 19] = ["sqrt", "reciprocal_sqrt", "exp", "agm", "ln", "ln_1_plus_x", "exp_x_minus_1", "log_base_2", "log_base_10", "power_of_2", "power_of_10", "log_base_2_1_plus_x", "log_base_10_1_plus_x", "power_of_2_x_minus_1", "power_of_10_x_minus_1", "log_base", "log_base_1_plus_x", "log_base_power_of_2", "log_base_power_of_2_1_plus_x"];
+
+// A base, and the exponent of a base that is a power of 2, taken from the precision.
+fn base_of(prec: u64) -> u64 {
+    match prec % 16 {
+        0 => 3,
+        1 => 5,
+        2 => 6,
+        3 => 7,
+        4 => 9,
+        5 => 10,
+        6 => 12,
+        7 => 36,
+        8 => 100,
+        9 => 1000,
+        10 => 4,
+        11 => 8,
+        12 => 2,
+        13 => 1000003,
+        14 => 1 << 63,
+        _ => u64::MAX,
+    }
+}
+
+fn pow_of(prec: u64) -> i64 {
+    match prec % 12 {
+        0 => 3,
+        1 => -1,
+        2 => 1,
+        3 => -3,
+        4 => 7,
+        5 => 64,
+        6 => -100,
+        7 => 1000003,
+        8 => -1000003,
+        9 => 2,
+        10 => 10,
+        _ => i64::MAX,
+    }
+}
 
 // `1 / q`, or 0 for 0.
 fn turned(q: &Rational) -> Rational {
@@ -84,6 +124,10 @@ fn turned(q: &Rational) -> Rational {
 
 fn apply(which: u64, q: &Rational, prec: u64, m: u64) -> (Float, Ordering) {
     let prec = if prec == 0 { 1 } else { prec };
+    let base = base_of(prec);
+    let base = if base < 2 { 2 } else { base };
+    let pow = pow_of(prec);
+    let pow = if pow == 0 { 1 } else { pow };
     let mode = match m {
         0 => RoundingMode::Floor,
         1 => RoundingMode::Ceiling,
@@ -102,7 +146,15 @@ fn apply(which: u64, q: &Rational, prec: u64, m: u64) -> (Float, Ordering) {
         7 => Float::log_base_2_rational_prec_round_ref(q, prec, mode),
         8 => Float::log_base_10_rational_prec_round_ref(q, prec, mode),
         9 => Float::power_of_2_rational_prec_round_ref(q, prec, mode),
-        _ => Float::power_of_10_rational_prec_round_ref(q, prec, mode),
+        10 => Float::power_of_10_rational_prec_round_ref(q, prec, mode),
+        11 => Float::log_base_2_1_plus_x_rational_prec_round_ref(q, prec, mode),
+        12 => Float::log_base_10_1_plus_x_rational_prec_round_ref(q, prec, mode),
+        13 => Float::power_of_2_x_minus_1_rational_prec_round_ref(q, prec, mode),
+        14 => Float::power_of_10_x_minus_1_rational_prec_round_ref(q, prec, mode),
+        15 => Float::log_base_rational_prec_round_ref(q, base, prec, mode),
+        16 => Float::log_base_1_plus_x_rational_prec_round_ref(q, base, prec, mode),
+        17 => Float::log_base_power_of_2_rational_prec_round_ref(q, pow, prec, mode),
+        _ => Float::log_base_power_of_2_1_plus_x_rational_prec_round_ref(q, pow, prec, mode),
     }
 }
 
@@ -123,14 +175,18 @@ fn hash_of(h: u64, which: u64, q: &Rational, prec: u64) -> u64 {
 
 fn all(h: &mut Vec<u64>, q: &Rational, prec: u64) {
     for which in 0..NAMES.len() {
-        h[which] = hash_of(h[which], which as u64, q, prec);
+        if wanted(NAMES[which]) {
+            h[which] = hash_of(h[which], which as u64, q, prec);
+        }
     }
 }
 
 fn show(name: &str, h: &[u64]) {
     print!("{}", name);
     for i in 0..NAMES.len() {
-        print!(" {} {:016x}", NAMES[i], h[i]);
+        if wanted(NAMES[i]) {
+            print!(" {} {:016x}", NAMES[i], h[i]);
+        }
     }
     println!();
 }
@@ -143,7 +199,24 @@ fn word(n: u64) -> Natural {
     Natural::from_owned_limbs_asc(vec![n])
 }
 
+// Whether to run a function: `hash NAME …` and `time NAME …` run only those named.
+fn wanted(name: &str) -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let mut found = args.len() < 3;
+    for i in 2..args.len() {
+        if args[i] == name {
+            found = true;
+        }
+    }
+    found
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 && args[1] == "time" { times(); } else { hashes(); }
+}
+
+fn hashes() {
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut h = none();
     for n in 0..40u64 {
@@ -204,9 +277,22 @@ fn main() {
         all(&mut h, &q, prec);
     }
     show("sizes", &h);
-    if std::env::args().count() > 1 {
-        times();
+    // Powers of bases, and numbers next to them; the same less 1.
+    h = none();
+    for i in 0..3000u64 {
+        let root = [2u64, 3, 5, 6, 7, 10, 12, 1000003][(i % 8) as usize];
+        let mut n = word(1);
+        for _ in 0..next(&mut state) % 40 {
+            n = n * word(root);
+        }
+        let n = if i % 5 == 0 { n + word(1) } else { n };
+        let one = word(1);
+        let q = if i % 3 == 0 { fraction(one, n, false) } else { fraction(n, one, false) };
+        let prec = 1 + next(&mut state) % 200;
+        all(&mut h, &q, prec);
+        all(&mut h, &(&q - &fraction(word(1), word(1), false)), prec);
     }
+    show("powers", &h);
 }
 
 fn times() {
@@ -230,6 +316,10 @@ fn times() {
             }
             print!("{:>8}", w);
             for which in 0..NAMES.len() {
+                if !wanted(NAMES[which]) {
+                    print!(" {:>16}", "-");
+                    continue;
+                }
                 let mut best = f64::MAX;
                 // The first pass sets how many passes a trial takes: about 4 ms, or one pass if that is longer.
                 let mut rounds = 1u64;

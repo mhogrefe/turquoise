@@ -1,18 +1,18 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! The logarithm of a positive number with base 2 or 10 (`specs/LogBase.antt`), correctly rounded in every mode: `ln x / ln b`, both
+//! The logarithm of a positive number with any whole base (`specs/LogBase.antt`), correctly rounded in every mode: `ln x / ln b`, both
 //! from `ln.rt`, in Ziv's retry loop (`ziv.rt`).
 //!
-//! A power of the base has a whole logarithm, and it is found first, by its odd part: `x = 2^k a / c` with odd `a` and `c` is `2^k` if
-//! `a = c`, and `10^k` if `a = 5^k c`. Any other logarithm of a rational number is apart from every rational number
-//! (`lemmas/PowerApart.antt`), so the loop ends for all operands.
+//! The base is `g^e`, where `g` is no power of a smaller number, and only `ln g` is computed. The logarithm is a rational number just if
+//! `x` is a power `g^k` (`lemmas/RootApart.antt`), and then it is `k / e`. That is found first: if `g` is even, the number of times that
+//! `x` has the factor 2 leaves one `k` to try, and if it is odd, so does `ln x / ln g` to a few bits. Any other logarithm of a rational
+//! number is apart from every rational number, so the loop ends for all operands.
 
 use core::cmp::Ordering;
 
 use base::arithmetic::Pow;
 use base::rounding::RoundingMode;
-use integer::Integer;
 use natural::Natural;
 
 use crate::Float;
@@ -22,16 +22,21 @@ use crate::ln_2::ln_2_approx;
 use crate::ziv::{TOO_MANY_BITS, out_of_memory};
 
 ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Convert use int_value };
 ghost { from Rattle.big_exponent_float.specs.Value use trailing_zeros };
 ghost { from Rattle.float.specs.AgmRational use value };
 ghost { from Rattle.float.specs.Lemmas.Settles use Near };
-ghost { from Rattle.float.specs.Lemmas.TriesNear use Approached };
-ghost { from Rattle.float.specs.Ln use Shaped, ln };
-ghost { from Rattle.float.specs.LogBase use base, is_power, log_base, scale, twos };
-ghost { from RattleIntegers.Integer use negsuc, pos };
-ghost { from native.Rat use nat };
+ghost { from Rattle.float.specs.Lemmas.LogRoot use Based, Close, scaled };
+ghost { from Rattle.float.specs.Lemmas.Roots use Primitive };
+ghost { from Rattle.float.specs.Ln use Shaped, ln, signed };
+ghost { from Rattle.float.specs.LogBase use NoPower, PowerOf, base, log_root };
+ghost { from RattleIntegers.Integer use neg_ℤ, negsuc, pos };
+ghost { from native.Bool use eqb };
+ghost { from native.Rat use nat, ◌//◌, ◌*◌ as ◌*ℚ◌ };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Bool use cond };
 ghost { from std.Option use some };
 
 /// `2^32832 · ln 10`.
@@ -156,22 +161,82 @@ pub(crate) fn ln_base_near(ten: bool, len: u64) -> Natural
     }
 }
 
-/// `2^(lift − drop) |log_b x|`, twice that for the base 10, within `2^34` units of `2^(−w)`, for an `x` of the shape `s`.
+/// A base `root^degree`: `root` is no power of a smaller number, and `ln` of the base is near `2^size`.
+#[derive(Clone, Copy)]
+pub(crate) struct Base {
+    pub(crate) root: u64,
+    pub(crate) degree: u64,
+    pub(crate) size: u64,
+}
+
+/// The base 2.
+pub(crate) const TWO: Base = Base { root: 2, degree: 1, size: 0 };
+
+/// The base 10.
+pub(crate) const TEN: Base = Base { root: 10, degree: 1, size: 1 };
+
+/// The base `root^degree`.
 #[total]
-fn log_near(ten: bool, s: &Shape, n: &Natural, d: &Natural, w: u64) -> Natural
+pub(crate) fn base_of(root: u64, degree: u64) -> Base
+    requires primitive { Primitive root }
+    requires some { 1 ≤ degree }
+    ensures root { result.root ≡ root }
+    ensures degree { result.degree ≡ degree }
+    ensures based { Based result.root result.degree result.size }
+{
+    let bits = Natural::Small(root).pow(4).significant_bits();
+    let m = 17 * (degree as u128 * bits);
+    Base { root, degree, size: (128 - m.leading_zeros() - 7) as u64 }
+}
+
+/// `2^(64 len) · ln g` within `2^34` units.
+#[total]
+fn ln_root_near(g: u64, len: u64) -> Natural
+    requires some { 2 ≤ g }
+    requires len_low { 2 ≤ len }
+    requires len_high { len < 2 ^ 49 }
+    ensures near { Near (ln (nat g)) (2 ^ 34) (2 ^ 34) (64 * len) result }
+{
+    if g == 2 {
+        return ln_base_near(false, len);
+    }
+    if g == 10 {
+        return ln_base_near(true, len);
+    }
+    let b = (64 - g.leading_zeros()) as u64;
+    ln_by_exp(true, b - 1, &Natural::Small(g), &Natural::Small(1), b as i128, 64 * len)
+}
+
+/// `2^size y` over `ln` of the base, for a `y` that is near 1 and is given to `w` places.
+#[total]
+pub(crate) fn over_base(b: &Base, y: Natural, w: u64) -> Natural
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 54 }
+    ensures quotient {
+        (l : ℕ) × Near (ln (nat b.now.root)) (2 ^ 34) (2 ^ 34) (64 * (w / 64 + 2)) l × (1 ≤ l)
+        × (result ≡ y * 2 ^ (64 * (w / 64 + 2) + b.now.size) / (l * b.now.degree))
+    }
+{
+    let len = w / 64 + 2;
+    let l = ln_root_near(b.root, len);
+    let l = if b.degree == 1 { l } else { l * Natural::Small(b.degree) };
+    (y << (64 * len + b.size)) / l
+}
+
+/// `2^(lift − drop + size) |log_b x|` within `2^34` units of `2^(−w)`, for an `x` of the shape `s`.
+#[total]
+fn log_near(b: &Base, s: &Shape, n: &Natural, d: &Natural, w: u64) -> Natural
+    requires based { Based b.now.root b.now.degree b.now.size }
     requires shaped { (u : ℤ) × Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
     requires w_low { 67 ≤ w }
     requires w_high { w < 2 ^ 54 }
     ensures near {
-        (u : ℤ) → Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u → is_power ten n.now d.now u ≡ false
-        → Approached (specs.Ln.signed s.now.up (log_base (base ten) (value n.now d.now u))) (scale ten s.now.lift s.now.drop) w result
+        (u : ℤ) → Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u
+        → Close (signed s.now.up (log_root b.now.root b.now.degree (value n.now d.now u))) (scaled b.now.size s.now.lift s.now.drop) w result
     }
 {
-    let y = ln_near(s, n, d, w);
-    let len = w / 64 + 2;
-    let l = ln_base_near(ten, len);
-    let places = if ten { 64 * len + 1 } else { 64 * len };
-    (y << places) / l
+    over_base(b, ln_near(s, n, d, w), w)
 }
 
 /// The number of zeros at the end of `n`.
@@ -192,51 +257,107 @@ fn zeros(n: &Natural) -> u64
     }
 }
 
-/// `k` with `(n / d) 2^u = b^k`, if there is one.
+/// Whether `a / c` is `h^j` (`up`) or `h^(−j)`.
 #[total]
-fn whole_log(ten: bool, n: &Natural, d: &Natural, u: i128) -> Option<i128>
+fn is_quotient(up: bool, h: u64, j: u128, a: &Natural, c: &Natural) -> bool
+    requires h_some { 1 ≤ h }
+    requires j_small { j < 2 ^ 70 }
+    requires a_some { 1 ≤ a.now }
+    requires c_some { 1 ≤ c.now }
+    ensures { result ≡ eqb (cond up c.now a.now * h ^ j) (cond up a.now c.now) }
+{
+    let (small, large) = if up { (c, a) } else { (a, c) };
+    // `h ≥ 2^i`, so most numbers are too short.
+    let i = (63 - h.leading_zeros()) as u128;
+    if large.significant_bits() < small.significant_bits() + i * j {
+        return false;
+    }
+    if h == 1 {
+        return small == large;
+    }
+    if j >= 1 << 64 {
+        out_of_memory();
+    }
+    small * &Natural::Small(h).pow(j as u64) == *large
+}
+
+/// `k` with `(n / d) 2^u = g^k`, as its sign (`true` from 0 on) and its size, if there is one and `g` is even.
+#[total]
+pub(crate) fn even_log(g: u64, n: &Natural, d: &Natural, u: i128) -> Option<(bool, u128)>
+    requires g_some { 1 ≤ g }
+    requires even { g % 2 ≡ 0 }
     requires num_pos { 0 < n.now }
     requires den_pos { 0 < d.now }
     requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
-    ensures yes { (k : ℤ) → result ≡ Some k → (is_power ten n.now d.now u ≡ true) × (k ≡ twos n.now d.now u) }
-    ensures no { result ≡ None → is_power ten n.now d.now u ≡ false }
+    ensures yes { (k : _) → result ≡ Some k → PowerOf g n.now d.now u (cond k.0 (pos k.1) (neg_ℤ (pos k.1))) }
+    ensures no { result ≡ None → NoPower g n.now d.now u }
+    ensures small { (k : _) → result ≡ Some k → k.1 < 2 ^ 70 }
 {
     let s = zeros(n);
     let t = zeros(d);
+    let r = g.trailing_zeros() as u64;
     let k = s as i128 - t as i128 + u;
-    let i = k.unsigned_abs() as u64;
-    // The lengths of the odd parts, with `s + t` added to both.
-    let a_bits = n.significant_bits() + t as u128;
-    let c_bits = d.significant_bits() + s as u128;
-    if !ten {
-        if a_bits != c_bits {
-            return None;
-        }
-        return if n >> s == d >> t { Some(k) } else { None };
+    let i = k.unsigned_abs();
+    if i % r as u128 != 0 {
+        return None;
     }
-    // `5^i ≥ 4^i`, so most numbers are too short to be a power of 10 with so many zeros.
-    if k >= 0 {
-        if a_bits < c_bits + 2 * i as u128 {
-            return None;
-        }
-        if n >> s == (d >> t) * Natural::Small(5).pow(i) { Some(k) } else { None }
-    } else {
-        if c_bits < a_bits + 2 * i as u128 {
-            return None;
-        }
-        if (n >> s) * Natural::Small(5).pow(i) == d >> t { Some(k) } else { None }
+    let j = i / r as u128;
+    if is_quotient(k >= 0, g >> r, j, &(n >> s), &(d >> t)) { Some((k >= 0, j)) } else { None }
+}
+
+/// The same if `g` is odd, for a number of the shape `s`. `g^e` is the base `b`.
+#[total]
+pub(crate) fn odd_log(b: &Base, s: &Shape, n: &Natural, d: &Natural, u: i128) -> Option<(bool, u128)>
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires odd { b.now.root % 2 ≡ 1 }
+    requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    ensures yes { (k : _) → result ≡ Some k → PowerOf b.now.root n.now d.now u (cond k.0 (pos k.1) (neg_ℤ (pos k.1))) }
+    ensures no { result ≡ None → NoPower b.now.root n.now d.now u }
+    ensures small { (k : _) → result ≡ Some k → k.1 < 2 ^ 70 }
+{
+    let i = zeros(n);
+    let j = zeros(d);
+    if i as i128 + u != j as i128 {
+        return None;
     }
+    let x = log_near(b, s, n, d, 104);
+    // `k = e log_b x` within a quarter, and half of it is lost by the shift.
+    let m = (x * Natural::Small(b.degree)) >> (103 + s.lift + b.size - s.drop);
+    let (m, fits) = m.low_u128();
+    if !fits || m >= 1 << 70 {
+        return None;
+    }
+    let k = (m + 1) / 2;
+    if is_quotient(s.up, b.root, k, &(n >> i), &(d >> j)) { Some((s.up, k)) } else { None }
 }
 
 impl Float {
-    /// `log_b ((n / d) 2^u)`, for a number of the shape `s` that is no power of the base, rounded to `prec` bits by `rm`.
-    fn log_loop<level l>(ten: bool, s: &Shape, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    /// `± k / e`, rounded to `prec` bits by `rm`; `+0` for 0.
+    fn log_whole<level l>(up: bool, k: u128, e: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
         where l >= 1, logic l
-        requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
-        requires other { is_power ten n.now d.now u ≡ false }
+        requires degree { 1 ≤ e }
         requires prec_pos { 1 ≤ prec }
-        requires exact { specs.Range.allows_exact prec rm (some (fin (log_base (base ten) (value n.now d.now u)))) }
-        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin (log_base (base ten) (value n.now d.now u)))) result }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (rat ((1 // e) *ℚ int_value (cond up (pos k) (neg_ℤ (pos k))))))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin (rat ((1 // e) *ℚ int_value (cond up (pos k) (neg_ℤ (pos k))))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if k == 0 {
+            return (Float::Zero(true), Ordering::Equal);
+        }
+        Float::round_ratio(up, &Natural::from(k), &Natural::Small(e), 0, prec, rm)
+    }
+
+    /// `log_b ((n / d) 2^u)`, for a number of the shape `s` that is no power of the root of the base, rounded to `prec` bits by `rm`.
+    fn log_loop<level l>(b: &Base, s: &Shape, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
+        requires other { NoPower b.now.root n.now d.now u }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (log_root b.now.root b.now.degree (value n.now d.now u)))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin (log_root b.now.root b.now.degree (value n.now d.now u)))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -250,33 +371,43 @@ impl Float {
             if w >= TOO_MANY_BITS / 4 {
                 out_of_memory();
             }
-            let x = log_near(ten, s, n, d, w as u64);
-            let t = s.lift as i128 - s.drop as i128 + if ten { 1 } else { 0 };
-            if let Some(r) = Float::settle(s.up, &x, guard, t, prec, rm) {
+            let x = log_near(b, s, n, d, w as u64);
+            if let Some(r) = Float::settle(s.up, &x, guard, s.lift as i128 - s.drop as i128 + b.size as i128, prec, rm) {
                 return r;
             }
             tries += 1;
         }
     }
 
-    /// `log_b ((n / d) 2^u)`, for a positive number and the base 10 (`ten`) or 2, rounded to `prec` bits by `rm`. That of 1 is `+0`.
-    pub(crate) fn log_ratio<level l>(ten: bool, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    /// `log_b ((n / d) 2^u)`, for a positive number, rounded to `prec` bits by `rm`. That of 1 is `+0`.
+    pub(crate) fn log_ratio<level l>(b: &Base, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
         where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
         requires num_pos { 0 < n.now }
         requires den_pos { 0 < d.now }
         requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
         requires prec_pos { 1 ≤ prec }
-        requires exact { specs.Range.allows_exact prec rm (some (fin (log_base (base ten) (value n.now d.now u)))) }
-        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin (log_base (base ten) (value n.now d.now u)))) result }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (log_root b.now.root b.now.degree (value n.now d.now u)))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (some (fin (log_root b.now.root b.now.degree (value n.now d.now u)))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        if let Some(k) = whole_log(ten, n, d, u) {
-            return Float::from_integer_prec_round(Integer::from(k), prec, rm);
+        let even = b.root % 2 == 0;
+        if even {
+            if let Some((up, k)) = even_log(b.root, n, d, u) {
+                return Float::log_whole(up, k, b.degree, prec, rm);
+            }
         }
         match shape(n, d, u) {
             None => (Float::Zero(true), Ordering::Equal),
-            Some(s) => Float::log_loop(ten, &s, n, d, u, prec, rm),
+            Some(s) => {
+                if !even {
+                    if let Some((up, k)) = odd_log(b, &s, n, d, u) {
+                        return Float::log_whole(up, k, b.degree, prec, rm);
+                    }
+                }
+                Float::log_loop(b, &s, n, d, u, prec, rm)
+            }
         }
     }
 }

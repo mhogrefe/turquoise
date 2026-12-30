@@ -2735,3 +2735,20 @@ the Toom-3 notes:
   still proves it.
 - **`given (algebra ℝ) 0`** doesn't work: a closed inequality of reals takes one unused variable.
 - **`yes` and `no` can't be variables** in a pattern, and `ap (λ s. cond s _ _)` doesn't find the branches: state `chosen` and `other` once, with the branches as arguments.
+
+## Logarithms with any whole base, and `b^x − 1` (2026-12-30)
+
+- **Look at the timings of whole and short operands, not only of random ones.** The first `10^x − 1` was correct and proved, and took one try with an exponential where `5^x` is longer than the
+  precision: 120 µs at 4096 bits, where `10^x` takes 2. The table of whole exponents showed it. The better version has less code and fewer lemmas.
+- **Two numbers in one cell are rounded alike** (`same-cell`, from `cell-rounds`): a result for one is a result for the other, in every mode, and the function that found it need not be opened.
+  `10^t` and `10^t − 1` are both strictly between two multiples of `2^(t + 1)`, because `5^t` is odd. No bound on the length of the cell's number is needed, only `2^p ≤ c`, so any handy cell will
+  do.
+- **Take a base apart first.** With the base as `g^e`, `g` no power (`Based`), the logarithm is rational just if `x = g^k`, for all bases at once, and the one test serves 2, 10, 4, 36 and
+  `2^64 − 1`. Testing powers of the base itself misses `log_4 8 = 3/2`.
+- **An unknown exponent may be read off a short approximation** (`rounded-log`): if `x` is `g^k`, then `k` is the nearest whole number to a logarithm that is right within 1/4, and one power
+  confirms it. If it doesn't, nothing has to be known about the approximation.
+- **One module for the forms, one generator for the wrappers.** The eight public modules of the logarithms differ in names, a parameter and a claim. Their proofs are one-liners over `log_forms.rt`.
+- **Make the private helpers of a neighbouring proof `pub`** rather than copying them: `ExpMinusOne`'s lemmas on lengths and lost bits served `b^x − 1` as they were.
+- **What a contract offers can be a sum.** `power_less_one_under` promises its result to any caller with one of three reasons why the number is next to -1. That is cheaper than one strong
+  condition that each caller must reach.
+- **`q / 2 * 3` can overflow.** The goal said so where a test would not have: a precision and an exponent near `2^64`. Compute such sizes in `u128`.

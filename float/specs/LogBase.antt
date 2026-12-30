@@ -1,35 +1,36 @@
 -- Copyright 2026 Mikhail Hogrefe
 -- SPDX-License-Identifier: Apache-2.0
 
--- What the logarithms with a whole base promise (`src/log_base_2.rt`, `src/log_base_10.rt`): the real number `ln x / ln b`, correctly
+-- What the logarithms with a whole base promise (`src/log_base_of_u64.rt` and others): the real number `ln x / ln b`, correctly
 -- rounded. `lemmas/PowerApart.antt` says when it is a rational number.
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌, ◌<◌ as ◌<ₙ◌, ◌^◌, ◌≤◌ as ◌≤ₙ◌
-from RattleIntegers.Integer use negative_part, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Integer use leb_ℤ, magnitude, negative_part, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
 from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
 from Rattle.base.types use Nearest
 use Rattle.big_exponent_float.specs.Value as Big
 from Rattle.big_exponent_float.specs.Value use trailing_zeros
 from Rattle.core.specs.Traits.Cmp use Ordering
 from Rattle.float.specs.Add use prec_or_one
-from Rattle.float.specs.Ln use ln
+from Rattle.float.specs.Ln use ln, over, signed, under
+from Rattle.float.specs.LnOnePlus use kept_zero_sign
 from Rattle.float.specs.Range use FitsVal
 from Rattle.float.specs.Value use FloatModel, finite, infinity, nan, zero
 from Rattle.rational.specs.Value use is_zero, negative
 from native.Bool use eqb
 from native.Decide use dec_lt
-from native.Rat use ℚ, nat, ◌<◌ as ◌<ℚ◌
+from native.Rat use ℚ, nat, ◌//◌, ◌<◌ as ◌<ℚ◌
 use native.Rat as Q
 from reals.Analysis.Exp use exp-zero, exp_mono
 from reals.Analysis.Log use log
 from reals.Analysis.Power use log-lt-log, log-one
 from reals.Dedekind use ℝ
 from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
-from reals.Field.CompleteField use inv, whole, 𝟘, 𝟙, ◌#◌, ◌*◌ as ◌*ᵣ◌, ◌<◌
+from reals.Field.CompleteField use inv, rat, whole, 𝟘, 𝟙, ◌#◌, ◌*◌ as ◌*ᵣ◌, ◌<◌
 from reals.Field.FieldLaws use rat-lt, rat-pos
 from reals.Field.Strict use whole-suc-pos, zero-lt-one
 from reals.Rational.RatLaws use nat_reflects
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, not, true
 from std.Logic use inr
 from std.Option use Option, none, some
 from std.Path use refl, subst, ◌≡◌
@@ -74,7 +75,81 @@ LogBaseGives b x z = (o : Ordering) × FitsVal {R = ℝ} (prec_or_one x) Nearest
 abbrev pub rational_logarithm : ℕ → ℚ → Option (Ext ℝ)
 rational_logarithm b q = cond (is_zero q) (some bot) (cond (negative q) none (some (fin (log_base b q))))
 
+-- **The logarithm with base `g^e`**, by that with base `g` (`root-base` in `lemmas/RootApart.antt`).
+pub log_root : (g e : ℕ) → ℚ → ℝ
+log_root g e q = rat (1 // e) *ᵣ log_base g q
+
+pub log_root-by : (g e : ℕ) (q : ℚ) → log_root g e q ≡ rat (1 // e) *ᵣ log_base g q
+unfolding log_root
+log_root-by g e q = refl
+
+-- ---- with base `g^e`, or `1 / g^e`
+-- **The exact logarithm of a rational number with base `g^e` (`up`) or `g^(−e)`.** That of 0 is `∓∞`, and that of a number below 0 is `NaN`
+-- (`none`).
+abbrev pub root_logarithm : (up : Bool) (g e : ℕ) → ℚ → Option (Ext ℝ)
+root_logarithm up g e q = cond (is_zero q) (some (cond up bot top)) (cond (negative q) none (some (fin (signed up (log_root g e q)))))
+
+-- That of a float.
+abbrev pub float_root_logarithm : (up : Bool) (g e : ℕ) → FloatModel → Option (Ext ℝ)
+float_root_logarithm up g e nan = none
+float_root_logarithm up g e (infinity s) = cond s (some (cond up top bot)) none
+float_root_logarithm up g e (zero _) = some (cond up bot top)
+float_root_logarithm up g e (finite s x p m) = cond s (some (fin (signed up (log_root g e (Big.finite_value true x p m))))) none
+
+-- That of 1 plus a float.
+abbrev pub root_logarithm_1_plus : (up : Bool) (g e : ℕ) → FloatModel → Option (Ext ℝ)
+root_logarithm_1_plus up g e nan = none
+root_logarithm_1_plus up g e (infinity s) = cond s (some (cond up top bot)) none
+root_logarithm_1_plus up g e (zero _) = some (fin (rat Q.𝟘))
+root_logarithm_1_plus up g e (finite s x p m) = root_logarithm up g e (Q.◌+◌ Q.𝟙 (Big.finite_value s x p m))
+
+-- The sign of that if it is 0: that of the operand, or the other one for a base below 1.
+abbrev pub turned_zero_sign : (up : Bool) → FloatModel → Bool
+turned_zero_sign up nan = true
+turned_zero_sign up (infinity _) = true
+turned_zero_sign up (zero s) = cond up s (not s)
+turned_zero_sign up (finite _ _ _ _) = true
+
+-- **The exact logarithm with base `2^k`**, for `k ≠ 0`: `log_2 x / k`.
+abbrev pub logarithm_power_of_2 : ℤ → FloatModel → Option (Ext ℝ)
+logarithm_power_of_2 k = float_root_logarithm (leb_ℤ (pos 0) k) 2 (magnitude k)
+
+abbrev pub rational_logarithm_power_of_2 : ℤ → ℚ → Option (Ext ℝ)
+rational_logarithm_power_of_2 k = root_logarithm (leb_ℤ (pos 0) k) 2 (magnitude k)
+
+abbrev pub logarithm_power_of_2_1_plus : ℤ → FloatModel → Option (Ext ℝ)
+logarithm_power_of_2_1_plus k = root_logarithm_1_plus (leb_ℤ (pos 0) k) 2 (magnitude k)
+
+abbrev pub zero_sign_power_of_2 : ℤ → FloatModel → Bool
+zero_sign_power_of_2 k = turned_zero_sign (leb_ℤ (pos 0) k)
+
+-- **The exact value of `log_b (1 + x)`.** That of -1 is `−∞`, and that of a number below -1 is `NaN` (`none`).
+abbrev pub logarithm_1_plus : ℕ → FloatModel → Option (Ext ℝ)
+logarithm_1_plus b nan = none
+logarithm_1_plus b (infinity s) = cond s (some top) none
+logarithm_1_plus b (zero _) = some (fin (rat Q.𝟘))
+logarithm_1_plus b (finite s e p m) = rational_logarithm b (Q.◌+◌ Q.𝟙 (Big.finite_value s e p m))
+
+-- **What the functions give that round to the nearest float of the operand's precision** (Malachite's traits `LogBase`, `LogBasePowerOf2`,
+-- `LogBase1PlusX` and so on).
+abbrev pub LogBase1PlusXGives : ℕ → FloatModel → FloatModel → Type 1
+LogBase1PlusXGives b x z = (o : Ordering) × FitsVal {R = ℝ} (prec_or_one x) Nearest (kept_zero_sign x) (logarithm_1_plus b x) (z, o)
+
+abbrev pub LogBasePowerOf2Gives : ℤ → FloatModel → FloatModel → Type 1
+LogBasePowerOf2Gives k x z = (o : Ordering) × FitsVal {R = ℝ} (prec_or_one x) Nearest true (logarithm_power_of_2 k x) (z, o)
+
+abbrev pub LogBasePowerOf21PlusXGives : ℤ → FloatModel → FloatModel → Type 1
+LogBasePowerOf21PlusXGives k x z = (o : Ordering) × FitsVal {R = ℝ} (prec_or_one x) Nearest (zero_sign_power_of_2 k x) (logarithm_power_of_2_1_plus k x) (z, o)
+
 -- ---- as the code sees it
+-- `(n / d) 2^u = g^k`, as an equation of natural numbers.
+abbrev pub PowerOf : (g n d : ℕ) (u k : ℤ) → Type 0
+PowerOf g n d u k = over n u * g ^ negative_part k ≡ under d u * g ^ positive_part k
+
+-- That number is no power of `g`.
+abbrev pub NoPower : (g n d : ℕ) (u : ℤ) → Type 0
+NoPower g n d u = (k : ℤ) → PowerOf g n d u k → ⊥
+
 -- 10 (`ten`) or 2, and the odd part of it.
 abbrev pub base : Bool → ℕ
 base ten = cond ten 10 2
@@ -93,7 +168,3 @@ twos n d u = pos (trailing_zeros n) -ℤ pos (trailing_zeros d) +ℤ u
 abbrev pub is_power : (ten : Bool) (n d : ℕ) → ℤ → Bool
 is_power ten n d u =
     eqb (odd_part n * odd_base ten ^ negative_part (twos n d u)) (odd_part d * odd_base ten ^ positive_part (twos n d u))
-
--- The power of 2 that brings the logarithm between 1/8 and 16, from that for `ln` (`specs/Ln.antt`, `Shaped`).
-abbrev pub scale : (ten : Bool) (lift drop : ℕ) → ℤ
-scale ten lift drop = pos lift -ℤ pos drop +ℤ pos (cond ten 1 0)

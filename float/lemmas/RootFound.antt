@@ -1,0 +1,211 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How `src/log_base.rt` finds that `x = (n / d) 2^u` is a power of `g = 2^r h` with an odd `h`. The factors 2 of `x` and what is odd in
+-- it have to fit apart from each other (`power-parts`, `parts-power`). For an even `g` the former give the exponent, and for an odd one
+-- a logarithm to a few bits does (`lemmas/RootRounded.antt`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use leb_ℤ, magnitude, neg_ℤ, negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌, ◌≤ℤ◌
+from Rattle.big_exponent_float.specs.Value use trailing_zeros
+from Rattle.float.specs.Lemmas.PowerApart use mul-powers, odd-mul, odd-part, odd-power, odd-unique, powers-of-powers
+from Rattle.float.specs.Lemmas.Roots use Primitive
+from Rattle.float.specs.LogBase use NoPower, PowerOf, odd_part
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use mul-div_cancel, mul-mod_left, div-add-mod', mod-lt, mul-le-mul_left, mul-le-mul_right, mul-pos, one-le-pow, pow-add, pow-le-pow_left, pow-suc, pow-zero
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- `±j`.
+abbrev pub exponent : (up : Bool) (j : ℕ) → ℤ
+exponent up j = cond up (pos j) (neg_ℤ (pos j))
+
+-- ---- the two parts
+mod _ (g r h n d : ℕ) (u : ℤ) (ge : g ≡ 2 ^ r * h) (h-odd : h % 2 ≡ 1) (np : 1 ≤ n) (dp : 1 ≤ d) where
+  root-power : (m : ℕ) → g ^ m ≡ 2 ^ (r * m) * h ^ m
+  root-power m = ap (λ t. t ^ m) ge ∙ mul-powers (2 ^ r) h m ∙ ap (λ t. t * h ^ m) (powers-of-powers 2 r m)
+
+  part : (x y a m : ℕ) → x ≡ 2 ^ a * y → x * g ^ m ≡ 2 ^ (a + r * m) * (y * h ^ m)
+  part x y a m e = ap₂ (λ p q. p * q) e (root-power m) ∙ gather _ _ _ _ ∙ ap (λ t. t * (y * h ^ m)) (sym (pow-add 2 a (r * m)))
+    where
+      gather : (a x c y : ℕ) → a * x * (c * y) ≡ a * c * (x * y)
+      gather a x c y = omega
+
+  shifted : (x j : ℕ) → 1 ≤ x → x * 2 ^ j ≡ 2 ^ (trailing_zeros x + j) * odd_part x
+  shifted x j h = ap (λ t. t * 2 ^ j) (odd-part x h).0 ∙ swap _ _ _ ∙ ap (λ t. t * odd_part x) (sym (pow-add 2 (trailing_zeros x) j))
+    where
+      swap : (a x c : ℕ) → a * x * c ≡ a * c * x
+      swap a x c = omega
+
+  pub power-parts : (k : ℤ) → PowerOf g n d u k
+      → (trailing_zeros n + positive_part u + r * negative_part k ≡ trailing_zeros d + negative_part u + r * positive_part k)
+        × (odd_part n * h ^ negative_part k ≡ odd_part d * h ^ positive_part k)
+  power-parts k e =
+      odd-unique _ _ _ _ (odd-mul _ _ (odd-part n np).1 (odd-power h (negative_part k) h-odd)) (odd-mul _ _ (odd-part d dp).1 (odd-power h (positive_part k) h-odd))
+        (sym (part _ _ _ (negative_part k) (shifted n (positive_part u) np)) ∙ e ∙ part _ _ _ (positive_part k) (shifted d (negative_part u) dp))
+
+  pub parts-power : (k : ℤ) → trailing_zeros n + positive_part u + r * negative_part k ≡ trailing_zeros d + negative_part u + r * positive_part k
+      → odd_part n * h ^ negative_part k ≡ odd_part d * h ^ positive_part k → PowerOf g n d u k
+  parts-power k a b =
+      part _ _ _ (negative_part k) (shifted n (positive_part u) np) ∙ ap₂ (λ i x. 2 ^ i * x) a b ∙ sym (part _ _ _ (positive_part k) (shifted d (negative_part u) dp))
+
+-- ---- the test of the odd parts
+-- `h ≥ 2^i`: a number that is too short is no such product.
+pub too-short : (h j i x y X Y : ℕ) → 2 ^ i ≤ h → 1 ≤ x → (0 < X → 2 ^ (X - 1) ≤ x) → x < 2 ^ X → y < 2 ^ Y → Y < X + i * j → x * h ^ j ≢ y
+too-short h j i x y X Y hi x₁ xl xh yh l e =
+    let X₁ : 1 ≤ X = some X xh in
+    let a : 2 ^ (i * j) ≤ h ^ j = subst (λ t. t ≤ h ^ j) (powers-of-powers 2 i j) (pow-le-pow_left hi j) in
+    let b : 2 ^ (X - 1) * 2 ^ (i * j) ≤ x * h ^ j = le-trans _ _ _ (mul-le-mul_right (2 ^ (i * j)) (xl X₁)) (mul-le-mul_left x a) in
+    let c : 2 ^ Y ≤ 2 ^ (X - 1) * 2 ^ (i * j) = subst (λ t. 2 ^ Y ≤ t) (pow-add 2 (X - 1) (i * j)) (two-pow-le-two-pow Y (X - 1 + i * j) (omega (l, X₁))) in
+    absurd (omega (b, c, e, yh))
+  where
+    some : (X : ℕ) → x < 2 ^ X → 1 ≤ X
+    some zero h = absurd (omega (h, x₁, pow-zero 2))
+    some (suc X) h = omega
+    le-trans : (a b c : ℕ) → a ≤ b → b ≤ c → a ≤ c
+    le-trans a b c h k = omega (h, k)
+
+-- What the test says of the exponent `±j`.
+pub tested : (up : Bool) (h j a c : ℕ) → cond up c a * h ^ j ≡ cond up a c → a * h ^ negative_part (exponent up j) ≡ c * h ^ positive_part (exponent up j)
+tested true h j a c e = ap (λ t. a * t) (pow-zero h) ∙ omega (e, times-one a)
+  where
+    times-one : (x : ℕ) → x * 1 ≡ x
+    times-one x = omega
+tested false h zero a c e = e' e
+  where
+    e' : a * h ^ 0 ≡ c → a * h ^ 0 ≡ c * h ^ 0
+    e' e = e ∙ sym (ap (λ t. c * t) (pow-zero h) ∙ omega)
+tested false h (suc j) a c e = e ∙ sym (ap (λ t. c * t) (pow-zero h) ∙ omega)
+
+pub untested : (up : Bool) (h j a c : ℕ) → a * h ^ negative_part (exponent up j) ≡ c * h ^ positive_part (exponent up j) → cond up c a * h ^ j ≡ cond up a c
+untested true h j a c e = sym (sym (ap (λ t. a * t) (pow-zero h) ∙ times-one a) ∙ e)
+  where
+    times-one : (x : ℕ) → x * 1 ≡ x
+    times-one x = omega
+untested false h zero a c e = e ∙ ap (λ t. c * t) (pow-zero h) ∙ omega
+untested false h (suc j) a c e = e ∙ ap (λ t. c * t) (pow-zero h) ∙ omega
+
+-- ---- even roots
+balance : (s t : ℕ) (u k : ℤ) → k ≡ pos s -ℤ pos t +ℤ u → s + positive_part u + negative_part k ≡ t + negative_part u + positive_part k
+balance s t u k e = grind only (e)
+
+pub even-fits : (s t r j : ℕ) (u k : ℤ) → k ≡ pos s -ℤ pos t +ℤ u → magnitude k ≡ j * r → (up : Bool) → ((up ≡ true) × (pos 0 ≤ℤ k)) ⊎ ((up ≡ false) × (k <ℤ pos 0))
+    → s + positive_part u + r * negative_part (exponent up j) ≡ t + negative_part u + r * positive_part (exponent up j)
+even-fits s t r j u k e m true (inl (_, h)) = omega (above k h (balance s t u k e), m)
+  where
+    above : (k : ℤ) → pos 0 ≤ℤ k → s + positive_part u + negative_part k ≡ t + negative_part u + positive_part k → s + positive_part u ≡ t + negative_part u + magnitude k
+    above k h b = grind only (h, b)
+even-fits s t r j u k e m true (inr (h, _)) = absurd (cc h)
+even-fits s t r j u k e m false (inl (h, _)) = absurd (cc h)
+even-fits s t r j u k e m false (inr (_, h)) = down j m
+  where
+    below : (k : ℤ) → k <ℤ pos 0 → s + positive_part u + negative_part k ≡ t + negative_part u + positive_part k → s + positive_part u + magnitude k ≡ t + negative_part u
+    below k h b = grind only (h, b)
+    down : (j : ℕ) → magnitude k ≡ j * r → s + positive_part u + r * negative_part (exponent false j) ≡ t + negative_part u + r * positive_part (exponent false j)
+    down zero m = omega (below k h (balance s t u k e), m)
+    down (suc j) m = omega (below k h (balance s t u k e), m)
+
+pub even-only : (s t r : ℕ) (u k l : ℤ) → k ≡ pos s -ℤ pos t +ℤ u → s + positive_part u + r * negative_part l ≡ t + negative_part u + r * positive_part l
+    → (magnitude k ≡ magnitude l * r) × (pos 0 ≤ℤ k → 1 ≤ r → l ≡ pos (magnitude l)) × (k <ℤ pos 0 → l ≡ neg_ℤ (pos (magnitude l)))
+even-only s t r u k l e m = go k l (omega (balance s t u k e, m))
+  where
+    go : (k l : ℤ) → negative_part k + r * positive_part l ≡ positive_part k + r * negative_part l
+        → (magnitude k ≡ magnitude l * r) × (pos 0 ≤ℤ k → 1 ≤ r → l ≡ pos (magnitude l)) × (k <ℤ pos 0 → l ≡ neg_ℤ (pos (magnitude l)))
+    go (pos b) (pos a) h = (omega h, λ _ _. refl, λ c. absurd (grind only (c)))
+    go (pos b) (negsuc a) h = (omega h, λ _ r₁. absurd (omega (h, r₁)), λ c. absurd (grind only (c)))
+    go (negsuc b) (pos a) h = absurd (omega h)
+    go (negsuc b) (negsuc a) h = (omega h, λ c _. absurd (grind only (c)), λ _. refl)
+
+-- ---- what the code finds
+eqb-yes : (a c : ℕ) → eqb a c ≡ true → a ≡ c
+eqb-yes a c h = grind
+
+eqb-of : (a c : ℕ) → a ≡ c → eqb a c ≡ true
+eqb-of a c h = grind
+
+sign-of : (k : ℤ) → ((leb_ℤ (pos 0) k ≡ true) × (pos 0 ≤ℤ k)) ⊎ ((leb_ℤ (pos 0) k ≡ false) × (k <ℤ pos 0))
+sign-of (pos k) = inl (grind, grind)
+sign-of (negsuc k) = inr (grind, grind)
+
+-- `a / c` is `h^(±j)`.
+abbrev pub is-power-of : (up : Bool) (h j a c : ℕ) → Bool
+is-power-of up h j a c = eqb (cond up c a * h ^ j) (cond up a c)
+
+exact-part : (g r : ℕ) → g % 2 ^ r ≡ 0 → g ≡ 2 ^ r * (g / 2 ^ r)
+exact-part g r z = omega (div-add-mod' g (2 ^ r), z)
+
+mod _ (g r n d i : ℕ) (u k : ℤ) (gz : g % 2 ^ r ≡ 0) (h-odd : g / 2 ^ r % 2 ≡ 1) (np : 1 ≤ n) (dp : 1 ≤ d) (ke : k ≡ pos (trailing_zeros n) -ℤ pos (trailing_zeros d) +ℤ u) (ie : i ≡ magnitude k) where
+  pub no-remainder : (i % r ≡ 0 → ⊥) → NoPower g n d u
+  no-remainder m l p =
+      let e = (even-only _ _ r u k l ke (power-parts g r (g / 2 ^ r) n d u (exact-part g r gz) h-odd np dp l p).0).0 in
+      m (ap (λ i. i % r) (ie ∙ e) ∙ mul-mod_left (magnitude l) r)
+
+  pub even-found : (j : ℕ) → i % r ≡ 0 → j ≡ i / r → is-power-of (leb_ℤ (pos 0) k) (g / 2 ^ r) j (odd_part n) (odd_part d) ≡ true → PowerOf g n d u (exponent (leb_ℤ (pos 0) k) j)
+  even-found j z je t =
+      parts-power g r (g / 2 ^ r) n d u (exact-part g r gz) h-odd np dp _
+        (even-fits _ _ r j u k ke (sym ie ∙ omega (div-add-mod' i r, z, ap (λ j. j * r) je)) _ (sign-of k))
+        (tested _ (g / 2 ^ r) j _ _ (eqb-yes _ _ t))
+
+  pub even-missed : (j : ℕ) → 1 ≤ r → j ≡ i / r → is-power-of (leb_ℤ (pos 0) k) (g / 2 ^ r) j (odd_part n) (odd_part d) ≡ false → NoPower g n d u
+  even-missed j r₁ je t l p =
+      let P = power-parts g r (g / 2 ^ r) n d u (exact-part g r gz) h-odd np dp l p in
+      let O = even-only _ _ r u k l ke P.0 in
+      let ml : j ≡ magnitude l = je ∙ ap (λ i. i / r) (ie ∙ O.0) ∙ mul-div_cancel (magnitude l) r₁ in
+      let le : l ≡ exponent (leb_ℤ (pos 0) k) j = elim (sign-of k) [
+            inl (b, c) ↦ O.1 c r₁ ∙ ap₂ exponent (sym b) (sym ml)
+          | inr (b, c) ↦ O.2 c ∙ ap₂ exponent (sym b) (sym ml)
+          ] in
+      absurd (cc (t, eqb-of _ _ (untested _ (g / 2 ^ r) j _ _ (subst (λ l. odd_part n * (g / 2 ^ r) ^ negative_part l ≡ odd_part d * (g / 2 ^ r) ^ positive_part l) le P.1))))
+
+mod _ (g n d : ℕ) (u : ℤ) (g-odd : g % 2 ≡ 1) (np : 1 ≤ n) (dp : 1 ≤ d) where
+  itself : g ≡ 2 ^ 0 * g
+  itself = omega
+
+  pub odd-unbalanced : (pos (trailing_zeros n) +ℤ u ≡ pos (trailing_zeros d) → ⊥) → NoPower g n d u
+  odd-unbalanced m l p = m (level _ _ (omega ((power-parts g 0 g n d u itself g-odd np dp l p).0)))
+    where
+      level : (s t : ℕ) → s + positive_part u ≡ t + negative_part u → pos s +ℤ u ≡ pos t
+      level s t h = grind only (h)
+
+  pub odd-found : (up : Bool) (j : ℕ) → pos (trailing_zeros n) +ℤ u ≡ pos (trailing_zeros d) → is-power-of up g j (odd_part n) (odd_part d) ≡ true → PowerOf g n d u (exponent up j)
+  odd-found up j b t =
+      parts-power g 0 g n d u itself g-odd np dp _ (omega (level _ _ b)) (tested up g j _ _ (eqb-yes _ _ t))
+    where
+      level : (s t : ℕ) → pos s +ℤ u ≡ pos t → s + positive_part u ≡ t + negative_part u
+      level s t h = grind only (h)
+
+  pub odd-tested : (up : Bool) (j : ℕ) → PowerOf g n d u (exponent up j) → is-power-of up g j (odd_part n) (odd_part d) ≡ true
+  odd-tested up j p = eqb-of _ _ (untested up g j _ _ (power-parts g 0 g n d u itself g-odd np dp _ p).1)
+
+-- ---- 2 and 10
+small-powers : (g : ℕ) → g < 16 → 2 ≤ g → g ≢ 4 → g ≢ 8 → g ≢ 9 → Primitive g
+small-powers g g₁₆ g₂ n4 n8 n9 = (g₂, go)
+  where
+    two-more : (h c : ℕ) → h ^ (c + 2) ≡ h ^ c * (h * h)
+    two-more h c = pow-add h c 2 ∙ ap (λ t. h ^ c * t) (pow-suc h 1 ∙ ap (λ t. t * h) (pow-suc h 0 ∙ ap (λ t. t * h) (pow-zero h) ∙ omega))
+    one-power : (n : ℕ) → 1 ^ n ≡ 1
+    one-power zero = pow-zero 1
+    one-power (suc n) = pow-suc 1 n ∙ omega (one-power n)
+    at : (h c : ℕ) → h ^ (c + 2) ≢ g
+    at zero c e = absurd (omega (two-more 0 c, e, g₂))
+    at (suc zero) c e = absurd (omega (one-power (c + 2), e, g₂))
+    at (suc (suc zero)) zero e = n4 (sym e)
+    at (suc (suc zero)) (suc zero) e = n8 (sym e)
+    at (suc (suc zero)) (suc (suc c)) e = absurd (omega (two-pow-le-two-pow 4 (suc (suc c) + 2) omega, e, g₁₆))
+    at (suc (suc (suc zero))) zero e = n9 (sym e)
+    at (suc (suc (suc zero))) (suc c) e = absurd (omega (two-more 3 (suc c), e, g₁₆, pow-suc 3 c, one-le-pow c 3 omega))
+    at (suc (suc (suc (suc h)))) c e =
+        absurd (omega (two-more (h + 4) c, ap (λ t. t ^ (c + 2)) {x = h + 4} {y = suc (suc (suc (suc h)))} omega, e, g₁₆, mul-le-mul_right ((h + 4) * (h + 4)) (one-le-pow c (h + 4) omega), sixteen h))
+      where
+        sixteen : (h : ℕ) → 16 ≤ (h + 4) * (h + 4)
+        sixteen h = omega
+    go : (h c : ℕ) → 2 ≤ c → h ^ c ≢ g
+    go h c c₂ = subst (λ c. h ^ c ≢ g) {x = c - 2 + 2} {y = c} omega (at h (c - 2))
+
+pub two-primitive : Primitive 2
+two-primitive = small-powers 2 omega omega omega omega omega
+
+pub ten-primitive : Primitive 10
+ten-primitive = small-powers 10 omega omega omega omega omega

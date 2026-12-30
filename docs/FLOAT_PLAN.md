@@ -372,9 +372,10 @@ Next, in order:
     would round twice; Malachite's functions of these names give the exact result, rounded once. `Float` with `Rational`: the sum,
     difference, product and quotient, and the quotient the other way, with their operators; `max_rational` and `min_rational`; `add_mul_rational`,
     `sub_mul_rational`, `mul_add_mul_rational` and `mul_sub_mul_rational`; `agm_float_rational`. Of rationals alone: `sqrt_rational`,
-    `reciprocal_sqrt_rational`, `exp_rational`, `ln_rational`, `ln_1_plus_x_rational`, `exp_x_minus_1_rational`, `log_base_2_rational`, `log_base_10_rational`,
+    `reciprocal_sqrt_rational`, `exp_rational`, `ln_rational`, `ln_1_plus_x_rational`, `exp_x_minus_1_rational`, `log_base_2_rational`, `log_base_10_rational`, `log_base_rational`,
+    `log_base_power_of_2_rational`, their `_1_plus_x` forms, `power_of_2_x_minus_1_rational`, `power_of_10_x_minus_1_rational`,
     `power_of_2_rational`, `power_of_10_rational` and `agm_rational`. They agree with Malachite 0.14 in value, precision and ordering, in
-    five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Two choices: `Rational - Float` of
+    five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Three choices: `log_base_power_of_2_rational` of 1 is always `+0`, `Rational - Float` of
     equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`), and no function panics on long operands.
     A new function of a float gets its rational variants in the same step, as `ln` did.
     `BigExponentFloat` has the same functions in Malachite. Turquoise's has no arithmetic yet, so they wait for it; the core
@@ -530,7 +531,12 @@ Next, in order:
      Exact cases are found first: `log_b x` is rational only if `x` is a power of `b` with a whole exponent, and `b^x` only if `x` is whole. They agree with
      Malachite in five rounding modes on some 32,000 floats each, whole powers and results at the ends of the range among them (`benches/float_bases`), and on the
      36,000 rationals of `benches/float_of_rational`. `PowerOf2` now has a level, because for a float operand it speaks of a real number.
-     Next: `log_base_…` for any whole base, `…_1_plus_x` and `…_x_minus_1` with bases 2 and 10, `pow`, then the trigonometric functions.
+   - **Logarithms with any whole base, of `1 + x` too, and `2^x − 1` and `10^x − 1`**: **done** (`float/src/whole_base.rt`, `log_forms.rt`, `log_base_of_u64.rt`,
+     `log_base_power_of_2.rt`, the four `log_base_…_1_plus_x.rt`, `power_less_one.rt`, `power_of_2_x_minus_1.rt`, `power_of_10_x_minus_1.rt`), in all of Malachite's forms, of floats and of
+     rationals, and they end for all operands. `log_base_…_1_plus_x_rational_…` is new; Malachite has none. They agree with Malachite in five rounding modes on some 35,000 floats each
+     (`benches/float_bases`) and on the 42,000 rationals of `benches/float_of_rational`, but for one choice: the logarithm of the rational 1 with base `2^k`, `k < 0`, is `+0`, as
+     Malachite's documentation and its function of floats have it (0.14 gives `-0`).
+     Next: `pow`, then the trigonometric functions.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
