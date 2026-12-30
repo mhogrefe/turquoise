@@ -557,7 +557,11 @@ Next, in order:
      all operands: an angle whose tangent squared is rational is a rational number of radians only at 0, by the irrationality of `cos q`, and a rational part of a turn only at multiples
      of 30 and 45 degrees, by Niven's theorem (`lemmas/ArcApart.antt`). They agree with Malachite's repository version (commit `3fc9838e1`) in five rounding modes, to 20,000 bits, on
      three sets of operands for each of the 42 functions (`benches/float_arcs`): special values, small fractions, random, tiny and huge ones, and next to numbers with a special angle.
-     Next: logarithms with a float or rational base, more constants, and the hyperbolic functions.
+   - **`sinh`, `cosh`, `tanh`, `coth`, `sech`, `csch` and `sinh_cosh`**: **done** (`float/src/hyperbolic.rt`, and a file of forms for each), in all of Malachite's forms, of floats and
+     of rationals. `specs/Hyperbolic.antt` states them with the reals' `exp`. They end for all operands: `cosh q` is irrational for every rational `q ≠ 0`, by the same integrals as `cos q`
+     with other signs (`lemmas/CosApart.antt`), and the others follow from it (`lemmas/HyperbolicApart.antt`). They agree with Malachite's repository version (commit `3fc9838e1`) in five
+     rounding modes, to 20,000 bits, on two sets of operands for each of the 14 functions (`benches/float_hyperbolic`).
+     Next: the inverse hyperbolic functions and the Gudermannian, then logarithms with a float or rational base, and more constants.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from

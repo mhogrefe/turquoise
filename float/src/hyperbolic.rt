@@ -1,0 +1,583 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The six hyperbolic functions, correctly rounded: what they have in common. They go by the names of the trigonometric ones, as `Wave`s.
+//!
+//! For a positive `x`, `sinh x` and `cosh x` are `(e^x ∓ e^(−x)) / 2`. One exponential is enough: `e^x = 2^k X`, with an `X` from 1 to 3, and
+//! `2^(−k) e^(−x)` is `2^(−2k) / X`, which needs only as many bits as reach into the result: none if `x` is large. The secant and the cosecant
+//! are `2^(1−k) X / (X² ± 2^(−2k))`, with one division instead of two. The tangent is `(1 − y) / (1 + y)`, for `y = e^(−2x)`, and the
+//! cotangent its reciprocal.
+//!
+//! A try computes that to a few more bits than the precision asks for, and `Float::settle` tells whether it is enough. If not, the next try
+//! takes twice as many. No value at a rational number other than 0 is rational (`lemmas/HyperbolicApart.antt`), so some try is the last one.
+//! If `x` is small, about `2^(−lift)`, the differences lose `lift` bits, and so many more are computed.
+
+use base::arithmetic::{SaturatingSub, Square};
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::exp_x_minus_1::{cut, exp_down, exp_near, is_far};
+use crate::trig::{Wave, power_places, uses};
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact, rounding-RoundingMode as Rounding };
+ghost { from Rattle.float.types use Cosine, Sine };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.ExpRational use ERROR as error };
+ghost { from Rattle.float.specs.Hyperbolic use Far, Sized, hyper as value_of, hyperbolic as float_value, hyper_infinity as at_infinity, hyper_zero_sign, is_quotient, rational_hyperbolic as rational_value, scale as scaled_by, turn_of };
+ghost { from Rattle.float.specs.Lemmas.ExpRational use turns_of };
+ghost { from Rattle.float.specs.Lemmas.HyperbolicParts use Reached, fallen, grown, hyper_tries, scaled-hyper as scaled_hyper, sign-out as out };
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from Rattle.float.specs.Trig use is_even, uses as used };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from std.Option use some };
+
+/// Whether the function is a quotient of the sine and the cosine.
+#[total]
+fn is_quotient_of(f: Wave) -> bool
+    ensures { result ≡ is_quotient f }
+{
+    match f {
+        Wave::Tangent => true,
+        Wave::Cotangent => true,
+        _ => false,
+    }
+}
+
+/// The sign of a function of `x`, or of `−x`, for a positive `x`.
+#[total]
+fn sign_out(positive: bool, f: Wave) -> bool
+    ensures { result ≡ out positive f }
+{
+    match f {
+        Wave::Cosine => true,
+        Wave::Secant => true,
+        _ => positive,
+    }
+}
+
+/// By which power of 2 a try multiplies the function.
+#[total]
+fn scale(f: Wave, lift: u64, k: u64) -> i128
+    ensures { result ≡ scaled_by f lift k }
+{
+    let z = lift as i128;
+    let k = k as i128;
+    match f {
+        Wave::Sine => z + 1 - k,
+        Wave::Cosine => 1 - k,
+        Wave::Tangent => z,
+        Wave::Cotangent => -z,
+        Wave::Secant => k,
+        Wave::Cosecant => k - z,
+    }
+}
+
+/// `y = exp(−2 n / D)`.
+#[total]
+fn exp_twice_down(n: &Natural, d: &Natural, f: u64, dyadic: bool, v: u64) -> Natural
+    requires den_pos { 1 ≤ d.now }
+    requires below { 2 * n.now < bottom dyadic f d.now * 2 ^ 66 }
+    requires places { f < 2 ^ 62 }
+    requires v_low { 64 ≤ v }
+    requires v_high { v < 2 ^ 55 }
+    ensures near { Near (fallen n.now (bottom dyadic f d.now)) (2 ^ 33) (2 ^ 33) v result }
+{
+    if dyadic && f > 0 {
+        return exp_down(n, d, f - 1, true, v);
+    }
+    exp_down(&(n << 1), d, f, dyadic, v)
+}
+
+/// `X y = 2^(−2 k) / X`, from `X`.
+#[total]
+fn mirror(x: &Natural, k: u64, v: u64) -> Natural
+    requires v_low { 64 ≤ v }
+    requires v_high { v < 2 ^ 55 }
+    requires k_small { k < 2 ^ 62 }
+    requires near { (n : ℕ) × (D : ℕ) × (1 ≤ D) × (n < D * 2 ^ 30) × (k ≡ turns_of true n D) × Near (grown n D) error error v x.now }
+    ensures near { (n D : ℕ) → 1 ≤ D → n < D * 2 ^ 30 → k ≡ turns_of true n D → Near (grown n D) error error v x.now → Near (Reals.◌*◌ (grown n D) (fallen n D)) (2 ^ 33) (2 ^ 33) v result }
+{
+    let s = 2 * k;
+    if s >= v {
+        return Natural::Small(0);
+    }
+    (Natural::Small(1) << (2 * (v - s))) / (x >> s)
+}
+
+/// The function of `n / D` times the power of 2 of `scale`, and the `k` of that. `n / D` is at least `2^(−lift − 1)` if the function is of the
+/// sine, and at most `2^(1 − lift)` if `lift` is not 0.
+#[total]
+fn hyper_near(wave: Wave, n: &Natural, d: &Natural, f: u64, dyadic: bool, lift: u64, w: u64) -> (Natural, u64)
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires reach { Reached wave n.now (bottom dyadic f d.now) }
+    requires below { 2 * n.now < bottom dyadic f d.now * 2 ^ 66 }
+    requires places { f < 2 ^ 62 }
+    requires sized { Sized wave n.now (bottom dyadic f d.now) lift }
+    requires even { (used wave).0 ≡ false → lift ≡ 0 }
+    requires w_low { 67 ≤ w }
+    requires v_high { w + 4 + lift < 2 ^ 55 }
+    ensures near { Near (scaled_hyper wave n.now (bottom dyadic f d.now) lift) (2 ^ 34) (2 ^ 34) w result.0 }
+    ensures turns { result.1 ≡ turn_of wave n.now (bottom dyadic f d.now) }
+{
+    if lift >= w / 2 + 1 {
+        // `x` is its own sine and tangent.
+        let y = cut(n, d, f, dyadic, w + lift);
+        return match wave {
+            Wave::Sine => (y << 1, 0),
+            Wave::Tangent => (y, 0),
+            _ => ((Natural::Small(1) << (2 * w)) / y, 0),
+        };
+    }
+    let v = w + 4 + lift;
+    let one = Natural::Small(1) << v;
+    if is_quotient_of(wave) {
+        let q = exp_twice_down(n, d, f, dyadic, v);
+        let b = (&one + &q) >> lift;
+        let a = one.saturating_sub(q);
+        return match wave {
+            Wave::Tangent => ((a << w) / b, 0),
+            _ => ((b << w) / a, 0),
+        };
+    }
+    let (x, k) = exp_near(true, n, d, f, dyadic, v);
+    match wave {
+        Wave::Sine => {
+            let r = mirror(&x, k, v);
+            (x.saturating_sub(r) >> 4, k)
+        }
+        Wave::Cosine => {
+            let r = mirror(&x, k, v);
+            ((x + r) >> 4, k)
+        }
+        Wave::Secant => {
+            let b = ((&x).square() >> v) + (one >> (2 * k));
+            ((x << (w + 1)) / b, k)
+        }
+        _ => {
+            let b = ((&x).square() >> v).saturating_sub(one >> (2 * k));
+            (((x >> lift) << (w + 1)) / b, k)
+        }
+    }
+}
+
+/// Whether `n / D` is so large that its tangent and cotangent are next to 1.
+#[total]
+fn is_flat(n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64) -> bool
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    ensures yes { result ≡ true → 3 * (prec + 3) * bottom dyadic f d.now ≤ 8 * n.now }
+    ensures no { result ≡ false → 2 * n.now < bottom dyadic f d.now * 2 ^ 66 }
+{
+    let bn = n.significant_bits();
+    let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+    if bn < bd {
+        return false;
+    }
+    if bn > bd + 64 {
+        return true;
+    }
+    let j = cut(n, d, f, dyadic, 0).low_u128().0;
+    8 * j >= 3 * (prec as u128 + 3)
+}
+
+impl Float {
+    /// A hyperbolic function of `x = ± n / D`, rounded to `prec` bits by `rm`, for a `lift` as in `hyper_near`.
+    fn hyper_loop<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, lift: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires reach { Reached wave n.now (bottom dyadic f d.now) }
+        requires below { 2 * n.now < bottom dyadic f d.now * 2 ^ 66 }
+        requires places { f < 2 ^ 62 }
+        requires sized { Sized wave n.now (bottom dyadic f d.now) lift }
+        requires even { (used wave).0 ≡ false → lift ≡ 0 }
+        requires lift_small { lift < 2 ^ 53 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let sign = sign_out(positive, wave);
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= TOO_MANY_BITS / 4 {
+                out_of_memory();
+            }
+            let w = long as u64;
+            let (x, k) = hyper_near(wave, n, d, f, dyadic, lift, w);
+            if let Some(r) = Float::settle(sign, &x, guard, scale(wave, lift, k), prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// The same for an `x` so large that no exponential is needed.
+    fn hyper_far<level l>(wave: Wave, positive: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (n D : ℕ) (zs : Bool) → 1 ≤ n → 1 ≤ D → Far wave prec n D
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n // D))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let sign = sign_out(positive, wave);
+        match wave {
+            Wave::Sine => Float::raised_far(sign, true, prec, rm),
+            Wave::Cosine => Float::raised_far(sign, true, prec, rm),
+            Wave::Tangent => Float::round_next_to_power(sign, true, 0, prec, rm),
+            Wave::Cotangent => Float::round_next_to_power(sign, false, 0, prec, rm),
+            Wave::Secant => Float::raised_far(sign, false, prec, rm),
+            Wave::Cosecant => Float::raised_far(sign, false, prec, rm),
+        }
+    }
+
+    /// A hyperbolic function of `x = ± n / D` other than 0, rounded to `prec` bits by `rm`.
+    fn hyper<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let far = if is_quotient_of(wave) { is_flat(n, d, f, dyadic, prec) } else { is_far(n, d, f, dyadic) };
+        if far {
+            return Float::hyper_far(wave, positive, prec, rm);
+        }
+        let bn = n.significant_bits();
+        let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+        if bn < bd {
+            // `x` is small, and the result may be next to a float.
+            let zeros = bd - bn;
+            let close = 2 * zeros > prec as u128 + 3;
+            let long = bn + (prec as u128 + 2).saturating_sub(bn);
+            let short = dyadic && f as u128 > bn + long;
+            match wave {
+                Wave::Cosine => {
+                    if close {
+                        return Float::round_next_to_power(true, false, 0, prec, rm);
+                    }
+                }
+                Wave::Secant => {
+                    if close {
+                        return Float::round_next_to_power(true, true, 0, prec, rm);
+                    }
+                }
+                Wave::Sine => {
+                    if short {
+                        return Float::round_next_to(positive, false, n, bn as u64, -(f as i128), prec, rm);
+                    }
+                }
+                Wave::Tangent => {
+                    if short {
+                        return Float::round_next_to(positive, true, n, bn as u64, -(f as i128), prec, rm);
+                    }
+                }
+                Wave::Cotangent => {
+                    if close && dyadic {
+                        if let Some(l) = power_places(n, f) {
+                            return Float::round_next_to_power(positive, false, l, prec, rm);
+                        }
+                    }
+                }
+                Wave::Cosecant => {
+                    if close && dyadic {
+                        if let Some(l) = power_places(n, f) {
+                            return Float::round_next_to_power(positive, true, l, prec, rm);
+                        }
+                    }
+                }
+            }
+        }
+        let (sine, _) = uses(wave);
+        let lift = if sine { bd.saturating_sub(bn) } else { 0 };
+        if lift >= TOO_MANY_BITS / 8 {
+            out_of_memory();
+        }
+        Float::hyper_loop(wave, positive, n, d, f, dyadic, lift as u64, prec, rm)
+    }
+
+    /// The same for `x = ± m / 2^f`.
+    fn hyper_dyadic<level l>(wave: Wave, positive: bool, m: &Natural, f: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires some { 1 ≤ m.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (m.now // 2 ^ f))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec > 8000 {
+            // At these lengths `exp_fixed` gains from a short `m`.
+            if let Some(zeros) = m.trailing_zeros() {
+                let z = if zeros < f as u128 { zeros as u64 } else { f };
+                if z > 0 {
+                    return Float::hyper(wave, positive, &(m >> z), &Natural::Small(1), f - z, true, prec, rm);
+                }
+            }
+        }
+        Float::hyper(wave, positive, m, &Natural::Small(1), f, true, prec, rm)
+    }
+
+    /// The same for a finite float other than 0.
+    fn hyper_finite<level l>(wave: Wave, sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.finite_value sign e p m.now)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if e > 64 {
+            return Float::hyper_far(wave, sign, prec, rm);
+        }
+        let width = p as u128 + ((64 - p % 64) % 64) as u128;
+        let places = (width as i128 - e as i128) as u128;
+        if places >= 1 << 62 {
+            out_of_memory();
+        }
+        Float::hyper_dyadic(wave, sign, m, places as u64, prec, rm)
+    }
+
+    /// The function of `±∞`.
+    fn hyper_of_infinity<level l>(wave: Wave, sign: bool, prec: u64) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { (rm : Rounding) → specs.Range.FitsVal {R = ℝ} prec rm (cond (is_even wave) true sign) (some (at_infinity wave sign)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match wave {
+            Wave::Sine => (Float::Infinity(sign), Ordering::Equal),
+            Wave::Cosine => (Float::Infinity(true), Ordering::Equal),
+            Wave::Secant => (Float::Zero(true), Ordering::Equal),
+            Wave::Cosecant => (Float::Zero(sign), Ordering::Equal),
+            _ => (if sign { Float::one_prec(prec) } else { Float::negative_one_prec(prec) }, Ordering::Equal),
+        }
+    }
+
+    /// The same for every float.
+    pub(crate) fn hyper_of_float<level l>(wave: Wave, x: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (float_value wave x.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (hyper_zero_sign wave x.now) (float_value wave x.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match x {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => Float::hyper_of_infinity(wave, *s, prec),
+            Float::Zero(s) => Float::trig_zero(wave, *s, prec),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::hyper_finite(wave, *sign, *e, *p, m, prec, rm),
+        }
+    }
+
+    /// The same for a rational number.
+    pub(crate) fn hyper_of_rational<level l>(wave: Wave, q: &Rational, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_value wave q.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (rational_value wave q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (positive, n, d) = q.sign_and_parts_ref();
+        if n.significant_bits() == 0 {
+            return Float::trig_zero(wave, true, prec);
+        }
+        let bd = d.significant_bits();
+        if bd <= 1 << 60 {
+            if let Some(zeros) = d.trailing_zeros() {
+                if zeros == bd - 1 {
+                    return Float::hyper_dyadic(wave, positive, n, zeros as u64, prec, rm);
+                }
+            }
+        }
+        Float::hyper(wave, positive, n, d, 0, false, prec, rm)
+    }
+
+    /// The end of a try for the sine or the cosine alone, from `x`, which is near it.
+    #[total]
+    fn settle_hyper<level l>(wave: Wave, positive: bool, lift: u64, k: u64, x: &Natural, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires one { (wave ≡ Sine) ⊎ (wave ≡ Cosine) }
+        requires prec_pos { 1 ≤ prec }
+        requires prec_small { prec < 2 ^ 55 }
+        requires lift_small { lift < 2 ^ 53 }
+        requires k_small { k < 2 ^ 62 }
+        requires near { (n : ℕ) × (D : ℕ) × (1 ≤ n) × (1 ≤ D) × (n < D * 2 ^ 30) × Sized wave n D lift × (k ≡ turns_of true n D) × Near (scaled_hyper wave n D lift) (2 ^ 34) (2 ^ 34) (prec + 66) x.now }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (n D : ℕ) (zs : Bool) (r : _) → 1 ≤ n → 1 ≤ D → n < D * 2 ^ 30 → Sized wave n D lift → k ≡ turns_of true n D
+            → Near (scaled_hyper wave n D lift) (2 ^ 34) (2 ^ 34) (prec + 66) x.now
+            → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n // D))))) r
+        }
+    {
+        Float::settle(sign_out(positive, wave), x, 63, scale(wave, lift, k), prec, rm)
+    }
+
+    /// The sine and the cosine of `x = ± n / D` other than 0, both rounded to `prec` bits by `rm`. One try gives both; in the rare case
+    /// that it isn't enough for one of them, that one is computed alone.
+    fn hyper_both<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.0, result.2) }
+        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let bn = n.significant_bits();
+        let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+        let zeros = bd.saturating_sub(bn);
+        if 2 * zeros > prec as u128 + 3 || is_far(n, d, f, dyadic) {
+            let (s, a) = Float::hyper(Wave::Sine, positive, n, d, f, dyadic, prec, rm);
+            let (c, b) = Float::hyper(Wave::Cosine, positive, n, d, f, dyadic, prec, rm);
+            return (s, c, a, b);
+        }
+        let long = prec as u128 + 66;
+        if long >= TOO_MANY_BITS / 8 {
+            out_of_memory();
+        }
+        let w = long as u64;
+        let lift = zeros as u64;
+        let v = w + 4 + lift;
+        let (x, k) = exp_near(true, n, d, f, dyadic, v);
+        let r = mirror(&x, k, v);
+        let y = (&x + &r) >> (4 + lift);
+        let z = x.saturating_sub(r) >> 4;
+        let (s, a) = match Float::settle_hyper(Wave::Sine, positive, lift, k, &z, prec, rm) {
+            Some(r) => r,
+            None => Float::hyper_loop(Wave::Sine, positive, n, d, f, dyadic, lift, prec, rm),
+        };
+        let (c, b) = match Float::settle_hyper(Wave::Cosine, positive, 0, k, &y, prec, rm) {
+            Some(r) => r,
+            None => Float::hyper_loop(Wave::Cosine, positive, n, d, f, dyadic, 0, prec, rm),
+        };
+        (s, c, a, b)
+    }
+
+    /// The same for `x = ± m / 2^f`.
+    fn hyper_both_dyadic<level l>(positive: bool, m: &Natural, f: u64, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires some { 1 ≤ m.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.signed positive (m.now // 2 ^ f))))) (result.0, result.2) }
+        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.signed positive (m.now // 2 ^ f))))) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec > 8000 {
+            // At these lengths `exp_fixed` gains from a short `m`.
+            if let Some(zeros) = m.trailing_zeros() {
+                let z = if zeros < f as u128 { zeros as u64 } else { f };
+                if z > 0 {
+                    return Float::hyper_both(positive, &(m >> z), &Natural::Small(1), f - z, true, prec, rm);
+                }
+            }
+        }
+        Float::hyper_both(positive, m, &Natural::Small(1), f, true, prec, rm)
+    }
+
+    /// The same for a finite float other than 0.
+    fn hyper_both_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.finite_value sign e p m.now)))) (result.0, result.2) }
+        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.finite_value sign e p m.now)))) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if e > 64 {
+            let (s, a) = Float::hyper_far(Wave::Sine, sign, prec, rm);
+            let (c, b) = Float::hyper_far(Wave::Cosine, sign, prec, rm);
+            return (s, c, a, b);
+        }
+        let width = p as u128 + ((64 - p % 64) % 64) as u128;
+        let places = (width as i128 - e as i128) as u128;
+        if places >= 1 << 62 {
+            out_of_memory();
+        }
+        Float::hyper_both_dyadic(sign, m, places as u64, prec, rm)
+    }
+
+    /// The same for every float.
+    pub(crate) fn hyper_both_of_float<level l>(x: &Float, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact_sine { specs.Range.allows_exact prec rm (float_value Sine x.now) }
+        requires exact_cosine { specs.Range.allows_exact prec rm (float_value Cosine x.now) }
+        ensures sine { specs.Range.FitsVal {R = ℝ} prec rm (hyper_zero_sign Sine x.now) (float_value Sine x.now) (result.0, result.2) }
+        ensures cosine { specs.Range.FitsVal {R = ℝ} prec rm (hyper_zero_sign Cosine x.now) (float_value Cosine x.now) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match x {
+            Float::NaN => (Float::NaN, Float::NaN, Ordering::Equal, Ordering::Equal),
+            Float::Infinity(s) => (Float::Infinity(*s), Float::Infinity(true), Ordering::Equal, Ordering::Equal),
+            Float::Zero(s) => (Float::Zero(*s), Float::one_prec(prec), Ordering::Equal, Ordering::Equal),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::hyper_both_finite(*sign, *e, *p, m, prec, rm),
+        }
+    }
+
+    /// The same for a rational number.
+    pub(crate) fn hyper_both_of_rational<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact_sine { specs.Range.allows_exact prec rm (rational_value Sine q.now) }
+        requires exact_cosine { specs.Range.allows_exact prec rm (rational_value Cosine q.now) }
+        ensures sine { specs.Range.FitsVal {R = ℝ} prec rm true (rational_value Sine q.now) (result.0, result.2) }
+        ensures cosine { specs.Range.FitsVal {R = ℝ} prec rm true (rational_value Cosine q.now) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (positive, n, d) = q.sign_and_parts_ref();
+        if n.significant_bits() == 0 {
+            return (Float::Zero(true), Float::one_prec(prec), Ordering::Equal, Ordering::Equal);
+        }
+        let bd = d.significant_bits();
+        if bd <= 1 << 60 {
+            if let Some(zeros) = d.trailing_zeros() {
+                if zeros == bd - 1 {
+                    return Float::hyper_both_dyadic(positive, n, zeros as u64, prec, rm);
+                }
+            }
+        }
+        Float::hyper_both(positive, n, d, 0, false, prec, rm)
+    }
+}

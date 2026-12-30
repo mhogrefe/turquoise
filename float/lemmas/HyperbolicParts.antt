@@ -1,0 +1,401 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The hyperbolic functions of `x = n / D` as quotients (`src/hyperbolic.rt`), and why the loop of their tries ends.
+--
+-- `exp x = 2^k X` for an `X` from 1 to 3, and `y = exp (−2 x)`. Then `sinh x = 2^k X (1 − y) / 2` and `cosh x = 2^k X (1 + y) / 2`. For an
+-- `x` of about `2^(−z)`, `2^z (1 − y)` is neither large nor small, and neither is any function on the right scale (`scaled-bounds`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use pos, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.big_exponent_float.specs.Convert use IsFloatVal
+from Rattle.big_exponent_float.specs.Lemmas.Convert use sf-signed
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use frac-le, frac-mul
+from Rattle.big_exponent_float.specs.Value use pow2
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.float.specs.Hyperbolic use Sized, csch, hyper, is_quotient, scale, sech, turn_of
+from Rattle.float.specs.Lemmas.Clamp use pow2-split
+from Rattle.float.specs.Lemmas.Exp use at-most-3
+from Rattle.float.specs.Lemmas.ExpFixed use power-split
+from Rattle.float.specs.Lemmas.ExpMinusOne use never-signed
+from Rattle.float.specs.Lemmas.ExpRational use exp-back, fraction, remainder, remainder-bounds, turns_of
+from Rattle.float.specs.Lemmas.HyperbolicApart use cosh-off-sinh, cosh-pos, sinh-off-cosh, sinh-rat_apart
+from Rattle.float.specs.Lemmas.Ln use apart-scaled
+from Rattle.float.specs.Lemmas.QuarterTurns use nonzero
+from Rattle.float.specs.Lemmas.CosApart use cosh-rat_apart-rat
+from Rattle.float.specs.Lemmas.Settles use Apart
+from Rattle.float.specs.Lemmas.Trig use tries-at, tries-at-left
+from Rattle.float.specs.Lemmas.TriesNear use Failed
+from Rattle.float.specs.Lemmas.TrigApart use quotient_apart, reciprocal_apart
+from Rattle.float.specs.Ln use signed
+from Rattle.float.specs.SinhCosh use cosh, cosh-neg, sinh, sinh-neg
+from Rattle.float.specs.Trig use is_even, uses
+from Rattle.float.types use Cosecant, Cosine, Cotangent, Secant, Sine, Tangent, trig-Wave
+from native.Bits use two-pow-pos
+from native.Decide use dec_le
+from native.Nat use mul_comm, pow-add
+from native.Rat use nat, ℚ, ℚ_discrete, ◌//◌, ◌*◌ as ◌*ℚ◌, ◌≤◌ as ◌≤ℚ◌
+use native.Rat as Q
+from reals.Analysis.Exp use exp, exp-add, exp-neg, exp_lower, exp_mono, exp_nonneg, one-≤-exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_irrefl, <_of_<_of_≤, algebra, fold-rat, mul-inv, not-≤_of_<, mul_comm as mulᵣ_comm, rat-mul, rat_mono, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use mul_cancel, whole-mul, whole_mono, whole_nonneg, ½, ½-pos
+from reals.Field.Strict use rat_apart
+from reals.Solver.Linear use lin, multiple, of_≡, over, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use rat-neg, ring
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- ---- the reciprocals
+pub sech-is : (q : ℚ) → sech q * cosh (rat q) ≡ 𝟙
+sech-is q = mulᵣ_comm _ _ ∙ mul-inv _ _
+
+pub csch-is : (q : ℚ) → ¬ (q ≡ Q.𝟘) → csch q * sinh (rat q) ≡ 𝟙
+csch-is q n = go (ℚ_discrete q Q.𝟘)
+  where
+    go : (d : Dec (q ≡ Q.𝟘)) → elim d [ yes _ ↦ 𝟘 | no m ↦ inv (sinh (rat q)) (sinh-rat_apart q m Q.𝟘) ] * sinh (rat q) ≡ 𝟙
+    go (yes e) = absurd (n e)
+    go (no m) = mulᵣ_comm _ _ ∙ mul-inv _ _
+
+-- **No value is rational.**
+pub hyper-apart : (f : trig-Wave) (q : ℚ) → ¬ (q ≡ Q.𝟘) → Apart (hyper f q)
+hyper-apart Sine q n = sinh-rat_apart q n
+hyper-apart Cosine q n = λ r. cosh-rat_apart-rat q r n
+hyper-apart Tangent q n = quotient_apart _ (cosh (rat q)) (sinh (rat q)) (go _ _ _ (sech-is q)) (sinh-off-cosh q n)
+  where
+    go : (s c k : ℝ) → k * c ≡ 𝟙 → s * k * c ≡ s
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 0) (of_≡ e)) unfold follows in tt)
+hyper-apart Cotangent q n = quotient_apart _ (sinh (rat q)) (cosh (rat q)) (go _ _ _ (csch-is q n)) (cosh-off-sinh q n)
+  where
+    go : (s c k : ℝ) → k * c ≡ 𝟙 → s * k * c ≡ s
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 0) (of_≡ e)) unfold follows in tt)
+hyper-apart Secant q n = reciprocal_apart _ _ (sech-is q) λ r. cosh-rat_apart-rat q r n
+hyper-apart Cosecant q n = reciprocal_apart _ _ (csch-is q n) (sinh-rat_apart q n)
+
+-- ---- the parts
+-- `X`, `y`, and `k`.
+abbrev pub grown : (n D : ℕ) → ℝ
+grown n D = exp (remainder true n D)
+
+abbrev pub fallen : (n D : ℕ) → ℝ
+fallen n D = exp (neg (rat ((2 *ₙ n) // D)))
+
+-- `exp q = 2^k X`
+pub exp-grown : (n D : ℕ) → exp (fraction n D) ≡ grown n D * whole (2 ^ₙ turns_of true n D)
+exp-grown n D = ap exp (sym (ap rat (sf-signed true n D))) ∙ exp-back true n D
+
+pub twice-fraction : (n D : ℕ) → 1 ≤ₙ D → rat {R = ℝ} ((2 *ₙ n) // D) ≡ fraction n D + fraction n D
+twice-fraction n D Dp = ap rat (sym (frac-mul 2 1 n D ∙ ap (λ d. (2 *ₙ n) // d) {x = 1 *ₙ D} {y = D} omega)) ∙ rat-mul _ _ ∙ go _
+  where
+    go : (x : ℝ) → whole 2 * x ≡ x + x
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- `exp (−q) = exp q · y`
+pub exp-fallen : (n D : ℕ) → 1 ≤ₙ D → exp (neg (fraction n D)) ≡ exp (fraction n D) * fallen n D
+exp-fallen n D Dp =
+    let x = fraction n D in
+    go _ _ _ (exp-neg x) (ap (λ t. exp (neg t)) (twice-fraction n D Dp) ∙ ap exp (split x) ∙ exp-add _ _)
+  where
+    split : (x : ℝ) → neg (x + x) ≡ neg x + neg x
+    split = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    go : (e m y : ℝ) → e * m ≡ 𝟙 → y ≡ m * m → m ≡ e * y
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b.
+        to_≡ (lin (multiple (⊖ (var 1)) (of_≡ a) & multiple (⊖ (var 0)) (of_≡ b)) unfold follows in tt)
+
+-- `sinh q (1 + y) = cosh q (1 − y)`, `2 sinh q = 2^k X (1 − y)` and `2 cosh q = 2^k X (1 + y)`
+pub crossed : (n D : ℕ) → 1 ≤ₙ D → sinh (fraction n D) * (𝟙 + fallen n D) ≡ cosh (fraction n D) * (𝟙 - fallen n D)
+unfolding sinh cosh
+crossed n D Dp = go _ _ _ (exp-fallen n D Dp)
+  where
+    go : (e m y : ℝ) → m ≡ e * y → ½ * (e - m) * (𝟙 + y) ≡ ½ * (e + m) * (𝟙 - y)
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a. to_≡ (lin (multiple (⊖ (con (1 // 1))) (of_≡ a)) unfold follows in tt)
+
+twice-sinh : (n D : ℕ) → 1 ≤ₙ D → whole (2 ^ₙ turns_of true n D) * grown n D * (𝟙 - fallen n D) ≡ whole 2 * sinh (fraction n D)
+unfolding sinh
+twice-sinh n D Dp = go _ _ _ _ _ (exp-grown n D) (exp-fallen n D Dp)
+  where
+    go : (K X y e m : ℝ) → e ≡ X * K → m ≡ e * y → K * X * (𝟙 - y) ≡ whole 2 * (½ * (e - m))
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b.
+        to_≡ (lin (multiple (var 2 ⊕ ⊖ (con (1 // 1))) (of_≡ a) & of_≡ b) unfold follows in tt)
+
+twice-cosh : (n D : ℕ) → 1 ≤ₙ D → whole (2 ^ₙ turns_of true n D) * grown n D * (𝟙 + fallen n D) ≡ whole 2 * cosh (fraction n D)
+unfolding cosh
+twice-cosh n D Dp = go _ _ _ _ _ (exp-grown n D) (exp-fallen n D Dp)
+  where
+    go : (K X y e m : ℝ) → e ≡ X * K → m ≡ e * y → K * X * (𝟙 + y) ≡ whole 2 * (½ * (e + m))
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ a b.
+        to_≡ (lin (multiple (⊖ (var 2 ⊕ con (1 // 1))) (of_≡ a) & multiple (⊖ (con (1 // 1))) (of_≡ b)) unfold follows in tt)
+
+-- `2^z (1 − y)` and `1 + y`
+abbrev pub less : (n D z : ℕ) → ℝ
+less n D z = whole (2 ^ₙ z) * (𝟙 - fallen n D)
+
+abbrev pub more : (n D : ℕ) → ℝ
+more n D = 𝟙 + fallen n D
+
+-- What a try approximates, as a quotient.
+abbrev pub scaled-hyper : trig-Wave → (n D z : ℕ) → ℝ
+scaled-hyper f n D z = rat (pow2 (scale f z (turn_of f n D))) * hyper f (n // D)
+
+abbrev pub top_of : trig-Wave → (X a b : ℝ) → ℝ
+top_of Sine X a b = X * a
+top_of Cosine X a b = X * b
+top_of Tangent X a b = a
+top_of Cotangent X a b = b
+top_of Secant X a b = whole 2 * X
+top_of Cosecant X a b = whole 2 * X
+
+abbrev pub bottom_of : trig-Wave → (X a b : ℝ) → ℝ
+bottom_of Sine X a b = 𝟙
+bottom_of Cosine X a b = 𝟙
+bottom_of Tangent X a b = b
+bottom_of Cotangent X a b = a
+bottom_of Secant X a b = X * X * b
+bottom_of Cosecant X a b = X * X * a
+
+pub power-over : (a b : ℕ) → rat {R = ℝ} (pow2 (pos a -ℤ pos b)) * whole (2 ^ₙ b) ≡ whole (2 ^ₙ a)
+power-over a b =
+    sym (rat-mul _ _) ∙ ap rat (Q.mul_comm _ _ ∙ sym (pow2-split (pos a -ℤ pos b) b) ∙ ap pow2 {x = pos a -ℤ pos b +ℤ pos b} {y = pos 0 +ℤ pos a} (grind only) ∙ pow2-split (pos 0) a ∙ Q.mul-one _)
+
+pub scaled-is : (f : trig-Wave) (n D z : ℕ) → 1 ≤ₙ n → 1 ≤ₙ D → let X = grown n D in let a = less n D z in let b = more n D in
+    scaled-hyper f n D z * bottom_of f X a b ≡ top_of f X a b
+scaled-is Sine n D z np Dp = go _ _ _ _ _ _ (power-over (z +ₙ 1) (turns_of true n D) ∙ power-split z 1 (z +ₙ 1) refl) (twice-sinh n D Dp)
+  where
+    go : (P K S X y s : ℝ) → P * K ≡ S * whole 2 → K * X * (𝟙 - y) ≡ whole 2 * s → P * s * 𝟙 ≡ X * (S * (𝟙 - y))
+    go = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ p g.
+        to_≡ (lin (multiple (⊖ (con (1 // 2) ⊗ var 0)) (of_≡ g) & multiple (con (1 // 2) ⊗ var 3 ⊗ (con (1 // 1) ⊕ ⊖ (var 4))) (of_≡ p)) unfold follows in tt)
+scaled-is Cosine n D z np Dp = go _ _ _ _ _ (power-over 1 (turns_of true n D)) (twice-cosh n D Dp)
+  where
+    go : (P K X y c : ℝ) → P * K ≡ whole 2 → K * X * (𝟙 + y) ≡ whole 2 * c → P * c * 𝟙 ≡ X * (𝟙 + y)
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ p g.
+        to_≡ (lin (multiple (⊖ (con (1 // 2) ⊗ var 0)) (of_≡ g) & multiple (con (1 // 2) ⊗ var 2 ⊗ (con (1 // 1) ⊕ var 3)) (of_≡ p)) unfold follows in tt)
+scaled-is Tangent n D z np Dp = go _ _ _ _ _ _ (power-over z 0) (crossed n D Dp) (sech-is (n // D))
+  where
+    go : (P S y s c k : ℝ) → P * whole 1 ≡ S → s * (𝟙 + y) ≡ c * (𝟙 - y) → k * c ≡ 𝟙 → P * (s * k) * (𝟙 + y) ≡ S * (𝟙 - y)
+    go = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ p g i.
+        to_≡ (lin (multiple (var 0 ⊗ var 5) (of_≡ g) & multiple (var 0 ⊗ (con (1 // 1) ⊕ ⊖ (var 2))) (of_≡ i) & multiple (con (1 // 1) ⊕ ⊖ (var 2)) (of_≡ p)) unfold follows in tt)
+scaled-is Cotangent n D z np Dp = go _ _ _ _ _ _ (power-over 0 z) (crossed n D Dp) (csch-is (n // D) (nonzero n D np Dp))
+  where
+    go : (P S y s c k : ℝ) → P * S ≡ whole 1 → s * (𝟙 + y) ≡ c * (𝟙 - y) → k * s ≡ 𝟙 → P * (c * k) * (S * (𝟙 - y)) ≡ 𝟙 + y
+    go = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ p g i.
+        to_≡ (lin (multiple (⊖ (var 0 ⊗ var 1 ⊗ var 5)) (of_≡ g) & multiple (var 0 ⊗ var 1 ⊗ (con (1 // 1) ⊕ var 2)) (of_≡ i) & multiple (con (1 // 1) ⊕ var 2) (of_≡ p)) unfold follows in tt)
+scaled-is Secant n D z np Dp = go _ _ _ _ _ _ (power-over (turns_of true n D) 0) (twice-cosh n D Dp) (sech-is (n // D))
+  where
+    go : (P K X y c k : ℝ) → P * whole 1 ≡ K → K * X * (𝟙 + y) ≡ whole 2 * c → k * c ≡ 𝟙 → P * k * (X * X * (𝟙 + y)) ≡ whole 2 * X
+    go = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) λ p g i.
+        to_≡ (lin (multiple (var 5 ⊗ var 2) (of_≡ g) & multiple (con (2 // 1) ⊗ var 2) (of_≡ i) & multiple (var 5 ⊗ var 2 ⊗ var 2 ⊗ (con (1 // 1) ⊕ var 3)) (of_≡ p)) unfold follows in tt)
+scaled-is Cosecant n D z np Dp = go _ _ _ _ _ _ _ (power-over (turns_of true n D) z) (twice-sinh n D Dp) (csch-is (n // D) (nonzero n D np Dp))
+  where
+    go : (P S K X y s k : ℝ) → P * S ≡ K → K * X * (𝟙 - y) ≡ whole 2 * s → k * s ≡ 𝟙 → P * k * (X * X * (S * (𝟙 - y))) ≡ whole 2 * X
+    go = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ p g i.
+        to_≡ (lin (multiple (var 6 ⊗ var 3) (of_≡ g) & multiple (con (2 // 1) ⊗ var 3) (of_≡ i) & multiple (var 6 ⊗ var 3 ⊗ var 3 ⊗ (con (1 // 1) ⊕ ⊖ (var 4))) (of_≡ p)) unfold follows in tt)
+
+-- ---- how large they are
+pub grown-bounds : (n D : ℕ) → 1 ≤ₙ D → n <ₙ D *ₙ 2 ^ₙ 30 → (𝟙 ≤ grown n D) × (grown n D ≤ whole 3)
+grown-bounds n D Dp h = let r = remainder-bounds true n D Dp h in (one-≤-exp _ r.0, at-most-3 _ r.1)
+
+pub fraction₀ : (n D : ℕ) → 1 ≤ₙ D → 𝟘 ≤ fraction n D
+fraction₀ n D Dp = rat_mono ℝ _ _ (frac-le 0 1 n D omega Dp omega)
+
+pub fallen-bounds : (n D : ℕ) → 1 ≤ₙ D → (𝟘 ≤ fallen n D) × (fallen n D ≤ 𝟙)
+fallen-bounds n D Dp = (exp_nonneg _, go _ _ (exp-neg (fraction (2 *ₙ n) D)) (one-≤-exp _ (fraction₀ (2 *ₙ n) D Dp)) (exp_nonneg _))
+  where
+    go : (e y : ℝ) → e * y ≡ 𝟙 → 𝟙 ≤ e → 𝟘 ≤ y → y ≤ 𝟙
+    go = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (b ✕ c & of_≡ a) unfold follows in tt
+
+-- `1/2 ≤ 2^z (1 − y)`, for `2 q ≥ 2^(−z)`: `y (1 + 2 q) ≤ 1`.
+pub less-low : (n D z : ℕ) → 1 ≤ₙ D → D ≤ₙ 2 ^ₙ (z +ₙ 1) *ₙ n → ½ ≤ less n D z
+less-low n D z Dp h =
+    let t = fraction (2 *ₙ n) D in
+    go _ _ _ (falls _ _ _ (exp-neg t) (exp_lower t) (exp_nonneg (neg t)))
+      (subst (λ x. 𝟙 ≤ x) (rat-mul _ _) (rat_mono ℝ Q.𝟙 _ (subst (λ q. Q.𝟙 ≤ℚ q) (sym (frac-mul (2 ^ₙ z) 1 (2 *ₙ n) D)) (frac-le 1 1 _ _ omega (omega Dp) (omega (h, two (2 ^ₙ z) (2 ^ₙ (z +ₙ 1)) n (pow-add 2 z 1)))))))
+      (whole_mono ℝ 1 _ (two-pow-pos z)) (exp_nonneg (neg t)) (fraction₀ (2 *ₙ n) D Dp)
+  where
+    two : (S T n : ℕ) → T ≡ S *ₙ 2 → S *ₙ (2 *ₙ n) ≡ T *ₙ n
+    two S T n e = omega (ap (λ t. t *ₙ n) e)
+    falls : (e y t : ℝ) → e * y ≡ 𝟙 → 𝟙 + t ≤ e → 𝟘 ≤ y → y * (𝟙 + t) ≤ 𝟙
+    falls = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (b ✕ c & of_≡ a) unfold follows in tt
+    -- `S (1 − y) ≥ S y t ≥ y`, and `S (1 − y) ≥ 1 − y`.
+    go : (S y t : ℝ) → y * (𝟙 + t) ≤ 𝟙 → 𝟙 ≤ S * t → whole 1 ≤ S → 𝟘 ≤ y → 𝟘 ≤ t → ½ ≤ S * (𝟙 - y)
+    go S y t h st s y₀ t₀ = sum (S * (𝟙 - y)) y (first S y t h st s y₀) (second S y (one y t h y₀ t₀) s)
+      where
+        one : (y t : ℝ) → y * (𝟙 + t) ≤ 𝟙 → 𝟘 ≤ y → 𝟘 ≤ t → 𝟘 ≤ 𝟙 - y
+        one = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h y₀ t₀. lin (h & y₀ ✕ t₀) unfold follows in tt
+        first : (S y t : ℝ) → y * (𝟙 + t) ≤ 𝟙 → 𝟙 ≤ S * t → whole 1 ≤ S → 𝟘 ≤ y → y ≤ S * (𝟙 - y)
+        first = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h st s y₀. lin (h ✕ s & h & st ✕ y₀) unfold follows in tt
+        second : (S y : ℝ) → 𝟘 ≤ 𝟙 - y → whole 1 ≤ S → 𝟙 - y ≤ S * (𝟙 - y)
+        second = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h s. lin (h ✕ s) unfold follows in tt
+        sum : (a y : ℝ) → y ≤ a → 𝟙 - y ≤ a → ½ ≤ a
+        sum = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- `2^z (1 − y) ≤ 2^z 2 q ≤ 4`, and `1 − y ≤ 1` for `z = 0`.
+pub less-high : (n D z : ℕ) → 1 ≤ₙ D → (1 ≤ₙ z → 2 ^ₙ z *ₙ n ≤ₙ 2 *ₙ D) → less n D z ≤ whole 4
+less-high n D zero Dp h = go _ (fallen-bounds n D Dp).0
+  where
+    go : (y : ℝ) → 𝟘 ≤ y → whole 1 * (𝟙 - y) ≤ whole 4
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+less-high n D (suc z) Dp h =
+    let t = fraction (2 *ₙ n) D in
+    let S = 2 ^ₙ suc z in
+    go _ _ _ (exp_lower (neg t))
+      (subst (λ x. x ≤ whole 4) (rat-mul _ _) (rat_mono ℝ _ (nat 4) (subst (λ q. q ≤ℚ nat 4) (sym (frac-mul S 1 (2 *ₙ n) D)) (frac-le _ _ 4 1 (omega Dp) omega (omega (h omega, mul_comm n S, mul_comm S (2 *ₙ n)))))))
+      (whole_nonneg ℝ S)
+  where
+    go : (S y t : ℝ) → 𝟙 + neg t ≤ y → S * t ≤ whole 4 → 𝟘 ≤ S → S * (𝟙 - y) ≤ whole 4
+    go = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h st s. lin (h ✕ s & st) unfold follows in tt
+
+-- A quotient of numbers that are neither large nor small.
+abbrev pub Fair : (t b : ℝ) → Type 0
+Fair t b = (½ ≤ b) × (b ≤ whole 8 * t) × (t ≤ whole 12 * b)
+
+-- What is known of the parts.
+abbrev pub Parts : trig-Wave → (X a b : ℝ) → Type 0
+Parts f X a b = ((uses f).0 ≡ true → ½ ≤ a) × (a ≤ whole 4) × (𝟙 ≤ b) × (b ≤ whole 2)
+
+pub parts : (f : trig-Wave) (n D z : ℕ) → 1 ≤ₙ D → Sized f n D z → Parts f (grown n D) (less n D z) (more n D)
+parts f n D z Dp s =
+    let y = fallen-bounds n D Dp in
+    ((λ u. less-low n D z Dp (s.0 u)), less-high n D z Dp s.1, up _ y.0, up' _ y.1)
+  where
+    up : (y : ℝ) → 𝟘 ≤ y → 𝟙 ≤ 𝟙 + y
+    up = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    up' : (y : ℝ) → y ≤ 𝟙 → 𝟙 + y ≤ whole 2
+    up' = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+-- How far a try reaches: the exponential itself is computed for `x` below `2^30`.
+abbrev pub Reached : trig-Wave → (n D : ℕ) → Type 0
+Reached f n D = is_quotient f ≡ false → n <ₙ D *ₙ 2 ^ₙ 30
+
+product-bounds : (X a : ℝ) → 𝟙 ≤ X → X ≤ whole 3 → ½ ≤ a → a ≤ whole 4 → Fair (X * a) 𝟙
+product-bounds = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ l h m k.
+    (lin l unfold follows in tt, lin (l ✕ m & l & m) unfold follows in tt, lin (h ✕ m & h ✕ k & k & l) unfold follows in tt)
+
+half-more : (b : ℝ) → 𝟙 ≤ b → b ≤ whole 2 → (½ ≤ b) × (b ≤ whole 4)
+half-more = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ l h. (lin l unfold follows in tt, lin h unfold follows in tt)
+
+plain-bounds : (a b : ℝ) → ½ ≤ a → a ≤ whole 4 → ½ ≤ b → b ≤ whole 4 → Fair a b
+plain-bounds = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ l h m k.
+    (m, lin (l & k) unfold follows in tt, lin (h & m) unfold follows in tt)
+
+-- `2 X` over `X² a`
+inverse-bounds : (X a : ℝ) → 𝟙 ≤ X → X ≤ whole 3 → ½ ≤ a → a ≤ whole 4 → Fair (whole 2 * X) (X * X * a) × (whole 2 * X ≤ whole 4 * (X * X * a))
+inverse-bounds X a l h m k = let q = quad X a l m in ((q, over₁ X a l h m k, wide _ _ (tight X a l m) q), tight X a l m)
+  where
+    quad : (X a : ℝ) → 𝟙 ≤ X → ½ ≤ a → ½ ≤ X * X * a
+    quad = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ l m. lin ((l ✕ l) ✕ m & l ✕ m & l ✕ l & l & m) unfold follows in tt
+    over₁ : (X a : ℝ) → 𝟙 ≤ X → X ≤ whole 3 → ½ ≤ a → a ≤ whole 4 → X * X * a ≤ whole 8 * (whole 2 * X)
+    over₁ = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ l h m k.
+        lin ((l ✕ l) ✕ k & (l ✕ h) ✕ k & (l ✕ h) ✕ m & l ✕ k & l ✕ h & l ✕ m & h ✕ k & l & h & k) unfold follows in tt
+    tight : (X a : ℝ) → 𝟙 ≤ X → ½ ≤ a → whole 2 * X ≤ whole 4 * (X * X * a)
+    tight = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ l m. lin ((l ✕ l) ✕ m & l ✕ m & l ✕ l & l & m) unfold follows in tt
+    wide : (t b : ℝ) → t ≤ whole 4 * b → ½ ≤ b → t ≤ whole 12 * b
+    wide = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ h m. lin (h & m) unfold follows in tt
+
+pub fair : (f : trig-Wave) (n D z : ℕ) → 1 ≤ₙ D → Reached f n D → Sized f n D z → let X = grown n D in let a = less n D z in let b = more n D in
+    Fair (top_of f X a b) (bottom_of f X a b)
+fair Sine n D z Dp r s = let g = grown-bounds n D Dp (r refl) in let p = parts Sine n D z Dp s in product-bounds _ _ g.0 g.1 (p.0 refl) p.1
+fair Cosine n D z Dp r s = let g = grown-bounds n D Dp (r refl) in let p = parts Cosine n D z Dp s in let b = half-more _ p.2 p.3 in product-bounds _ _ g.0 g.1 b.0 b.1
+fair Tangent n D z Dp r s = let p = parts Tangent n D z Dp s in let b = half-more _ p.2 p.3 in plain-bounds _ _ (p.0 refl) p.1 b.0 b.1
+fair Cotangent n D z Dp r s = let p = parts Cotangent n D z Dp s in let b = half-more _ p.2 p.3 in plain-bounds _ _ b.0 b.1 (p.0 refl) p.1
+fair Secant n D z Dp r s = let g = grown-bounds n D Dp (r refl) in let p = parts Secant n D z Dp s in let b = half-more _ p.2 p.3 in (inverse-bounds _ _ g.0 g.1 b.0 b.1).0
+fair Cosecant n D z Dp r s = let g = grown-bounds n D Dp (r refl) in let p = parts Cosecant n D z Dp s in (inverse-bounds _ _ g.0 g.1 (p.0 refl) p.1).0
+
+pub tight-inverse : (X a : ℝ) → 𝟙 ≤ X → X ≤ whole 3 → ½ ≤ a → a ≤ whole 4 → whole 2 * X ≤ whole 4 * (X * X * a)
+tight-inverse X a l h m k = (inverse-bounds X a l h m k).1
+
+fair-bounds : (v t b : ℝ) → v * b ≡ t → Fair t b → (rat (1 // 8) ≤ v) × (v ≤ whole 16)
+fair-bounds v t b e (h, l, u) =
+    let b₀ = not-≤_of_< _ _ (<_of_<_of_≤ _ _ _ (½-pos ℝ) h) in
+    (mul_cancel b _ _ b₀ (low _ _ _ e l), mul_cancel b _ _ b₀ (high _ _ _ e u h))
+  where
+    low : (v t b : ℝ) → v * b ≡ t → b ≤ whole 8 * t → b * rat (1 // 8) ≤ b * v
+    low = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e h. lin (h & multiple (⊖ (con (1 // 1))) (of_≡ e)) unfold follows in tt
+    high : (v t b : ℝ) → v * b ≡ t → t ≤ whole 12 * b → ½ ≤ b → b * v ≤ b * whole 16
+    high = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ e h m. lin (h & m & of_≡ e) unfold follows in tt
+
+-- **The scale fits.**
+pub scaled-bounds : (f : trig-Wave) (n D z : ℕ) → 1 ≤ₙ n → 1 ≤ₙ D → Reached f n D → Sized f n D z → (rat (1 // 8) ≤ scaled-hyper f n D z) × (scaled-hyper f n D z ≤ whole 16)
+scaled-bounds f n D z np Dp r s = fair-bounds _ _ _ (scaled-is f n D z np Dp) (fair f n D z Dp r s)
+
+-- ---- the loop ends
+tries-if : (f : trig-Wave) (n D z p : ℕ) → Dec (n // D ≡ Q.𝟘) → ℕ
+tries-if f n D z p (yes _) = 0
+tries-if f n D z p (no m) = tries-at (scaled-hyper f n D z) p (apart-scaled _ _ (hyper-apart f (n // D) m))
+
+-- A try by which the rounding has settled.
+pub hyper_tries : (f : trig-Wave) (n D z p : ℕ) → ℕ
+hyper_tries f n D z p = tries-if f n D z p (ℚ_discrete (n // D) Q.𝟘)
+
+-- **While all tries failed, there is one to come.**
+pub hyper-tries-left : (f : trig-Wave) (n D z p t : ℕ) → 1 ≤ₙ n → 1 ≤ₙ D → Reached f n D → Sized f n D z
+    → ((i : ℕ) → i <ₙ t → Failed (scaled-hyper f n D z) (2 ^ₙ 34) p i) → t ≤ₙ hyper_tries f n D z p
+unfolding hyper_tries tries-if
+hyper-tries-left f n D z p t np Dp r s failed = go (ℚ_discrete (n // D) Q.𝟘)
+  where
+    B : (rat (1 // 8) ≤ scaled-hyper f n D z) × (scaled-hyper f n D z ≤ whole 16)
+    B = scaled-bounds f n D z np Dp r s
+    go : (d : Dec (n // D ≡ Q.𝟘)) → t ≤ₙ tries-if f n D z p d
+    go (yes e) = absurd (nonzero n D np Dp e)
+    go (no m) = tries-at-left _ p t (apart-scaled _ _ (hyper-apart f (n // D) m)) B.0 B.1 failed
+
+-- ---- signs
+abbrev pub sign-out : (positive : Bool) (f : trig-Wave) → Bool
+sign-out positive f = cond (is_even f) true positive
+
+hyper-neg : (f : trig-Wave) (q : ℚ) → ¬ (q ≡ Q.𝟘) → hyper f (Q.neg q) ≡ signed (is_even f) (hyper f q)
+hyper-neg f q n = go f
+  where
+    m : ¬ (Q.neg q ≡ Q.𝟘)
+    m e = elim (rat_apart ℝ q Q.𝟘 n) [ inl l ↦ <_irrefl _ (subst (λ x. x < 𝟘) none l) | inr l ↦ <_irrefl _ (subst (λ x. 𝟘 < x) none l) ]
+      where
+        back : (x : ℝ) → neg x ≡ 𝟘 → x ≡ 𝟘
+        back = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (⊖ (con (1 // 1))) (of_≡ e)) unfold follows in tt)
+        none : rat {R = ℝ} q ≡ 𝟘
+        none = back _ (sym (rat-neg (algebra ℝ) q) ∙ ap rat e)
+    s : sinh (rat (Q.neg q)) ≡ neg (sinh (rat q))
+    s = ap sinh (rat-neg (algebra ℝ) q) ∙ sinh-neg (rat q)
+    c : cosh (rat (Q.neg q)) ≡ cosh (rat q)
+    c = ap cosh (rat-neg (algebra ℝ) q) ∙ cosh-neg (rat q)
+    one : (k k' x : ℝ) → k * x ≡ 𝟙 → k' * x ≡ 𝟙 → k ≡ k'
+    one = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b.
+        to_≡ (lin (multiple (⊖ (var 0)) (of_≡ b) & multiple (var 1) (of_≡ a)) unfold follows in tt)
+    opposite : (k k' x y : ℝ) → k * x ≡ 𝟙 → k' * y ≡ 𝟙 → y ≡ neg x → k' ≡ neg k
+    opposite = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ a b e.
+        to_≡ (lin (multiple (⊖ (var 1)) (of_≡ a) & multiple (⊖ (var 0)) (of_≡ b) & multiple (var 0 ⊗ var 1) (of_≡ e)) unfold follows in tt)
+    sec : sech (Q.neg q) ≡ sech q
+    sec = one _ _ (cosh (rat q)) (ap (λ x. sech (Q.neg q) * x) (sym c) ∙ sech-is (Q.neg q)) (sech-is q)
+    csc : csch (Q.neg q) ≡ neg (csch q)
+    csc = opposite _ _ _ _ (csch-is q n) (csch-is (Q.neg q) m) s
+    left : (a b : ℝ) → neg a * b ≡ neg (a * b)
+    left = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    right : (a b : ℝ) → a * neg b ≡ neg (a * b)
+    right = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    go : (f : trig-Wave) → hyper f (Q.neg q) ≡ signed (is_even f) (hyper f q)
+    go Sine = s
+    go Cosine = c
+    go Tangent = ap₂ ◌*◌ s sec ∙ left _ _
+    go Cotangent = ap₂ ◌*◌ c csc ∙ right _ _
+    go Secant = sec
+    go Cosecant = csc
+
+-- **The function of `± q` from that of `q`.**
+pub hyper-signed : (positive : Bool) (f : trig-Wave) (q : ℚ) → ¬ (q ≡ Q.𝟘) → signed (sign-out positive f) (hyper f q) ≡ hyper f (Big.signed positive q)
+hyper-signed positive f q n = go positive (is_even f) (hyper-neg f q n)
+  where
+    go : (p e : Bool) → hyper f (Q.neg q) ≡ signed e (hyper f q) → signed (cond e true p) (hyper f q) ≡ hyper f (Big.signed p q)
+    go true true _ = refl
+    go true false _ = refl
+    go false true h = sym h
+    go false false h = sym h
+
+-- **No result is a float**, for a number other than 0.
+pub no-float : (positive : Bool) (f : trig-Wave) (n d p : ℕ) → 1 ≤ₙ n → 1 ≤ₙ d → IsFloatVal p (some (fin (hyper f (Big.signed positive (n // d))))) → ⊥
+no-float positive f n d p np dp h =
+    let ne = nonzero n d np dp in
+    never-signed (sign-out positive f) (hyper f (n // d)) p (hyper-apart f (n // d) ne) (subst⁻¹ (λ z. IsFloatVal p (some (fin z))) (hyper-signed positive f (n // d) ne) h)

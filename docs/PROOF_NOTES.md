@@ -2818,3 +2818,14 @@ the Toom-3 notes:
 - **Local predicates need types**: `let G = λ (v : Option (Ext ℝ)) (x : FloatModel × Ordering). …`. And in a transport from one variant of a float to another, write both floats
   (`put {y = infinity s}`), or the checker takes the first constructor that it meets.
 - **Write one generator for the forms.** 21 files with 5,300 lines come from one script with the ranges and special values as data, and passed their first trial.
+
+## The hyperbolic functions (2026-12-30)
+
+- **One proof can serve two functions that differ in signs.** The integrals behind the irrationality of `cos q` took a sign as an argument, and gave `cosh q` with no new analysis. `sinh`, `tanh` and
+  the reciprocals follow by algebra: `cosh 2x = cosh² x + sinh² x` and `cosh² x − sinh² x = 1`.
+- **Prove the numbers before the code.** All bounds on a try were lemmas about `ℕ` and `ℝ` before `hyperbolic.rt` had a contract, each with the expression that the code computes as its conclusion.
+  The proofs of the code were then only equations between steps, and 900 lines of them passed after a few trials.
+- **Dead code shows itself in the goals.** After `e > 64` a float can't be longer than its significand, and the branch for it had no open goal, because its facts contradict each other. It went.
+- **Reuse the shape of a file.** The entry points have the same steps as the trigonometric ones, so their proofs came from `proofs/TrigEntry.antt` by renaming, and only infinity, the far case and
+  the loop for two functions were new. This works only if the code keeps the names of its variables.
+- **A tactic may have closed a goal that you prove by hand.** Then the module `needs` has no goal of that name, and the error is about scope. Delete the answer.
