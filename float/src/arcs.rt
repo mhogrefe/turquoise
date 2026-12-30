@@ -1,0 +1,757 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The inverse trigonometric functions and the angle of a point, for floats and rational numbers, in radians and in parts of a turn, correctly
+//! rounded in every mode (`specs/Arcs.antt`).
+//!
+//! * Every value is `± (h π/2 ± φ)` for an `h` from 0 to 2 and an angle `φ` from 0 to 45 degrees whose tangent, sine or cosine is a fraction
+//!   `p / Q ≤ 1`: `arc_tangent` and `arc_sine` find that place. A sine above the root of 1/2 is turned into the cosine of the rest.
+//! * `arc_part` answers what needs no loop: 45 and 30 degrees (`arc_twelfths`), an angle so small that the result is next to `p / Q`, and one that
+//!   is so small beside `h` quarter turns of a whole length that the result is next to those.
+//! * `arc_loop` tries more and more bits: the tangent of `φ` by one division, after one square root if a sine or a cosine is given, its angle by
+//!   `atan_fixed`, the quarter turns, and one product and one division for the unit. The loop ends because no other angle is a rational number,
+//!   in radians or in parts of a turn (`lemmas/ArcApart.antt`).
+
+use base::arithmetic::{DivRem, FloorSqrt, SaturatingSub};
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use natural::Natural;
+use rational::Rational;
+
+use crate::Float;
+use crate::arc_fixed::atan_fixed;
+use crate::quarter_turns::pi_to;
+use crate::trig::Wave;
+use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
+ghost { from Rattle.float.specs.Arcs use along_axis, angle, angle_zero, arc, arc_at_zero, arc_sign, arcsine, direction, flipped, in_unit, inverse, inverse_zero, rational_angle, rational_inverse, rational_inverse_zero };
+ghost { from Rattle.float.specs.Lemmas.ArcForms use beyond, side_above, side_half, sine_of, tangent_side };
+ghost { from Rattle.float.specs.Trig use same };
+ghost { from Rattle.rational.specs.Value use negative as specs_negative };
+ghost { from native.Rat use ℚ, inv, ◌*◌ as ◌*ℚ◌, ◌//◌ };
+ghost { from reals.Analysis.Atan use atan };
+ghost { from std.Bool use not };
+ghost { from Rattle.float.specs.Lemmas.ArcApart use arc_regular, measured, placed, root, slope };
+ghost { from Rattle.float.specs.Lemmas.ArcLegs use Legged, Sized, Special, fall, leg-low as leg_low, leg-top as leg_top, rise };
+ghost { from Rattle.float.specs.Lemmas.Settles use Apart, Near };
+ghost { from Rattle.float.specs.Lemmas.ArcExact use Beside, twelfths, twelfths_tries };
+ghost { from Rattle.float.specs.Lemmas.ArcTry use Quadrant, Unit_length, arc_scale, arc_target, arc_tries, raised-by as raised_by, unit_bits };
+ghost { from Rattle.float.specs.Lemmas.ArcValues use fraction, special-count as count_of };
+ghost { from Rattle.float.types use Cosine, Sine, Tangent };
+ghost { from RattleIntegers.Integer use ◌<ℤ◌, negsuc, pos };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from std.Option use none, some };
+
+/// The function of `1 / x` that is `f` of `x`.
+#[total]
+fn of_reciprocal(f: Wave) -> Wave
+    ensures { result ≡ flipped f }
+{
+    match f {
+        Wave::Sine => Wave::Cosecant,
+        Wave::Cosine => Wave::Secant,
+        Wave::Tangent => Wave::Cotangent,
+        Wave::Cotangent => Wave::Tangent,
+        Wave::Secant => Wave::Cosine,
+        Wave::Cosecant => Wave::Sine,
+    }
+}
+
+#[total]
+fn is_cosine(f: Wave) -> bool
+    ensures { result ≡ true ↔ f ≡ Cosine }
+{
+    match f {
+        Wave::Cosine => true,
+        _ => false,
+    }
+}
+
+#[total]
+fn is_tangent(f: Wave) -> bool
+    ensures { result ≡ true ↔ f ≡ Tangent }
+{
+    match f {
+        Wave::Tangent => true,
+        _ => false,
+    }
+}
+
+/// `2^s p / (q 2^e)`, rounded down.
+#[total]
+fn scaled_ratio(p: &Natural, q: &Natural, e: u64, s: u64) -> Natural
+    requires den_pos { 1 ≤ q.now }
+    ensures { result ≡ p.now * 2 ^ s / (q.now * 2 ^ e) }
+{
+    let p = if s >= e { p << (s - e) } else { p >> (e - s) };
+    if q == &Natural::Small(1) { p } else { p / q }
+}
+
+/// About `2^s p / √(Q² − p²)`: the tangent of the angle whose sine is `p / Q`.
+#[total]
+fn tangent_of_sine(p: &Natural, long: &Natural, lift: u64, w: u64, s: u64) -> Natural
+    requires leg { Legged Sine p.now long.now }
+    requires sized { Sized (leg_top Sine p.now long.now) (leg_low Sine p.now long.now) lift }
+    requires s_high { s ≤ w + lift }
+    requires s_small { s < 2 ^ 55 }
+    requires w_small { w < 2 ^ 55 }
+    ensures { Near (root (leg_top Sine p.now long.now) (leg_low Sine p.now long.now)) 1 1 s result }
+{
+    let square = (long - p) * (long + p);
+    let bits = long.significant_bits();
+    let k = if bits < w as u128 + 4 { w + 4 - bits as u64 } else { 0 };
+    let r = (square << (2 * k)).floor_sqrt();
+    (p << (s + k)) / r
+}
+
+/// About `2^s √(Q² − p²) / p`: the tangent of the angle whose cosine is `p / Q`.
+#[total]
+fn tangent_of_cosine(p: &Natural, long: &Natural, s: u64) -> Natural
+    requires leg { Legged Cosine p.now long.now }
+    requires s_small { s < 2 ^ 55 }
+    ensures { Near (root (leg_top Cosine p.now long.now) (leg_low Cosine p.now long.now)) 0 2 s result }
+{
+    let square = (long - p) * (long + p);
+    let bits = p.significant_bits();
+    let k = if bits < s as u128 + 1 { s + 1 - bits as u64 } else { 0 };
+    let r = (square << (2 * k)).floor_sqrt();
+    (r << (s - k)) / p
+}
+
+/// About `2^s` times the angle from 0 to 45 degrees whose tangent, sine or cosine (`leg`) is `p / (q 2^e)`. The angle has about `lift`
+/// zeros after its point, and is wanted to `w` bits.
+#[total]
+fn arc_angle(leg: Wave, p: &Natural, q: &Natural, e: u64, lift: u64, w: u64, s: u64) -> Natural
+    requires legged { Legged leg p.now (q.now * 2 ^ e) }
+    requires sized { Sized (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)) lift }
+    requires w_low { 64 ≤ w }
+    requires s_low { w ≤ s }
+    requires s_high { s ≤ w + lift }
+    requires s_small { s < 2 ^ 55 }
+    requires lift_small { lift < 2 ^ 55 }
+    ensures { Near (slope (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e))) 256 256 s result }
+{
+    let small = 2 * lift >= w + 5;
+    let t = match leg {
+        Wave::Cosine => tangent_of_cosine(p, &(q << e), s),
+        Wave::Sine => if small { scaled_ratio(p, q, e, s) } else { tangent_of_sine(p, &(q << e), lift, w, s) },
+        _ => scaled_ratio(p, q, e, s),
+    };
+    if small {
+        return t;
+    }
+    let one = Natural::Small(1) << s;
+    if t <= one { atan_fixed(&t, s) } else { atan_fixed(&one, s) }
+}
+
+/// About how many zeros the angle has after its point.
+#[total]
+fn arc_lift(leg: Wave, p: &Natural, q: &Natural, e: u64) -> u128
+    requires legged { Legged leg p.now (q.now * 2 ^ e) }
+    requires e_small { e < 2 ^ 63 }
+    ensures sized { Sized (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)) result }
+{
+    let long = q.significant_bits() + e as u128;
+    match leg {
+        Wave::Cosine => {
+            let whole = q << e;
+            (long - (&whole - p).significant_bits()) / 2
+        }
+        _ => long - p.significant_bits(),
+    }
+}
+
+/// `p / (q 2^e)` as `m / 2^g`, if it is found to be such a number.
+#[total]
+fn dyadic(p: &Natural, q: &Natural, e: u64) -> Option<(Natural, u64)>
+    requires den_pos { 1 ≤ q.now }
+    requires e_small { e < 2 ^ 63 }
+    ensures { (m g : ℕ) → result ≡ Some (m, g) → (m * (q.now * 2 ^ e) ≡ p.now * 2 ^ g) × (g < 2 ^ 63 + 2 ^ 60) }
+{
+    let low = match q.trailing_zeros() {
+        Some(low) => low,
+        None => 0,
+    };
+    if low >= 1 << 60 {
+        return None;
+    }
+    let g = e + low as u64;
+    if low + 1 == q.significant_bits() {
+        return Some((p.clone(), g));
+    }
+    let (m, r) = p.div_rem(&(q >> low as u64));
+    if r == Natural::Small(0) { Some((m, g)) } else { None }
+}
+
+/// `n / d · 2^k` as `p / (q 2^e)`.
+#[total]
+fn lower_ratio(n: &Natural, d: &Natural, k: i128) -> (Natural, Natural, u64)
+    requires k_small { (negsuc (2 ^ 62) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+    ensures top { result.0 ≡ n.now * 2 ^ rise k }
+    ensures bottom { result.1 * 2 ^ result.2 ≡ d.now * 2 ^ fall k }
+    ensures small { result.2 < 2 ^ 63 }
+{
+    if k > 0 { (n << (k as u64), d.clone(), 0) } else { (n.clone(), d.clone(), (-k) as u64) }
+}
+
+/// How `n 2^k` compares with `d`.
+#[total]
+fn compare_scaled(n: &Natural, d: &Natural, k: i128) -> Ordering
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires k_small { (negsuc (2 ^ 62) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+    ensures less { result ≡ Less → n.now * 2 ^ rise k < d.now * 2 ^ fall k }
+    ensures equal { result ≡ Equal → n.now * 2 ^ rise k ≡ d.now * 2 ^ fall k }
+    ensures greater { result ≡ Greater → d.now * 2 ^ fall k < n.now * 2 ^ rise k }
+{
+    let a = n.significant_bits() as i128 + k;
+    let b = d.significant_bits() as i128;
+    if a < b {
+        Ordering::Less
+    } else if a > b {
+        Ordering::Greater
+    } else if k > 0 {
+        (n << (k as u64)).cmp(d)
+    } else {
+        n.cmp(&(d << ((-k) as u64)))
+    }
+}
+
+/// 3 for 45 degrees and 2 for 30 degrees, which is how many twelfths of a half turn that is, and 0 for any other angle.
+#[total]
+fn special_count(leg: Wave, p: &Natural, q: &Natural, e: u64, lift: u128) -> u64
+    requires legged { Legged leg p.now (q.now * 2 ^ e) }
+    requires sized { Sized (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)) lift }
+    ensures special { result ≢ 0 → Special leg p.now (q.now * 2 ^ e) × (result ≡ count_of leg) }
+    ensures other { result ≡ 0 → Special leg p.now (q.now * 2 ^ e) → ⊥ }
+{
+    if lift > 2 {
+        return 0;
+    }
+    match leg {
+        Wave::Tangent => if p == &(q << e) { 3 } else { 0 },
+        Wave::Sine => if &(p << 1u64) == &(q << e) { 2 } else { 0 },
+        _ => 0,
+    }
+}
+
+/// By which power of 2 a try multiplies the result.
+#[total]
+fn arc_shift(half: u64, lift: u64, unit: Option<u64>) -> i128
+    requires unit_length { Unit_length unit }
+    ensures { result ≡ arc_scale unit half lift (unit_bits unit) }
+{
+    let up = if half == 0 { lift } else { 0 };
+    match unit {
+        None => up as i128,
+        Some(u) => up as i128 + 3 - (64 - u.leading_zeros() as i128),
+    }
+}
+
+/// One try: about `2^w` times the angle `half π/2 ± φ`, in the unit, times that power of 2.
+#[total]
+fn arc_try(half: u64, above: bool, leg: Wave, p: &Natural, q: &Natural, e: u64, lift: u64, unit: Option<u64>, w: u64) -> Natural
+    requires quadrant { Quadrant half above }
+    requires legged { Legged leg p.now (q.now * 2 ^ e) }
+    requires sized { Sized (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)) lift }
+    requires unit_length { Unit_length unit }
+    requires w_low { 64 ≤ w }
+    requires w_small { w < 2 ^ 54 }
+    requires lift_small { lift < 2 ^ 54 }
+    ensures { Near (arc_target unit half above (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)) lift (unit_bits unit)) (2 ^ 33) (2 ^ 33) w result }
+{
+    let up = if half == 0 { lift } else { 0 };
+    let part = arc_angle(leg, p, q, e, lift, w, w + up);
+    let pi = if half > 0 || unit.is_some() { pi_to(w) } else { Natural::Small(0) };
+    let angle = if half == 0 {
+        part
+    } else {
+        let quarters = if half == 1 { &pi >> 1u64 } else { pi.clone() };
+        if above { quarters + part } else { quarters.saturating_sub(part) }
+    };
+    match unit {
+        None => angle,
+        Some(u) => ((angle * Natural::from(u)) << (w + 3 - (64 - u.leading_zeros() as u64))) / (pi << 1u64),
+    }
+}
+
+/// Whether `p / Q`, for `Q = q 2^e`, is more than the root of 1/2, so that its angle is better found from the cosine than from the sine.
+#[total]
+fn near_one(p: &Natural, q: &Natural, e: u64) -> bool
+    requires less { p.now < q.now * 2 ^ e }
+    requires den_pos { 1 ≤ q.now }
+    ensures yes { result ≡ true → (q.now * 2 ^ e) * (q.now * 2 ^ e) ≤ 2 * (p.now * p.now) }
+    ensures no { result ≡ false → 2 * (p.now * p.now) ≤ (q.now * 2 ^ e) * (q.now * 2 ^ e) }
+{
+    if p.significant_bits() + 1 < q.significant_bits() + e as u128 {
+        return false;
+    }
+    let long = q << e;
+    (p * p) << 1u64 > &long * &long
+}
+
+/// `asin x`, or (`other`) `acos x`, or `π` less it (`turned`), as `half π/2 ± φ`, for the angle `φ` whose cosine (`near`) or sine is `x`.
+#[total]
+fn sine_place(near: bool, other: bool, turned: bool) -> (u64, bool)
+    ensures { result ≡ (side_half near other turned, side_above near other turned) }
+{
+    if near {
+        if !other {
+            (1, false)
+        } else if turned {
+            (2, false)
+        } else {
+            (0, true)
+        }
+    } else if other {
+        (1, turned)
+    } else {
+        (0, true)
+    }
+}
+
+/// Whether the function has no value at `± n/d 2^k`.
+#[total]
+fn outside(f: Wave, n: &Natural, d: &Natural, k: i128) -> bool
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires k_small { (negsuc (2 ^ 62 - 1) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+    ensures { result ≡ beyond f (n.now * 2 ^ rise k) (d.now * 2 ^ fall k) }
+{
+    match f {
+        Wave::Sine | Wave::Cosine => compare_scaled(n, d, k) == Ordering::Greater,
+        Wave::Cosecant | Wave::Secant => compare_scaled(d, n, -k) == Ordering::Greater,
+        _ => false,
+    }
+}
+
+/// The sign that a result of 0 has, for an operand of the sign `s`.
+#[total]
+fn zero_sign(f: Wave, s: bool) -> bool
+    ensures { result ≡ arc_sign f s }
+{
+    match f {
+        Wave::Cosine | Wave::Secant => true,
+        _ => s,
+    }
+}
+
+impl Float {
+    /// A number (`sign`), or its negative, that is at most `m 2^k` (`below`), or at least that, and within `2^(k − prec − 2)` of it, rounded to
+    /// `prec` bits by `rm`.
+    fn round_beside<level l>(sign: bool, below: bool, m: &Natural, k: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires m_pos { 1 ≤ m.now }
+        requires k_small { (negsuc (2 ^ 62) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+        ensures { (y : ℝ) (zs : Bool) → Apart y → Beside below m.now k (prec + 2) y → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign y))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let s = prec as u128 + 2;
+        let long = m << s;
+        let c = if below { long - Natural::Small(1) } else { long };
+        let j = c.significant_bits() - (prec as u128 + 1);
+        Float::round_signed_cell(sign, c >> j, k - s as i128 + j as i128, prec, rm)
+    }
+
+    /// `k π/12`, or its negative, in the unit.
+    fn arc_twelfths<level l>(sign: bool, k: u64, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires k_low { 1 ≤ k }
+        requires k_high { k ≤ 12 }
+        requires unit_length { Unit_length unit }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (specs.Ln.signed sign (measured unit (twelfths k))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign (measured unit (twelfths k))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if let Some(u) = unit {
+            return Float::round_ratio(sign, &(Natural::from(u) * Natural::from(k)), &Natural::Small(24), 0, prec, rm);
+        }
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= TOO_MANY_BITS / 4 {
+                out_of_memory();
+            }
+            let x = pi_to(long as u64) * Natural::Small(k) / Natural::Small(12);
+            if let Some(r) = Float::settle(sign, &x, guard, 0, prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// `half π/2 ± φ`, or its negative, in the unit, for an angle `φ` of about `2^(−lift)` that isn't one of the exact cases.
+    fn arc_loop<level l>(sign: bool, half: u64, above: bool, leg: Wave, p: &Natural, q: &Natural, e: u64, lift: u64, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires quadrant { Quadrant half above }
+        requires legged { Legged leg p.now (q.now * 2 ^ e) }
+        requires sized { Sized (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)) lift }
+        requires regular { arc_regular unit (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)) ≡ true }
+        requires unit_length { Unit_length unit }
+        requires lift_small { lift < 2 ^ 54 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs
+              (some (fin (specs.Ln.signed sign (measured unit (placed half above (slope (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)))))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let t = arc_shift(half, lift, unit);
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= TOO_MANY_BITS / 4 {
+                out_of_memory();
+            }
+            let x = arc_try(half, above, leg, p, q, e, lift, unit, long as u64);
+            if let Some(r) = Float::settle(sign, &x, guard, t, prec, rm) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+
+    /// `half π/2 ± φ`, or its negative, in the unit, for the angle `φ` from 0 to 45 degrees whose tangent, sine or cosine (`leg`) is
+    /// `p / (q 2^e)`.
+    fn arc_part<level l>(sign: bool, half: u64, above: bool, leg: Wave, p: &Natural, q: &Natural, e: u64, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires quadrant { Quadrant half above }
+        requires far { half ≡ 2 → above ≡ false }
+        requires legged { Legged leg p.now (q.now * 2 ^ e) }
+        requires den_pos { 1 ≤ q.now }
+        requires e_small { e < 2 ^ 63 }
+        requires unit_length { Unit_length unit }
+        requires prec_pos { 1 ≤ prec }
+        requires exact {
+            specs.Range.allows_exact prec rm
+              (some (fin (specs.Ln.signed sign (measured unit (placed half above (slope (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e))))))))
+        }
+        ensures {
+            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs
+              (some (fin (specs.Ln.signed sign (measured unit (placed half above (slope (leg_top leg p.now (q.now * 2 ^ e)) (leg_low leg p.now (q.now * 2 ^ e)))))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let lift = arc_lift(leg, p, q, e);
+        let count = special_count(leg, p, q, e, lift);
+        if count != 0 {
+            return Float::arc_twelfths(sign, if above { 6 * half + count } else { 6 * half - count }, unit, prec, rm);
+        }
+        match unit {
+            None => {
+                if half == 0 && !is_cosine(leg) && lift >= prec as u128 + 4 {
+                    if let Some((m, g)) = dyadic(p, q, e) {
+                        let w = m.significant_bits();
+                        let fits = if w > prec as u128 + 2 { w } else { prec as u128 + 2 };
+                        if g <= 1 << 62 && g as u128 >= w + fits + 1 {
+                            return Float::round_next_to(sign, is_tangent(leg), &m, w as u64, -(g as i128), prec, rm);
+                        }
+                    }
+                }
+            }
+            Some(u) => {
+                if half > 0 && lift >= prec as u128 + 68 {
+                    return Float::round_beside(sign, !above, &(Natural::from(u) * Natural::Small(half)), -2, prec, rm);
+                }
+            }
+        }
+        if lift >= TOO_MANY_BITS / 4 {
+            out_of_memory();
+        }
+        Float::arc_loop(sign, half, above, leg, p, q, e, lift as u64, unit, prec, rm)
+    }
+
+    /// `atan (n/d 2^k)`, or (`turned`) `π` less it, or the negative, in the unit.
+    fn arc_tangent<level l>(sign: bool, turned: bool, n: &Natural, d: &Natural, k: i128, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires k_small { (negsuc (2 ^ 62 - 1) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+        requires unit_length { Unit_length unit }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (specs.Ln.signed sign (measured unit (tangent_side turned (atan (fraction (n.now * 2 ^ rise k) (d.now * 2 ^ fall k)))))))) }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign (measured unit (tangent_side turned (atan (fraction (n.now * 2 ^ rise k) (d.now * 2 ^ fall k)))))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match compare_scaled(n, d, k) {
+            Ordering::Greater => {
+                let (p, q, e) = lower_ratio(d, n, -k);
+                Float::arc_part(sign, 1, turned, Wave::Tangent, &p, &q, e, unit, prec, rm)
+            }
+            _ => {
+                let (p, q, e) = lower_ratio(n, d, k);
+                Float::arc_part(sign, if turned { 2 } else { 0 }, !turned, Wave::Tangent, &p, &q, e, unit, prec, rm)
+            }
+        }
+    }
+
+    /// `asin`, or (`other`) `acos`, or `π` less it (`turned`), of `n/d 2^k`, or the negative, in the unit.
+    fn arc_sine<level l>(sign: bool, other: bool, turned: bool, n: &Natural, d: &Natural, k: i128, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires k_small { (negsuc (2 ^ 62 - 1) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+        requires unit_length { Unit_length unit }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (in_unit unit (sine_of sign other turned (arcsine ((n.now * 2 ^ rise k) // (d.now * 2 ^ fall k))))) }
+        ensures { (zs : Bool) → (other ≡ true → zs ≡ true) → specs.Range.FitsVal {R = ℝ} prec rm zs (in_unit unit (sine_of sign other turned (arcsine ((n.now * 2 ^ rise k) // (d.now * 2 ^ fall k))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match compare_scaled(n, d, k) {
+            Ordering::Greater => (Float::NaN, Ordering::Equal),
+            Ordering::Equal => {
+                if other && !turned { (Float::Zero(true), Ordering::Equal) } else { Float::arc_twelfths(sign, if other { 12 } else { 6 }, unit, prec, rm) }
+            }
+            Ordering::Less => {
+                let (p, q, e) = lower_ratio(n, d, k);
+                let near = near_one(&p, &q, e);
+                let (half, above) = sine_place(near, other, turned);
+                Float::arc_part(sign, half, above, if near { Wave::Cosine } else { Wave::Sine }, &p, &q, e, unit, prec, rm)
+            }
+        }
+    }
+
+    /// The function `f` of `n/d 2^k`, or of its negative, in the unit.
+    fn arc_fraction<level l>(f: Wave, positive: bool, n: &Natural, d: &Natural, k: i128, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires k_small { (negsuc (2 ^ 62 - 1) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (in_unit unit (arc f (Big.signed positive ((n.now // d.now) *ℚ pow2 k)))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (arc_sign f positive) (in_unit unit (arc f (Big.signed positive ((n.now // d.now) *ℚ pow2 k)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if unit == Some(0) {
+            return if outside(f, n, d, k) { (Float::NaN, Ordering::Equal) } else { (Float::Zero(zero_sign(f, positive)), Ordering::Equal) };
+        }
+        match f {
+            Wave::Tangent => Float::arc_tangent(positive, false, n, d, k, unit, prec, rm),
+            Wave::Cotangent => Float::arc_tangent(positive, false, d, n, -k, unit, prec, rm),
+            Wave::Sine => Float::arc_sine(positive, false, false, n, d, k, unit, prec, rm),
+            Wave::Cosine => Float::arc_sine(true, true, !positive, n, d, k, unit, prec, rm),
+            Wave::Cosecant => Float::arc_sine(positive, false, false, d, n, -k, unit, prec, rm),
+            Wave::Secant => Float::arc_sine(true, true, !positive, d, n, -k, unit, prec, rm),
+        }
+    }
+
+    /// `k` twelfths of a half turn, or the negative, or 0 if a turn has no length.
+    fn arc_exact<level l>(sign: bool, k: u64, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires k_low { 1 ≤ k }
+        requires k_high { k ≤ 12 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (specs.Ln.signed sign (measured unit (twelfths k))))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm sign (some (fin (specs.Ln.signed sign (measured unit (twelfths k))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if unit == Some(0) {
+            return (Float::Zero(sign), Ordering::Equal);
+        }
+        Float::arc_twelfths(sign, k, unit, prec, rm)
+    }
+
+    /// The function `f` of `±0`.
+    fn arc_zero<level l>(f: Wave, s: bool, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (in_unit unit (arc_at_zero f s)) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (arc_sign f s) (in_unit unit (arc_at_zero f s)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match f {
+            Wave::Tangent => (Float::Zero(s), Ordering::Equal),
+            Wave::Sine => (Float::Zero(s), Ordering::Equal),
+            Wave::Cotangent => Float::arc_exact(s, 6, unit, prec, rm),
+            Wave::Cosine => Float::arc_exact(true, 6, unit, prec, rm),
+            _ => (Float::NaN, Ordering::Equal),
+        }
+    }
+
+    /// The function `f` of a finite float other than 0.
+    fn arc_finite<level l>(f: Wave, sign: bool, e: i64, p: u64, m: &Natural, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires exact { specs.Range.allows_exact prec rm (in_unit unit (arc f (Big.finite_value sign e p m.now))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (arc_sign f sign) (in_unit unit (arc f (Big.finite_value sign e p m.now))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if p as u128 >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let width = p + (64 - p % 64) % 64;
+        Float::arc_fraction(f, sign, m, &Natural::Small(1), e as i128 - width as i128, unit, prec, rm)
+    }
+
+    /// The function `f` of every float.
+    pub(crate) fn arc_of_float<level l>(f: Wave, x: &Float, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (inverse f unit x.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (inverse_zero f x.now) (inverse f unit x.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match x {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => Float::arc_zero(of_reciprocal(f), *s, unit, prec, rm),
+            Float::Zero(s) => Float::arc_zero(f, *s, unit, prec, rm),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::arc_finite(f, *sign, *e, *p, m, unit, prec, rm),
+        }
+    }
+
+    /// The function `f` of every rational number.
+    pub(crate) fn arc_of_rational<level l>(f: Wave, x: &Rational, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_inverse f unit x.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (rational_inverse_zero f x.now) (rational_inverse f unit x.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (sign, n, d) = x.sign_and_parts_ref();
+        if n == &Natural::Small(0) {
+            return Float::arc_zero(f, true, unit, prec, rm);
+        }
+        Float::arc_fraction(f, sign, n, d, 0, unit, prec, rm)
+    }
+
+    /// The angle of a point with the sign `s` of `y` on the `x`-axis, on the side `r`.
+    fn on_axis<level l>(s: bool, r: bool, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (in_unit unit (some (along_axis s r))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm s (in_unit unit (some (along_axis s r))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if r { (Float::Zero(s), Ordering::Equal) } else { Float::arc_exact(s, 12, unit, prec, rm) }
+    }
+
+    /// The angle of a point with coordinates of the signs `r` and `s`, whose quotient is `n/d 2^k`.
+    fn arc_direction<level l>(s: bool, r: bool, n: &Natural, d: &Natural, k: i128, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires k_small { (negsuc (2 ^ 62 - 1) <ℤ k) × (k <ℤ pos (2 ^ 62)) }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { (y x : ℚ) × (y *ℚ inv x ≡ Big.signed (same s r) ((n.now // d.now) *ℚ pow2 k)) × specs.Range.allows_exact prec rm (in_unit unit (some (direction s r y x))) }
+        ensures {
+            (y x : ℚ) → y *ℚ inv x ≡ Big.signed (same s r) ((n.now // d.now) *ℚ pow2 k)
+            → specs.Range.FitsVal {R = ℝ} prec rm s (in_unit unit (some (direction s r y x))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if unit == Some(0) {
+            return (Float::Zero(s), Ordering::Equal);
+        }
+        Float::arc_tangent(s, !r, n, d, k, unit, prec, rm)
+    }
+
+    /// The angle of a point with two finite coordinates other than 0.
+    fn arc_of_finite_point<level l>(s: bool, e: i64, p: u64, m: &Natural, r: bool, f: i64, o: u64, n: &Natural, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires range_y { specs.Value.InRange e }
+        requires aligned_y { Big.Aligned p m.now }
+        requires range_x { specs.Value.InRange f }
+        requires aligned_x { Big.Aligned o n.now }
+        requires exact { specs.Range.allows_exact prec rm (in_unit unit (some (direction s r (Big.finite_value s e p m.now) (Big.finite_value r f o n.now)))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm s (in_unit unit (some (direction s r (Big.finite_value s e p m.now) (Big.finite_value r f o n.now)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if p as u128 >= TOO_MANY_BITS || o as u128 >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let a = p + (64 - p % 64) % 64;
+        let b = o + (64 - o % 64) % 64;
+        Float::arc_direction(s, r, m, n, (e as i128 - a as i128) - (f as i128 - b as i128), unit, prec, rm)
+    }
+
+    /// The angle of every point with floats for coordinates.
+    pub(crate) fn arc_of_point<level l>(y: &Float, x: &Float, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (angle unit y.now x.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (angle_zero y.now) (angle unit y.now x.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match y {
+            Float::NaN => (Float::NaN, Ordering::Equal),
+            Float::Infinity(s) => match x {
+                Float::NaN => (Float::NaN, Ordering::Equal),
+                Float::Infinity(r) => Float::arc_exact(*s, if *r { 3 } else { 9 }, unit, prec, rm),
+                Float::Zero(_) => Float::arc_exact(*s, 6, unit, prec, rm),
+                Float::Finite { .. } => Float::arc_exact(*s, 6, unit, prec, rm),
+            },
+            Float::Zero(s) => match x {
+                Float::NaN => (Float::NaN, Ordering::Equal),
+                Float::Infinity(r) => Float::on_axis(*s, *r, unit, prec, rm),
+                Float::Zero(r) => Float::on_axis(*s, *r, unit, prec, rm),
+                Float::Finite { sign: r, .. } => Float::on_axis(*s, *r, unit, prec, rm),
+            },
+            Float::Finite { sign: s, exponent: e, precision: p, significand: m, .. } => match x {
+                Float::NaN => (Float::NaN, Ordering::Equal),
+                Float::Infinity(r) => Float::on_axis(*s, *r, unit, prec, rm),
+                Float::Zero(_) => Float::arc_exact(*s, 6, unit, prec, rm),
+                Float::Finite { sign: r, exponent: f, precision: o, significand: n, .. } => Float::arc_of_finite_point(*s, *e, *p, m, *r, *f, *o, n, unit, prec, rm),
+            },
+        }
+    }
+
+    /// The angle of every point with rational coordinates.
+    pub(crate) fn arc_of_rationals<level l>(y: &Rational, x: &Rational, unit: Option<u64>, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_angle unit y.now x.now) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm (not (specs_negative y.now)) (rational_angle unit y.now x.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (s, a, b) = y.sign_and_parts_ref();
+        let (r, c, d) = x.sign_and_parts_ref();
+        if a == &Natural::Small(0) {
+            return Float::on_axis(true, r, unit, prec, rm);
+        }
+        if c == &Natural::Small(0) {
+            return Float::arc_exact(s, 6, unit, prec, rm);
+        }
+        Float::arc_direction(s, r, &(a * d), &(b * c), 0, unit, prec, rm)
+    }
+}

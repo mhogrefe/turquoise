@@ -2805,3 +2805,16 @@ the Toom-3 notes:
 - **`in-Cosine` becomes `in-Cosine-wave`** when a function matches the same value twice. Adding a `match` above another renames the facts of the one below.
 - **Repeat timings before believing them.** For some minutes the machine took twice as long for everything from 8,192 bits on. Interleave the runs of the two programs and take the best of
   three.
+
+## The inverse trigonometric functions (2026-12-30)
+
+- **One normal form for 42 functions.** `± (h π/2 ± φ)` with `φ` from a table of three legs. All the analysis is about that form, once. What is left for each function is an
+  equation between its spec and the form (`lemmas/ArcForms.antt`, `ArcPoints.antt`), with no bounds in it.
+- **Let the code's choice be a function of the lemma's.** `sine_place` returns exactly `(side_half …, side_above …)`. With the same choice written as `if`s inside the caller, its goals
+  had 8 nested cases; with the function, one equation.
+- **A `requires` that has to hold for `−k` too should be symmetric.** `negsuc (2 ^ 62) < k < 2 ^ 62` is not: the call with `−k` needs a goal that is false for one `k`. The trial said so at once.
+- **An operand that a caller has lost can come back as a witness.** `arc_direction` gets signs and a fraction, and its result is about the two rational numbers `y` and `x`. Its contract
+  quantifies over all `y` and `x` with that quotient; the `requires` for `Exact` is a pair of them with the proof.
+- **Local predicates need types**: `let G = λ (v : Option (Ext ℝ)) (x : FloatModel × Ordering). …`. And in a transport from one variant of a float to another, write both floats
+  (`put {y = infinity s}`), or the checker takes the first constructor that it meets.
+- **Write one generator for the forms.** 21 files with 5,300 lines come from one script with the ranges and special values as data, and passed their first trial.

@@ -1,0 +1,150 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The arctangent of a number from 0 to 1, in fixed point, by Newton's method from the sine and the cosine.
+//!
+//! * The first 60 bits come from a table of `atan (i / 64)` and five terms of the series.
+//! * A step goes from an angle `θ` near `atan t` to `θ + atan ((t cos θ − sin θ) / (cos θ + t sin θ))`. What is added is so small that four terms
+//!   of the series give 9 times as many bits as `θ` had. The sine and the cosine are of `sin_cos_fixed`, so an arctangent takes little more time
+//!   than they do.
+//!
+//! The functions promise real error bounds; `lemmas/ArcFixed.antt` has the numbers.
+
+use base::arithmetic::{SaturatingSub, Square};
+use natural::Natural;
+
+use crate::sin_cos_fixed::sin_cos_fixed;
+
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Analysis.Atan use atan };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+
+/// `2^64 · atan(i / 64)`, rounded down. The checker computes the table again.
+static ATAN: [u64; 64] = [
+    0, 288206923339027286, 576273212193474858, 864058643390993660,
+    1151423813380928739, 1438230540579085675, 1724342258866654860, 2009624399481127805,
+    2293944758691655110, 2577173848838262217, 2859185230529747120, 3139855824034517950,
+    3419066198157296717, 3696700835167489081, 3972648370626970632, 4246801807250975971,
+    4519058702220769989, 4789321327646181730, 5057496804145619096, 5323497207767045880,
+    5587239650712301364, 5848646336546350754, 6107644590770431853, 6364166867812058712,
+    6618150735634481721, 6869538839293058409, 7118278844866139574, 7364323365264056734,
+    7607629869472543451, 7848160576817705390, 8085882337850015283, 8320766503436501597,
+    8552788783625223586, 8781929097806270734, 9008171417640918830, 9231503604167236761,
+    9451917240418336298, 9669407460810477669, 9883972778474162101, 10095614911613803404,
+    10304338609892073371, 10510151481744904418, 10713063823443592950, 10913088450632504203,
+    11110240532985403936, 11304537432541154745, 11495998546200994284, 11684645152795307528,
+    11870500265058044196, 12053588486781936276, 12233935875367564744, 12411569809924150945,
+    12586518865029677184, 12758812690212482922, 12928481895175698065, 13095557940749583535,
+    13260073035524841075, 13422060038091995183, 13581552364787790464, 13738583902828927660,
+    13893188928696116800, 14045402031617091765, 14195258041985645908, 14342791964544658963,
+];
+
+/// The high half of a product.
+#[total]
+fn high(x: u64, y: u64) -> u64
+    ensures { result ≡ x * y / 2 ^ 64 }
+{
+    ((x as u128 * y as u128) >> 64) as u64
+}
+
+/// About `2^60 · atan(t / 2^64)`.
+#[total]
+fn first_atan(t: u64) -> u64
+    ensures { Near (atan (rat (t // 2 ^ 64))) 4 4 60 result }
+{
+    let i = t >> 58;
+    let a = i << 58;
+    // `tan (φ − atan (i / 64)) = (t − i / 64) / (1 + t i / 64)`, below 1/64
+    let den = (1u64 << 62) + high(t, a) / 4;
+    let x = (((t - a) as u128 * (1u128 << 62)) / den as u128) as u64;
+    let u = high(x, x);
+    let g = 2049638230412172401u64;
+    let g = 2635249153387078802u64.saturating_sub(high(u, g));
+    let g = 3689348814741910323u64.saturating_sub(high(u, g));
+    let g = 6148914691236517205u64.saturating_sub(high(u, g));
+    (ATAN[i as usize] + x.saturating_sub(high(x, high(u, g)))) / 16
+}
+
+/// About `2^v · atan(x / 2^v)`, for `x / 2^v` at most `2^(−r)`: `X − X³ (1/3 − X² (1/5 − X² / 7))`, without the terms that are below `2^(−v)`,
+/// and each product with the places that count.
+#[total]
+fn small_atan(x: Natural, v: u64, r: u64) -> Natural
+    requires v_high { v < 2 ^ 55 }
+    requires few { v ≤ 9 * r }
+    requires r_high { r ≤ v }
+    requires small { x * 2 ^ r ≤ 2 ^ v }
+    ensures { Near (atan (rat (x // 2 ^ v))) 16 16 v result }
+{
+    if v <= 3 * r {
+        return x;
+    }
+    let m = v - 2 * r;
+    let h = &x >> r;
+    let u = (&h).square() >> m;
+    let mut s = &(Natural::Small(1) << m) / &Natural::Small(3);
+    if v > 5 * r {
+        let k = v - 4 * r;
+        let mut i = &(Natural::Small(1) << k) / &Natural::Small(5);
+        if v > 7 * r {
+            i = i.saturating_sub(&(&u >> (4 * r)) / &Natural::Small(7));
+        }
+        s = s.saturating_sub((&(&u >> (2 * r)) * &i) >> k);
+    }
+    let e = (&(u >> r) * &(s >> r)) >> (v - 3 * r);
+    x.saturating_sub((&h * &e) >> m)
+}
+
+/// About `2^v · n / d`, for `n` near `2^v N` and `d` near `2^v D`, if `N / D` is at most `2^(-(p − 9))`: the last bits of `d` don't count.
+#[total]
+fn small_quotient(n: &Natural, d: &Natural, p: u64, v: u64) -> Natural
+    requires p_low { 60 ≤ p }
+    requires p_high { p ≤ v }
+    requires v_high { v < 2 ^ 55 }
+    requires den { 2 ^ (v - 1) ≤ d.now }
+    ensures { result ≡ n.now * 2 ^ (v - (p - 18)) / (d.now / 2 ^ (p - 18)) }
+{
+    let cut = p - 18;
+    &(n << (v - cut)) / &(d >> cut)
+}
+
+/// About `2^v · atan(t / 2^v)`, from `y`, about `2^p · atan(t / 2^v)`.
+#[total]
+fn step(t: &Natural, y: &Natural, p: u64, v: u64) -> Natural
+    requires p_low { 60 ≤ p }
+    requires p_high { p ≤ v }
+    requires v_low { 64 ≤ v }
+    requires v_high { v < 2 ^ 55 }
+    requires few { v ≤ 9 * (p - 10) }
+    requires tangent { t.now ≤ 2 ^ v }
+    requires near { Near (atan (rat (t.now // 2 ^ v))) 129 129 p y.now }
+    ensures { Near (atan (rat (t.now // 2 ^ v))) 128 128 v result }
+{
+    let y = y << (v - p);
+    let (s, c) = sin_cos_fixed(&y, v, true, true);
+    let a = (t * &c) >> v;
+    let d = c + ((t * &s) >> v);
+    if a >= s {
+        y + small_atan(small_quotient(&(a - s), &d, p, v), v, p - 10)
+    } else {
+        y.saturating_sub(small_atan(small_quotient(&(s - a), &d, p, v), v, p - 10))
+    }
+}
+
+/// About `2^w · atan(t / 2^w)`, for `t / 2^w` at most 1.
+#[total]
+pub(crate) fn atan_fixed(t: &Natural, w: u64) -> Natural
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 55 }
+    requires tangent { t.now ≤ 2 ^ w }
+    ensures { Near (atan (rat (t.now // 2 ^ w))) 128 128 w result }
+{
+    if w <= 450 {
+        let (top, _) = (t >> (w - 64)).low_u128();
+        let top = if top < 1 << 64 { top as u64 } else { u64::MAX };
+        return step(t, &Natural::Small(first_atan(top)), 60, w);
+    }
+    let p = w / 8 + 10;
+    step(t, &atan_fixed(&(t >> (w - p)), p), p, w)
+}

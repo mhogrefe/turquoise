@@ -1,0 +1,379 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One try of the loop of `src/arcs.rt`: from an angle `φ` and `π`, `h π/2 ± φ`, in radians or in parts of a turn, and how near it is. And the
+-- loop: a value that is no rational number is settled after some tries.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use pow2-add
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.float.specs.Lemmas.ArcApart use arc-apart, arc_regular, measured, per_turn, placed, root₀, slope, slope-bounds, slope₀, slope₁, turn_pos
+from Rattle.float.specs.Lemmas.ArcLegs use Sized, sized-root
+from Rattle.float.specs.Lemmas.ArcNear use near-is, near-looser, near-minus, near-over, power-split
+from Rattle.float.specs.Lemmas.Settles use Apart, Near, unit-pos
+from Rattle.float.specs.Lemmas.Taylor use floor-high, floor-low, whole-pos
+from Rattle.float.specs.Lemmas.TriesNear use Failed
+from Rattle.float.specs.Lemmas.Trig use tries-at, tries-at-left
+from Rattle.float.specs.ExpFixed use bits
+from Rattle.float.specs.Lemmas.ExpFixed use bits-above, bits-of, bits-small
+from Rattle.float.specs.Lemmas.LnRatio use bits-below
+from Rattle.float.specs.Lemmas.Ln use apart-scaled
+from Rattle.float.specs.Ln use signed
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, leb
+from native.Decide use dec_le
+from native.Nat use pow-add
+from native.Rat use ℚ
+from reals.Analysis.Pi use In-π, In-π/2, π, π/2
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, algebra, fold-rat, mul-inv, mul-pos, mul_nonneg, not-≤_of_<, rat-mul, reify, ≤_antisymm, ≤_of_<, ≤_trans
+from reals.Field.Size use mul_cancel, whole, whole-add, whole-mul, whole_mono, whole_nonneg, ½, ≤_of_≡
+from reals.Field.Strict use inv-pos, pos_of_mul-pos
+from reals.Rational.Rat use nat, ◌//◌
+from reals.Solver.Linear use lin, multiple, of_≡, over, square, to_≡, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, con, follows, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, subst⁻¹, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- Which `h π/2 ± φ` there are
+abbrev pub Quadrant : ℕ → Bool → Type 0
+Quadrant h above = (h ≤ₙ 2) × (h ≡ 0 → above ≡ true)
+
+-- By how many bits a try multiplies the angle: only if it is `φ` itself, which may be small
+abbrev pub raised-by : (h z : ℕ) → ℕ
+raised-by zero z = z
+raised-by (suc _) z = 0
+
+pub near-plus : (α β : ℝ) (b a d c w A B : ℕ) → Near α b a w A → Near β d c w B → Near (α + β) (b +ₙ d) (a +ₙ c) w (A +ₙ B)
+near-plus α β b a d c w A B (h, k) (l, m) =
+    ( subst₂ (λ x y. x ≤ whole (2 ^ₙ w) * (α + β) + y) (sym (whole-add A B)) (sym (whole-add b d)) (up _ _ _ _ _ _ _ h l)
+    , subst₂ (λ x y. whole (2 ^ₙ w) * (α + β) ≤ x + y) (sym (whole-add A B)) (sym (whole-add a c)) (up' _ _ _ _ _ _ _ k m) )
+  where
+    up : (W α β A B b d : ℝ) → A ≤ W * α + b → B ≤ W * β + d → A + B ≤ W * (α + β) + (b + d)
+    up = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+    up' : (W α β A B a c : ℝ) → W * α ≤ A + a → W * β ≤ B + c → W * (α + β) ≤ A + B + (a + c)
+    up' = over (algebra ℝ) 7 _ λ ρ. simp (reify, fold-rat ρ) λ h k. lin (h & k) unfold follows in tt
+
+-- ---- radians
+pub raised-angle : (N D z : ℕ) → ℝ
+raised-angle N D z = whole (2 ^ₙ z) * slope N D
+
+abbrev pub upward : (h : ℕ) (above : Bool) (N D z : ℕ) → ℝ
+upward h above N D z = whole (2 ^ₙ raised-by h z) * placed h above (slope N D)
+
+pub upward-size : (h : ℕ) (above : Bool) (N D z : ℕ) → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Sized N D z → (rat (1 // 3) ≤ upward h above N D z) × (upward h above N D z ≤ whole 5)
+upward-size zero above N D z (_, a) d₁ nd sz =
+    let (l, u) = sized-root N D z d₁ sz in
+    let (p, q) = slope-bounds N D d₁ nd in
+    let Z₀ = whole_nonneg ℝ (2 ^ₙ z) in
+    subst⁻¹ (λ s. (rat (1 // 3) ≤ whole (2 ^ₙ z) * (whole 0 * π/2 + signed s (slope N D))) × (whole (2 ^ₙ z) * (whole 0 * π/2 + signed s (slope N D)) ≤ whole 5)) (a refl)
+      (low _ _ _ _ l p Z₀, high _ _ _ _ u q Z₀)
+  where
+    low : (Z r φ p : ℝ) → ½ ≤ Z * r → rat (2 // 3) * r ≤ φ → 𝟘 ≤ Z → rat (1 // 3) ≤ Z * (whole 0 * p + φ)
+    low = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k z. lin (h & k ✕ z) unfold follows in tt
+    high : (Z r φ p : ℝ) → Z * r ≤ whole 4 → φ ≤ r → 𝟘 ≤ Z → Z * (whole 0 * p + φ) ≤ whole 5
+    high = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k z. lin (h & k ✕ z & square (con (nat 1))) unfold follows in tt
+upward-size (suc h) above N D z (h₂, _) d₁ nd sz =
+    let s = slope₁ N D d₁ nd in
+    let s₀ = slope₀ N D in
+    let H₁ = whole_mono ℝ 1 (suc h) omega in
+    let H₂ = whole_mono ℝ (suc h) 2 h₂ in
+    go above _ _ _ s s₀ H₁ H₂ In-π/2.0 (subst (λ x. x ≤ whole 4) (double _) In-π.1)
+  where
+    double : (p : ℝ) → p ≡ whole 2 * (½ * p)
+    double = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    go : (above : Bool) (H p φ : ℝ) → φ ≤ ½ * p → 𝟘 ≤ φ → whole 1 ≤ H → H ≤ whole 2 → 𝟙 ≤ p → whole 2 * p ≤ whole 4 → (rat (1 // 3) ≤ whole 1 * (H * p + signed above φ)) × (whole 1 * (H * p + signed above φ) ≤ whole 5)
+    go true H p φ a b c d e f = (l _ _ _ a b c d e f, u _ _ _ a b c d e f)
+      where
+        l : (H p φ : ℝ) → φ ≤ ½ * p → 𝟘 ≤ φ → whole 1 ≤ H → H ≤ whole 2 → 𝟙 ≤ p → whole 2 * p ≤ whole 4 → rat (1 // 3) ≤ whole 1 * (H * p + φ)
+        l = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d e f. lin (b & c ✕ e & c & e & square (con (nat 1))) unfold follows in tt
+        u : (H p φ : ℝ) → φ ≤ ½ * p → 𝟘 ≤ φ → whole 1 ≤ H → H ≤ whole 2 → 𝟙 ≤ p → whole 2 * p ≤ whole 4 → whole 1 * (H * p + φ) ≤ whole 5
+        u = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d e f. lin (a & d ✕ e & d & f & e) unfold follows in tt
+    go false H p φ a b c d e f = (l _ _ _ a b c d e f, u _ _ _ a b c d e f)
+      where
+        l : (H p φ : ℝ) → φ ≤ ½ * p → 𝟘 ≤ φ → whole 1 ≤ H → H ≤ whole 2 → 𝟙 ≤ p → whole 2 * p ≤ whole 4 → rat (1 // 3) ≤ whole 1 * (H * p + neg φ)
+        l = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d e f. lin (a & c ✕ e & c & e & square (con (nat 1))) unfold follows in tt
+        u : (H p φ : ℝ) → φ ≤ ½ * p → 𝟘 ≤ φ → whole 1 ≤ H → H ≤ whole 2 → 𝟙 ≤ p → whole 2 * p ≤ whole 4 → whole 1 * (H * p + neg φ) ≤ whole 5
+        u = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c d e f. lin (b & d ✕ e & d & f & e & square (con (nat 1))) unfold follows in tt
+
+-- `h π/2`, from `P`, for an `h` of 1 or 2
+abbrev pub quarters_of : (h P : ℕ) → ℕ
+quarters_of (suc zero) P = P /ₙ 2
+quarters_of _ P = P
+
+quarters-near : (h w P : ℕ) → 1 ≤ₙ h → h ≤ₙ 2 → Near π 2 2 w P → Near (whole h * π/2) 2 3 w (quarters_of h P)
+quarters-near zero w P h k n = absurd (omega h)
+quarters-near (suc zero) w P h k n = near-is _ _ 2 3 w _ (go _) (near-over π 2 2 2 w P omega n)
+  where
+    go : (p : ℝ) → p * rat (1 // 2) ≡ whole 1 * (½ * p)
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+quarters-near (suc (suc zero)) w P h k n = near-is _ _ 2 3 w _ (go _) (near-looser π 2 2 2 3 w P omega omega n)
+  where
+    go : (p : ℝ) → p ≡ whole 2 * (½ * p)
+    go = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+quarters-near (suc (suc (suc h))) w P a k n = absurd (omega k)
+
+-- The angle, before the length of a turn is taken into account. `P` is about `2^w π`, and `F` about `2^(w + z) φ`, or `2^w φ` for `h > 0`.
+pub angle-sum-near : (h : ℕ) (above : Bool) (N D z w P F A : ℕ) → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Near (slope N D) 256 256 (w +ₙ raised-by h z) F → (1 ≤ₙ h → Near π 2 2 w P)
+    → ((h ≡ 0) × (A ≡ F)) ⊎ ((1 ≤ₙ h) × (A ≡ cond above (quarters_of h P +ₙ F) (quarters_of h P -ₙ F)))
+    → Near (upward h above N D z) 512 512 w A
+angle-sum-near zero above N D z w P F A (_, a) d₁ nd n p (inl (_, e)) =
+    subst⁻¹ (λ A. Near (upward 0 above N D z) 512 512 w A) e (subst⁻¹ (λ s. Near (whole (2 ^ₙ z) * (whole 0 * π/2 + signed s (slope N D))) 512 512 w F) (a refl)
+      (near-looser _ 256 256 512 512 w F omega omega
+        ( subst (λ x. whole F ≤ x + whole 256) (same _ _ _ _ (power-split (w +ₙ z) w z refl)) n.0
+        , subst (λ x. x ≤ whole F + whole 256) (same _ _ _ _ (power-split (w +ₙ z) w z refl)) n.1 )))
+  where
+    same : {S : ℝ} (W Z φ p : ℝ) → S ≡ W * Z → S * φ ≡ W * (Z * (whole 0 * p + φ))
+    same W Z φ p e = ap (λ s. s * φ) e ∙ go W Z φ p
+      where
+        go : (W Z φ p : ℝ) → W * Z * φ ≡ W * (Z * (whole 0 * p + φ))
+        go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+angle-sum-near zero above N D z w P F A q d₁ nd n p (inr (h, _)) = absurd (omega h)
+angle-sum-near (suc h) above N D z w P F A q d₁ nd n p (inl (e, _)) = absurd (omega e)
+angle-sum-near (suc h) true N D z w P F A q d₁ nd n p (inr (_, e)) =
+    subst⁻¹ (λ A. Near (upward (suc h) true N D z) 512 512 w A) e
+      (near-looser _ 258 259 512 512 w _ omega omega (near-is _ _ 258 259 w _ (one _) (near-plus _ _ 2 3 256 256 w _ F (quarters-near (suc h) w P omega q.0 (p omega)) (subst (λ w. Near (slope N D) 256 256 w F) {x = w +ₙ 0} {y = w} omega n))))
+  where
+    one : (x : ℝ) → x ≡ whole 1 * x
+    one = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+angle-sum-near (suc h) false N D z w P F A q d₁ nd n p (inr (_, e)) =
+    subst⁻¹ (λ A. Near (upward (suc h) false N D z) 512 512 w A) e
+      (near-looser _ 258 259 512 512 w _ omega omega (near-is _ _ 258 259 w _ (one _ _)
+        (near-minus _ _ 2 3 256 256 w _ F (room _ _ _ (slope₁ N D d₁ nd) (whole_mono ℝ 1 (suc h) omega) In-π/2.0) (quarters-near (suc h) w P omega q.0 (p omega)) (subst (λ w. Near (slope N D) 256 256 w F) {x = w +ₙ 0} {y = w} omega n))))
+  where
+    one : (x y : ℝ) → x - y ≡ whole 1 * (x + neg y)
+    one = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    room : (H p φ : ℝ) → φ ≤ ½ * p → whole 1 ≤ H → 𝟙 ≤ p → 𝟘 ≤ H * p - φ
+    room = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ a b c. lin (a & b ✕ c & b & c & square (con (nat 1))) unfold follows in tt
+
+-- ---- a turn of `u`, of `b` bits
+-- `2^(3 − b) u`, from 4 to 8
+turn-size : (u b : ℕ) → 1 ≤ₙ b → 2 ^ₙ (b -ₙ 1) ≤ₙ u → u <ₙ 2 ^ₙ b → (whole {R = ℝ} (2 ^ₙ b) ≤ whole 2 * whole u) × (whole {R = ℝ} u ≤ whole (2 ^ₙ b))
+turn-size u b h l k =
+    ( subst (λ x. whole (2 ^ₙ b) ≤ x) (whole-mul 2 u) (whole_mono ℝ _ _ (omega (l, ap (λ i. 2 ^ₙ i) {x = b} {y = b -ₙ 1 +ₙ 1} (omega h), pow-add 2 (b -ₙ 1) 1)))
+    , whole_mono ℝ _ _ (omega k) )
+
+-- **`8 y u / (2 π 2^b)`**, by a quotient of approximations of `y` and of `π`
+pub turned-near : (y : ℝ) (u b w P A : ℕ) → 64 ≤ₙ w → 1 ≤ₙ b → b ≤ₙ 64 → 2 ^ₙ (b -ₙ 1) ≤ₙ u → u <ₙ 2 ^ₙ b → 𝟘 ≤ y → y ≤ whole 5 → Near y 512 512 w A → Near π 2 2 w P
+    → (1 ≤ₙ P) × ((v : ℝ) → whole (2 ^ₙ b) * v ≡ whole 8 * (y * (whole u * per_turn)) → Near v 8192 8192 w (A *ₙ u *ₙ 2 ^ₙ (w +ₙ 3 -ₙ b) /ₙ (P *ₙ 2)))
+turned-near y u b w P A w₁ b₁ b₂ ul uh y₀ y₁ (al, ah) (pl, ph) =
+    let W = whole {R = ℝ} (2 ^ₙ w) in
+    let B = whole {R = ℝ} (2 ^ₙ b) in
+    let U = whole {R = ℝ} u in
+    let G = whole {R = ℝ} (2 ^ₙ (w +ₙ 3 -ₙ b)) in
+    let W₂ : whole 2 ≤ W = whole_mono ℝ 2 _ (two-pow-le-two-pow 1 w omega) in
+    let W₀ = whole_nonneg ℝ (2 ^ₙ w) in
+    let G₀ = whole_nonneg ℝ (2 ^ₙ (w +ₙ 3 -ₙ b)) in
+    let g : G * B ≡ W * whole 8 = sym (power-split (w +ₙ 3) (w +ₙ 3 -ₙ b) b (omega (w₁, b₂))) ∙ power-split (w +ₙ 3) w 3 refl in
+    let (s, t) = turn-size u b b₁ ul uh in
+    let r₁ : U * G ≤ W * whole 8 = scale _ _ _ _ g t G₀ in
+    let r₀ : 𝟘 ≤ U * G = mul_nonneg _ _ (whole_nonneg ℝ u) G₀ in
+    let P₂ : W ≤ whole 2 * whole P = wide _ _ _ ph In-π.0 W₂ in
+    let P₁ : 1 ≤ₙ P = elim (dec_le 1 P) [ yes h ↦ h | no h ↦ absurd (not-≤_of_< _ _ (whole-pos (2 ^ₙ w) (two-pow-pos w)) (≤_trans _ _ _ P₂ (subst⁻¹ (λ n. whole 2 * whole n ≤ 𝟘) {x = P} {y = 0} (omega h) (nought 𝟙)))) ] in
+    let Q = P *ₙ 2 in
+    let Q₁ : 1 ≤ₙ Q = omega P₁ in
+    let X = A *ₙ u *ₙ 2 ^ₙ (w +ₙ 3 -ₙ b) in
+    let q : whole {R = ℝ} Q ≡ whole 2 * whole P = whole-mul P 2 ∙ comm _ _ in
+    let x : whole {R = ℝ} X ≡ whole A * (U * G) = whole-mul _ _ ∙ ap (λ z. z * G) (whole-mul _ _) ∙ assoc _ _ _ in
+    let fl : whole (X /ₙ Q) * (whole 2 * whole P) ≤ whole A * (U * G) = subst₂ (λ q x. whole (X /ₙ Q) * q ≤ x) q x (floor-low X Q) in
+    let fh : whole A * (U * G) ≤ whole (X /ₙ Q) * (whole 2 * whole P) + whole 2 * whole P = subst₂ (λ q x. x ≤ whole (X /ₙ Q) * q + q) q x (floor-high X Q Q₁) in
+    let c = not-≤_of_< _ _ (<_of_<_of_≤ _ _ _ (whole-pos (2 ^ₙ w) (two-pow-pos w)) P₂) in
+    let c' = not-≤_of_< _ _ (whole-pos (2 ^ₙ b) (two-pow-pos b)) in
+    ( P₁
+    , λ v e.
+        -- `2 π W v = y r`
+        let V : whole 2 * π * (W * v) ≡ y * (U * G) = same _ _ c' (link _ _ _ _ _ _ _ _ (mul-inv (whole 2 * π) (inr turn_pos)) e g) in
+        let yr : y * (U * G) ≤ W * whole 40 = most _ _ _ y₁ r₁ r₀ in
+        let V₀ : 𝟘 ≤ W * v = mul_cancel (whole 2 * π) _ _ (not-≤_of_< _ _ turn_pos) (subst₂ (λ a b. a ≤ b) (zero-mul _) (sym V) (mul_nonneg _ _ y₀ r₀)) in
+        let V₁ : W * v ≤ W * whole 10 = tenth _ _ _ (subst (λ z. z ≤ W * whole 40) (sym V) yr) In-π.0 V₀ in
+        ( mul_cancel (whole 2 * whole P) _ _ c (up _ _ _ _ _ _ _ _ V fl al r₁ r₀ ph V₁ V₀ P₂ W₀)
+        , mul_cancel (whole 2 * whole P) _ _ c (down _ _ _ _ _ _ _ _ V fh ah r₁ r₀ pl V₁ V₀ P₂ W₀) ) )
+  where
+    nought : (x : ℝ) → whole {R = ℝ} 2 * whole 0 ≤ 𝟘
+    nought = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (nat 0))) unfold follows in tt)
+    comm : (a b : ℝ) → a * b ≡ b * a
+    comm = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    assoc : (a b c : ℝ) → a * b * c ≡ a * (b * c)
+    assoc = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    zero-mul : (a : ℝ) → 𝟘 ≡ a * 𝟘
+    zero-mul = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    same : {x : ℝ} (a b : ℝ) → ¬ (x ≤ 𝟘) → x * a ≡ x * b → a ≡ b
+    same {x} a b n e = ≤_antisymm _ _ (mul_cancel x _ _ n (≤_of_≡ _ _ e)) (mul_cancel x _ _ n (≤_of_≡ _ _ (sym e)))
+    scale : (U G B W : ℝ) → G * B ≡ W * whole 8 → U ≤ B → 𝟘 ≤ G → U * G ≤ W * whole 8
+    scale = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ e h g. lin (h ✕ g & of_≡ e) unfold follows in tt
+    wide : (W p P : ℝ) → W * p ≤ P + whole 2 → whole 2 ≤ p → whole 2 ≤ W → W ≤ whole 2 * P
+    wide = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k w. lin (h & k ✕ w & k & w) unfold follows in tt
+    link : (B W v y U G p k : ℝ) → whole 2 * p * k ≡ 𝟙 → B * v ≡ whole 8 * (y * (U * k)) → G * B ≡ W * whole 8 → B * (whole 2 * p * (W * v)) ≡ B * (y * (U * G))
+    link = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ i e g.
+        to_≡ (lin (multiple (con (nat 2) ⊗ var 6 ⊗ var 1) (of_≡ e) & multiple (con (nat 8) ⊗ var 1 ⊗ var 3 ⊗ var 4) (of_≡ i) & multiple (⊖ (var 3 ⊗ var 4)) (of_≡ g)) unfold follows in tt)
+    most : (y r W : ℝ) → y ≤ whole 5 → r ≤ W * whole 8 → 𝟘 ≤ r → y * r ≤ W * whole 40
+    most = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k r. lin (h ✕ r & k) unfold follows in tt
+    tenth : (p V W : ℝ) → whole 2 * p * V ≤ W * whole 40 → whole 2 ≤ p → 𝟘 ≤ V → V ≤ W * whole 10
+    tenth = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) λ h k v. lin (h & k ✕ v) unfold follows in tt
+    up : (p V y r X P A W : ℝ) → whole 2 * p * V ≡ y * r → X * (whole 2 * P) ≤ A * r → A ≤ W * y + whole 512 → r ≤ W * whole 8 → 𝟘 ≤ r → W * p ≤ P + whole 2
+        → V ≤ W * whole 10 → 𝟘 ≤ V → W ≤ whole 2 * P → 𝟘 ≤ W → whole 2 * P * X ≤ whole 2 * P * (V + whole 8192)
+    up = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ e f a r r₀ p v v₀ q w.
+        lin (f & a ✕ r₀ & r & p ✕ v₀ & v & q & w & multiple (⊖ (var 7)) (of_≡ e)) unfold follows in tt
+    down : (p V y r X P A W : ℝ) → whole 2 * p * V ≡ y * r → A * r ≤ X * (whole 2 * P) + whole 2 * P → W * y ≤ A + whole 512 → r ≤ W * whole 8 → 𝟘 ≤ r → P ≤ W * p + whole 2
+        → V ≤ W * whole 10 → 𝟘 ≤ V → W ≤ whole 2 * P → 𝟘 ≤ W → whole 2 * P * V ≤ whole 2 * P * (X + whole 8192)
+    down = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) λ e f a r r₀ p v v₀ q w.
+        lin (f & a ✕ r₀ & r & p ✕ v₀ & v & q & w & multiple (var 7) (of_≡ e)) unfold follows in tt
+
+-- ---- both
+abbrev pub arc_scale : Option ℕ → (h z b : ℕ) → ℤ
+arc_scale none h z b = pos (raised-by h z)
+arc_scale (some u) h z b = pos (raised-by h z) +ℤ pos 3 -ℤ pos b
+
+abbrev pub Unit_bits : Option ℕ → ℕ → Type 0
+Unit_bits unit b = (u : ℕ) → unit ≡ some u → (1 ≤ₙ b) × (b ≤ₙ 64) × (2 ^ₙ (b -ₙ 1) ≤ₙ u) × (u <ₙ 2 ^ₙ b)
+
+-- **What a try approximates**
+abbrev pub arc_target : Option ℕ → (h : ℕ) (above : Bool) (N D z b : ℕ) → ℝ
+arc_target unit h above N D z b = rat (pow2 (arc_scale unit h z b)) * measured unit (placed h above (slope N D))
+
+-- `rat (pow2 (z + 3 − b))` times `2^b`
+scale-split : (a b : ℕ) → rat {R = ℝ} (pow2 (pos a +ℤ pos 3 -ℤ pos b)) * whole (2 ^ₙ b) ≡ whole (2 ^ₙ a) * whole 8
+scale-split a b =
+    sym (rat-mul _ _) ∙ ap rat (sym (pow2-add (pos a +ℤ pos 3 -ℤ pos b) (pos b)) ∙ ap pow2 {x = pos a +ℤ pos 3 -ℤ pos b +ℤ pos b} {y = pos (a +ₙ 3)} (grind only)) ∙ power-split (a +ₙ 3) a 3 refl
+
+-- `2^b v = 8 (y (u / 2π))`
+target-turned : (u h : ℕ) (above : Bool) (N D z b : ℕ) → whole (2 ^ₙ b) * arc_target (some u) h above N D z b ≡ whole 8 * (upward h above N D z * (whole u * per_turn))
+target-turned u h above N D z b = go _ _ _ _ _ (scale-split (raised-by h z) b)
+  where
+    go : (S B Z L k : ℝ) → S * B ≡ Z * whole 8 → B * (S * (L * k)) ≡ whole 8 * (Z * L * k)
+    go = over (algebra ℝ) 5 _ λ ρ. simp (reify, fold-rat ρ) λ e. to_≡ (lin (multiple (var 3 ⊗ var 4) (of_≡ e)) unfold follows in tt)
+
+pub target-plain : (h : ℕ) (above : Bool) (N D z b : ℕ) → arc_target none h above N D z b ≡ upward h above N D z
+target-plain h above N D z b = refl
+
+-- **How near a try is**
+pub try-plain : (h : ℕ) (above : Bool) (N D z b w A : ℕ) → Near (upward h above N D z) 512 512 w A → Near (arc_target none h above N D z b) (2 ^ₙ 33) (2 ^ₙ 33) w A
+try-plain h above N D z b w A n = near-looser _ 512 512 _ _ w A omega omega n
+
+pub try-turned : (u h : ℕ) (above : Bool) (N D z b w P A : ℕ) → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Sized N D z → Unit_bits (some u) b → 64 ≤ₙ w
+    → Near (upward h above N D z) 512 512 w A → Near π 2 2 w P
+    → (1 ≤ₙ P) × Near (arc_target (some u) h above N D z b) (2 ^ₙ 33) (2 ^ₙ 33) w (A *ₙ u *ₙ 2 ^ₙ (w +ₙ 3 -ₙ b) /ₙ (P *ₙ 2))
+try-turned u h above N D z b w P A q d₁ nd sz ub w₁ na np =
+    let (b₁, b₂, ul, uh) = ub u refl in
+    let (y₀, y₁) = upward-size h above N D z q d₁ nd sz in
+    let T = turned-near _ u b w P A w₁ b₁ b₂ ul uh (≤_trans _ _ _ (third 𝟙) y₀) y₁ na np in
+    (T.0, near-looser _ 8192 8192 _ _ w _ omega omega (T.1 _ (target-turned u h above N D z b)))
+  where
+    third : (x : ℝ) → 𝟘 ≤ rat {R = ℝ} (1 // 3)
+    third = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (nat 1))) unfold follows in tt)
+
+-- **Its size**
+pub target-size : (unit : Option ℕ) (h : ℕ) (above : Bool) (N D z b : ℕ) → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Sized N D z → Unit_bits unit b
+    → (rat (1 // 8) ≤ arc_target unit h above N D z b) × (arc_target unit h above N D z b ≤ whole 16)
+target-size none h above N D z b q d₁ nd sz ub =
+    let (l, u) = upward-size h above N D z q d₁ nd sz in
+    (low _ l, high _ u)
+  where
+    low : (x : ℝ) → rat (1 // 3) ≤ x → rat (1 // 8) ≤ x
+    low = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (h & square (con (nat 1))) unfold follows in tt
+    high : (x : ℝ) → x ≤ whole 5 → x ≤ whole 16
+    high = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (h & square (con (nat 1))) unfold follows in tt
+target-size (some u) h above N D z b q d₁ nd sz ub =
+    let (l, k) = upward-size h above N D z q d₁ nd sz in
+    let (b₁, b₂, ul, uh) = ub u refl in
+    let (s, t) = turn-size u b b₁ ul uh in
+    let e = target-turned u h above N D z b in
+    let i = mul-inv (whole 2 * π) (inr turn_pos) in
+    let k₀ : 𝟘 ≤ per_turn = ≤_of_< _ _ (inv-pos _ (inr turn_pos) turn_pos) in
+    let k₁ : 𝟙 ≤ whole 8 * per_turn = least _ _ i In-π.1 k₀ in
+    let k₂ : whole 4 * per_turn ≤ 𝟙 = largest _ _ i In-π.0 k₀ in
+    let c = not-≤_of_< _ _ (whole-pos (2 ^ₙ b) (two-pow-pos b)) in
+    let U₀ = whole_nonneg ℝ u in
+    let y₀ : 𝟘 ≤ upward h above N D z = ≤_trans _ _ _ (third 𝟙) l in
+    ( mul_cancel _ _ _ c (subst⁻¹ (λ x. whole (2 ^ₙ b) * rat (1 // 8) ≤ x) e (low _ _ _ _ s l k₁ U₀ (mul_nonneg _ _ U₀ k₀)))
+    , mul_cancel _ _ _ c (subst⁻¹ (λ x. x ≤ whole (2 ^ₙ b) * whole 16) e (high _ _ _ _ t k k₂ U₀ (mul_nonneg _ _ U₀ k₀) (whole_nonneg ℝ (2 ^ₙ b)))) )
+  where
+    third : (x : ℝ) → 𝟘 ≤ rat {R = ℝ} (1 // 3)
+    third = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (nat 1))) unfold follows in tt)
+    least : (p k : ℝ) → whole 2 * p * k ≡ 𝟙 → p ≤ whole 4 → 𝟘 ≤ k → 𝟙 ≤ whole 8 * k
+    least = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e h k. lin (h ✕ k & multiple (⊖ (con (nat 1))) (of_≡ e)) unfold follows in tt
+    largest : (p k : ℝ) → whole 2 * p * k ≡ 𝟙 → whole 2 ≤ p → 𝟘 ≤ k → whole 4 * k ≤ 𝟙
+    largest = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) λ e h k. lin (h ✕ k & of_≡ e) unfold follows in tt
+    low : (B U y k : ℝ) → B ≤ whole 2 * U → rat (1 // 3) ≤ y → 𝟙 ≤ whole 8 * k → 𝟘 ≤ U → 𝟘 ≤ U * k → B * rat (1 // 8) ≤ whole 8 * (y * (U * k))
+    low = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ b y k u v. lin (b & y ✕ v & k ✕ u & u) unfold follows in tt
+    high : (B U y k : ℝ) → U ≤ B → y ≤ whole 5 → whole 4 * k ≤ 𝟙 → 𝟘 ≤ U → 𝟘 ≤ U * k → 𝟘 ≤ B → whole 8 * (y * (U * k)) ≤ B * whole 16
+    high = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ b y k u v b₀. lin (b & y ✕ v & k ✕ u & b₀) unfold follows in tt
+
+-- ---- the loop ends
+target-pos : (h : ℕ) (above : Bool) (N D z : ℕ) → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Sized N D z → 𝟘 < placed h above (slope N D)
+target-pos h above N D z q d₁ nd sz =
+    pos_of_mul-pos (whole (2 ^ₙ raised-by h z)) _ (whole_nonneg ℝ _) (<_of_<_of_≤ _ _ _ (unit-pos 3) (≤_trans _ _ _ (low 𝟙) (upward-size h above N D z q d₁ nd sz).0))
+  where
+    low : (x : ℝ) → rat (1 // 2 ^ₙ 3) ≤ rat {R = ℝ} (1 // 3)
+    low = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (lin (square (con (nat 1))) unfold follows in tt)
+
+pub target-apart : (unit : Option ℕ) (h : ℕ) (above : Bool) (N D z b : ℕ) → arc_regular unit N D ≡ true → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Sized N D z → Apart (measured unit (placed h above (slope N D)))
+target-apart unit h above N D z b r q d₁ nd sz = arc-apart unit h above N D r (target-pos h above N D z q d₁ nd sz)
+
+-- What `arc_tries` can test: `N ≤ D`, both positive, and a size of about `2^(−z)`
+sound : (h : ℕ) (above : Bool) (N D z : ℕ) → Bool
+sound h above N D z =
+    leb h 2 && (not (eqb h 0) || above) && leb 1 D && leb N D && leb D (4 *ₙ (N *ₙ (2 ^ₙ z *ₙ 2 ^ₙ z))) && leb (N *ₙ (2 ^ₙ z *ₙ 2 ^ₙ z)) (16 *ₙ D)
+
+sound-is : (h : ℕ) (above : Bool) (N D z : ℕ) → sound h above N D z ≡ true → Quadrant h above × (1 ≤ₙ D) × (N ≤ₙ D) × Sized N D z
+unfolding sound
+sound-is h above N D z s = ((grind only (s), λ e. grind only (s, e)), grind only (s), grind only (s), (grind only (s), grind only (s)))
+
+is-sound : (h : ℕ) (above : Bool) (N D z : ℕ) → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Sized N D z → sound h above N D z ≡ true
+unfolding sound
+is-sound h above N D z (a, b) c d (e, f) = go h above a b
+  where
+    go : (h : ℕ) (above : Bool) → h ≤ₙ 2 → (h ≡ 0 → above ≡ true)
+        → leb h 2 && (not (eqb h 0) || above) && leb 1 D && leb N D && leb D (4 *ₙ (N *ₙ (2 ^ₙ z *ₙ 2 ^ₙ z))) && leb (N *ₙ (2 ^ₙ z *ₙ 2 ^ₙ z)) (16 *ₙ D) ≡ true
+    go zero above a b = let b' = b refl in grind only (b', c, d, e, f)
+    go (suc h) above a b = grind only (a, c, d, e, f)
+
+tries-of : (unit : Option ℕ) (h : ℕ) (above : Bool) (N D z b p : ℕ) (r s : Bool) → arc_regular unit N D ≡ r → sound h above N D z ≡ s → ℕ
+tries-of unit h above N D z b p true true e f =
+    let (q, d₁, nd, sz) = sound-is h above N D z f in
+    tries-at (arc_target unit h above N D z b) p (apart-scaled _ _ (target-apart unit h above N D z b e q d₁ nd sz))
+tries-of unit h above N D z b p true false e f = 0
+tries-of unit h above N D z b p false s e f = 0
+
+-- A try by which the rounding has settled
+pub arc_tries : (unit : Option ℕ) (h : ℕ) (above : Bool) (N D z b p : ℕ) → ℕ
+arc_tries unit h above N D z b p = tries-of unit h above N D z b p (arc_regular unit N D) (sound h above N D z) refl refl
+
+-- **While all tries failed, there is one to come.**
+pub arc-tries-left : (unit : Option ℕ) (h : ℕ) (above : Bool) (N D z b p t : ℕ) → arc_regular unit N D ≡ true → Quadrant h above → 1 ≤ₙ D → N ≤ₙ D → Sized N D z → Unit_bits unit b
+    → ((i : ℕ) → i <ₙ t → Failed (arc_target unit h above N D z b) (2 ^ₙ 34) p i) → t ≤ₙ arc_tries unit h above N D z b p
+unfolding arc_tries tries-of
+arc-tries-left unit h above N D z b p t r q d₁ nd sz ub failed = go (arc_regular unit N D) (sound h above N D z) refl refl
+  where
+    go : (a c : Bool) (e : arc_regular unit N D ≡ a) (f : sound h above N D z ≡ c) → t ≤ₙ tries-of unit h above N D z b p a c e f
+    go true true e f =
+        let B = target-size unit h above N D z b q d₁ nd sz ub in
+        tries-at-left _ p t _ B.0 B.1 failed
+    go true false e f = absurd (let s = is-sound h above N D z q d₁ nd sz in grind only (s, f))
+    go false s e f = absurd (grind only (r, e))
+
+-- ---- the length of a unit
+abbrev pub unit_bits : Option ℕ → ℕ
+unit_bits none = 0
+unit_bits (some u) = bits u
+
+abbrev pub Unit_length : Option ℕ → Type 0
+Unit_length unit = (u : ℕ) → unit ≡ some u → (1 ≤ₙ u) × (u <ₙ 2 ^ₙ 64)
+
+pub unit-length : (unit : Option ℕ) → Unit_length unit → Unit_bits unit (unit_bits unit)
+unit-length none h u e = absurd (none-some e)
+  where
+    none-some : none ≡ some u → ⊥
+    none-some e = grind only (e)
+unit-length (some v) h u e =
+    let (a, b) = h v refl in
+    subst (λ x. (1 ≤ₙ bits v) × (bits v ≤ₙ 64) × (2 ^ₙ (bits v -ₙ 1) ≤ₙ x) × (x <ₙ 2 ^ₙ bits v)) (same e) (omega (bits-of v a), bits-small v 64 b, bits-below v a, bits-above v)
+  where
+    same : some v ≡ some u → v ≡ u
+    same e = grind only (e)

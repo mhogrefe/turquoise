@@ -552,7 +552,12 @@ Next, in order:
      `lemmas/Niven.antt` proves that by the Chebyshev recurrence, and `lemmas/Golden.antt` the values at 18 and 36 degrees. They agree with Malachite's repository version (commit
      `3fc9838e1`) in five rounding modes, to 20,000 bits, on five sets of operands (`benches/float_turns`): special values, small fractions of a turn, random, tiny, huge, and next to
      multiples of a 24th of a turn.
-     Next: the inverse functions (`asin`, `acos`, `atan`, `acot`, `asec`, `acsc`, `atan2`), also with a period and as multiples of `π`.
+   - **`asin`, `acos`, `atan`, `acot`, `asec`, `acsc` and `atan2`**, in radians, with a period and as multiples of `π`: **done** (`float/src/arc_fixed.rt`, `arcs.rt`, and three files of
+     forms for each), in all of Malachite's forms, of floats and of rationals. `specs/Arcs.antt` states them with the reals' `asin` and `atan`, and Malachite's odd `acot`. They end for
+     all operands: an angle whose tangent squared is rational is a rational number of radians only at 0, by the irrationality of `cos q`, and a rational part of a turn only at multiples
+     of 30 and 45 degrees, by Niven's theorem (`lemmas/ArcApart.antt`). They agree with Malachite's repository version (commit `3fc9838e1`) in five rounding modes, to 20,000 bits, on
+     three sets of operands for each of the 42 functions (`benches/float_arcs`): special values, small fractions, random, tiny and huge ones, and next to numbers with a special angle.
+     Next: logarithms with a float or rational base, more constants, and the hyperbolic functions.
    The precisions where one method overtakes another are measured, not guessed.
    Each works at some precision, brackets the value, and tries again with more bits if the bracket doesn't decide the
    rounding. That ends because the value isn't a float or halfway between two. Azurite takes the number of tries from
