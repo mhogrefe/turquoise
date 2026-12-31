@@ -2637,8 +2637,12 @@ the Toom-3 notes:
   on a boundary.
 - **Make the shift depend on the input only.** `agm_fixed`'s `q` comes from the far-apart steps, whose exponents follow `d` alone
   (`far-same`), so every try approximates the same number and the cell's exponent is the same in every try (`agm_fixed-shift`).
-- **A measure from the cap.** Rattle's measure is a function of the loop's state and can't use a hypothesis such as apartness;
-  the cap of 50 tries, after which the code gives up as a failed allocation does, gives `51 − tries`.
+- **A measure can decide what it isn't told.** The measure is a function of the loop's state and gets no hypothesis such as apartness. The first version took the easy way out, `51 − tries` from the
+  cap of 50 tries, which is a proof that the program gives up. Now `mean_tries` decides whether the operands are positive and different, and in that case calls the theorem itself. The goal
+  `attempt-smaller` does get the hypothesis of `total_if`, which rules out the other cases (`lemmas/AgmTries.antt`, 2026-12-31).
+- **A larger margin fails too.** `Failed` has one bound for both sides, the AGM's tests have 16,385 below and 16,385 or 16,449 above. A try that fails with those also fails with `2^34`, so the
+  lemmas for `ln` served as they are.
+- **Split a lemma at the test.** What a try has whether it settles or not (`agm-near`, `ratio-near`) used to be inside the proof for a try that settles. Both uses now start from it.
 - **Split the finite case into its own function.** With the special values and the comparison of two finite operands in one
   body, the tactic left nine goals across nested matches; with `agm_finite` apart, it proved every call's precondition, and the
   special values came to one `elim` per match with `refl` lemmas such as `mean (infinity s) nan ≡ none` for the arms that don't fix

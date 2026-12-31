@@ -1,0 +1,138 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Why the retry loops of `agm` end (`src/agm.rt`, `src/agm_rational.rt`). Every try gives `y = 2^t agm(a, b)` within a bound, with one `t` for all
+-- tries, and the AGM of two different positive rational numbers is apart from every rational number (`Schneider/`). So some try settles, by
+-- `lemmas/TriesNear.antt`, and the first of which that is certain bounds the loop.
+
+from Prim.Native.Nat use ℕ, ◌%◌ as ◌%ₙ◌, ◌+◌ as ◌+ₙ◌, ◌<◌ as ◌<ₙ◌, ◌^◌ as ◌^ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleIntegers.Integer use neg_ℤ, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.big_exponent_float.specs.Value use Aligned, width
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.float.specs.AgmFixed use agm_fixed
+from Rattle.float.specs.AgmRational use InBinade, leading, value
+from Rattle.float.specs.Lemmas.AgmFloat use agm-near, agm_fixed-shift, agm_shift
+from Rattle.float.specs.Lemmas.AgmRational use ratio-near
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use pow2-add, pow2-pos
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.float.specs.Lemmas.Agm use agm, agm-pos, agm-self
+from Rattle.float.specs.Lemmas.ExpFixed use loosen
+from Rattle.float.specs.Lemmas.Ln use apart-scaled
+from Rattle.float.specs.Lemmas.Schneider.Schneider use schneider_agm
+from Rattle.float.specs.Lemmas.Settles use Apart, Near
+from Rattle.float.specs.Lemmas.TriesNear use Failed, enough, still-to-come
+from Rattle.float.specs.Ziv use guard, settled
+from native.Bool use leb, ltb
+from native.Rat use nat, ℚ, ℚ_discrete, ◌<◌ as ◌<ℚ◌
+use native.Rat as Q
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, whole, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_irrefl, algebra, fold-rat, mul-pos, not-≤_of_<, rat-mul, rat-pos, reify, ≤_of_<, ≤_trans
+from reals.Field.Size use whole_mono
+from reals.Solver.Linear use lin, multiple, of_≡, over, to_≡, ◌&◌
+from reals.Solver.Poly use follows, var
+from std.Bool use Bool, false, true, ◌&&◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `2^t agm(a, b)`.
+abbrev pub scaled_mean : (a b : ℚ) (t : ℤ) → ℝ
+scaled_mean a b t = rat (pow2 t) * agm (rat a) (rat b)
+
+scaled-pos : (a b : ℚ) (t : ℤ) → Q.𝟘 <ℚ a → Q.𝟘 <ℚ b → 𝟘 < scaled_mean a b t
+scaled-pos a b t h k = mul-pos _ _ (rat-pos ℝ _ (pow2-pos t)) (agm-pos _ _ (rat-pos ℝ a h) (rat-pos ℝ b k))
+
+scaled-apart : (a b : ℚ) (t : ℤ) → Q.𝟘 <ℚ a → Q.𝟘 <ℚ b → ¬ (a ≡ b) → Apart (scaled_mean a b t)
+scaled-apart a b t h k n = apart-scaled _ t (schneider_agm a b h k n)
+
+unfoldable tries-at : (y : ℝ) (p : ℕ) → Apart y → 𝟘 < y → ℕ
+tries-at y p a above = elim (a (nat 32)) [ inl small ↦ enough y (2 ^ₙ 34) 32 a above (≤_of_< _ _ small) omega p | inr _ ↦ 0 ]
+
+tries-if : (a b : ℚ) (t : ℤ) (p : ℕ) → Dec (Q.𝟘 <ℚ a) → Dec (Q.𝟘 <ℚ b) → Dec (a ≡ b) → ℕ
+tries-if a b t p (yes h) (yes k) (no n) = tries-at (scaled_mean a b t) p (scaled-apart a b t h k n) (scaled-pos a b t h k)
+tries-if a b t p _ _ _ = 0
+
+positive? : (a : ℚ) → Dec (Q.𝟘 <ℚ a)
+positive? a = elim (Q.<_dec Q.𝟘 a) [ inl h ↦ yes h | inr n ↦ no n ]
+
+-- A try by which the rounding has settled, for two different positive numbers.
+pub mean_tries : (a b : ℚ) (t : ℤ) (p : ℕ) → ℕ
+mean_tries a b t p = tries-if a b t p (positive? a) (positive? b) (ℚ_discrete a b)
+
+-- **While all tries failed, there is one to come.**
+pub mean-tries-left : (a b : ℚ) (t : ℤ) (p j : ℕ) → Q.𝟘 <ℚ a → Q.𝟘 <ℚ b → Apart (agm (rat a) (rat b)) → scaled_mean a b t ≤ whole 32
+    → ((i : ℕ) → i <ₙ j → Failed (scaled_mean a b t) (2 ^ₙ 34) p i) → j ≤ₙ mean_tries a b t p
+unfolding mean_tries tries-if tries-at
+mean-tries-left a b t p j h k apart small failed = go (positive? a) (positive? b) (ℚ_discrete a b)
+  where
+    same : a ≡ b → ⊥
+    same e = elim (apart a) [ inl l ↦ <_irrefl _ (subst (λ z. z < rat a) is l) | inr l ↦ <_irrefl _ (subst (λ z. rat a < z) is l) ]
+      where
+        is : agm (rat a) (rat b) ≡ rat a
+        is = ap (λ z. agm (rat a) (rat z)) (sym e) ∙ agm-self _ (≤_of_< _ _ (rat-pos ℝ a h))
+    at : (ap' : Apart (scaled_mean a b t)) (above : 𝟘 < scaled_mean a b t) → j ≤ₙ tries-at (scaled_mean a b t) p ap' above
+    at ap' above = last (ap' (nat 32))
+      where
+        last : (s : scaled_mean a b t # rat (nat 32))
+            → j ≤ₙ elim s [ inl l ↦ enough (scaled_mean a b t) (2 ^ₙ 34) 32 ap' above (≤_of_< _ _ l) omega p | inr _ ↦ 0 ]
+        last (inl l) = still-to-come (scaled_mean a b t) (2 ^ₙ 34) 32 ap' above (≤_of_< _ _ l) omega p j failed
+        last (inr l) = absurd (not-≤_of_< _ _ l small)
+    go : (x : Dec (Q.𝟘 <ℚ a)) (y : Dec (Q.𝟘 <ℚ b)) (z : Dec (a ≡ b)) → j ≤ₙ tries-if a b t p x y z
+    go (no x) _ _ = absurd (x h)
+    go (yes _) (no y) _ = absurd (y k)
+    go (yes _) (yes _) (yes z) = absurd (same z)
+    go (yes x) (yes y) (no z) = at (scaled-apart a b t x y z) (scaled-pos a b t x y)
+
+stricter : (m m' n g : ℕ) → m ≤ₙ 2 ^ₙ 34 → m' ≤ₙ 2 ^ₙ 34 → settled m m' n g ≡ false → settled (2 ^ₙ 34) (2 ^ₙ 34) n g ≡ false
+unfolding settled
+stricter m m' n g h k e = grind
+
+-- **A try that failed**, with the test's own margins: they are smaller than those above, so it fails with those too.
+pub mean-failed : (y : ℝ) (below above m m' p j n : ℕ) → below ≤ₙ 2 ^ₙ 34 → above ≤ₙ 2 ^ₙ 34 → m ≤ₙ 2 ^ₙ 34 → m' ≤ₙ 2 ^ₙ 34
+    → Near y below above (p +ₙ guard j) n → settled m m' n (guard j) ≡ false → Failed y (2 ^ₙ 34) p j
+mean-failed y below above m m' p j n h k l l' near fails =
+    (n, loosen _ _ _ _ _ _ _ (whole_mono ℝ _ _ h) (whole_mono ℝ _ _ k) near, stricter m m' n (guard j) l l' fails)
+
+-- `x`, if the AGM is `2^s x` and `s + t = 0`.
+pub unscaled : (y x : ℝ) (s t : ℤ) → s +ℤ t ≡ pos 0 → y ≡ rat (pow2 s) * x → rat (pow2 t) * y ≡ x
+unscaled y x s t z e = go _ _ _ _ (sym (rat-mul _ _) ∙ ap rat (sym (pow2-add s t) ∙ ap pow2 z)) e
+  where
+    go : (y x S T : ℝ) → S * T ≡ 𝟙 → y ≡ S * x → T * y ≡ x
+    go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ u e. to_≡ (lin (multiple (var 3) (of_≡ e) & multiple (var 1) (of_≡ u)) unfold follows in tt)
+
+-- ---- the tries of the code
+-- The shift, from the exponents or binades of the operands.
+abbrev pub mean_shift : (e f : ℤ) → ℤ
+mean_shift e f = pos (agm_shift (positive_part (e -ℤ f))) -ℤ e
+
+-- **A try with floats that didn't settle.** It also shows how large the number is.
+pub float-failed : (ex ey : ℤ) (px mx py my d p j : ℕ) → Aligned px mx → Aligned py my → ex ≡ ey +ℤ pos d → d ≡ positive_part (ex -ℤ ey) → d <ₙ 2 ^ₙ 64
+    → 1 ≤ₙ p → 61 ≤ₙ guard j → p +ₙ 3 +ₙ guard j <ₙ 2 ^ₙ 55
+    → (r : ℕ × ℕ) → r ≡ agm_fixed mx (width px) my (width py) d (p +ₙ 3 +ₙ guard j)
+    → settled 16385 16385 r.0 (guard j) ≡ false
+    → let y = scaled_mean (Big.finite_value true ex px mx) (Big.finite_value true ey py my) (mean_shift ex ey) in
+      Failed y (2 ^ₙ 34) (p +ₙ 3) j × (y ≤ whole 32)
+float-failed ex ey px mx py my d p j ax ay exy de db p₁ g₆₁ wb r re fails =
+    let g = guard j in
+    let r' = agm_fixed mx (width px) my (width py) d (p +ₙ 3 +ₙ g) in
+    let (x, near, lo, hi, V) = agm-near ex ey px mx py my d p g ax ay exy db p₁ g₆₁ wb in
+    let q : r'.1 ≡ agm_shift (positive_part (ex -ℤ ey)) = agm_fixed-shift mx (width px) my (width py) d (p +ₙ 3 +ₙ g) ∙ ap agm_shift de in
+    let e = unscaled _ x (ex +ℤ neg_ℤ (pos r'.1)) (mean_shift ex ey) (grind only (q)) V in
+    let f = mean-failed x 16384 16384 16385 16385 (p +ₙ 3) j r'.0 omega omega omega omega near (subst (λ z. settled 16385 16385 z.0 g ≡ false) re fails) in
+    (subst (λ y. Failed y (2 ^ₙ 34) (p +ₙ 3) j) (sym e) f, subst (λ y. y ≤ whole 32) (sym e) (≤_trans _ _ _ hi (whole_mono ℝ 16 32 omega)))
+
+-- **A try with rational numbers that didn't settle.**
+pub ratio-failed : (n₁ d₁ : ℕ) (u₁ e₁ : ℤ) (n₂ d₂ : ℕ) (u₂ e₂ : ℤ) (d p j w : ℕ)
+    → 0 <ₙ d₁ → 0 <ₙ d₂ → InBinade (value n₁ d₁ u₁) e₁ → InBinade (value n₂ d₂ u₂) e₂ → e₁ ≡ e₂ +ℤ pos d → d ≡ positive_part (e₁ -ℤ e₂) → d <ₙ 2 ^ₙ 64
+    → 1 ≤ₙ p → 61 ≤ₙ guard j → w ≡ p +ₙ 3 +ₙ guard j → w <ₙ 2 ^ₙ 55
+    → (r : ℕ × ℕ) → r ≡ agm_fixed (leading n₁ d₁ (u₁ +ℤ (pos w -ℤ e₁))) w (leading n₂ d₂ (u₂ +ℤ (pos w -ℤ e₂))) w d w
+    → settled 16385 16449 r.0 (guard j) ≡ false
+    → let y = scaled_mean (value n₁ d₁ u₁) (value n₂ d₂ u₂) (mean_shift e₁ e₂) in
+      Failed y (2 ^ₙ 34) (p +ₙ 3) j × (y ≤ whole 32)
+ratio-failed n₁ d₁ u₁ e₁ n₂ d₂ u₂ e₂ d p j w dp₁ dp₂ b₁ b₂ ee de db p₁ g₆₁ we wb r re fails =
+    let (x, x', near, near', lo, hi, small, V) = ratio-near n₁ d₁ u₁ e₁ _ n₂ d₂ u₂ e₂ _ d p (guard j) w dp₁ dp₂ b₁ b₂ ee db p₁ g₆₁ we wb refl refl r re in
+    let q : r.1 ≡ agm_shift (positive_part (e₁ -ℤ e₂)) = ap (λ z. z.1) re ∙ agm_fixed-shift _ w _ w d w ∙ ap agm_shift de in
+    let e = unscaled _ x (e₁ +ℤ neg_ℤ (pos r.1)) (mean_shift e₁ e₂) (grind only (q)) V in
+    let f = mean-failed x 16384 16448 16385 16449 (p +ₙ 3) j r.0 omega omega omega omega near fails in
+    (subst (λ y. Failed y (2 ^ₙ 34) (p +ₙ 3) j) (sym e) f, subst (λ y. y ≤ whole 32) (sym e) small)

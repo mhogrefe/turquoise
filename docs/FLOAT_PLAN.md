@@ -493,8 +493,9 @@ Next, in order:
        lemma (2,700 lines of Lean on Mathlib). AnTT's reals have no complex analysis, so `float/lemmas/Schneider/` proves it from
        the Fourier coefficients of theta functions instead (71 files, 11,100 lines, no axiom; outline in `docs/SCHNEIDER.md`), and
        every function has `total_if { ⊤ }`. Until 2026-12-29 the functions promised to end only if the AGM was apart from every
-       rational. The loop's measure comes from its cap of 50 tries; the theorem is what `agm_rounded` asks of its
-       caller before it promises to end.
+       rational. Since 2026-12-31 the theorem also carries the loops' measures, as in `exp` and `ln`: the tries left before one that
+       is sure to settle (`float/lemmas/AgmTries.antt`). Before, the measure counted down from the cap of 50 tries, which every
+       retry loop has and which stops the program as a failed allocation does.
    - **`ln`**: **done** (`float/src/ln.rt`, `ln_fixed.rt`, `ln_rational.rt`), in all of Malachite's forms, of floats and of rationals,
      and it ends for all operands. The plan was the AGM at high precision; measurement decided against it. With `π` and `ln 2` free, the
      AGM took 42 µs at 2048 bits, 1384 at 16384, 11341 at 65536 and 421626 at 1048576, where one exponential and a short series take 24, 917, 6791
