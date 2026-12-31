@@ -1,0 +1,264 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The rounded product of two floats of at most four limbs, as words: one function for each of one, two and four limbs of
+//! result. The operands are raised to that many words, whatever their own sizes, and the exponent stays in 64 bits. No
+//! `Natural` is built: the caller makes a new one of the words, or writes them over an operand's.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::Float;
+use crate::product::mul_two_words;
+use crate::product_four_words::mul_four_words;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat, ◌*◌ as ◌*ᵣ◌ };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from std.Bool use cond, not, ◌&&◌ };
+ghost { from native.Bool use eqb };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+
+/// The product of two finite floats with significands of one limb, rounded to `prec` bits by `rm`, at most 64: its sign,
+/// exponent, significand and ordering.
+#[inline(always)]
+pub(crate) fn product_one_limb<level l>(
+    sx: bool,
+    ex: i64,
+    px: u64,
+    x: u64,
+    sy: bool,
+    ey: i64,
+    py: u64,
+    y: u64,
+    prec: u64,
+    rm: RoundingMode,
+) -> (bool, i64, u64, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires x_range { specs.Value.InRange ex }
+    requires y_range { specs.Value.InRange ey }
+    requires x_aligned { Big.Aligned px x }
+    requires y_aligned { Big.Aligned py y }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.finite_value sx ex px x) *ᵣ rat (Big.finite_value sy ey py y)))
+    }
+    ensures rounds {
+        BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.finite_value sx ex px x) *ᵣ rat (Big.finite_value sy ey py y))
+            (Big.finite result.0 result.1 prec result.2) result.3
+    }
+    ensures aligned { Big.Aligned prec result.2 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let sign = sx == sy;
+    let s = (x as u128) * (y as u128);
+    let top = (s >> 64) as u64;
+    let guard = (s & (u64::MAX as u128)) as u64;
+    prove! { (2 ^ 126 ≤ x * y) × (top * 2 ^ 64 + guard ≡ x * y) };
+    let (z, m, carry, o) = BigExponentFloat::integer_words_one(sign, top, guard, prec, rm, false);
+    let e = ex + ey - z as i64 + carry as i64;
+    (sign, e, m, o)
+}
+
+/// `product_one_limb` for significands of at most two limbs and a precision of 65 to 128 bits.
+#[inline(always)]
+pub(crate) fn product_two_limbs<level l>(
+    sx: bool,
+    ex: i64,
+    px: u64,
+    mx: &Natural,
+    sy: bool,
+    ey: i64,
+    py: u64,
+    my: &Natural,
+    prec: u64,
+    rm: RoundingMode,
+) -> (bool, i64, u128, Ordering)
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires x_range { specs.Value.InRange ex }
+    requires y_range { specs.Value.InRange ey }
+    requires x_prec { (1 ≤ px) × (px ≤ 128) }
+    requires y_prec { (1 ≤ py) × (py ≤ 128) }
+    requires x_aligned { Big.Aligned px mx.now }
+    requires y_aligned { Big.Aligned py my.now }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.finite_value sx ex px mx.now) *ᵣ rat (Big.finite_value sy ey py my.now)))
+    }
+    ensures rounds {
+        BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.finite_value sx ex px mx.now) *ᵣ rat (Big.finite_value sy ey py my.now))
+            (Big.finite result.0 result.1 prec result.2) result.3
+    }
+    ensures aligned { Big.Aligned prec result.2 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let sign = sx == sy;
+    let x = mx.high_two_words();
+    let y = my.high_two_words();
+    prove! {
+        (2 ^ 127 ≤ x) × (2 ^ 127 ≤ y) × (Big.finite_value sx ex 128 x ≡ Big.finite_value sx ex px mx.now)
+            × (Big.finite_value sy ey 128 y ≡ Big.finite_value sy ey py my.now)
+    };
+    let (top, next, rest) = mul_two_words(x, y);
+    let guard = next | (rest != 0) as u64;
+    prove! {
+        (q : ℕ) × (2 ^ 190 ≤ q) × (q * 2 ^ 64 ≤ x * y) × (x * y < (q + 1) * 2 ^ 64)
+            × (top * 2 ^ 64 + guard ≡ q + cond (not (eqb (x * y - q * 2 ^ 64) 0) && eqb (q % 2) 0) 1 0)
+    };
+    let (z, m, carry, o) = BigExponentFloat::integer_words_two(sign, top, guard, prec, rm, false);
+    let e = ex + ey - z as i64 + carry as i64;
+    (sign, e, m, o)
+}
+
+/// `product_one_limb` for significands of at most four limbs and a precision of 129 to 256 bits, which gives the
+/// significand in two halves. `square` says that the operands' significands are the same, which saves a quarter of the work.
+#[inline(always)]
+pub(crate) fn product_four_limbs<level l>(
+    sx: bool,
+    ex: i64,
+    px: u64,
+    mx: &Natural,
+    sy: bool,
+    ey: i64,
+    py: u64,
+    my: &Natural,
+    square: bool,
+    prec: u64,
+    rm: RoundingMode,
+) -> (bool, i64, u128, u128, Ordering)
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires x_range { specs.Value.InRange ex }
+    requires y_range { specs.Value.InRange ey }
+    requires x_prec { (1 ≤ px) × (px ≤ 256) }
+    requires y_prec { (1 ≤ py) × (py ≤ 256) }
+    requires x_aligned { Big.Aligned px mx.now }
+    requires y_aligned { Big.Aligned py my.now }
+    requires same { square ≡ true → (my.now ≡ mx.now) × (py ≡ px) }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.finite_value sx ex px mx.now) *ᵣ rat (Big.finite_value sy ey py my.now)))
+    }
+    ensures rounds {
+        BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.finite_value sx ex px mx.now) *ᵣ rat (Big.finite_value sy ey py my.now))
+            (Big.finite result.0 result.1 prec (Big.of_high_words prec result.2 result.3)) result.4
+    }
+    ensures aligned { Big.Aligned prec (Big.of_high_words prec result.2 result.3) }
+    ensures top { 2 ^ 64 ≤ result.2 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let sign = sx == sy;
+    let (xh, xl) = mx.high_four_words();
+    let (yh, yl) = my.high_four_words();
+    prove! {
+        (2 ^ 255 ≤ xh * 2 ^ 128 + xl) × (2 ^ 255 ≤ yh * 2 ^ 128 + yl)
+            × (Big.finite_value sx ex 256 (xh * 2 ^ 128 + xl) ≡ Big.finite_value sx ex px mx.now)
+            × (Big.finite_value sy ey 256 (yh * 2 ^ 128 + yl) ≡ Big.finite_value sy ey py my.now)
+            × (square ≡ true → (xh ≡ yh) × (xl ≡ yl))
+    };
+    let (high, low, next, rest) = mul_four_words(xh, xl, yh, yl, square);
+    let guard = next | rest as u64;
+    prove! {
+        (N : ℕ) × (q : ℕ) × (N ≡ (xh * 2 ^ 128 + xl) * (yh * 2 ^ 128 + yl)) × (2 ^ 318 ≤ q) × (q * 2 ^ 192 ≤ N) × (N < (q + 1) * 2 ^ 192)
+            × (high * 2 ^ 192 + low * 2 ^ 64 + guard ≡ q + cond (not (eqb (N - q * 2 ^ 192) 0) && eqb (q % 2) 0) 1 0)
+    };
+    let (z, hi, lo, carry, o) = BigExponentFloat::integer_words_four(sign, high, low, guard, prec, rm, false);
+    let e = ex + ey - z as i64 + carry as i64;
+    (sign, e, hi, lo, o)
+}
+
+/// `x · y` for finite operands of one limb and a precision of at most 64 bits, before the exponent is fitted into the
+/// range; `None` for other operands.
+#[inline(always)]
+pub(crate) fn small_product_one<level l>(x: &Float, y: &Float, prec: u64, rm: RoundingMode) -> Option<(bool, i64, u64, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.now) }
+    ensures {
+        (s : _) (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (s, e, m, o)
+            → (rm ≡ Exact → specs.Range.out_of_range (Big.finite s e prec m) ≡ false) × Big.Aligned prec m
+              × specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.now) (specs.Mul.product x.now y.now)
+                  (specs.Range.fit (Big.finite s e prec m) o prec rm true)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = x {
+        if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = y {
+            if let Natural::Small(a) = mx {
+                if let Natural::Small(b) = my {
+                    return Some(product_one_limb(*sx, *ex, *px, *a, *sy, *ey, *py, *b, prec, rm));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `x · y` for finite operands of at most two limbs and a precision of 65 to 128 bits, before the exponent is fitted into the
+/// range; `None` for other operands.
+#[inline(always)]
+pub(crate) fn small_product_two<level l>(x: &Float, y: &Float, prec: u64, rm: RoundingMode) -> Option<(bool, i64, u128, Ordering)>
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.now) }
+    ensures {
+        (s : _) (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (s, e, m, o)
+            → (rm ≡ Exact → specs.Range.out_of_range (Big.finite s e prec m) ≡ false) × Big.Aligned prec m
+              × specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.now) (specs.Mul.product x.now y.now)
+                  (specs.Range.fit (Big.finite s e prec m) o prec rm true)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = x {
+        if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = y {
+            if *px <= 128 && *py <= 128 {
+                return Some(product_two_limbs(*sx, *ex, *px, mx, *sy, *ey, *py, my, prec, rm));
+            }
+        }
+    }
+    None
+}
+
+/// `x · y` for finite operands of at most four limbs and a precision of 129 to 256 bits, before the exponent is fitted into the
+/// range; `None` for other operands.
+#[inline(always)]
+pub(crate) fn small_product_four<level l>(x: &Float, y: &Float, square: bool, prec: u64, rm: RoundingMode) -> Option<(bool, i64, u128, u128, Ordering)>
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires same { square ≡ true → y.now ≡ x.now }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.now) }
+    ensures {
+        (s : _) (e : ℤ) (hi lo : ℕ) (o : _) → result ≡ Some (s, e, hi, lo, o)
+            → (rm ≡ Exact → specs.Range.out_of_range (Big.finite s e prec (Big.of_high_words prec hi lo)) ≡ false) × Big.Aligned prec (Big.of_high_words prec hi lo) × (2 ^ 64 ≤ hi)
+              × specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.now) (specs.Mul.product x.now y.now)
+                  (specs.Range.fit (Big.finite s e prec (Big.of_high_words prec hi lo)) o prec rm true)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = x {
+        if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = y {
+            if *px <= 256 && *py <= 256 {
+                return Some(product_four_limbs(*sx, *ex, *px, mx, *sy, *ey, *py, my, square, prec, rm));
+            }
+        }
+    }
+    None
+}

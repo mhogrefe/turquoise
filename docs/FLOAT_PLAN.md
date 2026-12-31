@@ -659,7 +659,12 @@ order:
   (`src/product_four_words.rt`): 61, 39 and 29; squaring 59, 35 and 28. At 256 bits
   `x ± y·z` (`src/add_eight_words.rt`): 126, 53 and 50; `x·y ± z·w`: 171, 75 and 81. Division at 256
   bits (`src/quotient_four_words.rt`): 94, 73 and 84; the reciprocal 93, 72 and 91; the square root
-  (`src/sqrt_four_limbs.rt`) 155, 73 and 136. To do in the same way: products of operands of unequal lengths to 65 to 128 bits.
+  (`src/sqrt_four_limbs.rt`) 155, 73 and 136.
+  Products and squares then got a function for each size, as sums have (`src/small_product.rt`), for operands of any
+  lengths up to the precision's size, and with the result in an operand's own limbs where one is owned. Ours before, ours
+  now and MPFR's: products at 53 bits 13.6, 7.6 and 12.6, at 128 bits 22.7,
+  18.7 and 19.1, at 256 bits 40, 31 and 29; squares 11.2, 6.7 and 13.5, then 20.9, 16.5 and 23.7, then 34, 28 and 28.
+  To do in the same way: the fused operations.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
   and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
 - **A square root** is level with MPFR to 8 limbs with its allocation counted, and 1.2× to 1.8×

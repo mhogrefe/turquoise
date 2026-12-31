@@ -16,6 +16,7 @@ use big_exponent_float::BigExponentFloat;
 use natural::Natural;
 
 use crate::product::product_parts;
+use crate::small_product::{small_product_four, small_product_one, small_product_two};
 use crate::Float;
 
 ghost { from reals.Dedekind use ℝ };
@@ -27,6 +28,244 @@ ghost { use Rattle.big_exponent_float.specs.Value as Big };
 /// The least number of limb products that the short product must leave out to be taken
 /// (measured: below it the split and the second allocation cost more than they save).
 pub(crate) const SHORT_PRODUCT_SAVING: u128 = 24;
+
+/// `x · y`, rounded to `prec` bits by `rm` and fitted into the range.
+/// Only the choice by size, inlined, so that no size pays for another's registers and stack.
+#[inline(always)]
+pub(crate) fn mul_rounded<level l>(x: &Float, y: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.now) (specs.Mul.product x.now y.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return mul_rounded_one(x, y, prec, rm);
+    }
+    if prec <= 128 {
+        return mul_rounded_two(x, y, prec, rm);
+    }
+    if prec <= 256 {
+        return mul_rounded_four(x, y, prec, rm);
+    }
+    Float::mul_general(x, y, prec, rm)
+}
+
+/// `mul_rounded` for a precision of at most 64 bits.
+#[inline(never)]
+fn mul_rounded_one<level l>(x: &Float, y: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.now) (specs.Mul.product x.now y.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_product_one(x, y, prec, rm) {
+        return Float::from_rounded_word(s, e, m, o, prec, rm);
+    }
+    Float::mul_general(x, y, prec, rm)
+}
+
+/// `mul_rounded` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn mul_rounded_two<level l>(x: &Float, y: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.now) (specs.Mul.product x.now y.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_product_two(x, y, prec, rm) {
+        return Float::from_rounded_pair(s, e, m, o, prec, rm);
+    }
+    Float::mul_general(x, y, prec, rm)
+}
+
+/// `mul_rounded` for a precision of 129 to 256 bits.
+#[inline(never)]
+fn mul_rounded_four<level l>(x: &Float, y: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.now) (specs.Mul.product x.now y.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, hi, lo, o)) = small_product_four(x, y, false, prec, rm) {
+        return Float::from_rounded_words(s, e, hi, lo, o, prec, rm);
+    }
+    Float::mul_general(x, y, prec, rm)
+}
+
+/// `*x = x · y`, as `mul_rounded` rounds it, in the limbs of `x` where the product is found in registers.
+/// Only the choice by size, and no more.
+#[inline(never)]
+pub(crate) fn mul_assign_rounded<level l>(x: &mut Float, y: &Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.old y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.old y.now) (specs.Mul.product x.old y.now) (x.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return mul_assign_rounded_one(x, y, prec, rm);
+    }
+    if prec <= 128 {
+        return mul_assign_rounded_two(x, y, prec, rm);
+    }
+    if prec <= 256 {
+        return mul_assign_rounded_four(x, y, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *x = r;
+    o
+}
+
+/// `mul_assign_rounded` for a precision of at most 64 bits.
+#[inline(never)]
+fn mul_assign_rounded_one<level l>(x: &mut Float, y: &Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.old y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.old y.now) (specs.Mul.product x.old y.now) (x.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_product_one(x, y, prec, rm) {
+        return x.set_rounded_word(s, e, m, o, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *x = r;
+    o
+}
+
+/// `mul_assign_rounded` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn mul_assign_rounded_two<level l>(x: &mut Float, y: &Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.old y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.old y.now) (specs.Mul.product x.old y.now) (x.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_product_two(x, y, prec, rm) {
+        return x.set_rounded_pair(s, e, m, o, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *x = r;
+    o
+}
+
+/// `mul_assign_rounded` for a precision of 129 to 256 bits.
+#[inline(never)]
+fn mul_assign_rounded_four<level l>(x: &mut Float, y: &Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.old y.now) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.old y.now) (specs.Mul.product x.old y.now) (x.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, hi, lo, o)) = small_product_four(x, y, false, prec, rm) {
+        return x.set_rounded_words(s, e, hi, lo, o, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *x = r;
+    o
+}
+
+/// `*y = x · y`: `mul_assign_rounded` with the limbs of `y`.
+/// Only the choice by size, and no more.
+#[inline(never)]
+pub(crate) fn mul_assign_right_rounded<level l>(x: &Float, y: &mut Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.old) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.old) (specs.Mul.product x.now y.old) (y.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return mul_assign_right_rounded_one(x, y, prec, rm);
+    }
+    if prec <= 128 {
+        return mul_assign_right_rounded_two(x, y, prec, rm);
+    }
+    if prec <= 256 {
+        return mul_assign_right_rounded_four(x, y, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *y = r;
+    o
+}
+
+/// `mul_assign_right_rounded` for a precision of at most 64 bits.
+#[inline(never)]
+fn mul_assign_right_rounded_one<level l>(x: &Float, y: &mut Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.old) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.old) (specs.Mul.product x.now y.old) (y.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_product_one(x, y, prec, rm) {
+        return y.set_rounded_word(s, e, m, o, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *y = r;
+    o
+}
+
+/// `mul_assign_right_rounded` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn mul_assign_right_rounded_two<level l>(x: &Float, y: &mut Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.old) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.old) (specs.Mul.product x.now y.old) (y.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_product_two(x, y, prec, rm) {
+        return y.set_rounded_pair(s, e, m, o, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *y = r;
+    o
+}
+
+/// `mul_assign_right_rounded` for a precision of 129 to 256 bits.
+#[inline(never)]
+fn mul_assign_right_rounded_four<level l>(x: &Float, y: &mut Float, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} x.now y.old) }
+    ensures { specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign x.now y.old) (specs.Mul.product x.now y.old) (y.new, result) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, hi, lo, o)) = small_product_four(x, y, false, prec, rm) {
+        return y.set_rounded_words(s, e, hi, lo, o, prec, rm);
+    }
+    let (r, o) = Float::mul_general(x, y, prec, rm);
+    *y = r;
+    o
+}
 
 impl Float {
     /// The product of two finite nonzero floats, rounded to `prec` bits by `rm` and fitted into
@@ -57,17 +296,6 @@ impl Float {
         total_if { ⊤ }
     {
         let sign = sx == sy;
-        if prec <= 64 {
-            if let Natural::Small(x) = mx {
-                if let Natural::Small(y) = my {
-                    let s = (*x as u128) * (*y as u128);
-                    let (bits, m, carry, o) = BigExponentFloat::integer_parts_word(sign, s, prec, rm);
-                    let u = ex as i128 + ey as i128 - 64 - 64;
-                    let e = if carry { u + bits as i128 + 1 } else { u + bits as i128 };
-                    return Float::from_rounded_parts(sign, e, Natural::Small(m), o, prec, rm);
-                }
-            }
-        }
         let wx = px as u128 + ((64 - px % 64) % 64) as u128;
         let wy = py as u128 + ((64 - py % 64) % 64) as u128;
         if let Natural::Large { limbs: xs, .. } = mx {
@@ -103,11 +331,8 @@ impl Float {
         Float::from_rounded_parts(sign, e, m, o, prec, rm)
     }
 
-    /// `self · other`, rounded to `prec` bits by `rm` and fitted into the range, and how the
-    /// result compares with the exact product (Malachite's `Float::mul_prec_round_ref_ref`).
-    /// `∞ · 0` is NaN; a zero has the product of the operands' signs. In `Exact`, the caller
-    /// proves that the product is a float of precision `prec`.
-    pub fn mul_prec_round_ref_ref<level l>(&self, other: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    /// `mul_prec_round_ref_ref` for every size; one to four limbs are best tried by `small_product_one`, `_two` and `_four` first.
+    fn mul_general<level l>(&self, other: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
         requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} self.now other.now) }
@@ -142,6 +367,23 @@ impl Float {
         }
     }
 
+    /// `self · other`, rounded to `prec` bits by `rm` and fitted into the range, and how the
+    /// result compares with the exact product (Malachite's `Float::mul_prec_round_ref_ref`).
+    /// `∞ · 0` is NaN; a zero has the product of the operands' signs. In `Exact`, the caller
+    /// proves that the product is a float of precision `prec`.
+    pub fn mul_prec_round_ref_ref<level l>(&self, other: &Float, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (specs.Mul.product {R = ℝ} self.now other.now) }
+        ensures {
+            specs.Range.FitsVal {R = ℝ} prec rm (specs.Mul.mul_zero_sign self.now other.now) (specs.Mul.product self.now other.now) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        mul_rounded(self, other, prec, rm)
+    }
+
     /// `self · other` to the nearest float of precision `prec` (Malachite's
     /// `Float::mul_prec_ref_ref`).
     pub fn mul_prec_ref_ref<level l>(&self, other: &Float, prec: u64) -> (Float, Ordering)
@@ -153,7 +395,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.mul_prec_round_ref_ref(other, prec, RoundingMode::Nearest)
+        mul_rounded(self, other, prec, RoundingMode::Nearest)
     }
 
     /// `self · other` rounded by `rm` to the larger of the operands' precisions (Malachite's
@@ -169,7 +411,8 @@ impl Float {
     {
         let p = self.prec_or_one();
         let q = other.prec_or_one();
-        self.mul_prec_round_ref_ref(other, if p >= q { p } else { q }, rm)
+        let prec = if p >= q { p } else { q };
+        mul_rounded(self, other, prec, rm)
     }
 }
 
@@ -187,7 +430,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).mul_prec_round_ref_ref(&other, prec, rm)
+        let mut x = self;
+        let o = mul_assign_rounded(&mut x, &other, prec, rm);
+        (x, o)
     }
 
     /// `self · other`, rounded to `prec` bits by `rm`, taking `self` by value and `other` by
@@ -202,7 +447,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).mul_prec_round_ref_ref(other, prec, rm)
+        let mut x = self;
+        let o = mul_assign_rounded(&mut x, other, prec, rm);
+        (x, o)
     }
 
     /// `self · other`, rounded to `prec` bits by `rm`, taking `self` by reference and `other` by
@@ -217,7 +464,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.mul_prec_round_ref_ref(&other, prec, rm)
+        let mut other = other;
+        let o = mul_assign_right_rounded(self, &mut other, prec, rm);
+        (other, o)
     }
 
     /// `self ·= other`, rounded to `prec` bits by `rm`, taking `other` by value; how the result
@@ -232,9 +481,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.mul_prec_round_ref_ref(&other, prec, rm);
-        *self = r;
-        o
+        mul_assign_rounded(self, &other, prec, rm)
     }
 
     /// `self ·= other`, rounded to `prec` bits by `rm`, taking `other` by reference; how the result
@@ -249,9 +496,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.mul_prec_round_ref_ref(other, prec, rm);
-        *self = r;
-        o
+        mul_assign_rounded(self, other, prec, rm)
     }
 
     /// `self · other`, to the nearest float of precision `prec`, taking both operands by value
@@ -265,7 +510,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).mul_prec_ref_ref(&other, prec)
+        let mut x = self;
+        let o = mul_assign_rounded(&mut x, &other, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// `self · other`, to the nearest float of precision `prec`, taking `self` by value and `other`
@@ -279,7 +526,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).mul_prec_ref_ref(other, prec)
+        let mut x = self;
+        let o = mul_assign_rounded(&mut x, other, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// `self · other`, to the nearest float of precision `prec`, taking `self` by reference and
@@ -293,7 +542,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.mul_prec_ref_ref(&other, prec)
+        let mut other = other;
+        let o = mul_assign_right_rounded(self, &mut other, prec, RoundingMode::Nearest);
+        (other, o)
     }
 
     /// `self ·= other`, to the nearest float of precision `prec`, taking `other` by value; how the
@@ -307,9 +558,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.mul_prec_ref_ref(&other, prec);
-        *self = r;
-        o
+        mul_assign_rounded(self, &other, prec, RoundingMode::Nearest)
     }
 
     /// `self ·= other`, to the nearest float of precision `prec`, taking `other` by reference; how
@@ -323,9 +572,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.mul_prec_ref_ref(other, prec);
-        *self = r;
-        o
+        mul_assign_rounded(self, other, prec, RoundingMode::Nearest)
     }
 
     /// `self · other`, rounded by `rm` to the larger of the operands' precisions, taking both
@@ -339,7 +586,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).mul_round_ref_ref(&other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut x = self;
+        let o = mul_assign_rounded(&mut x, &other, prec, rm);
+        (x, o)
     }
 
     /// `self · other`, rounded by `rm` to the larger of the operands' precisions, taking `self` by
@@ -353,7 +605,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).mul_round_ref_ref(other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut x = self;
+        let o = mul_assign_rounded(&mut x, other, prec, rm);
+        (x, o)
     }
 
     /// `self · other`, rounded by `rm` to the larger of the operands' precisions, taking `self` by
@@ -367,7 +624,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.mul_round_ref_ref(&other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut other = other;
+        let o = mul_assign_right_rounded(self, &mut other, prec, rm);
+        (other, o)
     }
 
     /// `self ·= other`, rounded by `rm` to the larger of the operands' precisions, taking `other`
@@ -382,9 +644,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.mul_round_ref_ref(&other, rm);
-        *self = r;
-        o
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        mul_assign_rounded(self, &other, prec, rm)
     }
 
     /// `self ·= other`, rounded by `rm` to the larger of the operands' precisions, taking `other`
@@ -399,9 +662,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.mul_round_ref_ref(other, rm);
-        *self = r;
-        o
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        mul_assign_rounded(self, other, prec, rm)
     }
 }
 
@@ -415,7 +679,7 @@ impl<level l> Mul<Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).mul_round_ref_ref(&other, RoundingMode::Nearest);
+        let (result, _) = self.mul_round(other, RoundingMode::Nearest);
         result
     }
 }
@@ -430,7 +694,7 @@ impl<'a, level l> Mul<&'a Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).mul_round_ref_ref(other, RoundingMode::Nearest);
+        let (result, _) = self.mul_round_val_ref(other, RoundingMode::Nearest);
         result
     }
 }
@@ -445,7 +709,7 @@ impl<'a, level l> Mul<Float> for &'a Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = self.mul_round_ref_ref(&other, RoundingMode::Nearest);
+        let (result, _) = self.mul_round_ref_val(other, RoundingMode::Nearest);
         result
     }
 }
