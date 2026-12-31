@@ -1,0 +1,113 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The rounded product of two significands of at most four limbs, for `product_parts`: both are raised to four
+//! words, the product is formed in eight, and `integer_parts_four_words` rounds the top five, the last with
+//! a sticky bit for the other three. The only `Natural` built is the result.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::product::mul_two_words;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from native.Rat use nat, ◌*◌ as ◌*ℚ◌ };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+
+/// `x · y` as its high and its low half.
+#[total]
+#[inline(always)]
+fn mul_halves(x: u128, y: u128) -> (u128, u128)
+    ensures { result.0 * 2 ^ 128 + result.1 ≡ x * y }
+{
+    let (top, next, low) = mul_two_words(x, y);
+    (top, ((next as u128) << 64) + low as u128)
+}
+
+/// The product of two numbers of four words, as its top five words and whether the other three hold a bit.
+/// `square` says that the two numbers are the same, which saves a quarter of the products.
+#[total]
+#[inline(always)]
+fn mul_four_words(xh: u128, xl: u128, yh: u128, yl: u128, square: bool) -> (u128, u128, u64, bool)
+    requires { square ≡ true → (xh ≡ yh) × (xl ≡ yl) }
+    ensures {
+        (r : ℕ) × (r < 2 ^ 192) × ((result.0 * 2 ^ 192 + result.1 * 2 ^ 64 + result.2) * 2 ^ 192 + r ≡ (xh * 2 ^ 128 + xl) * (yh * 2 ^ 128 + yl))
+            × (result.3 ≡ not (eqb r 0))
+    }
+{
+    let mask = u64::MAX as u128;
+    let (a1, a0) = mul_halves(xl, yl);
+    let (b1, b0) = mul_halves(xl, yh);
+    let (c1, c0) = if square { (b1, b0) } else { mul_halves(xh, yl) };
+    let (d1, d0) = mul_halves(xh, yh);
+    let (m0, k1) = a1.carrying_add(b0, false);
+    let (m, k2) = m0.carrying_add(c0, false);
+    let (l0, k3) = b1.carrying_add(c1, k1);
+    let (l, k4) = l0.carrying_add(d0, k2);
+    prove! {
+        (d1 + cond k3 1 0 + cond k4 1 0 < 2 ^ 128)
+            × ((((d1 + cond k3 1 0 + cond k4 1 0) * 2 ^ 128 + l) * 2 ^ 128 + m) * 2 ^ 128 + a0 ≡ (xh * 2 ^ 128 + xl) * (yh * 2 ^ 128 + yl))
+    };
+    let h = d1 + k3 as u128 + k4 as u128;
+    (h, l, (m >> 64) as u64, ((m & mask) != 0) | (a0 != 0))
+}
+
+/// `product_parts` for significands of at most four limbs, at least five together, and a precision of 129 to
+/// 256 bits.
+pub(crate) fn product_four_words<level l>(
+    sign: bool,
+    mx: &Natural,
+    wx: u128,
+    my: &Natural,
+    wy: u128,
+    square: bool,
+    prec: u64,
+    rm: RoundingMode,
+) -> (u128, Natural, bool, Ordering)
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires x_limbs { (wx % 64 ≡ 0) × (wx ≤ 256) }
+    requires y_limbs { (wy % 64 ≡ 0) × (wy ≤ 256) }
+    requires five { 320 ≤ wx + wy }
+    requires x_top { 2 ^ (wx - 1) ≤ mx.now }
+    requires x_below { mx.now < 2 ^ wx }
+    requires y_top { 2 ^ (wy - 1) ≤ my.now }
+    requires y_below { my.now < 2 ^ wy }
+    requires same { square ≡ true → my.now ≡ mx.now }
+    requires exact { rm ≡ Exact → (w : ℤ) × is_float {R = ℝ} prec (fin (rat (Big.signed sign (nat (mx.now * my.now) *ℚ Big.pow2 w)))) }
+    ensures rounds {
+        (w : ℤ) → BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.signed sign (nat (mx.now * my.now) *ℚ Big.pow2 w)))
+            (Big.finite sign (cond result.2 ((w +ℤ pos result.0) +ℤ pos 1) (w +ℤ pos result.0)) prec result.1) result.3
+    }
+    ensures aligned { Big.Aligned prec result.1 }
+    ensures bits { result.0 ≤ 2 ^ 70 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (xh, xl) = mx.high_four_words();
+    let (yh, yl) = my.high_four_words();
+    prove! {
+        (2 ^ 255 ≤ xh * 2 ^ 128 + xl) × (2 ^ 255 ≤ yh * 2 ^ 128 + yl)
+            × ((xh * 2 ^ 128 + xl) * (yh * 2 ^ 128 + yl) ≡ mx.now * my.now * 2 ^ (512 - (wx + wy)))
+            × (square ≡ true → (xh ≡ yh) × (xl ≡ yl))
+    };
+    let (high, low, next, rest) = mul_four_words(xh, xl, yh, yl, square);
+    let guard = next | rest as u64;
+    prove! {
+        (N : ℕ) × (q : ℕ) × (2 ^ 318 ≤ q) × (q * 2 ^ 192 ≤ N) × (N < (q + 1) * 2 ^ 192) × (N ≡ mx.now * my.now * 2 ^ (512 - (wx + wy)))
+            × (high * 2 ^ 192 + low * 2 ^ 64 + guard ≡ q + cond (not (eqb (N - q * 2 ^ 192) 0) && eqb (q % 2) 0) 1 0)
+    };
+    let (bits, significand, carry, o) = BigExponentFloat::integer_parts_four_words(sign, high, low, guard, prec, rm);
+    (wx + wy - 320 + bits, significand, carry, o)
+}
