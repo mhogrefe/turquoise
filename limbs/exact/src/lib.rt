@@ -1,0 +1,407 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Exact division from the low end (Jebelean 1993; Brent–Zimmermann, MCA §1.4.5 and §2.4.2).
+//!
+//! With `β = 2^64`, a number `x` that `y` divides, and `y` odd, the quotient is `x · y⁻¹` modulo
+//! any `β^m` above it, so only the low `m` limbs of `x` and `y` matter and no remainder is formed.
+//! Every step works on `r = −x mod β^m` and turns it into the `u` with `r + u y ≡ 0`, which is the
+//! quotient: with the sign turned, each row is an addition (`limbs_mul::add_mul_row`), and it
+//! clears the limb in which its quotient limb is then kept, so `r` is the only buffer.
+//!
+//! `solve_rows` finds a limb of `u` a row. `solve` finds the low half of `u`, adds what it brings
+//! to the high half (`carry_up`: a product and a low product), and goes on there.
+//! `solve_newton` finds each piece of `u` by a low product with `−y⁻¹ mod β^c`, which `invert` makes
+//! by the same steps from `r = 1`.
+//!
+//! `both_ends` takes the high part of the quotient from the high end instead, by a long division
+//! of the leading limbs, so that the low end has less to do.
+
+#![targets("x86_64-linux")]
+
+use limbs_float::low_word;
+use limbs_product::{add_carry, copy_into, zero_fill};
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
+
+/// From this many limbs of the divisor and of the quotient, halves instead of rows.
+const HALVES_THRESHOLD: usize = 320;
+
+/// From this many limbs of the divisor, and a quotient of `NEWTON_QUOTIENT`, the inverse of the
+/// divisor's low limbs is worked out first, and used on each piece of the quotient.
+const NEWTON_THRESHOLD: usize = 512;
+
+/// The shortest quotient that pays for an inverse.
+const NEWTON_QUOTIENT: usize = 2048;
+
+/// From this many limbs of the quotient, it is worked out from both ends, ...
+const BOTH_ENDS_THRESHOLD: usize = 112;
+
+/// ... and from this many on, from the low end alone again.
+const BOTH_ENDS_LIMIT: usize = 4096;
+
+/// A quarter of it comes from the high end below this many limbs, three eighths from there on.
+const LONGER_HIGH: usize = 320;
+
+/// Below this many limbs, an inverse is found by `solve`.
+const INVERT_THRESHOLD: usize = 640;
+
+/// `solve_rows` for a divisor of one limb, in one pass: `carry` is what the rows below owe to
+/// limb `i`.
+#[total]
+fn solve_limb(r: &mut [u64], y: u64, minv: u64)
+    requires inverse { (y * minv + 1) % 2 ^ 64 ≡ 0 }
+    ensures solved { (value r.old + value r.new * y) % 2 ^ (64 * length r.old) ≡ 0 }
+{
+    let m = r.len();
+    let mut carry: u64 = 0;
+    let mut i = 0;
+    while i < m {
+        let x = r[i];
+        let u = x.wrapping_add(carry).wrapping_mul(minv);
+        let (_zero, high) = u.carrying_mul_add(y, x, carry);
+        r[i] = u;
+        carry = high;
+        i += 1;
+    }
+}
+
+/// Replaces `r` by the `u` with `r + u y ≡ 0 (mod β^m)`, `m` its length, for an odd `y` and
+/// `minv = −y₀⁻¹ mod β`. Row `i` takes `u_i = r_i · minv mod β`, adds `u_i y` at limb `i`, which
+/// clears limb `i`, and keeps `u_i` there. Each row reads only the limbs of `y` that fall below
+/// limb `m`. The carry out of a row belongs at limb `i + n`, the last limb of the next row's
+/// reach, so one bit, `owed`, is all that is passed on.
+#[total]
+fn solve_rows(r: &mut [u64], y: &[u64], minv: u64)
+    requires nonempty { 1 ≤ length y.now }
+    requires inverse { (get_or y.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    ensures solved { (value r.old + value r.new * value y.now) % 2 ^ (64 * length r.old) ≡ 0 }
+{
+    let m = r.len();
+    let n = y.len();
+    let mut owed = false;
+    let mut i = 0;
+    while i < m {
+        let u = r[i].wrapping_mul(minv);
+        if n < m - i {
+            let c = limbs_mul::add_mul_row(r, i, y, u);
+            let (s, over) = r[i + n].carrying_add(c, owed);
+            r[i + n] = s;
+            owed = over;
+        } else {
+            let _c = limbs_mul::add_mul_row(r, i, &y[..m - i], u);
+            owed = false;
+        }
+        r[i] = u;
+        i += 1;
+    }
+}
+
+/// `xs += ys + c` modulo `β^len`, `ys` no longer than `xs`.
+#[total]
+fn add_to(xs: &mut [u64], ys: &[u64], c: u64)
+    requires { length ys.now ≤ length xs.old }
+    ensures value { value xs.new ≡ (value xs.old + (value ys.now + c)) % 2 ^ (64 * length xs.old) }
+{
+    let top = limbs_asm::add_into(xs, 0, ys);
+    let _a = add_carry(xs, ys.len(), top);
+    let _b = add_carry(xs, 0, c);
+}
+
+/// Adds to `hi` what the solved low limbs `lo` bring there: `⌈lo · y / β^h⌉`, `h` the length of
+/// `lo`, modulo `β` to the length of `hi`. The product's low `h` limbs cancel the limbs that `lo`
+/// was solved for, and give a carry of one unless they are zero. When `y` ends where `lo` or `hi`
+/// does, this is a product of `h` limbs and a low product; a long `y`, or one of another length,
+/// takes the whole product.
+#[total]
+fn carry_up(hi: &mut [u64], lo: &[u64], y: &[u64], scratch: &mut [u64])
+    requires reach { length lo.now ≤ length y.now }
+    requires room { 7 * length lo.now ≤ length scratch.old }
+    ensures value {
+        value hi.new
+            ≡ (value hi.old + (value lo.now * value y.now + (2 ^ (64 * length lo.now) - 1)) / 2 ^ (64 * length lo.now))
+                % 2 ^ (64 * length hi.old)
+    }
+{
+    let h = lo.len();
+    let k = y.len() - h;
+    let t = hi.len();
+    if limbs_product::uses_ntt(y.len(), h) || k > h || (k != 0 && k != t) {
+        let p = limbs_product::mul(y, lo);
+        let c = if limbs_cmp::all_zero(&p[..h]) { 0 } else { 1 };
+        let end = if y.len() < t { y.len() } else { t };
+        add_to(hi, &p[h..h + end], c);
+        return;
+    }
+    {
+        let (p, rest) = scratch.split_at_mut(2 * h);
+        limbs_product::product(p, lo, &y[..h], rest, false);
+        let c = if limbs_cmp::all_zero(&p[..h]) { 0 } else { 1 };
+        let end = if h < t { h } else { t };
+        add_to(hi, &p[h..h + end], c);
+    }
+    if k > 0 {
+        let (q, rest) = scratch.split_at_mut(k);
+        let (full, spare) = rest.split_at_mut(2 * k);
+        limbs_product::product_low(q, &lo[..k], &y[h..], full, spare, false);
+        add_to(hi, q, 0);
+    }
+}
+
+/// `solve_rows` by divide and conquer: solves the low `h` limbs, `h` the length of `y` while more
+/// than that are left and then half of what is left, carries them up, and goes on with the rest.
+/// Rows where `y`, cut to what is left, is below `HALVES_THRESHOLD` limbs.
+#[total]
+fn solve(r: &mut [u64], y: &[u64], minv: u64, scratch: &mut [u64])
+    requires nonempty { 1 ≤ length y.now }
+    requires inverse { (get_or y.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires room { 7 * length y.now ≤ length scratch.old }
+    ensures solved { (value r.old + value r.new * value y.now) % 2 ^ (64 * length r.old) ≡ 0 }
+{
+    let m = r.len();
+    let n = y.len();
+    let mut at = 0;
+    while at < m {
+        let left = m - at;
+        let w = if n < left { n } else { left };
+        let (_, rest) = r.split_at_mut(at);
+        if w < HALVES_THRESHOLD {
+            solve_rows(rest, &y[..w], minv);
+            return;
+        }
+        let h = if w < left { w } else { left - left / 2 };
+        let (lo, hi) = rest.split_at_mut(h);
+        solve(lo, &y[..h], minv, scratch);
+        carry_up(hi, lo, &y[..w], scratch);
+        at += h;
+    }
+}
+
+/// `r = r · j` modulo `β^len`, for a `j` at least as long.
+#[total]
+fn times_low(r: &mut [u64], j: &[u64])
+    requires { length r.old ≤ length j.now }
+    ensures value { value r.new ≡ value r.old * value j.now % 2 ^ (64 * length r.old) }
+{
+    let n = r.len();
+    let p = limbs_product::mul(r, &j[..n]);
+    copy_into(r, &p[..n]);
+}
+
+/// `j = −y⁻¹ mod β^n`, both of `n` limbs: Newton's iteration in the form of `solve`, from `r = 1`.
+/// The low half `j₀` is the inverse to half the length; carried up, it leaves the high half to
+/// solve for, and that is a low product with `j₀`.
+#[total]
+fn invert(j: &mut [u64], y: &[u64], minv: u64, scratch: &mut [u64])
+    requires nonempty { 1 ≤ length y.now }
+    requires shape { length j.old ≡ length y.now }
+    requires inverse { (get_or y.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires room { 7 * length y.now ≤ length scratch.old }
+    ensures inverted { (1 + value j.new * value y.now) % 2 ^ (64 * length j.old) ≡ 0 }
+{
+    let n = y.len();
+    zero_fill(j);
+    if n < INVERT_THRESHOLD {
+        j[0] = 1;
+        solve(j, y, minv, scratch);
+        return;
+    }
+    let a = n - n / 2;
+    let (lo, hi) = j.split_at_mut(a);
+    invert(lo, &y[..a], minv, scratch);
+    carry_up(hi, lo, y, scratch);
+    times_low(hi, lo);
+}
+
+/// `solve` with the inverse `j = −y⁻¹ mod β^c` in hand: each `c` limbs are a low product with `j`,
+/// carried up.
+#[total]
+fn solve_newton(r: &mut [u64], y: &[u64], j: &[u64], scratch: &mut [u64])
+    requires nonempty { 1 ≤ length j.now }
+    requires shorter { length j.now ≤ length y.now }
+    requires inverted { (1 + value j.now * value y.now) % 2 ^ (64 * length j.now) ≡ 0 }
+    requires room { 7 * length y.now ≤ length scratch.old }
+    ensures solved { (value r.old + value r.new * value y.now) % 2 ^ (64 * length r.old) ≡ 0 }
+{
+    let m = r.len();
+    let n = y.len();
+    let c = j.len();
+    let mut at = 0;
+    while at < m {
+        let left = m - at;
+        let w = if n < left { n } else { left };
+        let h = if c < left { c } else { left };
+        let (_, rest) = r.split_at_mut(at);
+        let (lo, hi) = rest.split_at_mut(h);
+        times_low(lo, j);
+        carry_up(hi, lo, &y[..w], scratch);
+        at += h;
+    }
+}
+
+/// `r = β^len − 1 − r`, every bit turned.
+#[total]
+fn complement(r: &mut [u64])
+    ensures value { value r.new + value r.old + 1 ≡ 2 ^ (64 * length r.old) }
+{
+    let m = r.len();
+    let mut i = 0;
+    while i < m {
+        r[i] = !r[i];
+        i += 1;
+    }
+}
+
+/// The low `m` limbs of `xs / 2^t`: a shift of the limbs that they come from.
+#[total]
+fn low_part(xs: &[u64], t: u128, m: usize) -> Vec<u64>
+    requires within { t < 64 * length xs.now }
+    ensures value { value result ≡ value xs.now / 2 ^ t % 2 ^ (64 * m) }
+    ensures length { length result ≡ m }
+{
+    let s = (t / 64) as usize;
+    let l = xs.len();
+    let end = if m < l - s { s + m + 1 } else { l };
+    let mut out = limbs_shift::shr(&xs[s..end], t % 64);
+    out.resize_with_copies(m, 0);
+    out
+}
+
+/// The quotient of `x` by an odd `y` modulo `β^m`, `m` the length of `x`: the ladder over the three
+/// solvers, on `−x`.
+#[total]
+fn quotient_low(x: Vec<u64>, y: &[u64]) -> Vec<u64>
+    requires nonempty { 1 ≤ length y.now }
+    requires shorter { length y.now ≤ length x }
+    requires odd { get_or y.now 0 0 % 2 ≡ 1 }
+    ensures value { value result * value y.now % 2 ^ (64 * length x) ≡ value x % 2 ^ (64 * length x) }
+    ensures length { length result ≡ length x }
+{
+    let mut r = x;
+    complement(&mut r);
+    let _c = add_carry(&mut r, 0, 1);
+    let minv = 0u64.wrapping_sub(limbs_div::limb_inverse(y[0]));
+    let m = r.len();
+    let n = y.len();
+    if n == 1 {
+        solve_limb(&mut r, y[0], minv);
+        return r;
+    }
+    if n < HALVES_THRESHOLD || n >= 1usize << 56 {
+        solve_rows(&mut r, y, minv);
+        return r;
+    }
+    let mut scratch: Vec<u64> = Vec::new();
+    scratch.resize_with_copies(7 * n, 0);
+    if n < NEWTON_THRESHOLD || m < NEWTON_QUOTIENT {
+        solve(&mut r, y, minv, &mut scratch);
+        return r;
+    }
+    let c = if n < m { n } else { m - m / 2 };
+    let mut j: Vec<u64> = Vec::new();
+    j.resize_with_copies(c, 0);
+    invert(&mut j, &y[..c], minv, &mut scratch);
+    solve_newton(&mut r, y, &j, &mut scratch);
+    r
+}
+
+/// How many limbs the quotient of `xs` by a divisor of it can have, from the lengths and the top
+/// limbs: one less than `xs.len() − ys.len() + 1` when the top limb of `xs` is the smaller. At
+/// least 1.
+#[total]
+pub fn quotient_length(xs: &[u64], ys: &[u64]) -> usize
+    requires top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    requires shorter { length ys.now ≤ length xs.now }
+    ensures bound { value xs.now / value ys.now < 2 ^ (64 * result) }
+    ensures positive { 1 ≤ result }
+{
+    let n = ys.len();
+    let l = xs.len();
+    if n < l && xs[l - 1] < ys[n - 1] { l - n } else { l - n + 1 }
+}
+
+/// The low `m` limbs of the quotient of `xs` by `ys`, which divides it. The divisor's trailing
+/// zeros are cut from both, and of the rest only the low `m` limbs are read.
+#[total]
+pub fn low_quotient(xs: &[u64], ys: &[u64], m: usize) -> Vec<u64>
+    requires positive { 0 < value ys.now }
+    requires shorter { length ys.now ≤ length xs.now }
+    requires some { 1 ≤ m }
+    requires divides { value xs.now % value ys.now ≡ 0 }
+    ensures value { value result ≡ value xs.now / value ys.now % 2 ^ (64 * m) }
+    ensures length { length result ≡ m }
+{
+    let t = limbs_shift::trailing_zeros(ys);
+    let x = low_part(xs, t, m);
+    let s = (t / 64) as usize;
+    let w = if ys.len() - s < m { ys.len() - s } else { m };
+    if t % 64 == 0 {
+        quotient_low(x, &ys[s..s + w])
+    } else {
+        quotient_low(x, &low_part(ys, t, w))
+    }
+}
+
+/// The quotient of `xs` by `ys`, which divides it, of `a + h` limbs: the low `a` from the low end,
+/// and the others from the top `h + 2` limbs of the divisor by long division (Krandick and Jebelean,
+/// "Bidirectional exact integer division", 1996). What is cut off costs the long division at most
+/// one either way in the limb below the `h`, which the low end gives, so that limb tells which.
+#[total]
+fn both_ends(xs: &[u64], ys: &[u64], a: usize, h: usize) -> Vec<u64>
+    requires positive { 0 < value ys.now }
+    requires shorter { length ys.now ≤ length xs.now }
+    requires some { 1 ≤ a }
+    requires fits { value xs.now / value ys.now < 2 ^ (64 * (a + h)) }
+    requires divides { value xs.now % value ys.now ≡ 0 }
+    requires divisor { h + 2 ≤ length ys.now }
+    requires dividend { length ys.now + a ≤ length xs.now + 1 }
+    requires top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures value { value result ≡ value xs.now / value ys.now }
+    ensures length { length result ≡ a + h }
+{
+    let mut q = low_quotient(xs, ys, a);
+    let s = ys.len() - (h + 2);
+    let (mut e, _r) = limbs_quotient::div_mod(&xs[s + a - 1..], &ys[s..]);
+    e.resize_with_copies(h + 2, 0);
+    let _c = add_carry(&mut e, 0, 1);
+    limbs_sub::sub_limb_in_place(&mut e, q[a - 1]);
+    q.extend_from_slice(&e[1..h + 1]);
+    q
+}
+
+/// The quotient of `xs` by `ys`, which divides it, when it fits in `m` limbs (`quotient_length`
+/// gives such an `m`): from both ends where that pays, else from the low end alone.
+#[total]
+pub fn div_exact(xs: &[u64], ys: &[u64], m: usize) -> Vec<u64>
+    requires positive { 0 < value ys.now }
+    requires shorter { length ys.now ≤ length xs.now }
+    requires some { 1 ≤ m }
+    requires fits { value xs.now / value ys.now < 2 ^ (64 * m) }
+    requires divides { value xs.now % value ys.now ≡ 0 }
+    ensures value { value result ≡ value xs.now / value ys.now }
+    ensures length { length result ≡ m }
+{
+    let n = ys.len();
+    if m >= BOTH_ENDS_THRESHOLD && m < BOTH_ENDS_LIMIT {
+        let h = if m < LONGER_HIGH { m / 4 } else { m / 8 * 3 };
+        let a = m - h;
+        if h + 2 <= n && a <= xs.len() - n + 1 && ys[n - 1] != 0 {
+            return both_ends(xs, ys, a, h);
+        }
+    }
+    low_quotient(xs, ys, m)
+}
+
+/// `div_exact` for a quotient of one limb, without a buffer: the lowest limbs' quotient modulo `β`.
+#[total]
+pub fn div_exact_word(xs: &[u64], ys: &[u64]) -> u64
+    requires positive { 0 < value ys.now }
+    requires shorter { length ys.now ≤ length xs.now }
+    requires fits { value xs.now / value ys.now < 2 ^ 64 }
+    requires divides { value xs.now % value ys.now ≡ 0 }
+    ensures { result ≡ value xs.now / value ys.now }
+{
+    let t = limbs_shift::trailing_zeros(ys);
+    low_word(xs, t).wrapping_mul(limbs_div::limb_inverse(low_word(ys, t)))
+}

@@ -2880,3 +2880,14 @@ the Toom-3 notes:
 - **A step gets a new name when another call comes before it.** After `deref_mut` was called once more in a function, the facts of the later one moved to `deref_mut-2`, and the answers that cited it broke.
 - **Symmetric operations need their laws.** Which operand is copied depends on the lengths, so the proof for references is one line with `int_and_comm`, `int_or_comm` or `int_xor_comm`.
 - **`omega` between two `∙` has no statement.** State the equation in a typed `let` first.
+
+## Exact division by halves and from both ends (2026-12-31)
+
+- **Turn the sign, and one buffer is enough.** Dividing `−x` instead of `x` makes every row an addition, for which there is a kernel, and it clears the limb in which the quotient limb is then kept. The
+  copy of the dividend becomes the quotient.
+- **One relation for all solvers.** `Cong M (X + U · Y) (B · R)`, with explicit multipliers of `M`, is the invariant of the rows, the halves and Newton's pieces. Each step moves `B` up, and the end is `B = M`.
+- **The two ends meet in one limb.** The truncated long division is within one of the exact value (`estimate`), and the low end gives the limb that both share, so adding one and taking that limb away
+  leaves the high part (`join`). Stated on numbers alone, both lemmas are linear arithmetic after three multiplications by a positive factor are cancelled.
+- **A constant's value is part of the names of the goals.** `if n < HALVES_THRESHOLD` with 48 gives the fact `if-n-lt48`, so tuning a threshold renames what the answers cite. A failed build leaves
+  the old program in `bazel-bin`, and timing that shows equal columns: check the build's exit before copying the program.
+- **Tune with proved programs.** Without its proof a program runs the reference loops, whose rows are about twice as slow. The guess of 48 limbs for the change from rows to halves turned out to be 320.

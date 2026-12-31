@@ -1,0 +1,321 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What brings an exact division to the solvers and back: the dividend negated, the trailing zeros
+-- cut from both numbers, and the quotient known from its low limbs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌, ◌∣◌
+from Rattle.limbs_exact.crate.proofs.Lists use drop-div, shifted, take-mod, limbs-drop, weight-add
+from Rattle.limbs_exact.crate.proofs.Steps use Cong, mod-cong
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Odd use exact-quotient-mod, quotient-below
+from Rattle.limbs_value.specs.Lemmas.Value use limb-lt, value-drop-suc, value-ge-top, value-lt, value-take-drop, value-take-lt, value-take-suc
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.List use drop, drop-take, elements, get_or, length, length-drop, take, take-length, take_of_length-le
+from native.Nat use add-mod, add-mul-mod_self_left, mul-div_left, div-add-mod, div-eq_of_lt, div-le_self, div-mul-le_self, dvd-mul_right, mod-eq-zero_of_dvd, mod-eq_of_lt, mod-lt, mod-mod,
+    mod-mod_of_dvd, mod-mul-mod, mul-add, mul-div_right, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-mod, mul-mod-mod, mul_assoc, mul_comm, mul_left_comm, pow-add
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `−v⁻¹` from `v⁻¹`.
+pub negated-inverse : (y inv minv : ℕ) → y * inv % 2 ^ 64 ≡ 1 → (minv + inv) % 2 ^ 64 ≡ 0 → (y * minv + 1) % 2 ^ 64 ≡ 0
+negated-inverse y inv minv e z =
+    let β = 2 ^ 64 in
+    let one : 1 % β ≡ 1 = refl in
+    let none : y * 0 ≡ 0 = omega in
+    add-mod (y * minv) 1 β ∙ ap (λ t. (y * minv % β + t) % β) (one ∙ sym e) ∙ add-one y minv inv
+      ∙ ap (λ t. t % β) (sym (mul-add y minv inv)) ∙ sym (mul-mod-mod y (minv + inv) β) ∙ ap (λ t. y * t % β) z ∙ ap (λ t. t % β) none
+  where
+    add-one : (y a b : ℕ) → (y * a % 2 ^ 64 + y * b % 2 ^ 64) % 2 ^ 64 ≡ (y * a + y * b) % 2 ^ 64
+    add-one y a b = sym (add-mod (y * a) (y * b) (2 ^ 64))
+
+-- `r` is `−x`: what solves `r + q y ≡ 0` has `q y ≡ x`.
+pub negated : (M x a r c q y : ℕ) → a + x + 1 ≡ M → r + M * c ≡ a + 1 → (r + q * y) % M ≡ 0 → q * y % M ≡ x % M
+negated M x a r c q y e1 e2 solved =
+    let k = (r + q * y) / M in
+    let e3 : r + q * y ≡ M * k = omega (div-add-mod (r + q * y) M, solved) in
+    let e4 : q * y + M * 1 ≡ x + M * (k + c) = omega (e1, e2, e3, mul-add M k c) in
+    sym (add-mul-mod_self_left (q * y) M 1) ∙ ap (λ t. t % M) e4 ∙ add-mul-mod_self_left x M (k + c)
+
+-- A number with an odd quotient by `2 ^ t` has more than `t` bits.
+pub zeros-within : (Y t l : ℕ) → Y / 2 ^ t % 2 ≡ 1 → Y < 2 ^ (64 * l) → t < 64 * l
+zeros-within Y t l odd lt =
+    let cases : (t < 64 * l) ⊎ (64 * l ≤ t) = omega in
+    elim cases [
+      inl ok ↦ ok
+    | inr ge ↦
+        let small : Y < 2 ^ t = omega (two-pow-le-two-pow (64 * l) t ge, lt) in
+        absurd (omega (odd, ap (λ v. v % 2) (div-eq_of_lt small))) ]
+
+-- Cutting a common factor.
+pub strip : (X Y T : ℕ) → 0 < T → 0 < Y → X % Y ≡ 0 → Y % T ≡ 0 → (X / T % (Y / T) ≡ 0) × (X / T / (Y / T) ≡ X / Y)
+strip X Y T tp yp dx dy =
+    let q = X / Y in
+    let Y' = Y / T in
+    let eX : X ≡ Y * q = omega (div-add-mod X Y, dx) in
+    let eY : Y ≡ T * Y' = omega (div-add-mod Y T, dy) in
+    let e : X / T ≡ Y' * q = ap (λ v. v / T) (eX ∙ ap (λ v. v * q) eY ∙ mul_assoc T Y' q) ∙ mul-div_right (Y' * q) tp in
+    let yp' : 0 < Y' = positive Y' (subst (λ v. 0 < v) eY yp) in
+    (ap (λ v. v % Y') e ∙ mod-eq-zero_of_dvd Y' (dvd-mul_right Y' q), ap (λ v. v / Y') e ∙ mul-div_right q yp')
+  where
+    zero-right : (t : ℕ) → t * 0 ≡ 0
+    zero-right t = omega
+    positive : (y : ℕ) → 0 < T * y → 0 < y
+    positive zero h = absurd (omega (h, zero-right T))
+    positive (suc y) h = omega
+
+-- The divisor cut to `w` limbs is the same modulo `β^m`, when `w` is `m` or all of it.
+pub cut-divisor : (Y w m : ℕ) → (w ≡ m) ⊎ (Y < 2 ^ (64 * w)) → Y % 2 ^ (64 * w) % 2 ^ (64 * m) ≡ Y % 2 ^ (64 * m)
+cut-divisor Y w m (inl e) = ap (λ k. Y % 2 ^ (64 * k) % 2 ^ (64 * m)) e ∙ mod-mod Y (2 ^ (64 * m))
+cut-divisor Y w m (inr lt) = ap (λ v. v % 2 ^ (64 * m)) (mod-eq_of_lt lt)
+
+-- The quotient, from its low limbs.
+pub from-low : (X Y t m w q yw : ℕ) → 0 < Y → X % Y ≡ 0 → X / Y < 2 ^ (64 * m) → Y % 2 ^ t ≡ 0 → Y / 2 ^ t % 2 ≡ 1
+    → (w ≡ m) ⊎ (Y / 2 ^ t < 2 ^ (64 * w)) → yw ≡ Y / 2 ^ t % 2 ^ (64 * w)
+    → q < 2 ^ (64 * m) → q * yw % 2 ^ (64 * m) ≡ X / 2 ^ t % 2 ^ (64 * m) → q ≡ X / Y
+from-low X Y t m w q yw yp dx fits dy odd reach ye ql e =
+    let T = 2 ^ t in
+    let M = 2 ^ (64 * m) in
+    let X' = X / T in
+    let Y' = Y / T in
+    let s = strip X Y T (two-pow-pos t) yp dx dy in
+    let same : yw % M ≡ Y' % M = ap (λ v. v % M) ye ∙ cut-divisor Y' w m reach in
+    let e' : q * Y' % M ≡ X' % M = sym (mul-mod-mod q Y' M) ∙ ap (λ v. q * v % M) (sym same) ∙ mul-mod-mod q yw M ∙ e in
+    let c = mod-cong M (q * Y') X' e' in
+    let fits' : X' / Y' < M = subst (λ v. v < M) (sym s.1) fits in
+    exact-quotient-mod X' Y' q c.0 c.1 (64 * m) odd s.0 ql fits' (ap (λ v. q * Y' + v) (mul_comm c.0 M) ∙ c.2 ∙ ap (λ v. X' + v) (mul_comm M c.1)) ∙ s.1
+
+-- The low limbs of the quotient: what the solvers give is the quotient modulo `β^m`.
+pub low-of : (X Y t m w q yw : ℕ) → 0 < Y → X % Y ≡ 0 → Y % 2 ^ t ≡ 0 → Y / 2 ^ t % 2 ≡ 1
+    → (w ≡ m) ⊎ (Y / 2 ^ t < 2 ^ (64 * w)) → yw ≡ Y / 2 ^ t % 2 ^ (64 * w)
+    → q < 2 ^ (64 * m) → q * yw % 2 ^ (64 * m) ≡ X / 2 ^ t % 2 ^ (64 * m) → q ≡ X / Y % 2 ^ (64 * m)
+low-of X Y t m w q yw yp dx dy odd reach ye ql e =
+    let T = 2 ^ t in
+    let M = 2 ^ (64 * m) in
+    let X' = X / T in
+    let Y' = Y / T in
+    let s = strip X Y T (two-pow-pos t) yp dx dy in
+    let P = X' / Y' in
+    let R = P % M in
+    let same : yw % M ≡ Y' % M = ap (λ v. v % M) ye ∙ cut-divisor Y' w m reach in
+    let yp' : 0 < Y' = nonzero Y' odd in
+    let xe : X' ≡ P * Y' = omega (div-add-mod X' Y', s.0, mul_comm Y' P) in
+    let low : R * Y' % M ≡ X' % M = mod-mul-mod P Y' M ∙ ap (λ v. v % M) (sym xe) in
+    let e' : q * Y' % M ≡ R * Y' % M = sym (mul-mod-mod q Y' M) ∙ ap (λ v. q * v % M) (sym same) ∙ mul-mod-mod q yw M ∙ e ∙ sym low in
+    let c = mod-cong M (q * Y') (R * Y') e' in
+    let back : R * Y' / Y' ≡ R = mul-div_left R yp' in
+    let dv : R * Y' % Y' ≡ 0 = mod-eq-zero_of_dvd Y' (subst (λ v. Y' ∣ v) (mul_comm Y' R) (dvd-mul_right Y' R)) in
+    let small : R < M = mod-lt P (two-pow-pos (64 * m)) in
+    exact-quotient-mod (R * Y') Y' q c.0 c.1 (64 * m) odd dv ql (subst (λ v. v < M) (sym back) small)
+        (ap (λ v. q * Y' + v) (mul_comm c.0 M) ∙ c.2 ∙ ap (λ v. R * Y' + v) (mul_comm M c.1)) ∙ back ∙ ap (λ v. v % M) s.1
+  where
+    nonzero : (y : ℕ) → y % 2 ≡ 1 → 0 < y
+    nonzero y h = omega (h, div-add-mod y 2)
+
+-- The lowest limb is odd when the number is.
+pub odd-limb : (l : List ℕ) (Y w : ℕ) → 1 ≤ w → value l ≡ Y % 2 ^ (64 * w) → Y % 2 ≡ 1 → get_or l 0 0 % 2 ≡ 1
+odd-limb l Y w wp e odd =
+    let β = 2 ^ 64 in
+    let h1 : 2 ∣ β = dvd-mul_right 2 (2 ^ 63) in
+    let whole : 2 ^ (64 * w) ≡ 2 * 2 ^ (64 * w - 1) = ap (λ k. 2 ^ k) (one-more w wp) ∙ pow-add 2 1 (64 * w - 1) in
+    let h2 : 2 ∣ 2 ^ (64 * w) = subst (λ v. 2 ∣ v) (sym whole) (dvd-mul_right 2 (2 ^ (64 * w - 1))) in
+    let g = get_or l 0 0 in
+    let v : value l % 2 ≡ g % 2 =
+        ap (λ t. t % 2) (value-drop-suc 0 l ∙ ap (λ t. g + t) (mul_assoc 2 (2 ^ 63) (value (drop 1 l)))) ∙ add-mul-mod_self_left g 2 (2 ^ 63 * value (drop 1 l)) in
+    sym v ∙ ap (λ t. t % 2) e ∙ mod-mod_of_dvd 2 Y h2 ∙ odd
+  where
+    one-more : (w : ℕ) → 1 ≤ w → 64 * w ≡ 1 + (64 * w - 1)
+    one-more w h = omega
+
+-- A quotient of one limb.
+pub one-word : (x0 y0 inv q X' Y' : ℕ) → x0 ≡ X' % 2 ^ 64 → y0 ≡ Y' % 2 ^ 64 → y0 * inv % 2 ^ 64 ≡ 1 → q % 2 ^ 64 ≡ x0 * inv % 2 ^ 64
+    → q * y0 % 2 ^ 64 ≡ X' % 2 ^ 64
+one-word x0 y0 inv q X' Y' ex ey ei eq =
+    let β = 2 ^ 64 in
+    let one : x0 * 1 ≡ x0 = omega in
+    sym (mod-mul-mod q y0 β) ∙ ap (λ t. t * y0 % β) eq ∙ mod-mul-mod (x0 * inv) y0 β
+      ∙ ap (λ t. t % β) (mul_assoc x0 inv y0 ∙ ap (λ t. x0 * t) (mul_comm inv y0)) ∙ sym (mul-mod-mod x0 (y0 * inv) β)
+      ∙ ap (λ t. x0 * t % β) ei ∙ ap (λ t. t % β) (one ∙ ex) ∙ mod-mod X' β
+
+-- The top limb of a number, split off.
+pub top-off : (l : List ℕ) (k : ℕ) → length l ≡ suc k → value l ≡ value (take k l) + 2 ^ (64 * k) * get_or l k 0
+top-off l k e = ap value (sym (take_of_length-le l {i = suc k} (omega e))) ∙ value-take-suc k l
+
+-- How long a quotient is: a limb less when the dividend's top limb is the smaller.
+pub shorter-quotient : (xs ys : List ℕ) (l n : ℕ) → AreLimbs xs → length xs ≡ suc l → length ys ≡ suc n → n ≤ l
+    → get_or xs l 0 < get_or ys n 0 → value xs / value ys < 2 ^ (64 * (l - n))
+shorter-quotient xs ys l n al lx ly le lt =
+    let X = value xs in
+    let Y = value ys in
+    let xt = get_or xs l 0 in
+    let yt = get_or ys n 0 in
+    let L = 2 ^ (64 * l) in
+    let N = 2 ^ (64 * n) in
+    let Q = 2 ^ (64 * (l - n)) in
+    let split : L ≡ N * Q = ap (λ k. 2 ^ (64 * k)) (omega le) ∙ weight-add n (l - n) in
+    let lt' : xt + 1 ≤ yt = omega lt in
+    let a : X < L * yt = omega (top-off xs l lx, value-take-lt l xs al, mul-le-mul_left L lt', mul-add L xt 1) in
+    let b : N * yt ≤ Y = omega (top-off ys n ly) in
+    let c : L * yt ≤ Y * Q = omega (mul-le-mul_right Q b, ap (λ t. t * yt) split, turn N Q yt) in
+    let q = X / Y in
+    let cases : (q < Q) ⊎ (Q ≤ q) = omega in
+    elim cases [
+      inl ok ↦ ok
+    | inr bad ↦ absurd (omega (mul-le-mul_left Y bad, div-add-mod X Y, a, c)) ]
+  where
+    turn : (n q y : ℕ) → n * q * y ≡ n * y * q
+    turn n q y = omega
+
+-- The limbs from `s` up are the number over `2 ^ t`, when `t` is `64 s` bits.
+pub window-value : (ys : List ℕ) (s w t : ℕ) → AreLimbs ys → s ≡ t / 64 → t % 64 ≡ 0
+    → value (drop s (take (s + w) ys)) ≡ value ys / 2 ^ t % 2 ^ (64 * w)
+window-value ys s w t al e z =
+    let ts : 64 * s ≡ t = omega (div-add-mod t 64, e, z) in
+    let cut : drop s (take (s + w) ys) ≡ take w (drop s ys) = drop-take s (s + w) ys ∙ ap (λ k. take k (drop s ys)) (rest s w) in
+    ap value cut ∙ take-mod w (drop s ys) (limbs-drop s ys al) ∙ ap (λ v. v % 2 ^ (64 * w)) (drop-div s ys al)
+      ∙ ap (λ k. value ys / 2 ^ k % 2 ^ (64 * w)) ts
+  where
+    rest : (s w : ℕ) → s + w - s ≡ w
+    rest s w = omega
+
+-- What the shift leaves fits in the limbs from `s` up.
+pub cut-below : (ys : List ℕ) (s t : ℕ) → AreLimbs ys → s ≡ t / 64 → value ys / 2 ^ t < 2 ^ (64 * (length ys - s))
+cut-below ys s t al e =
+    let b = t % 64 in
+    let ts : 64 * s + b ≡ t = omega (div-add-mod t 64, e) in
+    let D = value (drop s ys) in
+    let l : D < 2 ^ (64 * (length ys - s)) = subst (λ k. D < 2 ^ (64 * k)) (length-drop s ys) (value-lt (drop s ys) (limbs-drop s ys al)) in
+    let v : value ys / 2 ^ t ≡ D / 2 ^ b = ap (λ k. value ys / 2 ^ k) (sym ts) ∙ sym (shifted ys s b al) in
+    omega (v, l, div-le_self D (2 ^ b))
+
+-- ---- Both ends
+
+-- **The estimate from the top.** With `Q Y` over `Y`, cut to `X' = ⌊Q Y / (B K)⌋` and `Y' = ⌊Y / B⌋`, the
+-- quotient `E = ⌊X' / Y'⌋` is within one of `Q / K`, when `Q / K` is at most `Y'`.
+pub estimate : (Q Y B K X' Y' yr E xr : ℕ) → 0 < B → 0 < K → Y ≡ B * Y' + yr → yr < B → Q * Y ≡ B * K * X' + xr → xr < B * K
+    → E * Y' ≤ X' → X' < (E + 1) * Y' → Q < K * Y' → (K * E < Q + K) × (Q < K * (E + 2))
+estimate Q Y B K X' Y' yr E xr bp kp ey ry ex rx lo hi small =
+    -- above: `B K E Y' ≤ Q Y = Q (B Y' + yr) < B (Q Y' + Q)`, so `K E Y' < Q Y' + Q < Q Y' + K Y'`
+    let kb1 : B * K * (E * Y') ≤ B * K * X' = mul-le-mul_left (B * K) lo in
+    let qy : Q * yr ≤ Q * B = mul-le-mul_left Q (omega ry) in
+    let a1 : B * (K * (E * Y')) ≤ B * (Q * Y' + Q) = omega (kb1, ex, qy, ap (λ v. Q * v) ey, expand Q B Y' yr, mul_assoc B K (E * Y'), mul-add B (Q * Y') Q, mul_comm Q B) in
+    let a2 : K * (E * Y') ≤ Q * Y' + Q = le-of-mul B (K * (E * Y')) (Q * Y' + Q) bp a1 in
+    let a3 : K * E * Y' < (Q + K) * Y' = omega (a2, small, mul_assoc K E Y', add-mul Q K Y') in
+    -- below: `Q B Y' ≤ Q Y < B K (X' + 1) ≤ B K (E + 1) Y'`
+    let b0 : X' + 1 ≤ (E + 1) * Y' = omega hi in
+    let b1 : B * K * (X' + 1) ≤ B * K * ((E + 1) * Y') = mul-le-mul_left (B * K) b0 in
+    let b2 : B * (Q * Y') < B * (K * ((E + 1) * Y')) =
+        omega (b1, ex, rx, ap (λ v. Q * v) ey, expand Q B Y' yr, mul-add (B * K) X' 1, mul_assoc B K ((E + 1) * Y')) in
+    let b3 : Q * Y' < K * (E + 1) * Y' = subst (λ v. Q * Y' < v) (sym (mul_assoc K (E + 1) Y')) (lt-of-mul B (Q * Y') (K * ((E + 1) * Y')) b2) in
+    (lt-of-mul' Y' (K * E) (Q + K) a3, omega (lt-of-mul' Y' Q (K * (E + 1)) b3, mul-add K E 1, mul-add K E 2))
+  where
+    expand : (q b y r : ℕ) → q * (b * y + r) ≡ b * (q * y) + q * r
+    expand q b y r = omega
+    lt-of-mul : (b x y : ℕ) → b * x < b * y → x < y
+    lt-of-mul b x y h =
+        let cases : (x < y) ⊎ (y ≤ x) = omega in
+        elim cases [ inl ok ↦ ok | inr bad ↦ absurd (omega (h, mul-le-mul_left b bad)) ]
+    lt-of-mul' : (b x y : ℕ) → x * b < y * b → x < y
+    lt-of-mul' b x y h = lt-of-mul b x y (omega (h, mul_comm x b, mul_comm y b))
+    le-of-mul : (b x y : ℕ) → 0 < b → b * x ≤ b * y → x ≤ y
+    le-of-mul b x y bp h =
+        let cases : (x ≤ y) ⊎ (y + 1 ≤ x) = omega in
+        elim cases [ inl ok ↦ ok | inr bad ↦ absurd (omega (h, bp, mul-le-mul_left b bad, mul-add b y 1)) ]
+    add-mul : (a b c : ℕ) → (a + b) * c ≡ a * c + b * c
+    add-mul a b c = omega
+
+-- **The join.** `Q = T β K + u K + low`; an estimate within one of `Q / K` gives `T` once `u` is taken from it.
+pub join : (Q K T u low E : ℕ) → Q ≡ K * (2 ^ 64 * T + u) + low → low < K → u < 2 ^ 64 → K * E < Q + K → Q < K * (E + 2)
+    → (u ≤ E + 1) × ((E + 1 - u) / 2 ^ 64 ≡ T)
+join Q K T u low E e l ub hi lo =
+    let W = 2 ^ 64 * T + u in
+    let h1 : E < W + 2 = below K E (W + 2) (omega (hi, e, l, mul-add K W 2)) in
+    let h2 : W < E + 2 = below K W (E + 2) (omega (lo, e)) in
+    let le : u ≤ E + 1 = omega (h2) in
+    let sizes : (2 ^ 64 * T ≤ E + 1 - u) × (E + 1 - u < 2 ^ 64 * T + 2 ^ 64) = (omega (h2), omega (h1)) in
+    (le, omega (div-add-mod (E + 1 - u) (2 ^ 64), mod-lt (E + 1 - u) (two-pow-pos 64), sizes.0, sizes.1))
+  where
+    below : (k a b : ℕ) → k * a < k * b → a < b
+    below k a b h =
+        let cases : (a < b) ⊎ (b ≤ a) = omega in
+        elim cases [ inl ok ↦ ok | inr bad ↦ absurd (omega (h, mul-le-mul_left k bad)) ]
+
+-- The top limb of what is left when `s` limbs are dropped.
+pub top-limb : (ys : List ℕ) (s : ℕ) (ty : List ℕ) → ty ≡ drop s ys → s < length ys → get_or ty (length ty - 1) 0 ≡ get_or ys (length ys - 1) 0
+top-limb ys s ty e inside =
+    let l : length ty ≡ length ys - s = ap length e ∙ length-drop s ys in
+    let at : s + (length ty - 1) ≡ length ys - 1 = omega (l, inside) in
+    ap (λ t. get_or t (length ty - 1) 0) e ∙ get_or-drop s ys (length ty - 1) ∙ ap (λ k. get_or ys k 0) at
+  where
+    get_or-drop : (s : ℕ) (ys : List ℕ) (i : ℕ) → get_or (drop s ys) i 0 ≡ get_or ys (s + i) 0
+    get_or-drop s ys i = grind (elements)
+
+-- **Both ends, on limbs.** `q` is the low `a` limbs of the quotient `Q` of `xs` by `ys`, and `E` the long
+-- division of what is above `s + a − 1` in `xs` by the top `h + 2` limbs of `ys`. One more than `E` fits
+-- in `h + 2` limbs, and with the top limb of `q` taken from it has the high limbs of `Q` above its lowest.
+pub ends : (xs ys q : List ℕ) (a h E : ℕ) → AreLimbs xs → AreLimbs ys → AreLimbs q → 1 ≤ a → h + 2 ≤ length ys → 0 < get_or ys (length ys - 1) 0
+    → value xs % value ys ≡ 0 → value xs / value ys < 2 ^ (64 * (a + h)) → length q ≡ a → value q ≡ value xs / value ys % 2 ^ (64 * a)
+    → E ≡ value (drop (length ys - (h + 2) + a - 1) xs) / value (drop (length ys - (h + 2)) ys)
+    → (E + 1 < 2 ^ (64 * (h + 2))) × (get_or q (a - 1) 0 ≤ E + 1)
+      × ((E + 1 - get_or q (a - 1) 0) / 2 ^ 64 ≡ value xs / value ys / 2 ^ (64 * a))
+ends xs ys q a h E ax ay aq ap1 hn top dv fits lq qv eE =
+    let X = value xs in
+    let Y = value ys in
+    let Q = X / Y in
+    let s = length ys - (h + 2) in
+    let B = 2 ^ (64 * s) in
+    let K = 2 ^ (64 * (a - 1)) in
+    let X' = value (drop (s + a - 1) xs) in
+    let ty = drop s ys in
+    let Y' = value ty in
+    let u = get_or q (a - 1) 0 in
+    let low = value (take (a - 1) q) in
+    let T = Q / 2 ^ (64 * a) in
+    let up : a ≡ suc (a - 1) = omega ap1 in
+    let whole : 2 ^ (64 * a) ≡ K * 2 ^ 64 = ap (λ k. 2 ^ (64 * k)) up ∙ ap (λ k. 2 ^ k) (more (a - 1)) ∙ pow-add 2 (64 * (a - 1)) 64 in
+    -- the pieces of the operands
+    let QY : Q * Y ≡ X = omega (div-add-mod X Y, dv, mul_comm Y Q) in
+    let ey : Y ≡ B * Y' + value (take s ys) = omega (value-take-drop s ys) in
+    let bk : 2 ^ (64 * (s + a - 1)) ≡ B * K = ap (λ k. 2 ^ (64 * k)) (shift s a ap1) ∙ weight-add s (a - 1) in
+    let ex : Q * Y ≡ B * K * X' + value (take (s + a - 1) xs) =
+        omega (QY, value-take-drop (s + a - 1) xs, ap (λ b. b * X') bk) in
+    let rx : value (take (s + a - 1) xs) < B * K = subst (λ v. value (take (s + a - 1) xs) < v) bk (value-take-lt (s + a - 1) xs ax) in
+    -- the divisor's top part has its top limb
+    let ln : length ty ≡ h + 2 = length-drop s ys ∙ omega hn in
+    let tt : get_or ty (length ty - 1) 0 ≡ get_or ys (length ys - 1) 0 = top-limb ys s ty refl (omega hn) in
+    let big : 2 ^ (64 * (h + 1)) ≤ Y' =
+        subst (λ k. 2 ^ (64 * k) ≤ Y') {x = length ty - 1} (omega ln) (value-ge-top ty (λ z. absurd (omega (top, tt, z)))) in
+    let hp = two-pow-pos (64 * (h + 1)) in
+    let yp : 0 < Y' = omega (hp, big) in
+    let sm0 : 2 ^ (64 * (a + h)) ≡ K * 2 ^ (64 * (h + 1)) = ap (λ k. 2 ^ (64 * k)) (halves a h ap1) ∙ weight-add (a - 1) (h + 1) in
+    let small : Q < K * Y' = omega (fits, sm0, mul-le-mul_left K big) in
+    let lo : E * Y' ≤ X' = subst (λ e. e * Y' ≤ X') (sym eE) (omega (div-add-mod X' Y', mul_comm Y' (X' / Y'))) in
+    let hi : X' < (E + 1) * Y' = subst (λ e. X' < (e + 1) * Y') (sym eE)
+        (omega (div-add-mod X' Y', mod-lt X' yp, mul_comm Y' (X' / Y' + 1), mul-add Y' (X' / Y') 1)) in
+    let kp = two-pow-pos (64 * (a - 1)) in
+    let est = estimate Q Y B K X' Y' (value (take s ys)) E (value (take (s + a - 1) xs)) (two-pow-pos (64 * s)) kp
+        ey (value-take-lt s ys ay) ex rx lo hi small in
+    -- the quotient's own pieces
+    let qs : Q % 2 ^ (64 * a) ≡ low + K * u =
+        sym qv ∙ ap value (sym (take_of_length-le q {i = suc (a - 1)} (omega (lq, up)))) ∙ value-take-suc (a - 1) q in
+    let eq : Q ≡ K * (2 ^ 64 * T + u) + low =
+        omega (div-add-mod Q (2 ^ (64 * a)), qs, ap (λ w. w * T) whole, mul_assoc K (2 ^ 64) T, mul-add K (2 ^ 64 * T) u) in
+    let j = join Q K T u low E eq (value-take-lt (a - 1) q aq) (limb-lt q (a - 1) aq) est.0 est.1 in
+    let e1 : K * E < K * (2 ^ (64 * (h + 1)) + 1) = omega (est.0, fits, sm0, mul-add K (2 ^ (64 * (h + 1))) 1) in
+    let e2 : E < 2 ^ (64 * (h + 1)) + 1 = below K E (2 ^ (64 * (h + 1)) + 1) e1 in
+    let e3 : 2 ^ (64 * (h + 2)) ≡ 2 ^ (64 * (h + 1)) * 2 ^ 64 = ap (λ k. 2 ^ k) (next h) ∙ pow-add 2 (64 * (h + 1)) 64 in
+    (omega (e2, e3, hp), j.0, j.1)
+  where
+    more : (k : ℕ) → 64 * suc k ≡ 64 * k + 64
+    more k = omega
+    next : (h : ℕ) → 64 * (h + 2) ≡ 64 * (h + 1) + 64
+    next h = omega
+    shift : (s a : ℕ) → 1 ≤ a → s + a - 1 ≡ s + (a - 1)
+    shift s a p = omega
+    halves : (a h : ℕ) → 1 ≤ a → a + h ≡ a - 1 + (h + 1)
+    halves a h p = omega
+    below : (k a b : ℕ) → k * a < k * b → a < b
+    below k a b h =
+        let cases : (a < b) ⊎ (b ≤ a) = omega in
+        elim cases [ inl ok ↦ ok | inr bad ↦ absurd (omega (h, mul-le-mul_left k bad)) ]

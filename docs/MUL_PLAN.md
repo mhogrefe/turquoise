@@ -39,7 +39,7 @@ GMP's manual, which describes GMP's sequences.
 - A. Zanoni, *Iterative Toom–Cook methods for very unbalanced long integer multiplication*,
   ISSAC 2010.
 - T. Jebelean, *An algorithm for exact division*, J. Symbolic Computation 15 (1993):
-  `limbs_div::div_exact_limb` already has it.
+  `limbs_div::div_exact_limb_in_place` has it.
 
 Only the published ideas are used: point sets, the even/odd split of symmetric points, and
 splitting into a whole and a half number of blocks. Every interpolation sequence is derived and

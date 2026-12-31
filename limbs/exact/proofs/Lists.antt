@@ -1,0 +1,499 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The steps of exact division on limb lists: `Steps` with the weights and the values read off the
+-- lengths and the pieces.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_exact.crate.proofs.Steps use Cong, advance, ceiling, cong-mod, finish
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limb-lt, limbs-take, value-append, value-drop-suc, value-lt, value-set, value-take-drop,
+    value-take-lt, value-take-suc, weight-suc
+from native.Bits use two-pow-pos
+from native.List use drop, drop-take, drop-append_of_le, drop-drop, take-take, drop-set_of_lt, drop_of_length-le, elements, get_or, get_or-set_same, length, length-append, length-drop, length-set, length-take,
+    lengths, set, take, take-append_of_le, take-set_of_le, take-length, take_of_length-le, drop-length
+from native.Nat use add-mul, add-mul-div_left, div-div-eq-div-mul, div-eq_of_lt, mod-mod_of_dvd, zero-add, mul-le-mul_left, mul-mod, mul-mod-mod, add-mul-mod_self_left, div-add-mod, mod-eq-zero_of_dvd, mod-eq_of_lt, dvd-mul_right, mul-add, mul_assoc, mul_comm, mul_left_comm, pow-add,
+    mod-add-mod, add-mod, mod-mod, mod-lt
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub limbs-drop : (n : ℕ) (xs : List ℕ) → AreLimbs xs → AreLimbs (drop n xs)
+limbs-drop zero xs h = h
+limbs-drop (suc n) [] h = h
+limbs-drop (suc n) (x ∷ xs) h = limbs-drop n xs h.1
+
+pub weight-add : (a b : ℕ) → 2 ^ (64 * (a + b)) ≡ 2 ^ (64 * a) * 2 ^ (64 * b)
+weight-add a b = ap (λ k. 2 ^ k) omega ∙ pow-add 2 (64 * a) (64 * b)
+
+-- Nothing left: a number that is a multiple of `M` modulo `M`.
+pub done : (M A R : ℕ) → Cong M A (M * R) → A % M ≡ 0
+done M A R h = cong-mod M A (M * R) h ∙ mod-eq-zero_of_dvd M (dvd-mul_right M R)
+
+-- The part of the divisor that matters below limb `l`: all of it, or its low `l` limbs.
+pub reach : (y : List ℕ) (w l : ℕ) → (length y ≤ w) ⊎ (w ≡ l) → (z : ℕ) × (value y ≡ value (take w y) + 2 ^ (64 * l) * z)
+reach y w l (inl whole) = (0, ap value (sym (take_of_length-le y whole)) ∙ omega)
+reach y w l (inr cut) = (value (drop w y), value-take-drop w y ∙ ap (λ k. value (take w y) + 2 ^ (64 * k) * value (drop w y)) cut)
+
+-- A piece of `h` limbs solved and carried up.
+pub piece : (X : ℕ) (r y lo hi : List ℕ) (m at h w : ℕ) → length r ≡ m → at + h ≤ m → (length y ≤ w) ⊎ (w ≡ m - at)
+    → AreLimbs r → Cong (2 ^ (64 * m)) (X + value (take at r) * value y) (2 ^ (64 * at) * value (drop at r))
+    → length lo ≡ h
+    → (value (take h (drop at r)) + value lo * value (take w y)) % 2 ^ (64 * h) ≡ 0
+    → value hi ≡ (value (drop h (drop at r)) + (value lo * value (take w y) + (2 ^ (64 * h) - 1)) / 2 ^ (64 * h)) % 2 ^ (64 * (m - at - h))
+    → Cong (2 ^ (64 * m)) (X + value (take (at + h) (take at r ++ (lo ++ hi))) * value y)
+        (2 ^ (64 * (at + h)) * value (drop (at + h) (take at r ++ (lo ++ hi))))
+piece X r y lo hi m at h w lr room cut al inv ll solved up =
+    let M = 2 ^ (64 * m) in
+    let B = 2 ^ (64 * at) in
+    let H = 2 ^ (64 * h) in
+    let V = 2 ^ (64 * (m - at - h)) in
+    let Y = value y in
+    let Yw = value (take w y) in
+    let U = value (take at r) in
+    let u = value lo in
+    let D = drop at r in
+    let R0 = value (take h D) in
+    let R' = value (drop h D) in
+    let c = (R0 + u * Yw) / H in
+    let all : R0 + u * Yw ≡ H * c = omega (div-add-mod (R0 + u * Yw) H, solved) in
+    let r0l : R0 < H = value-take-lt h D (limbs-drop at r al) in
+    let ce : (u * Yw + (H - 1)) / H ≡ c = ceiling R0 (u * Yw) H c r0l all in
+    let g = (R' + c) / V in
+    let hv : value hi + V * g ≡ R' + c =
+        ap (λ v. v + V * g) (up ∙ ap (λ v. (R' + v) % V) ce) ∙ omega (div-add-mod (R' + c) V) in
+    let hv1 : H * V ≡ 2 ^ (64 * (m - at)) = sym (weight-add h (m - at - h)) ∙ ap (λ k. 2 ^ (64 * k)) (omega room) in
+    let eM : M ≡ B * (H * V) = ap (λ k. 2 ^ (64 * k)) (omega room) ∙ weight-add at (m - at) ∙ ap (λ v. B * v) (sym hv1) in
+    let z = reach y w (m - at) cut in
+    let eY : Y ≡ Yw + H * V * z.0 = z.1 ∙ ap (λ v. Yw + v * z.0) (sym hv1) in
+    let inv' : Cong M (X + U * Y) (B * (R0 + H * R')) =
+        (inv.0, inv.1, inv.2 ∙ ap (λ v. B * v + M * inv.1) (value-take-drop h D)) in
+    let k = advance M B H V X U Y Yw z.0 R0 R' u c (value hi) g eM inv' eY all hv in
+    let F = take at r in
+    let lF : length F ≡ at = grind (lengths, lr, room) in
+    let tk : value (take (at + h) (F ++ (lo ++ hi))) ≡ U + B * u =
+        ap (λ l. value (take (at + h) l)) (append-assoc F lo hi)
+          ∙ ap value (take-front (F ++ lo) hi (at + h) (length-append F lo ∙ omega (lF, ll)))
+          ∙ value-append F lo ∙ ap (λ k. U + 2 ^ (64 * k) * u) lF in
+    let dr : drop (at + h) (F ++ (lo ++ hi)) ≡ hi =
+        ap (λ l. drop (at + h) l) (append-assoc F lo hi)
+          ∙ drop-front (F ++ lo) hi (at + h) (length-append F lo ∙ omega (lF, ll)) in
+    ( k.0, k.1
+    , ap (λ v. X + v * Y + M * k.0) tk ∙ k.2 ∙ ap (λ v. v * value hi + M * k.1) (sym (weight-add at h))
+        ∙ ap (λ l. 2 ^ (64 * (at + h)) * value l + M * k.1) (sym dr) )
+  where
+    append-assoc : (a b c : List ℕ) → a ++ (b ++ c) ≡ (a ++ b) ++ c
+    append-assoc [] b c = refl
+    append-assoc (x ∷ a) b c = ap (λ l. x ∷ l) (append-assoc a b c)
+    take-front : (a b : List ℕ) (n : ℕ) → length a ≡ n → take n (a ++ b) ≡ a
+    take-front a b n e = take-append_of_le n a b (omega e) ∙ take_of_length-le a (omega e)
+    drop-front : (a b : List ℕ) (n : ℕ) → length a ≡ n → drop n (a ++ b) ≡ b
+    drop-front a b n e = drop-append_of_le n a b (omega e) ∙ ap (λ l. l ++ b) (drop_of_length-le a (omega e))
+
+-- The last piece, solved to the top.
+pub last : (X : ℕ) (r y rest : List ℕ) (m at w : ℕ) → length r ≡ m → at ≤ m → (length y ≤ w) ⊎ (w ≡ m - at)
+    → Cong (2 ^ (64 * m)) (X + value (take at r) * value y) (2 ^ (64 * at) * value (drop at r))
+    → (value (drop at r) + value rest * value (take w y)) % 2 ^ (64 * (m - at)) ≡ 0
+    → (X + value (take at r ++ rest) * value y) % 2 ^ (64 * m) ≡ 0
+last X r y rest m at w lr room cut inv solved =
+    let M = 2 ^ (64 * m) in
+    let B = 2 ^ (64 * at) in
+    let V = 2 ^ (64 * (m - at)) in
+    let eM : M ≡ B * V = ap (λ k. 2 ^ (64 * k)) (omega room) ∙ weight-add at (m - at) in
+    let z = reach y w (m - at) cut in
+    let F = take at r in
+    let lF : length F ≡ at = grind (lengths, lr, room) in
+    let v : value (F ++ rest) ≡ value F + B * value rest = value-append F rest ∙ ap (λ k. value F + 2 ^ (64 * k) * value rest) lF in
+    ap (λ u. (X + u * value y) % M) v
+      ∙ finish M B V X (value F) (value y) (value (take w y)) z.0 (value (drop at r)) (value rest) eM inv z.1 solved
+
+-- Two numbers below `K` that agree modulo `K` are equal.
+pub low-eq : (x y K a b : ℕ) → x + K * a ≡ y + K * b → x < K → y < K → x ≡ y
+low-eq x y K a b e xl yl =
+    sym (mod-eq_of_lt xl) ∙ sym (add-mul-mod_self_left x K a) ∙ ap (λ v. v % K) e ∙ add-mul-mod_self_left y K b ∙ mod-eq_of_lt yl
+
+-- A row at limb `i` leaves the limbs below as they were, so its equation holds from limb `i` up.
+pub from-limb : (r r1 : List ℕ) (i w c P : ℕ) → AreLimbs r → AreLimbs r1
+    → value r1 + 2 ^ (64 * (i + w)) * c ≡ value r + 2 ^ (64 * i) * P
+    → (value (take i r1) ≡ value (take i r)) × (value (drop i r1) + 2 ^ (64 * w) * c ≡ value (drop i r) + P)
+from-limb r r1 i w c P f f1 e =
+    let B = 2 ^ (64 * i) in
+    let W = 2 ^ (64 * w) in
+    let C = value (take i r) in
+    let C1 = value (take i r1) in
+    let D = value (drop i r) in
+    let D1 = value (drop i r1) in
+    let l1 : B * (D1 + W * c) ≡ B * D1 + B * W * c = mul-add B D1 (W * c) ∙ ap (λ v. B * D1 + v) (sym (mul_assoc B W c)) in
+    let l2 : 2 ^ (64 * (i + w)) * c ≡ B * W * c = ap (λ v. v * c) (weight-add i w) in
+    let whole : C1 + B * (D1 + W * c) ≡ C + B * (D + P) =
+        omega only (e, l1, l2, value-take-drop i r, value-take-drop i r1, mul-add B D P) in
+    let same : C1 ≡ C = low-eq C1 C B (D1 + W * c) (D + P) whole (value-take-lt i r1 f1) (value-take-lt i r f) in
+    let bp : 0 < B = two-pow-pos (64 * i) in
+    (same, cancel B (D1 + W * c) (D + P) bp (omega only (whole, same)))
+  where
+    cancel : (b x y : ℕ) → 0 < b → b * x ≡ b * y → x ≡ y
+    cancel b x y pos e =
+        let up : x < y → b * (x + 1) ≤ b * y = λ a. let le : x + 1 ≤ y = omega a in mul-le-mul_left b le in
+        let down : y < x → b * (y + 1) ≤ b * x = λ a. let le : y + 1 ≤ x = omega a in mul-le-mul_left b le in
+        let cases : (x < y) ⊎ ((y < x) ⊎ (x ≡ y)) = omega in
+        elim cases [
+          inl a ↦ absurd (omega (up a, mul-add b x 1, pos, e))
+        | inr k ↦ elim k [ inl a ↦ absurd (omega (down a, mul-add b y 1, pos, e)) | inr s ↦ s ] ]
+
+-- `u = r₀ · minv` clears the low limb: `r₀ + u y₀ ≡ 0`, whatever is above.
+pub clears : (D d u minv Y y0 : ℕ) → D % 2 ^ 64 ≡ d % 2 ^ 64 → u % 2 ^ 64 ≡ d * minv % 2 ^ 64 → Y % 2 ^ 64 ≡ y0 % 2 ^ 64
+    → (y0 * minv + 1) % 2 ^ 64 ≡ 0 → (D + u * Y) % 2 ^ 64 ≡ 0
+clears D d u minv Y y0 dd uu yy inv =
+    let β = 2 ^ 64 in
+    let prod : u * Y % β ≡ d * minv * y0 % β =
+        mul-mod u Y β ∙ ap (λ v. v * (Y % β) % β) uu ∙ ap (λ v. d * minv % β * v % β) yy ∙ sym (mul-mod (d * minv) y0 β) in
+    let shape : d + d * minv * y0 ≡ d * (y0 * minv + 1) = regroup d minv y0 in
+    let z : d * 0 ≡ 0 = omega in
+    add-mod D (u * Y) β ∙ ap (λ v. (v + u * Y % β) % β) dd ∙ ap (λ v. (d % β + v) % β) prod
+      ∙ sym (add-mod d (d * minv * y0) β) ∙ ap (λ v. v % β) shape
+      ∙ sym (mul-mod-mod d (y0 * minv + 1) β) ∙ ap (λ v. d * v % β) inv ∙ ap (λ v. v % β) z
+  where
+    regroup : (d m y : ℕ) → d + d * m * y ≡ d * (y * m + 1)
+    regroup d m y = omega
+
+-- One limb solved: `T` is what was left at limb `i` and `T₂` what is left at the next.
+pub one-limb : (X Y : ℕ) (r r2 : List ℕ) (m i u Yw z T T2 g : ℕ) → i < m → length r2 ≡ m
+    → value (take i r2) ≡ value (take i r)
+    → Cong (2 ^ (64 * m)) (X + value (take i r) * Y) (2 ^ (64 * i) * T)
+    → Y ≡ Yw + 2 ^ (64 * (m - i)) * z → T + u * Yw ≡ 2 ^ 64 * (T2 + 2 ^ (64 * (m - suc i)) * g)
+    → Cong (2 ^ (64 * m)) (X + value (take (suc i) (set r2 i u)) * Y) (2 ^ (64 * suc i) * T2)
+one-limb X Y r r2 m i u Yw z T T2 g il l2 below inv eY eq =
+    let M = 2 ^ (64 * m) in
+    let B = 2 ^ (64 * i) in
+    let β = 2 ^ 64 in
+    let V = 2 ^ (64 * (m - suc i)) in
+    let hv1 : β * V ≡ 2 ^ (64 * (m - i)) = sym (weight-suc (m - suc i)) ∙ ap (λ k. 2 ^ (64 * k)) (omega il) in
+    let eM : M ≡ B * (β * V) = ap (λ k. 2 ^ (64 * k)) (omega il) ∙ weight-add i (m - i) ∙ ap (λ v. B * v) (sym hv1) in
+    let k = advance M B β V X (value (take i r)) Y Yw z T 0 u (T2 + V * g) T2 g eM
+        (inv.0, inv.1, inv.2 ∙ ap (λ v. B * v + M * inv.1) omega) (eY ∙ ap (λ v. Yw + v * z) (sym hv1)) eq omega in
+    let inside : i < length r2 = omega (il, l2) in
+    let tk : value (take (suc i) (set r2 i u)) ≡ value (take i r) + B * u =
+        value-take-suc i (set r2 i u) ∙ ap (λ l. value l + B * get_or (set r2 i u) i 0) (take-set_of_le i r2 i u omega)
+          ∙ ap (λ v. value (take i r2) + B * v) (get_or-set_same r2 i u 0 inside) ∙ ap (λ v. v + B * u) below in
+    ( k.0, k.1
+    , ap (λ v. X + v * Y + M * k.0) tk ∙ k.2 ∙ ap (λ v. v * T2 + M * k.1) (mul_comm B β ∙ sym (weight-suc i)) )
+
+-- A cleared low limb.
+pub low-zero : (l : List ℕ) (i K A : ℕ) → AreLimbs l → value (drop i l) + 2 ^ 64 * K ≡ A → A % 2 ^ 64 ≡ 0
+    → value (drop i l) ≡ 2 ^ 64 * value (drop (suc i) l)
+low-zero l i K A al e z =
+    let β = 2 ^ 64 in
+    let e0 = get_or l i 0 in
+    let D = value (drop (suc i) l) in
+    let s = value-drop-suc i l in
+    let zero-limb : e0 ≡ 0 =
+        sym (mod-eq_of_lt (limb-lt l i al)) ∙ sym (add-mul-mod_self_left e0 β D) ∙ ap (λ v. v % β) (sym s)
+          ∙ sym (add-mul-mod_self_left (value (drop i l)) β K) ∙ ap (λ v. v % β) e ∙ z in
+    s ∙ ap (λ v. v + β * D) zero-limb ∙ omega
+
+-- `solve_rows`' row that passes its carry up.
+pub row-inside : (X : ℕ) (r r1 y : List ℕ) (m n i x u minv c v s ow ov : ℕ) → length r ≡ m → length r1 ≡ m → 1 ≤ n → n < m - i → length y ≡ n
+    → AreLimbs r → AreLimbs r1 → AreLimbs (set r1 (i + n) s) → AreLimbs y
+    → get_or r i 0 ≡ x → u % 2 ^ 64 ≡ x * minv % 2 ^ 64 → (get_or y 0 0 * minv + 1) % 2 ^ 64 ≡ 0
+    → value r1 + 2 ^ (64 * (i + n)) * c ≡ value r + 2 ^ (64 * i) * (value y * u)
+    → get_or r1 (i + n) 0 ≡ v → s + 2 ^ 64 * ov ≡ v + c + ow
+    → Cong (2 ^ (64 * m)) (X + value (take i r) * value y) (2 ^ (64 * i) * (value (drop i r) + 2 ^ (64 * n) * ow))
+    → Cong (2 ^ (64 * m)) (X + value (take (suc i) (set (set r1 (i + n) s) i u)) * value y)
+        (2 ^ (64 * suc i) * (value (drop (suc i) (set (set r1 (i + n) s) i u)) + 2 ^ (64 * n) * ov))
+row-inside X r r1 y m n i x u minv c v s ow ov lr l1 n1 nl ly f f1 f2 fy xe ue inv row ve se h =
+    let β = 2 ^ 64 in
+    let N = 2 ^ (64 * n) in
+    let N' = 2 ^ (64 * (n - 1)) in
+    let Y = value y in
+    let r2 = set r1 (i + n) s in
+    let D = value (drop i r) in
+    let T = D + N * ow in
+    let nn : N ≡ β * N' = ap (λ k. 2 ^ (64 * k)) (omega n1) ∙ weight-suc (n - 1) in
+    let a = from-limb r r1 i n c (Y * u) f f1 row in
+    let inside : i + n < length r1 = omega (l1, nl) in
+    let vs : value r2 + 2 ^ (64 * (i + n)) * v ≡ value r1 + 2 ^ (64 * i) * (N * s) =
+        ap (λ t. value r2 + 2 ^ (64 * (i + n)) * t) (sym ve) ∙ value-set r1 (i + n) s inside
+          ∙ ap (λ t. value r1 + t) (ap (λ t. t * s) (weight-add i n) ∙ mul_assoc (2 ^ (64 * i)) N s) in
+    let b = from-limb r1 r2 i n v (N * s) f1 f2 vs in
+    let sums : N * s + N * (β * ov) ≡ N * v + N * c + N * ow =
+        sym (mul-add N s (β * ov)) ∙ ap (λ t. N * t) se ∙ mul-add N (v + c) ow ∙ ap (λ t. t + N * ow) (mul-add N v c) in
+    let swap : N * (β * ov) ≡ β * (N * ov) = mul_left_comm N β ov in
+    let whole : value (drop i r2) + β * (N * ov) ≡ T + u * Y = omega only (a.1, b.1, sums, swap, mul_comm Y u) in
+    let dl : T % β ≡ x % β =
+        let e : T ≡ x + β * (value (drop (suc i) r) + N' * ow) =
+            ap (λ t. t + N * ow) (value-drop-suc i r ∙ ap (λ t. t + β * value (drop (suc i) r)) xe)
+              ∙ ap (λ t. x + β * value (drop (suc i) r) + t) (ap (λ t. t * ow) nn ∙ mul_assoc β N' ow)
+              ∙ omega (mul-add β (value (drop (suc i) r)) (N' * ow)) in
+        ap (λ t. t % β) e ∙ add-mul-mod_self_left x β (value (drop (suc i) r) + N' * ow) in
+    let yl : Y % β ≡ get_or y 0 0 % β = ap (λ t. t % β) (value-drop-suc 0 y) ∙ add-mul-mod_self_left (get_or y 0 0) β (value (drop 1 y)) in
+    let z = clears T x u minv Y (get_or y 0 0) dl ue yl inv in
+    let low = low-zero r2 i (N * ov) (T + u * Y) f2 whole z in
+    let D2 = value (drop (suc i) r2) in
+    let eq : T + u * Y ≡ β * (D2 + N * ov + 2 ^ (64 * (m - suc i)) * 0) =
+        sym whole ∙ ap (λ t. t + β * (N * ov)) low ∙ omega (mul-add β D2 (N * ov)) in
+    let same : value (take i r2) ≡ value (take i r) = b.0 ∙ a.0 in
+    let k = one-limb X Y r r2 m i u Y 0 T (D2 + N * ov) 0 (omega nl) (length-set r1 (i + n) s ∙ l1) same h omega eq in
+    (k.0, k.1, k.2 ∙ ap (λ l. 2 ^ (64 * suc i) * (value l + N * ov) + 2 ^ (64 * m) * k.1) (sym (drop-set_of_lt (suc i) r2 i u omega)))
+
+-- `solve_rows`' row cut where `r` ends.
+pub row-cut : (X : ℕ) (r r1 y : List ℕ) (m n i x u minv c ow : ℕ) → length r ≡ m → length r1 ≡ m → 1 ≤ n → m - i ≤ n → i < m → length y ≡ n
+    → AreLimbs r → AreLimbs r1 → AreLimbs y
+    → get_or r i 0 ≡ x → u % 2 ^ 64 ≡ x * minv % 2 ^ 64 → (get_or y 0 0 * minv + 1) % 2 ^ 64 ≡ 0
+    → value r1 + 2 ^ (64 * (i + (m - i))) * c ≡ value r + 2 ^ (64 * i) * (value (take (m - i) y) * u)
+    → Cong (2 ^ (64 * m)) (X + value (take i r) * value y) (2 ^ (64 * i) * (value (drop i r) + 2 ^ (64 * n) * ow))
+    → Cong (2 ^ (64 * m)) (X + value (take (suc i) (set r1 i u)) * value y)
+        (2 ^ (64 * suc i) * (value (drop (suc i) (set r1 i u)) + 2 ^ (64 * n) * 0))
+row-cut X r r1 y m n i x u minv c ow lr l1 n1 nl il ly f f1 fy xe ue inv row h =
+    let β = 2 ^ 64 in
+    let e = m - i in
+    let N = 2 ^ (64 * n) in
+    let E = 2 ^ (64 * e) in
+    let V = 2 ^ (64 * (m - suc i)) in
+    let Q = 2 ^ (64 * (n - e)) in
+    let Y = value y in
+    let Yw = value (take e y) in
+    let D = value (drop i r) in
+    let T = D + N * ow in
+    let ev : E ≡ β * V = ap (λ k. 2 ^ (64 * k)) (omega il) ∙ weight-suc (m - suc i) in
+    let nv : N ≡ β * V * Q = ap (λ k. 2 ^ (64 * k)) (omega nl) ∙ weight-add e (n - e) ∙ ap (λ t. t * Q) ev in
+    let a = from-limb r r1 i e c (Yw * u) f f1 row in
+    let g = c + Q * ow in
+    let parts : β * (V * g) ≡ E * c + N * ow =
+        spread β V c Q ow ∙ sym (ap (λ t. t * c + N * ow) ev ∙ ap (λ t. β * V * c + t * ow) nv) in
+    let whole : value (drop i r1) + β * (V * g) ≡ T + u * Yw = omega only (a.1, parts, mul_comm Yw u) in
+    let dl : T % β ≡ x % β =
+        let rr = V * (Q * ow) in
+        let e1 : N * ow ≡ β * rr = ap (λ t. t * ow) nv ∙ mul_assoc (β * V) Q ow ∙ mul_assoc β V (Q * ow) in
+        let e2 : T ≡ x + β * (value (drop (suc i) r) + rr) =
+            omega (value-drop-suc i r, xe, e1, mul-add β (value (drop (suc i) r)) rr) in
+        ap (λ t. t % β) e2 ∙ add-mul-mod_self_left x β (value (drop (suc i) r) + rr) in
+    let first : get_or (take e y) 0 0 ≡ get_or y 0 0 = grind (elements, il) in
+    let yl : Yw % β ≡ get_or y 0 0 % β =
+        ap (λ t. t % β) (value-drop-suc 0 (take e y)) ∙ add-mul-mod_self_left (get_or (take e y) 0 0) β (value (drop 1 (take e y)))
+          ∙ ap (λ t. t % β) first in
+    let z = clears T x u minv Yw (get_or y 0 0) dl ue yl inv in
+    let low = low-zero r1 i (V * g) (T + u * Yw) f1 whole z in
+    let D2 = value (drop (suc i) r1) in
+    let eq : T + u * Yw ≡ β * (D2 + V * g) = sym whole ∙ ap (λ t. t + β * (V * g)) low ∙ sym (mul-add β D2 (V * g)) in
+    let k = one-limb X Y r r1 m i u Yw (value (drop e y)) T D2 g il l1 a.0 h (value-take-drop e y) eq in
+    (k.0, k.1, k.2 ∙ ap (λ l. 2 ^ (64 * suc i) * value l + 2 ^ (64 * m) * k.1) (sym (drop-set_of_lt (suc i) r1 i u omega))
+        ∙ ap (λ t. 2 ^ (64 * suc i) * t + 2 ^ (64 * m) * k.1) omega)
+  where
+    spread : (b v c q o : ℕ) → b * (v * (c + q * o)) ≡ b * v * c + b * v * q * o
+    spread b v c q o = omega
+
+-- `solve_limb`'s limb.
+pub limb-chain : (X : ℕ) (r : List ℕ) (y m i x u minv lo hi carry : ℕ) → length r ≡ m → i < m → AreLimbs r
+    → get_or r i 0 ≡ x → u % 2 ^ 64 ≡ (x + carry) * minv % 2 ^ 64 → (y * minv + 1) % 2 ^ 64 ≡ 0
+    → lo < 2 ^ 64 → lo + hi * 2 ^ 64 ≡ u * y + x + carry
+    → Cong (2 ^ (64 * m)) (X + value (take i r) * y) (2 ^ (64 * i) * (value (drop i r) + carry))
+    → Cong (2 ^ (64 * m)) (X + value (take (suc i) (set r i u)) * y) (2 ^ (64 * suc i) * (value (drop (suc i) (set r i u)) + hi))
+limb-chain X r y m i x u minv lo hi carry lr il f xe ue inv lol e h =
+    let β = 2 ^ 64 in
+    let D2 = value (drop (suc i) r) in
+    let T = value (drop i r) + carry in
+    let z : (x + carry + u * y) % β ≡ 0 = clears (x + carry) (x + carry) u minv y y refl ue refl inv in
+    let lo0 : lo ≡ 0 =
+        sym (mod-eq_of_lt lol) ∙ sym (add-mul-mod_self_left lo β hi) ∙ ap (λ t. t % β) (omega only (e, mul_comm hi β)) ∙ z in
+    let eq : T + u * y ≡ β * (D2 + hi + 2 ^ (64 * (m - suc i)) * 0) =
+        omega (value-drop-suc i r, xe, e, lo0, mul-add β D2 hi) in
+    let k = one-limb X y r r m i u y 0 T (D2 + hi) 0 il lr refl h omega eq in
+    (k.0, k.1, k.2 ∙ ap (λ l. 2 ^ (64 * suc i) * (value l + hi) + 2 ^ (64 * m) * k.1) (sym (drop-set_of_lt (suc i) r i u omega)))
+
+-- Modulo `β^h`, the divisor's limbs from `h` up don't matter.
+pub low-cut : (R u h w : ℕ) (y : List ℕ) → h ≤ w → (R + u * value (take h y)) % 2 ^ (64 * h) ≡ 0
+    → (R + u * value (take w y)) % 2 ^ (64 * h) ≡ 0
+low-cut R u h w y le e =
+    let H = 2 ^ (64 * h) in
+    let Yh = value (take h y) in
+    let top = value (drop h (take w y)) in
+    let same : take h (take w y) ≡ take h y = take-take h w y ∙ ap (λ k. take k y) (omega le) in
+    let v : value (take w y) ≡ Yh + H * top = value-take-drop h (take w y) ∙ ap (λ l. value l + H * top) same in
+    let ring : R + u * (Yh + H * top) ≡ R + u * Yh + H * (u * top) = open-up R u Yh H top in
+    ap (λ t. (R + u * t) % H) v ∙ ap (λ t. t % H) ring ∙ add-mul-mod_self_left (R + u * Yh) H (u * top) ∙ e
+  where
+    open-up : (r u y h t : ℕ) → r + u * (y + h * t) ≡ r + u * y + h * (u * t)
+    open-up r u y h t = omega
+
+-- The same from the whole divisor to its low `w` limbs.
+pub cut-down : (R u h w : ℕ) (y : List ℕ) → h ≤ w → (R + u * value y) % 2 ^ (64 * h) ≡ 0
+    → (R + u * value (take w y)) % 2 ^ (64 * h) ≡ 0
+cut-down R u h w y le e =
+    let H = 2 ^ (64 * h) in
+    let Q = 2 ^ (64 * (w - h)) in
+    let Yw = value (take w y) in
+    let D = value (drop w y) in
+    let v : value y ≡ Yw + H * Q * D = value-take-drop w y ∙ ap (λ t. Yw + t * D) (ap (λ k. 2 ^ (64 * k)) (omega le) ∙ weight-add h (w - h)) in
+    sym (add-mul-mod_self_left (R + u * Yw) H (u * Q * D)) ∙ ap (λ t. t % H) (sym (ap (λ t. R + u * t) v ∙ open-up R u Yw H Q D)) ∙ e
+  where
+    open-up : (r u y h q d : ℕ) → r + u * (y + h * q * d) ≡ r + u * y + h * (u * q * d)
+    open-up r u y h q d = omega
+
+-- With `J ≡ −Y⁻¹` modulo `C`, `u ≡ R J` solves `R + u Y ≡ 0`, modulo any `H` that divides `C`.
+pub by-inverse : (R J Y u H C Q : ℕ) → C ≡ H * Q → (1 + J * Y) % C ≡ 0 → u ≡ R * J % H → (R + u * Y) % H ≡ 0
+by-inverse R J Y u H C Q ec inv ue =
+    let q = (1 + J * Y) / C in
+    let g = R * J / H in
+    let a : 1 + J * Y ≡ C * q = omega (div-add-mod (1 + J * Y) C, inv) in
+    let b : u + H * g ≡ R * J = ap (λ t. t + H * g) ue ∙ omega (div-add-mod (R * J) H) in
+    let whole : R + u * Y + H * (g * Y) ≡ H * (Q * q * R) =
+        left R u Y H g ∙ ap (λ t. R + t * Y) b ∙ middle R J Y ∙ ap (λ t. R * t) (a ∙ ap (λ t. t * q) ec) ∙ right R H Q q in
+    sym (add-mul-mod_self_left (R + u * Y) H (g * Y)) ∙ ap (λ t. t % H) whole ∙ mod-eq-zero_of_dvd H (dvd-mul_right H (Q * q * R))
+  where
+    left : (r u y h g : ℕ) → r + u * y + h * (g * y) ≡ r + (u + h * g) * y
+    left r u y h g = omega
+    middle : (r j y : ℕ) → r + r * j * y ≡ r * (1 + j * y)
+    middle r j y = omega
+    right : (r h q p : ℕ) → r * (h * q * p) ≡ h * (q * p * r)
+    right r h q p = omega
+
+-- Newton's step of `invert`.
+pub inverse-step : (y lo hi : List ℕ) (mid a k : ℕ) → length lo ≡ a → k ≤ a → length y ≡ a + k
+    → (1 + value lo * value (take a y)) % 2 ^ (64 * a) ≡ 0
+    → mid ≡ (0 + (value lo * value y + (2 ^ (64 * a) - 1)) / 2 ^ (64 * a)) % 2 ^ (64 * k)
+    → value hi ≡ mid * value lo % 2 ^ (64 * k)
+    → 0 < a → (1 + value (lo ++ hi) * value y) % 2 ^ (64 * (a + k)) ≡ 0
+inverse-step y lo hi mid a k ll le ly inv me he pos =
+    let A = 2 ^ (64 * a) in
+    let V = 2 ^ (64 * k) in
+    let M = 2 ^ (64 * (a + k)) in
+    let Y = value y in
+    let L = value lo in
+    let all : take (a + k) y ≡ y = take_of_length-le y (omega ly) in
+    let whole : (1 + L * Y) % A ≡ 0 = ap (λ l. (1 + L * value l) % A) (sym all) ∙ low-cut 1 L a (a + k) y omega inv in
+    let c = (1 + L * Y) / A in
+    let exact : 1 + L * Y ≡ A * c = omega (div-add-mod (1 + L * Y) A, whole) in
+    let big : 1 < A = omega (two-pow-pos (64 * (a - 1)), grown a pos) in
+    let ce : (L * Y + (A - 1)) / A ≡ c = ceiling 1 (L * Y) A c big exact in
+    let g = c / V in
+    let zc : 0 + c ≡ c = omega in
+    let mg : mid + V * g ≡ c = ap (λ t. t + V * g) (me ∙ ap (λ t. (0 + t) % V) ce ∙ ap (λ t. t % V) zc) ∙ omega (div-add-mod c V) in
+    let eM = weight-add a k in
+    let start : Cong M (1 + L * Y) (A * mid) =
+        (0, g, omega (exact, ap (λ t. A * t) mg, mul-add A mid (V * g), mul_assoc A V g, ap (λ t. t * g) eM)) in
+    let eA : A ≡ V * 2 ^ (64 * (a - k)) = ap (λ k. 2 ^ (64 * k)) (omega le) ∙ weight-add k (a - k) in
+    let solved = by-inverse mid L Y (value hi) V A (2 ^ (64 * (a - k))) eA whole he in
+    let v : value (lo ++ hi) ≡ L + A * value hi = value-append lo hi ∙ ap (λ k. L + 2 ^ (64 * k) * value hi) ll in
+    ap (λ t. (1 + t * Y) % M) v ∙ finish M A V 1 L Y Y 0 mid (value hi) eM start omega solved
+  where
+    grown : (a : ℕ) → 0 < a → 2 ^ (64 * a) ≡ 2 ^ 64 * 2 ^ (64 * (a - 1))
+    grown a p = ap (λ k. 2 ^ (64 * k)) (omega p) ∙ weight-suc (a - 1)
+
+-- The low `n` limbs are the value modulo `β^n`, and the limbs from `n` the quotient.
+pub take-mod : (n : ℕ) (xs : List ℕ) → AreLimbs xs → value (take n xs) ≡ value xs % 2 ^ (64 * n)
+take-mod n xs al =
+    let W = 2 ^ (64 * n) in
+    sym (ap (λ v. v % W) (value-take-drop n xs) ∙ add-mul-mod_self_left (value (take n xs)) W (value (drop n xs))
+      ∙ mod-eq_of_lt (value-take-lt n xs al))
+
+pub drop-div : (k : ℕ) (xs : List ℕ) → AreLimbs xs → value (drop k xs) ≡ value xs / 2 ^ (64 * k)
+drop-div k xs al =
+    let K = 2 ^ (64 * k) in
+    let L = value (take k xs) in
+    let H = value (drop k xs) in
+    let lt = value-take-lt k xs al in
+    sym (ap (λ v. v / K) (value-take-drop k xs) ∙ add-mul-div_left L H (two-pow-pos (64 * k)) ∙ ap (λ v. v + H) (div-eq_of_lt lt) ∙ zero-add H)
+
+-- Dividing by `d` below a modulus `d N`.
+pub div-below : (Z d N : ℕ) → 0 < d → 0 < N → Z % (d * N) / d ≡ Z / d % N
+div-below Z d N dp np =
+    let q = Z / d in
+    let r = Z % d in
+    let q1 = q / N in
+    let q0 = q % N in
+    let rl : r < d = mod-lt Z {m = d} dp in
+    let ql : q0 < N = mod-lt q {m = N} np in
+    let ql' : q0 + 1 ≤ N = omega ql in
+    let z : Z ≡ r + d * q0 + d * N * q1 =
+        omega (div-add-mod Z d, ap (λ t. d * t) (sym (div-add-mod q N)), mul-add d (N * q1) q0, mul_assoc d N q1) in
+    let small : r + d * q0 < d * N = omega (mul-le-mul_left d ql', mul-add d q0 1, rl) in
+    let m : Z % (d * N) ≡ r + d * q0 = ap (λ t. t % (d * N)) z ∙ add-mul-mod_self_left (r + d * q0) (d * N) q1 ∙ mod-eq_of_lt small in
+    ap (λ t. t / d) m ∙ add-mul-div_left r q0 dp ∙ ap (λ t. t + q0) (div-eq_of_lt rl) ∙ zero-add q0
+
+pub shifted : (xs : List ℕ) (s b : ℕ) → AreLimbs xs → value (drop s xs) / 2 ^ b ≡ value xs / 2 ^ (64 * s + b)
+shifted xs s b al = ap (λ t. t / 2 ^ b) (drop-div s xs al) ∙ div-div-eq-div-mul (value xs) (2 ^ (64 * s)) (2 ^ b)
+    ∙ ap (λ t. value xs / t) (sym (pow-add 2 (64 * s) b))
+
+-- The `m` limbs that a shift needs: limbs `s` to `s + m` give the low `m` limbs of the quotient.
+pub window : (xs : List ℕ) (s b m : ℕ) → AreLimbs xs → b < 64
+    → value (take (suc m) (drop s xs)) / 2 ^ b % 2 ^ (64 * m) ≡ value xs / 2 ^ (64 * s + b) % 2 ^ (64 * m)
+window xs s b m al bl =
+    let Z = value (drop s xs) in
+    let P = 2 ^ (64 * m) in
+    let F = 2 ^ (64 - b) in
+    let B = 2 ^ b in
+    let e1 : 2 ^ (64 * suc m) ≡ B * (P * F) =
+        ap (λ k. 2 ^ k) (split-b b m bl) ∙ pow-add 2 b (64 * m + (64 - b)) ∙ ap (λ t. B * t) (pow-add 2 (64 * m) (64 - b)) in
+    let np : 0 < P * F = subst (λ t. 0 < t) (pow-add 2 (64 * m) (64 - b)) (two-pow-pos (64 * m + (64 - b))) in
+    ap (λ t. t / B % P) (take-mod (suc m) (drop s xs) (limbs-drop s xs al) ∙ ap (λ t. Z % t) e1)
+      ∙ ap (λ t. t % P) (div-below Z B (P * F) (two-pow-pos b) np)
+      ∙ mod-mod_of_dvd P (Z / B) (dvd-mul_right P F)
+      ∙ ap (λ t. t % P) (shifted xs s b al)
+  where
+    split-b : (b m : ℕ) → b < 64 → 64 * suc m ≡ b + (64 * m + (64 - b))
+    split-b b m l = omega
+
+-- Rounding a product up to the multiple of `H` above it: its high limbs, and one more unless its
+-- low limbs are zero.
+round-up : (L K H c : ℕ) → L < H → ((c ≡ 0) × (L ≡ 0)) ⊎ ((c ≡ 1) × (0 < L)) → (L + H * K + (H - 1)) / H ≡ K + c
+round-up L K H c lt cases =
+    let pos : 0 < H = omega lt in
+    elim cases [
+      inl z ↦
+        let e : L + H * K + (H - 1) ≡ (H - 1) + H * K = omega z.1 in
+        let s : H - 1 < H = omega pos in
+        ap (λ t. t / H) e ∙ add-mul-div_left (H - 1) K pos ∙ ap (λ t. t + K) (div-eq_of_lt s) ∙ omega z.0
+    | inr o ↦
+        let e : L + H * K + (H - 1) ≡ (L - 1) + H * (K + 1) = omega (o.1, pos, mul-add H K 1) in
+        let s : L - 1 < H = omega lt in
+        ap (λ t. t / H) e ∙ add-mul-div_left (L - 1) (K + 1) pos ∙ ap (λ t. t + (K + 1)) (div-eq_of_lt s) ∙ omega o.0 ]
+
+-- Adding the high limbs of a product, as far as they matter, and that one.
+pub up-product : (p : List ℕ) (h end T x0 c : ℕ) → AreLimbs p → (end ≡ T) ⊎ (length p ≤ h + end)
+    → ((c ≡ 0) × (value (take h p) ≡ 0)) ⊎ ((c ≡ 1) × (0 < value (take h p)))
+    → (x0 + (value (drop h (take (h + end) p)) + c)) % 2 ^ (64 * T) ≡ (x0 + (value p + (2 ^ (64 * h) - 1)) / 2 ^ (64 * h)) % 2 ^ (64 * T)
+up-product p h end T x0 c al reach cases =
+    let H = 2 ^ (64 * h) in
+    let V = 2 ^ (64 * T) in
+    let K = value (drop h p) in
+    let up : (value p + (H - 1)) / H ≡ K + c =
+        ap (λ t. (t + (H - 1)) / H) (value-take-drop h p) ∙ round-up (value (take h p)) K H c (value-take-lt h p al) cases in
+    let part : value (drop h (take (h + end) p)) % V ≡ K % V = elim reach [
+        inl same ↦
+          let e : drop h (take (h + end) p) ≡ take T (drop h p) =
+              drop-take h (h + end) p ∙ ap (λ k. take k (drop h p)) (omega same) in
+          ap (λ l. value l % V) e ∙ ap (λ t. t % V) (take-mod T (drop h p) (limbs-drop h p al)) ∙ mod-mod K V
+      | inr whole ↦ ap (λ l. value (drop h l) % V) (take_of_length-le p whole) ] in
+    let mid = value (drop h (take (h + end) p)) in
+    let a : x0 + (mid + c) ≡ mid + (x0 + c) = omega in
+    let b : K + (x0 + c) ≡ x0 + (K + c) = omega in
+    ap (λ t. t % V) a ∙ sym (mod-add-mod mid V (x0 + c)) ∙ ap (λ t. (t + (x0 + c)) % V) part ∙ mod-add-mod K V (x0 + c)
+      ∙ ap (λ t. t % V) b ∙ ap (λ t. (x0 + t) % V) (sym up)
+
+-- The divisor's limbs above `h` add their product's low limbs.
+pub up-low : (lo y : List ℕ) (h T x0 x1 q : ℕ)
+    → x1 ≡ (x0 + (value lo * value (take h y) + (2 ^ (64 * h) - 1)) / 2 ^ (64 * h)) % 2 ^ (64 * T)
+    → q ≡ value (take T lo) * value (drop h y) % 2 ^ (64 * T)
+    → (x1 + (q + 0)) % 2 ^ (64 * T) ≡ (x0 + (value lo * value y + (2 ^ (64 * h) - 1)) / 2 ^ (64 * h)) % 2 ^ (64 * T)
+up-low lo y h T x0 x1 q e1 eq =
+    let H = 2 ^ (64 * h) in
+    let V = 2 ^ (64 * T) in
+    let U = value lo in
+    let Yh = value (take h y) in
+    let Y' = value (drop h y) in
+    let Ua = value (take T lo) in
+    let Ub = value (drop T lo) in
+    let c = (U * Yh + (H - 1)) / H in
+    let uy : U * Y' ≡ Ua * Y' + V * (Ub * Y') =
+        ap (λ t. t * Y') (value-take-drop T lo) ∙ add-mul Ua (V * Ub) Y' ∙ ap (λ t. Ua * Y' + t) (mul_assoc V Ub Y') in
+    let qe : q ≡ U * Y' % V = eq ∙ sym (add-mul-mod_self_left (Ua * Y') V (Ub * Y')) ∙ ap (λ t. t % V) (sym uy) in
+    let total : (U * value y + (H - 1)) / H ≡ c + U * Y' =
+        ap (λ t. (U * t + (H - 1)) / H) (value-take-drop h y) ∙ ap (λ t. t / H) (spread U Yh H Y' (H - 1))
+          ∙ add-mul-div_left (U * Yh + (H - 1)) (U * Y') (two-pow-pos (64 * h)) in
+    let qz : q + 0 ≡ q = omega in
+    let shape : x0 + c + U * Y' ≡ x0 + (c + U * Y') = omega in
+    ap (λ t. (x1 + t) % V) (qz ∙ qe) ∙ ap (λ t. (t + U * Y' % V) % V) e1 ∙ sym (add-mod (x0 + c) (U * Y') V) ∙ ap (λ t. t % V) shape
+      ∙ ap (λ t. (x0 + t) % V) (sym total)
+  where
+    spread : (u y h t r : ℕ) → u * (y + h * t) + r ≡ u * y + r + h * (u * t)
+    spread u y h t r = omega
