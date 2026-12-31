@@ -649,6 +649,8 @@ order:
   (`src/add_three_words.rt`), multiplication and squaring (`src/product.rt`) and division
   (`src/quotient.rt`) work on words and build only the result. At 128 bits, ns, ours before, ours now
   and MPFR's: add 49, 24, 8.6; sub 43, 24, 8.9; mul 53, 23, 19; square 48, 21, 23; div 67, 42, 40.
+  Up to 64 bits (`src/add_one_limb.rt`, `limbs_float::round_double_word`), at 53 bits, ns, the same way: add 22, 18, 8.9; sub 23, 18, 7.4;
+  mul 18, 13.5, 12.3; square 12.6, 11.1, 13.2; div 21.5, 17, 12.9; sqrt 32, 28, 18.
   `x ± y·z` followed (`src/add_four_words.rt`): 115, 31 and 43. To do in the same way: `x·y ± z·w`,
   the square root, and the rest of what addition costs.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division

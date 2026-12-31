@@ -1,0 +1,51 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding a number of two words to a precision of at most 64 bits, in registers.
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+
+use crate::round_top;
+
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+/// `round_word` for a number `s` of `b` bits held in a `u128`: the significand aligned to the top of its word,
+/// whether the rounding carried to `2^p`, and how the result compares with `s`. `s` is shifted up until its top bit is
+/// set; `round_top` decides from the 64 bits whose first is the last bit kept, and from whether any bit below
+/// them is set. No branch depends on the bits.
+#[total]
+#[inline(always)]
+pub fn round_double_word(s: u128, b: u128, p: u64, rm: RoundingMode) -> (u64, bool, Ordering)
+    requires prec_pos { 1 ≤ p }
+    requires one_word { p ≤ 64 }
+    requires at_least { p ≤ b }
+    requires fits { b ≤ 128 }
+    requires below { s < 2 ^ b }
+    requires needed { 2 ^ (b - 1) ≤ s }
+    ensures carry { result.1 ≡ eqb (round_div rm s (2 ^ (b - p))) (2 ^ p) }
+    ensures value { result.0 ≡ cond result.1 (2 ^ 63) (round_div rm s (2 ^ (b - p)) * 2 ^ (64 - p)) }
+    ensures order { result.2 ≡ nat_cmp (round_div rm s (2 ^ (b - p)) * 2 ^ (b - p)) s }
+{
+    let t = s << (128 - b);
+    let h = (t >> 64) as u64;
+    let l = (t & (u64::MAX as u128)) as u64;
+    let pad = 64 - p;
+    let rest = (h << (63 - pad)) + (l >> 1 >> pad);
+    let (_unit, exact, up) = round_top(rest, l << (63 - pad) != 0, 1, rm);
+    let unit = (up as u64) << pad;
+    let next = (h >> pad << pad).wrapping_add(unit);
+    let carry = next == 0;
+    let significand = if carry { 1u64 << 63 } else { next };
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (significand, carry, o)
+}

@@ -1,0 +1,119 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sums and differences of floats with significands of one limb, in registers.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::Float;
+use crate::add::add_words;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat, ◌+◌ as ◌+ᵣ◌ };
+ghost { from RattleIntegers.Integer use ◌≤ℤ◌ };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from native.Rat use ◌<◌ as ◌<ℚ◌ };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+ghost { use Rattle.float.specs.Lemmas.ThreeWords as Words };
+
+/// The sum of two finite floats with significands of one limb, rounded to `prec ≤ 64` bits by `rm`: its sign, exponent,
+/// significand and ordering; `None` if the two cancel wholly, or if the gap between the exponents is 64 or 65 (the exact
+/// sum then has up to 130 bits). The operand with the larger magnitude goes first.
+#[inline(always)]
+fn sum_one_limb<level l>(
+    sx: bool,
+    ex: i64,
+    px: u64,
+    x: u64,
+    sy: bool,
+    ey: i64,
+    py: u64,
+    y: u64,
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(bool, i128, Natural, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires x_range { specs.Value.InRange ex }
+    requires y_range { specs.Value.InRange ey }
+    requires x_prec { px ≤ 64 }
+    requires y_prec { py ≤ 64 }
+    requires x_aligned { Big.Aligned px x }
+    requires y_aligned { Big.Aligned py y }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.finite_value sx ex px x) +ᵣ rat (Big.finite_value sy ey py y)))
+    }
+    ensures {
+        (s : _) (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (s, e, m, o)
+            → BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.finite_value sx ex px x) +ᵣ rat (Big.finite_value sy ey py y))
+                (Big.finite s e prec m) o
+              × Big.Aligned prec m
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    prove! { (Big.width px ≡ 64) × (Big.width py ≡ 64) };
+    let add = sx == sy;
+    if !add && ex == ey && x == y {
+        return None;
+    }
+    let first = (ex > ey) | ((ex == ey) & (x >= y));
+    let (s, eb, b, ec, c) = if first { (sx, ex, x, ey, y) } else { (sy, ey, y, ex, x) };
+    prove! {
+        (ec ≤ℤ eb) × (2 ^ 63 ≤ c) × (2 ^ 63 ≤ b) × specs.Value.InRange eb × specs.Value.InRange ec
+            × (add ≡ false → specs.Add.magnitude ec 64 c <ℚ specs.Add.magnitude eb 64 b)
+            × (rat {R = ℝ} (Big.signed s (specs.Add.combine add (specs.Add.magnitude eb 64 b) (specs.Add.magnitude ec 64 c)))
+                ≡ rat (Big.finite_value sx ex px x) +ᵣ rat (Big.finite_value sy ey py y))
+    };
+    if eb - ec >= 64 && eb - ec < 66 {
+        return None;
+    }
+    let (e, m, o) = add_words(s, add, eb, 64, b, ec, 64, c, prec, rm);
+    Some((s, e, m, o))
+}
+
+impl Float {
+    /// `add_finite` for significands of two limbs and a precision of 65 to 64 bits; `None` if the operands
+    /// cancel, wholly or by 62 bits or more.
+    pub(crate) fn add_one_limb<level l>(
+        sx: bool,
+        ex: i64,
+        px: u64,
+        x: u64,
+        sy: bool,
+        ey: i64,
+        py: u64,
+        y: u64,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires one_word { prec ≤ 64 }
+        requires x_range { specs.Value.InRange ex }
+        requires y_range { specs.Value.InRange ey }
+        requires x_prec { px ≤ 64 }
+        requires y_prec { py ≤ 64 }
+        requires x_aligned { Big.Aligned px x }
+        requires y_aligned { Big.Aligned py y }
+        requires exact { specs.Range.allows_exact prec rm (specs.Add.finite_sum sx ex px x sy ey py y) }
+        ensures {
+            (r : _) → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm) (specs.Add.finite_sum sx ex px x sy ey py y) r
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match sum_one_limb(sx, ex, px, x, sy, ey, py, y, prec, rm) {
+            Some((s, e, m, o)) => Some(Float::from_rounded_parts(s, e, m, o, prec, rm)),
+            None => None,
+        }
+    }
+}

@@ -2908,4 +2908,6 @@ the Toom-3 notes:
 - **`if c { 1 << k } else { 0 }` is a branch; `(c as u64) << k` isn't.** Values worked out before an `if` that only selects among them become conditional moves, `|` and `&` don't branch where `||` and `&&`
   do, and `guard | lost as u64` sets a sticky bit (`made-odd`). The proofs got shorter, with fewer ways to go through. The suite has 16 operands, which the processor learns by heart, so it hides most of
   what a badly predicted branch costs.
+- **State a rounding's proof over numbers, not over `known`.** `rounded` (`limbs/float/proofs/DoubleWord.antt`) takes what each step computes as equations and gives all three clauses at once; each clause then
+  only hands over its facts. It passed at the first trial, where the two-word version repeats a page three times.
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.
