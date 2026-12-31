@@ -2912,5 +2912,7 @@ the Toom-3 notes:
   only hands over its facts. It passed at the first trial, where the two-word version repeats a page three times.
 - **Try the algorithm in a throwaway Rust program first.** Six versions of the two-word root were timed and checked against 2 million inputs, many near powers of 2 and squares, before one was proved. That chose the
   plainest one, and showed that the next bit isn't always 1 in the corner where the low quotient is `2^64`, which the proof would have found much later.
+- **State a word path's lemmas without its width.** `lemmas/ThreeWords.antt` served the sum in five words unchanged but for one carry, now a parameter. In `round_four_words` one `prove!` states the rounded sum with its carry as
+  a single number, `cond carry (2 ^ 256) 0 + (hi * 2 ^ 128 + lo) ≡ round_div … * 2 ^ (256 - p)`, and the carry and value clauses follow from it, where `round_two_words` proves everything once for each clause.
 - **An integer that `integer_parts_two_words` should round** is its own quotient by 1: `N = q = s`, `D = 1`, and nothing left over (`whole` in `float/proofs/SqrtTwoLimbs.antt`).
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.

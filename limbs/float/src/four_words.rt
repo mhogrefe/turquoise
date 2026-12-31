@@ -1,0 +1,104 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding to a precision of 129 to 256 bits in registers: the significand is two `u128`s, and nothing is
+//! allocated.
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+
+use crate::round_top;
+
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond, not };
+
+/// One word shifted left by `s`, with the bits that come in from the word below.
+#[total]
+#[inline(always)]
+fn moved_word(x: u64, below: u64, s: u64) -> u64
+    requires { s ≤ 63 }
+    ensures { result ≡ x * 2 ^ s % 2 ^ 64 + below / 2 ^ (64 - s) }
+{
+    (x << s) + (below >> 1 >> (63 - s))
+}
+
+/// The five words of `high · 2^192 + low · 2^64 + guard` shifted left until the top bit is set, and the shift.
+#[total]
+#[inline(always)]
+fn normalized_five(high: u128, low: u128, guard: u64) -> (u128, u64, u64, u64, u64)
+    requires { 2 ^ 64 ≤ high }
+    ensures value {
+        result.0 * 2 ^ 192 + result.1 * 2 ^ 128 + result.2 * 2 ^ 64 + result.3 ≡ (high * 2 ^ 192 + low * 2 ^ 64 + guard) * 2 ^ result.4
+    }
+    ensures full { 2 ^ 127 ≤ result.0 }
+    ensures shift { result.4 ≤ 63 }
+{
+    let mask = u64::MAX as u128;
+    let h = (high >> 64) as u64;
+    let l = (high & mask) as u64;
+    let m = (low >> 64) as u64;
+    let n = (low & mask) as u64;
+    let s = h.leading_zeros() as u64;
+    let top = ((moved_word(h, l, s) as u128) << 64) + moved_word(l, m, s) as u128;
+    (top, moved_word(m, n, s), moved_word(n, guard, s), guard << s, s)
+}
+
+/// `N = high · 2^192 + low · 2^64 + guard`, of `b` bits, rounded to `p` bits by `rm`: `b`, the significand aligned
+/// to the top of four words, as two halves, whether the rounding carried to `2^p`, and how the result
+/// compares with `N`. The last bit kept is in the lowest of the four words or in the one above it, as `p` says; `round_top`
+/// decides from the 64 bits whose first is that bit, and from whether any bit below them is set. No branch
+/// depends on the bits.
+#[total]
+#[inline(always)]
+pub fn round_four_words(high: u128, low: u128, guard: u64, p: u64, rm: RoundingMode) -> (u128, u128, u128, bool, Ordering)
+    requires more { 129 ≤ p }
+    requires four_words { p ≤ 256 }
+    requires top { 2 ^ 64 ≤ high }
+    ensures below { high * 2 ^ 192 + low * 2 ^ 64 + guard < 2 ^ result.0 }
+    ensures needed { 2 ^ (result.0 - 1) ≤ high * 2 ^ 192 + low * 2 ^ 64 + guard }
+    ensures bounded { (257 ≤ result.0) × (result.0 ≤ 320) }
+    ensures carry { result.3 ≡ eqb (round_div rm (high * 2 ^ 192 + low * 2 ^ 64 + guard) (2 ^ (result.0 - p))) (2 ^ p) }
+    ensures value {
+        result.1 * 2 ^ 128 + result.2
+            ≡ cond result.3 (2 ^ 255) (round_div rm (high * 2 ^ 192 + low * 2 ^ 64 + guard) (2 ^ (result.0 - p)) * 2 ^ (256 - p))
+    }
+    ensures order {
+        result.4 ≡ nat_cmp (round_div rm (high * 2 ^ 192 + low * 2 ^ 64 + guard) (2 ^ (result.0 - p)) * 2 ^ (result.0 - p))
+            (high * 2 ^ 192 + low * 2 ^ 64 + guard)
+    }
+{
+    let (t, m, n, g, s) = normalized_five(high, low, guard);
+    let b = 320 - s as u128;
+    let four = p > 192;
+    // The word with the last bit kept, the one below it, and what is below that.
+    let (l, k, under) = if four { (n, g, 0) } else { (m, n, g) };
+    let pad = if four { 256 - p } else { 192 - p };
+    let rest = (l << (63 - pad)) + (k >> 1 >> pad);
+    let sticky = (k << (63 - pad) != 0) | (under != 0);
+    let (_unit, exact, up) = round_top(rest, sticky, 1, rm);
+    let kept = l >> pad << pad;
+    let unit = (up as u64) << pad;
+    let (lo, over) = if four {
+        (((m as u128) << 64) + kept as u128).carrying_add(unit as u128, false)
+    } else {
+        ((kept as u128) << 64).carrying_add((unit as u128) << 64, false)
+    };
+    let (hi, carry) = t.carrying_add(0, over);
+    prove! {
+        (cond carry (2 ^ 256) 0 + (hi * 2 ^ 128 + lo) ≡ round_div rm (high * 2 ^ 192 + low * 2 ^ 64 + guard) (2 ^ (b - p)) * 2 ^ (256 - p))
+            × (round_div rm (high * 2 ^ 192 + low * 2 ^ 64 + guard) (2 ^ (b - p)) ≤ 2 ^ p)
+            × (cond exact Equal (cond up Greater Less)
+                ≡ nat_cmp (round_div rm (high * 2 ^ 192 + low * 2 ^ 64 + guard) (2 ^ (b - p)) * 2 ^ (b - p)) (high * 2 ^ 192 + low * 2 ^ 64 + guard))
+    };
+    let hi = if carry { 1u128 << 127 } else { hi };
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (b, hi, lo, carry, o)
+}
