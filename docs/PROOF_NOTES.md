@@ -2905,4 +2905,7 @@ the Toom-3 notes:
 - **Keep the numbers whole and cut once.** The sum in four words has one lemma for its cut (`four-cut`): for a sum `m · 2^d + r` with `m = n · 2^(64 + u) + l`, the flag is `r ≠ 0 or l ≠ 0`. A carry, a
   difference and every gap only have to give `m` and `r` (`mid-add`, `mid-sub`), which was shorter than three words with a case for each.
 - **Send the odd cases back.** The path for `x ± y · z` returns `None` when the terms cancel, and the general code takes over. So there is no zero to give a sign to, and the order is always strict.
+- **`if c { 1 << k } else { 0 }` is a branch; `(c as u64) << k` isn't.** Values worked out before an `if` that only selects among them become conditional moves, `|` and `&` don't branch where `||` and `&&`
+  do, and `guard | lost as u64` sets a sticky bit (`made-odd`). The proofs got shorter, with fewer ways to go through. The suite has 16 operands, which the processor learns by heart, so it hides most of
+  what a badly predicted branch costs.
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.

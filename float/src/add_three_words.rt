@@ -11,9 +11,12 @@ use base::rounding::RoundingMode;
 use big_exponent_float::BigExponentFloat;
 use natural::Natural;
 
+use crate::Float;
+
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
-ghost { from reals.Field.CompleteField use rat };
+ghost { from reals.Field.CompleteField use rat, ◌+◌ as ◌+ᵣ◌ };
+ghost { from RattleIntegers.Integer use ◌≤ℤ◌ };
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.base.types use Exact };
 ghost { from native.Rat use ◌<◌ as ◌<ℚ◌ };
@@ -24,7 +27,7 @@ ghost { use Rattle.float.specs.Lemmas.ThreeWords as Words };
 
 /// `b·2^d ± c` for two numbers of 128 bits, as `(top, guard, u)`: `top·2^64 + guard` is the sum on a scale
 /// with 64 bits below `b`'s lowest (`u = 0`), or 63 after a carry (`u = 1`): exactly, or its floor with the
-/// lowest bit set if bits are lost, which rounds as the sum does.
+/// lowest bit set if bits are lost, which rounds as the sum does. Only the gap decides a branch.
 #[inline(always)]
 fn sum_three_words(add: bool, d: u128, b: u128, c: u128) -> (u128, u64, u128)
     requires c_top { 2 ^ 127 ≤ c }
@@ -45,27 +48,23 @@ fn sum_three_words(add: bool, d: u128, b: u128, c: u128) -> (u128, u64, u128)
     };
     prove! { Words.Splits3 c d h g dropped };
     let (top, guard, lost, u) = if add {
+        // Halved, if the sum has 129 bits above the guard.
         let t = b.wrapping_add(h);
-        if t < b {
-            // The sum has 129 bits above the guard.
-            ((1u128 << 127) + (t >> 1), (((t % 2) as u64) << 63) + (g >> 1), dropped || g % 2 != 0, 1)
-        } else {
-            (t, g, dropped, 0)
-        }
+        let half = (1u128 << 127) + (t >> 1);
+        let half_guard = (((t & 1) as u64) << 63) + (g >> 1);
+        let half_lost = dropped | (g & 1 != 0);
+        if t < b { (half, half_guard, half_lost, 1) } else { (t, g, dropped, 0) }
     } else {
         prove! { h * 2 ^ 64 + g + cond dropped 1 0 ≤ b * 2 ^ 64 };
         let low = g as u128 + dropped as u128;
-        if low == 0 {
-            (b - h, 0, false, 0)
-        } else {
-            (b - h - 1, ((1u128 << 64) - low) as u64, dropped, 0)
-        }
+        let borrow = (low != 0) as u128;
+        (b - h - borrow, (((1u128 << 64) - low) & (u64::MAX as u128)) as u64, dropped, 0)
     };
-    let guard = if lost && guard % 2 == 0 { guard + 1 } else { guard };
+    let guard = guard | lost as u64;
     (top, guard, u)
 }
 
-/// `add_two_limbs` for the significands as words; `None` if a
+/// `±(|b| ± |c|)` for significands of 128 bits, rounded to `prec` bits by `rm`; `None` if a
 /// difference cancels 62 bits or more, which only gaps of 0 and 1 can do.
 #[inline(always)]
 fn add_three_words<level l>(
@@ -112,44 +111,98 @@ fn add_three_words<level l>(
     Some((e, Natural::from_u128(significand), o))
 }
 
-/// `add_magnitudes` for two significands of two limbs and a precision of 65 to 128 bits; `None` if a
-/// difference cancels 62 bits or more.
-pub(crate) fn add_two_limbs<level l>(
-    sign: bool,
-    add: bool,
-    eb: i64,
-    pb: u128,
-    mb: &Natural,
-    ec: i64,
-    pc: u128,
-    mc: &Natural,
+/// The sum of two finite floats with significands of two limbs, rounded to `prec` bits by `rm`, 65 to 128: its sign,
+/// exponent, significand and ordering; `None` if the two cancel, wholly or by 62 bits or more. The operand
+/// with the larger magnitude goes first.
+#[inline(always)]
+fn sum_two_limbs<level l>(
+    sx: bool,
+    ex: i64,
+    px: u64,
+    mx: &Natural,
+    sy: bool,
+    ey: i64,
+    py: u64,
+    my: &Natural,
     prec: u64,
     rm: RoundingMode,
-) -> Option<(i128, Natural, Ordering)>
+) -> Option<(bool, i128, Natural, Ordering)>
     where l >= 1, logic l
     requires more { 65 ≤ prec }
     requires two_words { prec ≤ 128 }
-    requires b_range { specs.Add.Wide eb }
-    requires c_range { specs.Add.Wide ec }
-    requires b_prec { (65 ≤ pb) × (pb ≤ 128) }
-    requires c_prec { (65 ≤ pc) × (pc ≤ 128) }
-    requires b_aligned { Big.Aligned pb mb.now }
-    requires c_aligned { Big.Aligned pc mc.now }
-    requires order { ec ≤ℤ eb }
-    requires larger { add ≡ false → specs.Add.magnitude ec pc mc.now <ℚ specs.Add.magnitude eb pb mb.now }
-    requires exact { rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb mb.now) (specs.Add.magnitude ec pc mc.now))))) }
+    requires x_range { specs.Value.InRange ex }
+    requires y_range { specs.Value.InRange ey }
+    requires x_prec { (65 ≤ px) × (px ≤ 128) }
+    requires y_prec { (65 ≤ py) × (py ≤ 128) }
+    requires x_aligned { Big.Aligned px mx.now }
+    requires y_aligned { Big.Aligned py my.now }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.finite_value sx ex px mx.now) +ᵣ rat (Big.finite_value sy ey py my.now)))
+    }
     ensures {
-        (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (e, m, o)
-            → BigLift.RoundsNum {R = ℝ} prec rm
-                (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb mb.now) (specs.Add.magnitude ec pc mc.now))))
-                (Big.finite sign e prec m) o
+        (s : _) (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (s, e, m, o)
+            → BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.finite_value sx ex px mx.now) +ᵣ rat (Big.finite_value sy ey py my.now))
+                (Big.finite s e prec m) o
               × Big.Aligned prec m
     }
     panics_only_if { ⊥ }
     total_if { ⊤ }
 {
-    let (b, _whole_b) = mb.low_u128();
-    let (c, _whole_c) = mc.low_u128();
-    prove! { (b ≡ mb.now) × (c ≡ mc.now) × (Big.width pb ≡ 128) × (Big.width pc ≡ 128) };
-    add_three_words(sign, add, eb, pb, b, ec, pc, c, prec, rm)
+    let (x, _whole_x) = mx.low_u128();
+    let (y, _whole_y) = my.low_u128();
+    prove! { (x ≡ mx.now) × (y ≡ my.now) × (Big.width px ≡ 128) × (Big.width py ≡ 128) };
+    let add = sx == sy;
+    if !add && ex == ey && x == y {
+        return None;
+    }
+    let first = (ex > ey) | ((ex == ey) & (x >= y));
+    let (s, eb, b, ec, c) = if first { (sx, ex, x, ey, y) } else { (sy, ey, y, ex, x) };
+    prove! {
+        (ec ≤ℤ eb) × (2 ^ 127 ≤ c) × (2 ^ 127 ≤ b) × specs.Value.InRange eb × specs.Value.InRange ec
+            × (add ≡ false → specs.Add.magnitude ec 128 c <ℚ specs.Add.magnitude eb 128 b)
+            × (rat {R = ℝ} (Big.signed s (specs.Add.combine add (specs.Add.magnitude eb 128 b) (specs.Add.magnitude ec 128 c)))
+                ≡ rat (Big.finite_value sx ex px mx.now) +ᵣ rat (Big.finite_value sy ey py my.now))
+    };
+    match add_three_words(s, add, eb, 128, b, ec, 128, c, prec, rm) {
+        Some((e, m, o)) => Some((s, e, m, o)),
+        None => None,
+    }
+}
+
+impl Float {
+    /// `add_finite` for significands of two limbs and a precision of 65 to 128 bits; `None` if the operands
+    /// cancel, wholly or by 62 bits or more.
+    pub(crate) fn add_two_limbs<level l>(
+        sx: bool,
+        ex: i64,
+        px: u64,
+        mx: &Natural,
+        sy: bool,
+        ey: i64,
+        py: u64,
+        my: &Natural,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires more { 65 ≤ prec }
+        requires two_words { prec ≤ 128 }
+        requires x_range { specs.Value.InRange ex }
+        requires y_range { specs.Value.InRange ey }
+        requires x_prec { (65 ≤ px) × (px ≤ 128) }
+        requires y_prec { (65 ≤ py) × (py ≤ 128) }
+        requires x_aligned { Big.Aligned px mx.now }
+        requires y_aligned { Big.Aligned py my.now }
+        requires exact { specs.Range.allows_exact prec rm (specs.Add.finite_sum sx ex px mx.now sy ey py my.now) }
+        ensures {
+            (r : _) → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm) (specs.Add.finite_sum sx ex px mx.now sy ey py my.now) r
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match sum_two_limbs(sx, ex, px, mx, sy, ey, py, my, prec, rm) {
+            Some((s, e, m, o)) => Some(Float::from_rounded_parts(s, e, m, o, prec, rm)),
+            None => None,
+        }
+    }
 }
