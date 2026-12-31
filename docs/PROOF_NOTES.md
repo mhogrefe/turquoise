@@ -2914,5 +2914,8 @@ the Toom-3 notes:
   plainest one, and showed that the next bit isn't always 1 in the corner where the low quotient is `2^64`, which the proof would have found much later.
 - **State a word path's lemmas without its width.** `lemmas/ThreeWords.antt` served the sum in five words unchanged but for one carry, now a parameter. In `round_four_words` one `prove!` states the rounded sum with its carry as
   a single number, `cond carry (2 ^ 256) 0 + (hi * 2 ^ 128 + lo) ≡ round_div … * 2 ^ (256 - p)`, and the carry and value clauses follow from it, where `round_two_words` proves everything once for each clause.
+- **Split a wide shift into steps with one claim each.** `shift_eight_words` moves by halves, by a word and by bits, each with a `prove! { Words.Moved c d v lost }`: `v = ⌊c / 2^d⌋`, and `lost` says whether a bit set is gone. `both-lost`
+  composes two of them, so no step needs to know the others, and the tactic closed the first by itself.
+- **Prototype machine code before proving it.** For fixed sizes up to eight words the compiled Rust was as fast or faster (`docs/ALGORITHMS.md`, `add_mul`), and Rattle's `asm fn` adds a call and passes operands of more than a word through memory.
 - **An integer that `integer_parts_two_words` should round** is its own quotient by 1: `N = q = s`, `D = 1`, and nothing left over (`whole` in `float/proofs/SqrtTwoLimbs.antt`).
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.

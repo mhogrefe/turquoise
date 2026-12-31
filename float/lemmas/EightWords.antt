@@ -1,0 +1,78 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Numbers of eight words, as four halves of 128 bits (`src/add_eight_words.rt`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.big_exponent_float.specs.Value use width
+from native.Bool use eqb
+from native.Nat use add-mul, div-add-mod', div-eq_of_lt-le, mod-lt, mul-le-mul_right, mul_assoc, mul_comm
+from std.Bool use Bool, false, not, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub eight : ℕ → ℕ → ℕ → ℕ → ℕ
+eight a b c d = ((a * 2 ^ 128 + b) * 2 ^ 128 + c) * 2 ^ 128 + d
+
+-- `v` is `c` shifted right by `d`, and `lost` says whether a bit set is lost.
+abbrev pub Moved : ℕ → ℕ → ℕ → Bool → Type 0
+Moved c d v lost = (v ≡ c / 2 ^ d) × (lost ≡ not (eqb (c % 2 ^ d) 0))
+
+-- A significand of precision `p` at the top of four words.
+abbrev pub Raised : ℕ → ℕ → ℕ → ℕ → Type 0
+Raised p m h l = (2 ^ 127 ≤ h) × (h * 2 ^ 128 + l ≡ m * 2 ^ (256 - width p))
+
+-- Two shifts, one after the other.
+pub both-lost : (C P Q : ℕ) → 0 < P → 0 < Q
+    → (C / (P * Q) ≡ C / P / Q) × (not (eqb (C % (P * Q)) 0) ≡ (not (eqb (C % P) 0) || not (eqb (C / P % Q) 0)))
+both-lost C P Q pp qp =
+    let c = C / P in
+    let r = C % P in
+    let q = c / Q in
+    let t = c % Q in
+    let rl = mod-lt C {m = P} pp in
+    let tl = mod-lt c {m = Q} qp in
+    let whole : C ≡ q * (P * Q) + (t * P + r) =
+        omega (div-add-mod' C P, ap (λ x. x * P) (sym (div-add-mod' c Q)), add-mul (q * Q) t P, mul_assoc q Q P, ap (λ x. q * x) (mul_comm Q P)) in
+    let small : t * P + r < P * Q = omega (mul-le-mul_right P (let y : t + 1 ≤ Q = omega tl in y), add-mul t 1 P, mul_comm Q P, rl) in
+    let d1 : C / (P * Q) ≡ q = div-eq_of_lt-le (P * Q) (omega whole) (omega (whole, small, add-mul q 1 (P * Q))) in
+    let d2 : C % (P * Q) ≡ t * P + r = omega (div-add-mod' C (P * Q), ap (λ x. x * (P * Q)) d1, whole) in
+    (d1, ap (λ x. not (eqb x 0)) d2 ∙ zero-sum t P r pp)
+  where
+    zero-sum : (t P r : ℕ) → 0 < P → not (eqb (t * P + r) 0) ≡ (not (eqb r 0) || not (eqb t 0))
+    zero-sum zero P zero pp = grind
+    zero-sum zero P (suc r) pp = grind
+    zero-sum (suc t) P r pp =
+        let p : 0 < suc t * P + r = omega (add-mul t 1 P, ap (λ x. x * P) (let y : suc t ≡ t + 1 = omega in y), pp) in
+        grind only (p)
+
+-- A number of two words shifted right by less than a word.
+pub shift-word : (ch cl D E : ℕ) → D * E ≡ 2 ^ 64 → 0 < D → 0 < E → cl < 2 ^ 64
+    → (ch / D * 2 ^ 64 + (cl / D + ch * E % 2 ^ 64) ≡ (ch * 2 ^ 64 + cl) / D) × (cl / D + ch * E % 2 ^ 64 < 2 ^ 64)
+      × (ch * E % 2 ^ 64 ≡ ch % D * E)
+shift-word ch cl D E de dp ep cll =
+    let B = 2 ^ 64 in
+    let h = ch / D in
+    let t = ch % D in
+    let q = cl / D in
+    let r = cl % D in
+    let tl : t < D = mod-lt ch {m = D} dp in
+    let rl : r < D = mod-lt cl {m = D} dp in
+    let c1 : h * D + t ≡ ch = div-add-mod' ch D in
+    let c2 : q * D + r ≡ cl = div-add-mod' cl D in
+    let e1 : ch * E ≡ h * B + t * E = ap (λ x. x * E) (sym c1) ∙ add-mul (h * D) t E ∙ ap (λ x. x + t * E) (mul_assoc h D E ∙ ap (λ x. h * x) de) in
+    let t1 : t * E + E ≤ B = omega (mul-le-mul_right E (let y : t + 1 ≤ D = omega tl in y), add-mul t 1 E, de) in
+    let e2 : ch * E % B ≡ t * E = omega (e1, t1, ep) in
+    let ql : q < E = elim (let y : (q < E) ⊎ (E ≤ q) = omega in y) [
+        inl y ↦ y
+      | inr y ↦ absurd (omega (mul-le-mul_right D y, mul_comm E D, de, c2, cll))
+      ] in
+    let Q = h * B + (q + t * E) in
+    let back : t * E * D ≡ t * B = mul_assoc t E D ∙ ap (λ x. t * x) (mul_comm E D ∙ de) in
+    let swap : h * B * D ≡ h * D * B = mul_assoc h B D ∙ ap (λ x. h * x) (mul_comm B D) ∙ sym (mul_assoc h D B) in
+    let whole : ch * B + cl ≡ Q * D + r =
+        omega (ap (λ x. x * B) (sym c1), add-mul (h * D) t B, add-mul (h * B) (q + t * E) D, add-mul q (t * E) D, back, swap, c2) in
+    let N = ch * B + cl in
+    let d1 : N / D ≡ Q = div-eq_of_lt-le D (omega whole) (omega (whole, rl, add-mul Q 1 D)) in
+    let d2 : N % D ≡ r = omega (div-add-mod' N D, ap (λ x. x * D) d1, whole) in
+    (ap (λ x. h * B + (q + x)) e2 ∙ sym d1, omega (e2, ql, t1), e2)
