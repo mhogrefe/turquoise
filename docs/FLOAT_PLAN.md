@@ -652,8 +652,8 @@ order:
   Up to 64 bits (`src/add_one_limb.rt`, `limbs_float::round_double_word`), at 53 bits, ns, the same way: add 22, 18, 8.9; sub 23, 18, 7.4;
   mul 18, 13.5, 12.3; square 12.6, 11.1, 13.2; div 21.5, 17, 12.9; sqrt 32, 28, 18.
   `x ± y·z` followed (`src/add_four_words.rt`): 115, 31 and 43. The square root
-  (`src/sqrt_two_limbs.rt`): 110, 48, and MPFR's 19 to 100 bits, 36 at 127 and 94 at 128. To do in the same way: `x·y ± z·w`,
-  and the rest of what addition costs.
+  (`src/sqrt_two_limbs.rt`): 110, 48, and MPFR's 19 to 100 bits, 36 at 127 and 94 at 128. `x·y ± z·w`
+  (`src/add_four_words.rt` too): 135, 43 and 74. To do in the same way: 129 to 256 bits, and the rest of what addition costs.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
   and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
 - **A square root** is level with MPFR to 8 limbs with its allocation counted, and 1.2× to 1.8×

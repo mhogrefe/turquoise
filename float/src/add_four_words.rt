@@ -1,8 +1,8 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! The sum of two significands of 256 bits, for `x ± y·z` with operands of two limbs and a precision of 65 to
-//! 128 bits: the product is exact in four words, and `x` is raised to that width. The smaller operand is shifted
+//! The sum of two significands of 256 bits, for `x ± y·z` and `x·y ± z·w` with operands of two limbs and a precision
+//! of 65 to 128 bits: a product is exact in four words, and a lone `x` is raised to that width. The smaller operand is shifted
 //! right by the gap, the sum is formed in four words, and its top three, with a sticky bit for the rest, are
 //! rounded by `integer_parts_two_words`. The only `Natural` built is the result.
 
@@ -128,12 +128,13 @@ fn round_four_words<level l>(
     Some((e, Natural::from_u128(significand), o))
 }
 
-/// The sum of a float of 128 bits, `±x`, and one of 256, `±(yh·2^128 + yl)`, rounded to `prec` bits by `rm`: its sign,
+/// The sum of two floats of 256 bits, `±(xh·2^128 + xl)` and `±(yh·2^128 + yl)`, rounded to `prec` bits by `rm`: its sign,
 /// exponent, significand and ordering; `None` if the two cancel, wholly or by 62 bits or more.
 fn sum_parts<level l>(
     sx: bool,
     ex: i64,
-    x: u128,
+    xh: u128,
+    xl: u128,
     sy: bool,
     ey: i64,
     yh: u128,
@@ -146,15 +147,15 @@ fn sum_parts<level l>(
     requires two_words { prec ≤ 128 }
     requires x_range { specs.Add.Wide ex }
     requires y_range { specs.Add.Wide ey }
-    requires x_top { 2 ^ 127 ≤ x }
+    requires x_top { 2 ^ 127 ≤ xh }
     requires y_top { 2 ^ 127 ≤ yh }
     requires exact {
-        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.finite_value sx ex 256 (x * 2 ^ 128 + 0)) +ᵣ rat (Big.finite_value sy ey 256 (yh * 2 ^ 128 + yl))))
+        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.finite_value sx ex 256 (xh * 2 ^ 128 + xl)) +ᵣ rat (Big.finite_value sy ey 256 (yh * 2 ^ 128 + yl))))
     }
     ensures {
         (s : _) (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (s, e, m, o)
             → BigLift.RoundsNum {R = ℝ} prec rm
-                (rat (Big.finite_value sx ex 256 (x * 2 ^ 128 + 0)) +ᵣ rat (Big.finite_value sy ey 256 (yh * 2 ^ 128 + yl)))
+                (rat (Big.finite_value sx ex 256 (xh * 2 ^ 128 + xl)) +ᵣ rat (Big.finite_value sy ey 256 (yh * 2 ^ 128 + yl)))
                 (Big.finite s e prec m) o
               × Big.Aligned prec m
     }
@@ -162,13 +163,13 @@ fn sum_parts<level l>(
     total_if { ⊤ }
 {
     let add = sx == sy;
-    if ex > ey || (ex == ey && x > yh) {
-        match round_four_words(sx, add, ex, x, 0, ey, yh, yl, prec, rm) {
+    if ex > ey || (ex == ey && (xh > yh || (xh == yh && xl > yl))) {
+        match round_four_words(sx, add, ex, xh, xl, ey, yh, yl, prec, rm) {
             Some((e, m, o)) => Some((sx, e, m, o)),
             None => None,
         }
-    } else if ex < ey || x < yh || yl != 0 {
-        match round_four_words(sy, add, ey, yh, yl, ex, x, 0, prec, rm) {
+    } else if ex < ey || xh < yh || xl < yl {
+        match round_four_words(sy, add, ey, yh, yl, ex, xh, xl, prec, rm) {
             Some((e, m, o)) => Some((sy, e, m, o)),
             None => None,
         }
@@ -255,5 +256,65 @@ pub(crate) fn fused_two_limbs<level l>(
     let (z, _whole_z) = mz.low_u128();
     prove! { (x ≡ mx.now) × (y ≡ my.now) × (z ≡ mz.now) × (Big.width px ≡ 128) × (Big.width py ≡ 128) × (Big.width pz ≡ 128) };
     let (e, h, l) = product_four_words(ey, py, y, ez, pz, z);
-    sum_parts(sx, ex, x, sp, e, h, l, prec, rm)
+    sum_parts(sx, ex, x, 0, sp, e, h, l, prec, rm)
+}
+
+/// `±x·y ± z·w` for finite floats with significands of two limbs, rounded to `prec` bits by `rm`, 65 to 128; `None` if
+/// the two terms cancel, wholly or by 62 bits or more.
+pub(crate) fn products_two_limbs<level l>(
+    sp: bool,
+    ex: i64,
+    px: u64,
+    mx: &Natural,
+    ey: i64,
+    py: u64,
+    my: &Natural,
+    sq: bool,
+    ez: i64,
+    pz: u64,
+    mz: &Natural,
+    ew: i64,
+    pw: u64,
+    mw: &Natural,
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(bool, i128, Natural, Ordering)>
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires x_range { specs.Value.InRange ex }
+    requires y_range { specs.Value.InRange ey }
+    requires z_range { specs.Value.InRange ez }
+    requires w_range { specs.Value.InRange ew }
+    requires x_prec { (65 ≤ px) × (px ≤ 128) }
+    requires y_prec { (65 ≤ py) × (py ≤ 128) }
+    requires z_prec { (65 ≤ pz) × (pz ≤ 128) }
+    requires w_prec { (65 ≤ pw) × (pw ≤ 128) }
+    requires x_aligned { Big.Aligned px mx.now }
+    requires y_aligned { Big.Aligned py my.now }
+    requires z_aligned { Big.Aligned pz mz.now }
+    requires w_aligned { Big.Aligned pw mw.now }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.signed sp (nat (mx.now * my.now) *ℚ Big.pow2 ((ex -ℤ pos (Big.width px)) +ℤ (ey -ℤ pos (Big.width py)))))
+            +ᵣ rat (Big.signed sq (nat (mz.now * mw.now) *ℚ Big.pow2 ((ez -ℤ pos (Big.width pz)) +ℤ (ew -ℤ pos (Big.width pw)))))))
+    }
+    ensures {
+        (s : _) (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (s, e, m, o)
+            → BigLift.RoundsNum {R = ℝ} prec rm
+                (rat (Big.signed sp (nat (mx.now * my.now) *ℚ Big.pow2 ((ex -ℤ pos (Big.width px)) +ℤ (ey -ℤ pos (Big.width py)))))
+                  +ᵣ rat (Big.signed sq (nat (mz.now * mw.now) *ℚ Big.pow2 ((ez -ℤ pos (Big.width pz)) +ℤ (ew -ℤ pos (Big.width pw))))))
+                (Big.finite s e prec m) o
+              × Big.Aligned prec m
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (x, _whole_x) = mx.low_u128();
+    let (y, _whole_y) = my.low_u128();
+    let (z, _whole_z) = mz.low_u128();
+    let (w, _whole_w) = mw.low_u128();
+    prove! { (x ≡ mx.now) × (y ≡ my.now) × (z ≡ mz.now) × (w ≡ mw.now) × (Big.width px ≡ 128) × (Big.width py ≡ 128) × (Big.width pz ≡ 128) × (Big.width pw ≡ 128) };
+    let (e, h, l) = product_four_words(ex, px, x, ey, py, y);
+    let (f, i, k) = product_four_words(ez, pz, z, ew, pw, w);
+    sum_parts(sp, e, h, l, sq, f, i, k, prec, rm)
 }
