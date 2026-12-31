@@ -76,32 +76,24 @@ The build is the proof check: it exits 0 only if every goal is proved.
 ## Performance
 
 Multiplication of natural numbers is proved and faster than GMP from about 1,000 limbs (64,000
-bits) up, and faster than Malachite from 1,000 to 500,000 limbs. Below 1,000 limbs GMP is still
+bits) up. Below 1,000 limbs GMP is still
 ahead. Nanoseconds per limb of the result, for balanced products of random numbers on one x86-64
-core (2026-12-23, `benches/natural_mul`, best of three; Malachite 0.14 and GMP run as black boxes
+core (2026-12-23, `benches/natural_mul`, best of three; GMP run as a black box
 on the same operands):
 
-| Limbs per operand | Turquoise | Malachite | GMP |
-|---:|---:|---:|---:|
-| 64 | 13.7 | 17.3 | 12.2 |
-| 256 | 31.8 | 38.9 | 27.6 |
-| 1,024 | 39.4 | 47.2 | 51.2 |
-| 4,096 | 42.8 | 51.2 | 87.9 |
-| 15,625 | 51.8 | 88.7 | 94.8 |
-| 152,580 | 84.9 | 87.9 | 148.9 |
-| 524,288 | 95.1 | 106.2 | 205.2 |
-| 600,000 | 186.6 | 110.3 | 196.8 |
-| 1,048,576 | 140.6 | 113.9 | 216.5 |
+| Limbs per operand | Turquoise | GMP |
+|---:|---:|---:|
+| 64 | 13.7 | 12.2 |
+| 256 | 31.8 | 27.6 |
+| 1,024 | 39.4 | 51.2 |
+| 4,096 | 42.8 | 87.9 |
+| 15,625 | 51.8 | 94.8 |
+| 152,580 | 84.9 | 148.9 |
+| 524,288 | 95.1 | 205.2 |
+| 600,000 | 186.6 | 196.8 |
+| 1,048,576 | 140.6 | 216.5 |
 
-Squares follow the same pattern. Modular arithmetic against Malachite 0.14, same machine
-(2026-12-25 and 26, `benches/mod_pow`; odd moduli; the inverse timed once each on many new bases):
-
-| Limbs | `pow` | Malachite | `inverse` | Malachite |
-|---:|---:|---:|---:|---:|
-| 1 | 0.31 µs | 0.76 µs | 0.24 µs | 0.34 µs |
-| 4 | 18.3 µs | 19.5 µs | 1.73 µs | 1.67 µs |
-| 16 | 0.380 ms | 0.455 ms | 6.9 µs | 6.7 µs |
-| 64 | 16.1 ms | 21.8 ms | 35.4 µs | 36.2 µs |
+Squares follow the same pattern.
 
 Large products use a small-prime number-theoretic transform
 (three primes up to 2^20 limbs in all, four up to 2^42); see [docs/MUL_PLAN.md](docs/MUL_PLAN.md).

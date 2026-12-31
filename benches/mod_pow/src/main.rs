@@ -5,8 +5,8 @@
 //! exponent of `n` limbs below it (a second argument `pow` skips `mul`, for profiling): best of three, in nanoseconds per call, with a checksum that
 //! keeps the work from being optimized away; then even moduli of the same lengths, even moduli whose low half is zero, and a one-word modulus with exponents of 16 and 256
 //! limbs. Proved, so that the machine-code kernels run: the base
-//! and factors go through `reduce`, whose contract gives `pow`'s and `mul`'s preconditions. The numbers come from the same xorshift seed as those
-//! of the Malachite harness kept beside the results in `docs/ALGORITHMS.md`.
+//! and factors go through `reduce`, whose contract gives `pow`'s and `mul`'s preconditions. The numbers come from a fixed xorshift seed;
+//! the results are in `docs/ALGORITHMS.md`.
 
 use modular::Modulus;
 use natural::Natural;

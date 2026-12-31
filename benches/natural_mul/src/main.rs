@@ -4,7 +4,7 @@
 //! Times `&x * &y` and `(&x).square()` on pseudo-random `Natural`s of `n` limbs each, for several
 //! `n`, best of three, in nanoseconds per limb of the result, with a checksum that keeps the work
 //! from being optimized away. The operands are the same, from the same xorshift seed, as those of
-//! the Malachite and GMP harnesses whose results are kept in `docs/MUL_PLAN.md`.
+//! the GMP harness whose results are kept in `docs/MUL_PLAN.md`.
 
 use base::arithmetic::Square;
 use natural::Natural;

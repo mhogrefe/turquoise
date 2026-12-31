@@ -3,8 +3,8 @@
 
 //! Times `Natural::gcd` on pairs of pseudo-random numbers of `n` limbs each, for several `n`: about
 //! 2 ^ 22 limbs in all a length, best of three, in nanoseconds per call, with a checksum that keeps
-//! the work from being optimized away. The pairs are the same, from the same xorshift seed, as
-//! those of the Malachite harness kept beside the results in `docs/ALGORITHMS.md`.
+//! the work from being optimized away. The pairs come from a
+//! fixed xorshift seed; the results are in `docs/ALGORITHMS.md`.
 
 use base::arithmetic::Gcd;
 use natural::Natural;

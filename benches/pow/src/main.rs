@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `Natural::pow` for bases of several lengths and exponents: best of three, in nanoseconds
-//! per call, with a checksum that keeps the work from being optimized away. The bases come from the
-//! same xorshift seed as those of the Malachite harness kept beside the results in
-//! `docs/ALGORITHMS.md`. A base of length 0 stands for the base 3.
+//! per call, with a checksum that keeps the work from being optimized away. The bases come from a
+//! fixed xorshift seed; the results are in `docs/ALGORITHMS.md`. A base of length 0 stands for the base 3.
 
 use base::arithmetic::Pow;
 use natural::Natural;

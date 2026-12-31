@@ -7,8 +7,8 @@ version is in commit `943be32`.
 
 ## Goal
 
-A multiplication ladder as fast as Malachite's and GMP's, both of which are timed here only as
-black boxes. The ladder follows Brent–Zimmermann, *Modern Computer Arithmetic* (MCA), §1.3 and
+A multiplication ladder as fast as Malachite's and GMP's. GMP is timed here only as
+a black box. The ladder follows Brent–Zimmermann, *Modern Computer Arithmetic* (MCA), §1.3 and
 §2.3:
 - schoolbook for small operands;
 - Toom–Cook variants of increasing order, balanced and unbalanced;
@@ -83,7 +83,7 @@ Toom-6 (`toom66`, `sym5` in the tool) is derived this way:
    first written as an unproved `rattle_binary` (`proved = False`, `o3 = True`) in
    `benches/mul_proto`. That binary:
    - is tested against the proved schoolbook `limbs_mul::mul`;
-   - is timed against Malachite and GMP as black boxes, on the pairs `benches/gcd` uses;
+   - is timed against GMP as a black box, on the pairs `benches/gcd` uses;
    - settles which variants, point sets and thresholds pay off, and whether scratch space beats
      allocating per level.
 
@@ -112,17 +112,17 @@ Toom-6 (`toom66`, `sym5` in the tool) is derived this way:
 `benches/mul_proto` has a two-row schoolbook (`addmul_2`), Karatsuba, Toom-3, Toom-4 and Toom-6.
 `mul_proto test` checks them against `limbs_mul::mul` on 2,457 products over nine sets of
 thresholds, some low enough that every variant recurses at small sizes. The machine is a Xeon
-Platinum 8481C. Times are ns per balanced product of random limbs, best of three; Malachite 0.14
-and GMP are timed as black boxes on the same operands.
+Platinum 8481C. Times are ns per balanced product of random limbs, best of three; GMP
+is timed as a black box on the same operands.
 
-| limbs | schoolbook | best ladder here | Malachite | GMP |
-|---|---|---|---|---|
-| 16 | 220 | 220 | 246 | 159 |
-| 64 | 3,305 | 2,278 (Karatsuba from 32) | 2,201 | 1,558 |
-| 256 | 54,244 | 21,607 | 19,911 | 14,211 |
-| 1024 | – | 175,574 (Toom-3 from 130, Toom-4 from 400, Toom-6 from 300) | 95,885 | 104,399 |
-| 2048 | – | 470,638 | 201,343 | 275,173 |
-| 4096 | – | 1,218,522 | 419,312 | 721,978 |
+| limbs | schoolbook | best ladder here | GMP |
+|---|---|---|---|
+| 16 | 220 | 220 | 159 |
+| 64 | 3,305 | 2,278 (Karatsuba from 32) | 1,558 |
+| 256 | 54,244 | 21,607 | 14,211 |
+| 1024 | – | 175,574 (Toom-3 from 130, Toom-4 from 400, Toom-6 from 300) | 104,399 |
+| 2048 | – | 470,638 | 275,173 |
+| 4096 | – | 1,218,522 | 721,978 |
 
 What they say:
 - The two-row schoolbook is 18–23% faster than one row at a time at 64–128 limbs. Ordering the
@@ -130,9 +130,7 @@ What they say:
 - Toom-4 gains 5–10% over Toom-3, and Toom-6 another 10–12% from 2,048 limbs. The Toom-6
   threshold is flat between 200 and 450 limbs.
 - GMP's lead is a steady factor of 1.5 to 1.8, the mark of faster kernels.
-- Malachite's lead grows from 1.8 at 1,024 limbs to 2.9 at 4,096. Its time rises by only 1.69
-  from 512 to 1,024 limbs and by 2.1 for each doubling after, so it uses an FFT-class algorithm
-  from about 1,000 limbs. Matching it there needs such an algorithm, not more Toom variants.
+- From about 1,000 limbs an FFT-class algorithm is needed, not more Toom variants.
 
 ## Transforms (2026-12-21)
 
@@ -140,16 +138,16 @@ Both FFT candidates are in `benches/mul_proto`. `mul_proto test` checks 240 more
 3,000 limbs against the schoolbook, Schönhage–Strassen at random `k` from 2 to 9.
 `mul_proto fft` times them:
 
-| limbs | Toom ladder | small primes | Schönhage–Strassen (best `k`) | Malachite |
-|---|---|---|---|---|
-| 256 | 21,688 | 25,562 | 43,447 (5) | 19,911 |
-| 512 | 62,667 | 51,226 | 94,982 (6) | 56,821 |
-| 1024 | 175,266 | 106,934 | 210,293 (7) | 95,885 |
-| 1100 | 192,253 | 220,064 | 243,087 (7) | – |
-| 2048 | 475,008 | 240,809 | 480,058 (8) | 201,343 |
-| 3000 | 781,142 | 484,060 | 782,551 (8) | – |
-| 4096 | 1,225,740 | 509,498 | 1,086,297 (8) | 419,312 |
-| 8192 | 3,126,895 | 1,053,218 | 2,345,796 (9) | – |
+| limbs | Toom ladder | small primes | Schönhage–Strassen (best `k`) |
+|---|---|---|---|
+| 256 | 21,688 | 25,562 | 43,447 (5) |
+| 512 | 62,667 | 51,226 | 94,982 (6) |
+| 1024 | 175,266 | 106,934 | 210,293 (7) |
+| 1100 | 192,253 | 220,064 | 243,087 (7) |
+| 2048 | 475,008 | 240,809 | 480,058 (8) |
+| 3000 | 781,142 | 484,060 | 782,551 (8) |
+| 4096 | 1,225,740 | 509,498 | 1,086,297 (8) |
+| 8192 | 3,126,895 | 1,053,218 | 2,345,796 (9) |
 
 **Small primes**, the method chosen (Malachite uses it too):
 - Three primes below `2^50`:
@@ -213,14 +211,14 @@ Fusing two levels per pass (radix 4, with the same arithmetic as two radix-2 lev
 floating-point operations per four lanes, so it is used from 4,096 points only. The two smallest
 levels (`h = 2, 1`) are always fused, with shuffles.
 
-| limbs | Toom ladder | power-of-two lengths | with `3·2^k` and radix 4 | Malachite |
-|---|---|---|---|---|
-| 1024 | 175,266 | 106,934 | 109,049 | 95,885 |
-| 1100 | 192,253 | 220,064 | 162,262 | – |
-| 2048 | 475,008 | 240,809 | 232,476 | 201,343 |
-| 3000 | 781,142 | 484,060 | 372,690 | – |
-| 4096 | 1,225,740 | 509,498 | 495,907 | 419,312 |
-| 8192 | 3,126,895 | 1,053,218 | 1,051,757 | – |
+| limbs | Toom ladder | power-of-two lengths | with `3·2^k` and radix 4 |
+|---|---|---|---|
+| 1024 | 175,266 | 106,934 | 109,049 |
+| 1100 | 192,253 | 220,064 | 162,262 |
+| 2048 | 475,008 | 240,809 | 232,476 |
+| 3000 | 781,142 | 484,060 | 372,690 |
+| 4096 | 1,225,740 | 509,498 | 495,907 |
+| 8192 | 3,126,895 | 1,053,218 | 1,051,757 |
 
 The sweep below (`mul_proto sweep`) shows the crossover from the Toom ladder at about 600–650
 limbs for balanced operands. The ratio is a sawtooth: it rises by up to 1.3 just past each `2^k`
@@ -276,7 +274,6 @@ applications*, 2008):
 |---|---|---|---|---|---|---|
 | before (ns) | 109,049 | 162,262 | 232,476 | 372,690 | 495,907 | 1,051,757 |
 | now (ns) | 104,714 | 131,285 | 224,352 | 366,767 | 473,565 | 1,001,239 |
-| Malachite (ns) | 95,885 | – | 201,343 | – | 419,312 | – |
 
 | limbs | 255 | 361 | 456 | 513 | 577 | 649 | 730 | 923 | 1,038 | 1,167 | 1,312 | 1,476 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -315,24 +312,23 @@ so chunks are `lb`.
   by the pieces `choose_pieces` would take;
 - fixed tests in `mul_proto test` take the chunked path.
 
-Times in ns. "Ladder" is the Toom ladder with the dispatcher; the best of ladder and transform is
-compared with Malachite. Shapes are `la × lb` limbs.
+Times in ns. "Ladder" is the Toom ladder with the dispatcher. Shapes are `la × lb` limbs.
 
-| shape | ladder | transform | best / Malachite | Malachite | GMP |
-|---|---|---|---|---|---|
-| square 64 | 1,707 | – | 0.93 | 1,830 | 1,144 |
-| square 256 | 15,963 | 20,115 | 0.96 | 16,691 | 9,701 |
-| square 1024 | 133,131 | 78,801 | 1.01 | 77,914 | 73,450 |
-| square 4096 | 940,265 | 357,082 | 1.11 | 321,278 | 553,974 |
-| square 8192 | – | 760,322 | 0.66 | 1,153,649 | 1,042,124 |
-| 256 × 128 | 14,219 | 20,922 | 1.12 | 12,746 | 8,910 |
-| 256 × 16 | 3,464 | 15,892 | 0.78 | 4,465 | 2,783 |
-| 1024 × 256 | 80,994 | 71,341 | 1.10 | 64,839 | 50,609 |
-| 1024 × 64 | 38,414 | 51,068 | 1.09 | 35,237 | 24,585 |
-| 4096 × 1024 | 668,503 | 311,517 | 1.15 | 270,184 | 397,632 |
-| 4096 × 256 | 328,967 | 214,246 | 1.04 | 205,502 | 203,324 |
-| 16384 × 4096 | – | 1,436,717 | 1.17 | 1,227,089 | 2,571,571 |
-| 16384 × 1024 | – | 969,968 | 1.03 | 938,741 | 1,593,108 |
+| shape | ladder | transform | GMP |
+|---|---|---|---|
+| square 64 | 1,707 | – | 1,144 |
+| square 256 | 15,963 | 20,115 | 9,701 |
+| square 1024 | 133,131 | 78,801 | 73,450 |
+| square 4096 | 940,265 | 357,082 | 553,974 |
+| square 8192 | – | 760,322 | 1,042,124 |
+| 256 × 128 | 14,219 | 20,922 | 8,910 |
+| 256 × 16 | 3,464 | 15,892 | 2,783 |
+| 1024 × 256 | 80,994 | 71,341 | 50,609 |
+| 1024 × 64 | 38,414 | 51,068 | 24,585 |
+| 4096 × 1024 | 668,503 | 311,517 | 397,632 |
+| 4096 × 256 | 328,967 | 214,246 | 203,324 |
+| 16384 × 4096 | – | 1,436,717 | 2,571,571 |
+| 16384 × 1024 | – | 969,968 | 1,593,108 |
 
 Effects of the changes:
 - Chunking the transform took `4096 × 256` from 268,016 to 214,246 ns, and `16384 × 1024` from
@@ -340,13 +336,11 @@ Effects of the changes:
 - The unbalanced Toom variants took `1024 × 256` from 87,213 to 80,994 ns, and `4096 × 256` from
   349,611 to 328,967.
 
-What is left is about the balanced constant factor of the transform (1.10–1.17) and of the
-ladder. The transform is ahead at `16384 × 8192` and at the square of 8,192 limbs.
+What is left is the constant factor of the transform and of the ladder.
 
 ### The switch-over, and the transform's constant (2026-12-21)
 
-Five changes took the transform from 10–17% behind Malachite to ahead of it at every timed shape in
-its range.
+Five changes made the transform faster at every timed shape in its range.
 
 1. **Rounding by one FMA.** `q = fma(x, 1/p, 1.5·2^52) − 1.5·2^52` replaces a multiply, an add and
    a subtract.
@@ -401,29 +395,28 @@ after.
 jump, the timings have a sawtooth, so these values are the points past which the transform stays
 ahead.
 
-Times in ns. "Best / Malachite" divides the faster of the ladder and the transform by Malachite's
-time; below 1 we are faster.
+Times in ns.
 
-| shape | ladder | transform | best / Malachite | Malachite | GMP |
-|---|---|---|---|---|---|
-| square 256 | 15,884 | 15,133 | 0.91 | 16,691 | 9,701 |
-| square 512 | 47,203 | 29,510 | 0.74 | 40,114 | 29,593 |
-| square 1024 | 132,910 | 57,710 | 0.74 | 77,914 | 73,450 |
-| square 4096 | – | 256,576 | 0.80 | 321,278 | 553,974 |
-| square 8192 | – | 583,984 | 0.51 | 1,153,649 | 1,042,124 |
-| 1024 × 1024 | – | 77,273 | 0.81 | 95,885 | 104,399 |
-| 4096 × 4096 | – | 366,678 | 0.87 | 419,312 | 721,978 |
-| 256 × 128 | 14,081 | 15,941 | 1.10 | 12,746 | 8,910 |
-| 256 × 64 | 9,474 | 16,877 | 1.09 | 8,669 | 6,056 |
-| 1024 × 64 | 37,828 | 37,293 | 1.06 | 35,237 | 24,585 |
-| 1024 × 256 | 80,516 | 54,891 | 0.85 | 64,839 | 50,609 |
-| 4096 × 1024 | – | 251,650 | 0.93 | 270,184 | 397,632 |
-| 4096 × 256 | – | 158,722 | 0.77 | 205,502 | 203,324 |
-| 16384 × 4096 | – | 1,177,458 | 0.96 | 1,227,089 | 2,571,571 |
-| 16384 × 1024 | – | 735,051 | 0.78 | 938,741 | 1,593,108 |
+| shape | ladder | transform | GMP |
+|---|---|---|---|
+| square 256 | 15,884 | 15,133 | 9,701 |
+| square 512 | 47,203 | 29,510 | 29,593 |
+| square 1024 | 132,910 | 57,710 | 73,450 |
+| square 4096 | – | 256,576 | 553,974 |
+| square 8192 | – | 583,984 | 1,042,124 |
+| 1024 × 1024 | – | 77,273 | 104,399 |
+| 4096 × 4096 | – | 366,678 | 721,978 |
+| 256 × 128 | 14,081 | 15,941 | 8,910 |
+| 256 × 64 | 9,474 | 16,877 | 6,056 |
+| 1024 × 64 | 37,828 | 37,293 | 24,585 |
+| 1024 × 256 | 80,516 | 54,891 | 50,609 |
+| 4096 × 1024 | – | 251,650 | 397,632 |
+| 4096 × 256 | – | 158,722 | 203,324 |
+| 16384 × 4096 | – | 1,177,458 | 2,571,571 |
+| 16384 × 1024 | – | 735,051 | 1,593,108 |
 
-What is behind is now the ladder: shapes below the switch-over, at 1.06–1.10. There the basecase
-and the small Toom variants set the time, and GMP is faster than both of us.
+What is slow is now the ladder: shapes below the switch-over. There the basecase
+and the small Toom variants set the time, and GMP is faster.
 
 Left for the small-prime transform:
 1. Beyond `2^20` points, a fourth prime.
@@ -545,20 +538,19 @@ Thresholds (`benches/karatsuba`, ns a limb product):
 Squaring's threshold is 80: at 128 limbs 0.278 against 0.294 with 48 or 64, and schoolbook
 squaring's 0.291.
 
-Against Malachite 0.14 and GMP (black boxes, ns a limb product):
+Against GMP (a black box, ns a limb product):
 
-| shape | ours | Malachite | GMP | ours, square | Malachite | GMP |
-|---|---|---|---|---|---|---|
-| 64 | 0.477 | 0.542 | 0.379 | 0.341 | 0.460 | 0.278 |
-| 128 | 0.367 | 0.406 | 0.307 | 0.278 | 0.358 | 0.198 |
-| 256 | 0.291 | 0.307 | 0.216 | 0.223 | 0.255 | 0.148 |
-| 512 | 0.221 | 0.217 | 0.148 | 0.171 | 0.152 | 0.113 |
-| 1024 | 0.169 | 0.095 | 0.099 | 0.131 | 0.074 | 0.070 |
-| 256 × 64 | 0.464 | 0.537 | 0.370 | | | |
-| 1024 × 256 | 0.290 | 0.255 | 0.194 | | | |
+| shape | ours | GMP | ours, square | GMP |
+|---|---|---|---|---|
+| 64 | 0.477 | 0.379 | 0.341 | 0.278 |
+| 128 | 0.367 | 0.307 | 0.278 | 0.198 |
+| 256 | 0.291 | 0.216 | 0.223 | 0.148 |
+| 512 | 0.221 | 0.148 | 0.171 | 0.113 |
+| 1024 | 0.169 | 0.099 | 0.131 | 0.070 |
+| 256 × 64 | 0.464 | 0.370 | | |
+| 1024 × 256 | 0.290 | 0.194 | | |
 
-We are ahead of Malachite up to 256 limbs and behind from 512, where Toom-3 and Toom-4 take over
-in the prototype.
+From 512 limbs Toom-3 and Toom-4 take over in the prototype.
 
 ### Toom-3, proved (2026-12-21)
 
@@ -583,8 +575,7 @@ plain C linear loops, crossed over at about the same size. The products are not 
 `2k + 2` limbs, mostly in Rattle loops, against Karatsuba's 6. Faster linear kernels are the next
 gain, before Toom-4.
 
-Against Malachite and GMP, 512² is now 0.213 against 0.217 and 0.148, and 1024² 0.156 against
-0.095 and 0.099.
+Against GMP, 512² is now 0.213 against 0.148, and 1024² 0.156 against 0.099.
 
 ### Subtraction in machine code (2026-12-21)
 
@@ -605,8 +596,7 @@ subtracted case as `T = L − P`.
 | 512 | 0.213 | 0.208 | 0.204 | 0.189 |
 | 1024 | 0.156 | 0.148 | 0.143 | 0.138 |
 
-Squares: 512 0.171 → 0.160, 1024 0.131 → 0.122. At 512 limbs we are now 13% ahead of Malachite
-(0.217); at 1024 still behind (0.095). The thresholds, measured again: Karatsuba at 32 and 48 no
+Squares: 512 0.171 → 0.160, 1024 0.131 → 0.122. The thresholds, measured again: Karatsuba at 32 and 48 no
 better than 40; Toom-3 at 200, 300 and 400 the same within noise, so 300 stays.
 
 Before `rsub_n`, at 1024 limbs, `karatsuba` and its inlined helpers had fallen from 36% of the time
@@ -642,8 +632,8 @@ pair, with the pointers stepped by `lea` in place of an index (nine registers ar
 caller-saved ones).
 
 Squares (ns a limb product): 32 0.413 → 0.353, 64 0.341 → 0.308; Karatsuba and Toom-3 squares
-128 0.278 → 0.244, 256 0.212 → 0.187, 512 0.156 → 0.142, 1024 0.116 → 0.108 (Malachite 0.074,
-GMP 0.070). `SQUARE_KARATSUBA_THRESHOLD` moved from 80 to 64.
+128 0.278 → 0.244, 256 0.212 → 0.187, 512 0.156 → 0.142, 1024 0.116 → 0.108 (GMP
+0.070). `SQUARE_KARATSUBA_THRESHOLD` moved from 80 to 64.
 
 ### Toom-4, proved (2026-12-21)
 
@@ -668,10 +658,9 @@ Threshold sweep (ns a limb product; Toom-3 alone, then Toom-4 from 400, 600, 800
 
 `TOOM4_THRESHOLD` is 600. Squares gain only at 1024 and above (2048: 0.077 → 0.074), and lose at
 800 and 1300 by 2–3%, since the squaring form still evaluated `ys`: `TOOM4_SQUARE_THRESHOLD` was
-1500 until it didn't (below). Against Malachite and GMP (black boxes): 768² 0.152 against 0.166 and
-0.115; 1024² 0.133 against 0.095 and 0.100; 2048² 0.093 against 0.049 and 0.066. From 1024
-limbs, Malachite's transform is ahead, and the gap grows with `n`. Closing it is milestone 4's
-job; Toom-6.5 and Toom-8.5 would only narrow it.
+1500 until it didn't (below). Against GMP (a black box): 768² 0.152 against 0.115; 1024² 0.133
+against 0.100; 2048² 0.093 against 0.066. From 1024 limbs a transform is needed, which is
+milestone 4's job; Toom-6.5 and Toom-8.5 would only narrow the gap.
 
 ### Squares evaluate once (2026-12-22)
 
@@ -901,8 +890,7 @@ Progress (2026-12-22):
   then showed the real cost: squares never used `3·2^k`. `residues3_square` (one `split3`,
   `cyclic3_square` with one forward transform a third) and a `square` flag on `mul_ntt3` made
   squares at `3·2^k` sizes 18–25% faster (10000² 65.7 to 52.7 ns a limb, 38145² 81.6 to 60.8,
-  152580² 92.5 to 76.1). Malachite still leads on products at 5120 and 152580 limbs and on
-  squares at 5120, 12500 and 19531.
+  152580² 92.5 to 76.1).
   The square dispatch was then retuned: `eighths` counts a square's fill at `3·2^k` too, so a
   square fills at least 5/8 and two tiers remain, from 700 limbs at 3/4 and from 1,100 at any
   fill (from 850 and 2,150 before). Squares of 1,100 to 2,150 limbs that Toom kept are now 10–20%
@@ -916,8 +904,7 @@ Progress (2026-12-22):
   `mul_ntt3` at every length measured, 4–26% (squares 1100 52.4 to 41.6 ns a limb, 2050 57.9 to
   44.9, 131200 88.4 to 76.0), also at lengths that fill `3·2^k`. Toom's dispatch was retuned
   (products from 500 limbs a side at any fill, unbalanced from 400, squares from 600), and
-  `eighths` counts the fill against `2^k` alone. Malachite still leads just above a power of
-  two (squares 1100 41.7 against 36.4) and on products at 152580.
+  `eighths` counts the fill against `2^k` alone.
 - Speed, step 21 (2026-12-23): one pair of twiddle buffers for the three primes. `mul_ntt_t`
   allocates `tw` and `tv` once and `residues_t` overwrites them (`table`, `table_inverse`), so
   two of the three zero fills go. 1–4% at every length (squares 2050 44.8 to 43.9 ns a limb,
@@ -1032,24 +1019,23 @@ Progress (2026-12-22):
   three, alternating): `k` 10 to 16 0.4–0.9% slower, 17 and 18 0.5% faster, 19 1.5% slower;
   `benches/ntt` 0.3–1% slower at most sizes. The chain was not the limit the profile suggested:
   one product a twiddle is the cost either way.
-- `Natural` products and squares against Malachite 0.14 and GMP (2026-12-23, `benches/natural_mul`;
-  Malachite and GMP as black boxes on the same xorshift operands; ns a limb of the result, best of
-  three; ours / Malachite / GMP). Products: 64² 13.7 / 17.3 / 12.2, 256² 31.8 / 38.9 / 27.6, 1024²
-  39.4 / 47.2 / 51.2, 4096² 42.8 / 51.2 / 87.9, 15625² 51.8 / 88.7 / 94.8, 76290² 74.6 / 95.5 /
-  142.7, 152580² 84.9 / 87.9 / 148.9, 262144² 68.0 / 86.0 / 169.5, 524288² 95.1 / 106.2 / 205.2,
-  600000² 1105 / 110.3 / 196.8, 1048576² 1410 / 113.9 / 216.5. Squares: 64 10.4 / 14.7 / 9.0, 256
-  24.3 / 32.9 / 19.0, 1024 30.0 / 37.1 / 36.0, 4096 32.4 / 40.7 / 67.8, 15625 37.1 / 49.5 / 67.6,
-  152580 60.4 / 84.7 / 97.2, 524288 67.4 / 86.7 / 130.0, 600000 867 / 91.1 / 131.1. Fastest from
+- `Natural` products and squares against GMP (2026-12-23, `benches/natural_mul`;
+  GMP as a black box on the same xorshift operands; ns a limb of the result, best of
+  three; ours / GMP). Products: 64² 13.7 / 12.2, 256² 31.8 / 27.6, 1024²
+  39.4 / 51.2, 4096² 42.8 / 87.9, 15625² 51.8 / 94.8, 76290² 74.6 / 142.7,
+  152580² 84.9 / 148.9, 262144² 68.0 / 169.5, 524288² 95.1 / 205.2,
+  600000² 1105 / 196.8, 1048576² 1410 / 216.5. Squares: 64 10.4 / 9.0, 256
+  24.3 / 19.0, 1024 30.0 / 36.0, 4096 32.4 / 67.8, 15625 37.1 / 67.6,
+  152580 60.4 / 97.2, 524288 67.4 / 130.0, 600000 867 / 131.1. Ahead of GMP from
   1024 limbs to the bound; past `2^20` limbs in all the product was Toom-4's, about 10 times slower (see the next item).
-  At low fills (152580², 58% of `2^19` points) the lead is smallest.
 - A fourth prime (2026-12-23): `159·2^42 + 1`, and roots of order `2^42` for all four, so the
   transform reaches `2^42` limbs in all (a coefficient below `2^170`, the four primes' product about
   `2^199`). `product` keeps three primes up to `2^20` limbs and takes four above (`mul_ntt_t4`,
   `recompose4`, `tops`, `crt_digits4`); `uses_ntt` and `uses_ntt_square` move to `2^42` and `2^41`,
-  Toom beyond, so multiplication stays total. `benches/natural_mul` (ours / Malachite / GMP):
-  products 600000² 186.6 / 110.3 / 196.8 (from 1105), 1048576² 140.6 / 113.9 / 216.5 (from 1410);
-  squares 600000 127.1 / 91.1 / 131.1 (from 867), 1048576 97.5. Ahead of GMP, behind Malachite by
-  23–69%: four transforms against three, a scalar load for the fourth prime, and at 600000² a
+  Toom beyond, so multiplication stays total. `benches/natural_mul` (ours / GMP):
+  products 600000² 186.6 / 196.8 (from 1105), 1048576² 140.6 / 216.5 (from 1410);
+  squares 600000 127.1 / 131.1 (from 867), 1048576 97.5. Ahead of GMP. A limb costs more than below
+  `2^20`: four transforms against three, a scalar load for the fourth prime, and at 600000² a
   `2^21`-point transform 57% full. The rest of the table is unchanged within noise.
 - Next, stage 4 above, a proved step at a time: radix 4 in `tinv`'s truncated
   levels; the scale folded into `pointwise` (one pass instead of two over `t`); `evens` by a
@@ -1064,7 +1050,7 @@ Progress (2026-12-22):
    - Toom-3 and Toom-4;
    - Toom-(3,2) and Toom-(4,2), with the ratio dispatcher and the chunk loop;
    - squaring for each;
-   - measured against schoolbook, Malachite and GMP.
+   - measured against schoolbook and GMP.
 2. **The rest, prototyped and measured:** Toom-6.5 and Toom-8.5, with the systematic sequence
    in `scripts/toom.py`, and Toom-(4,3), (5,3) and (6,3) if the ratio sweep leaves gaps.
 3. **Proofs, in ladder order:** Karatsuba, Toom-3 and Toom-4 (done, `limbs/product`), the unbalanced variants and the dispatcher, then the higher variants that milestones 1 and 2 kept. Each proof is followed by the

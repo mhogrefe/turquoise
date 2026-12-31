@@ -32,7 +32,7 @@ the same author) are the references for representation, specifications and algor
 algorithms come from Brent and Zimmermann, *Modern Computer Arithmetic* (MCA), Chapter 3. Azurite's
 `docs/azfloat_plan.md` records each one's source. `malachite-float` and MPFR are not read (see
 [PROVENANCE.md](PROVENANCE.md)); Malachite's public documentation fixes names, the exponent range
-and the overflow and underflow rules, and Malachite is timed and compared as a black box.
+and the overflow and underflow rules, and Malachite's results are compared as a black box's.
 
 ## Design
 
@@ -67,7 +67,7 @@ and the overflow and underflow rules, and Malachite is timed and compared as a b
    `natural`, exactness and the midpoint by integer comparisons.
 8. **Text and primitive floats.** Malachite's hexadecimal debug format, shortest round-tripping
    decimal output, decimal input rounded at a precision; conversions to and from `f64` and `f32`.
-9. **Benchmarks** against `malachite-float` as a black box (it has to be added to the harness).
+9. **Benchmarks.**
 10. Later: fused multiply-add, rounding to integers, and the elementary functions of MCA
     Chapter 4, in the order Azurite did them (`π`, `ln 2`, `exp`, `ln`, …).
 
@@ -191,27 +191,24 @@ Next, in order:
    values' `spec_add`, NaN for `∞ − ∞`, Azurite's `addZeroSign`). The near case rounds the exact
    integer sum once (`integer_parts`); the far case reads `⌊2x⌋` from `b`'s top bits and reuses
    the rational conversion's `round_guarded`, so its cost does not grow with the gap. The same
-   answers as Malachite on 930,250 mixed sums and differences, but 4× its time at one limb and
-   about 2× at 256 (ALGORITHMS). The rational conversion and comparison were done before it.
+   answers as Malachite on 930,250 mixed sums and differences, but slow
+   (ALGORITHMS). The rational conversion and comparison were done before it.
 3. **Faster addition**, done (2026-12-26): a word path (`add_words`: `p, p_b, p_c ≤ 64`, one-limb
    significands, `u128` arithmetic and `round_word`, no `Natural` until the result), a near case
    that shifts only the operand that needs it and adds the other into that buffer, a far case
    that rounds from `b`'s significand itself (`round_above`, through `limbs_float::round_fixed`),
-   and `limbs_shift::shl` allocating once. One limb: 118 ns to 35 (Malachite 30); 256 limbs far:
-   1102 to 404 (Malachite 472); a near addition at 2 to 256 limbs is still 1.4–1.7× Malachite's
-   (ALGORITHMS). Then (2026-12-26) the near sum is rounded in its own buffer
+   and `limbs_shift::shl` allocating once. One limb: 118 ns to 35; 256 limbs far:
+   1102 to 404 (ALGORITHMS). Then (2026-12-26) the near sum is rounded in its own buffer
    (`limbs_float::round_owned`), two operands on one scale are added by reference with no shift,
-   and the in-place right shift lost a branch per limb: a near addition is now 1.05–1.23×
-   Malachite's from 2 limbs (714 ns to its 653 at 256), a near gap 1.2–1.5×. Then (2026-12-26)
+   and the in-place right shift lost a branch per limb: a near addition now takes
+   714 ns at 256 limbs. Then (2026-12-26)
    the gap: the limbs of `m_c` below the top `p + 2` bits of the sum are read only for a sticky
    bit (`limbs_float::gap_sum`, then `integer_parts_sticky`, which rounds `n` with that bit set as
    it would round `n·2^(64q) + lo`), and `limbs_add::add_in_place` and `limbs_sub::sub_in_place`
-   carry in a loop of their own: a gap is now 1.0–1.1× Malachite's from 4 limbs (541 ns to its 541
-   at 256). Then (2026-12-26) the gap in one pass: the sum is formed one limb below `b`'s
+   carry in a loop of their own: a gap now takes 541 ns at 256 limbs. Then (2026-12-26) the gap in one pass: the sum is formed one limb below `b`'s
    scale, `m_c`'s limbs added or subtracted shifted as they are read (`limbs_float::gap_sum_split`),
-   and rounded in the top part's own buffer with the guard limb below it (`round_pair`): a gap is
-   now faster than Malachite's from 16 limbs (497 ns to its 540 at 256), level at 4, 1.3× at 2. Then
-   (2026-12-26) the shifted loops take two limbs a step, keeping the carry in the flag: a gap
+   and rounded in the top part's own buffer with the guard limb below it (`round_pair`): a gap
+   now takes 497 ns at 256 limbs. Then (2026-12-26) the shifted loops take two limbs a step, keeping the carry in the flag: a gap
    that is not a multiple of 64 bits is 17% faster at 256 limbs, 8% at 64.
 4. **The traits and the by-value forms**, done (2026-12-26): `Add`, `Sub`, `AddAssign` and
    `SubAssign` for `Float` and `&Float`, and the `_val_val`, `_val_ref`, `_ref_val`, `_assign` and
@@ -225,38 +222,31 @@ Next, in order:
 5. **Multiplication** (step 5 above), done (2026-12-26): `mul_prec_round`, `mul_prec`,
    `mul_round` in all the forms of addition, and `Mul` and `MulAssign`, as the full product of the
    significands rounded once by `integer_parts`, with a `u128` path for one-word significands.
-   The same results as Malachite on 558,150 products of mixed floats (`benches/float_mul`), and
-   faster than it at the operands' precision at every size timed; slower from 32 limbs when the
-   result has half the operands' precision, where Malachite multiplies less (ALGORITHMS).
+   The same results as Malachite on 558,150 products of mixed floats (`benches/float_mul`).
+   When the result has half the operands' precision, the product is still formed whole (ALGORITHMS).
 6. **The short product for a low precision**, done (2026-12-26): for a precision well below the
    operands', only their top `⌊prec/64⌋ + 3` limbs are multiplied
    (`limbs_float::short_product_split`); the product brackets the exact one and nearly always
    decides the rounding, else the whole product is formed. To half the operands' precision this is
-   1.4× faster at 16 limbs, 2× at 32 and 2.7× at 256, level with Malachite at 32 limbs and 5–18%
-   behind above. This is phase 3 of Azurite's `docs/float_mul_short_product_plan.md`; its phases
-   1 and 2 (a high-half product when the precision is about the operands') are not done:
-   Turquoise is already ahead of Malachite there.
+   1.4× faster at 16 limbs, 2× at 32 and 2.7× at 256. This is phase 3 of Azurite's `docs/float_mul_short_product_plan.md`; its phases
+   1 and 2 (a high-half product when the precision is about the operands') are not done.
 7. **Squaring**, done (2026-12-26): `square_prec_round_ref` and its `_prec`, `_round`, by-value
    and `_assign` forms, and `Square`/`SquareAssign` (`src/square.rt`), with the spec of
    multiplication at `(x, x)`. The significand is squared (`Natural::square`), on the short path
-   only its top limbs. At full precision 1.3× to 1.9× faster than Malachite, whose square costs
-   what its product does; to half the precision ahead up to 32 limbs and 8–9% behind above.
+   only its top limbs. The times are in ALGORITHMS.
 8. **Division**, done (2026-12-26): `div_prec_round_ref_ref` and its `_prec`, `_round`, by-value,
    `_val_ref`, `_ref_val` and `_assign` forms, and `Div`/`DivAssign` (`src/div.rt`,
    `specs/Div.antt`). The quotient `⌊m_x·2^(64z) / m_y⌋` of the significands with a sticky bit
    (`limbs_float::quotient_split`) is rounded by `integer_parts_sticky`, whose new `ratio` clause
    says that such a quotient rounds as `N / D` does; one-word significands to at most 64 bits
    take one or two `u128` divisions and allocate nothing. The same results as Malachite on
-   566,150 quotients (`benches/float_div`). Level with Malachite to the operands' precision up
-   to 16 limbs and 1.05× to 1.4× faster above; **behind** to half the precision from 16 limbs
-   (1.5× to 1.8×: no truncated division yet) and by a one-limb divisor below 256 limbs (1.2× to
-   1.5×). See `docs/ALGORITHMS.md`.
+   566,150 quotients (`benches/float_div`). **Slow** to half the precision from 16 limbs
+   (no truncated division yet) and by a one-limb divisor below 256 limbs. See `docs/ALGORITHMS.md`.
 9. **The truncated division**, done (2026-12-26): for a precision below the operands',
    `quotient_split` divides by only as many top limbs of the divisor as the quotient has. If the
    remainder is above the quotient, as it nearly always is, that is the quotient of the whole
    operands; else they are divided in full. To half the operands' precision: 1.4× faster at 16
-   and 32 limbs, 1.7× at 64 and 2.3× at 256; now ahead of Malachite from 64 limbs, 1.1× to 1.2×
-   behind it at 2 and 8 to 32, and about 2× behind MPFR from 16.
+   and 32 limbs, 1.7× at 64 and 2.3× at 256; about 2× behind MPFR from 16.
 10. **The allocations of short operands**, done (2026-12-26), counted at 2 limbs with hardware
    breakpoints. Sums, products and squares already made one a result, about a fifth of their
    time; a quotient made four. Now it makes one: a divisor with its top bit set is not shifted or
@@ -268,23 +258,20 @@ Next, in order:
    by-value and `_assign` forms, and `Reciprocal`/`ReciprocalAssign` (`src/reciprocal.rt`,
    `reciprocal` in `specs/Div.antt`). It is `div_finite` with the dividend 1, so it needs only a proof that
    `2^63 · 2^(1 − 64)` is 1. The same results as Malachite on 252,630 reciprocals
-   (`benches/float_recip`), 1.1× to 2.4× faster than it from 2 limbs, and slower at one limb to 64
-   bits. Newton's reciprocal would be faster from about 1000 limbs (ALGORITHMS).
+   (`benches/float_recip`). Newton's reciprocal would be faster from about 1000 limbs (ALGORITHMS).
 12. **Done 2026-12-27**: the square root (step 7 above), `Float::sqrt_prec_round_ref` and its forms
    and the traits `Sqrt` and `SqrtAssign`. A new crate, `limbs/sqrt`, takes integer roots in place
    on limbs, and `natural`'s roots go through it too. The spec is over ℝ, with `reals`' `sqrt`; a
    trait's claim about it is in `Type 1`, so the traits have a level. What rounds is not the root
    but an integer cell around it (`big_exponent_float/lemmas/Cell.antt`), which any function with a
    floor and a sticky bit can use. The same results as Malachite on 252,630 roots
-   (`benches/float_sqrt`), and 1.1× to 2.1× faster than it but for one limb to 64 bits, where it is
-   2.5× slower.
+   (`benches/float_sqrt`).
 13. **Done 2026-12-27**: the reciprocal square root (the rest of step 7),
    `Float::reciprocal_sqrt_prec_round_ref` and its forms and the traits `ReciprocalSqrt` and
    `ReciprocalSqrtAssign`. Newton's method on limbs (`limbs/sqrt/src/reciprocal.rt`) proves a
    bracket for its own result from the last residual, and the rare result too near a boundary is
    settled in integers. The same results as Malachite on 252,630 of them
-   (`benches/float_reciprocal_sqrt`), and faster than it at every length timed: 5.8× at one limb,
-   2.1× at 32, 1.03× at 4096.
+   (`benches/float_reciprocal_sqrt`).
 14. **Done 2026-12-27**: `Exact` is a precondition in both float crates, as the plan's table says
    (they had panicked instead). `allows_exact p mode v` asks, in `Exact`, that `v` is a float of
    precision `p` and in range. `lemmas/Exact.antt` shows how to meet it: name a float with that
@@ -303,8 +290,7 @@ Next, in order:
    `ComparableFloat`; `from_hex_string` reads it back. The contracts name one text for each float
    (`hex_text`) and at most one float for each text (`ReadsHex`), and `hex-round-trip` proves that
    every valid float is read from its own text, in either case. The text of 16005 mixed floats is
-   the same as Malachite's, in both cases (`benches/float_hex`). Writing is 2.4× as fast as
-   Malachite's at one limb and 5× at 4096; reading 1.5× and 8.7×. Malachite's plain `Float`
+   the same as Malachite's, in both cases (`benches/float_hex`). Malachite's plain `Float`
    leaves out the precision; Turquoise's has it.
 17. **Done 2026-12-27**: conversions with `f64` and `f32`, for both float types. `from_f64` is exact,
    at the least precision that holds the value, as in Malachite; `from_f64_prec_round` rounds; and
@@ -417,15 +403,13 @@ Next, in order:
 
      The code: **Done**. `natural::splitting::pi_split` sums pairs of terms, and `Float::pi_prec_round` (`float/src/pi.rt`) takes one square
      root, one product and one division, with the retry loop of `ziv.rt`. `PiSeries.antt` joins the splitting to the series (`S-whole`) and shows that the
-     terms are enough (`rest-small`), `PiDigits.antt` has the error of the quotient (`pi-near`). 1.7 to 4.9 times as fast as Malachite, and
-     from 128 bits on 1.3 to 3.2 times as fast as MPFR, which is 15% faster at 64 bits.
+     terms are enough (`rest-small`), `PiDigits.antt` has the error of the quotient (`pi-near`). From 128 bits on it is
+     1.3 to 3.2 times as fast as MPFR, which is 15% faster at 64 bits.
    - **`ln 2`: Zuniga's series by binary splitting**, 11.9 bits a term, one series where Azurite sums three. Done: the sum as an
-     exact fraction (`natural::splitting::ln_2_split`), 2.5 to 8 times as fast as Malachite's `ln 2` with the
-     division, before the rounding; and that `n` terms, `T / Q`, fall short of `2 · ln 2` by at most `(3/2) / 3888ⁿ`
+     exact fraction (`natural::splitting::ln_2_split`); and that `n` terms, `T / Q`, fall short of `2 · ln 2` by at most `(3/2) / 3888ⁿ`
      (`ln_2-bracket` in `float/lemmas/Ln2.antt`); and that `ln 2` is apart from each rational (`ln_2-rat_apart` in
      `float/lemmas/ExpApart.antt`); and the
-     function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`), 2.9 to 5.5 times as
-     fast as Malachite's. `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
+     function, `Float::ln_2_prec_round`, with a retry loop whose end is proved (`float/src/ln_2.rt`). `float/src/ziv.rt` and `float/lemmas/Settles.antt` serve the other functions too.
    - **`exp`**: the method is chosen by measurement, 2026-12-29; the series, the tables, the halvings, the bit-burst splitting, the reduction and the function itself are done. `x = k ln 2 + r`, and then by the
      working precision `w`:
      1. To about 2,200 bits, stored tables ([Johansson 2014](https://arxiv.org/abs/1410.7176)): `exp r` is the product of table entries
@@ -480,9 +464,9 @@ Next, in order:
      symmetric, homogeneous, increasing in each operand, positive, and `agm-relative`, which carries an error relative to the
      operands over to the mean. That is all the error analysis of the iteration needs: every operation rounds down, so the computed
      pair's mean is below the true one by a relative `4 · 2^(−w)` per step at most.
-     The algorithm (Brent and Zimmermann, *Modern Computer Arithmetic*, §4.8), measured with a prototype against Malachite and MPFR
-     (µs; Turquoise's prototype / MPFR / Malachite): 64 bits 0.57 / 0.43 / 0.86, 1088: 5.9 / 4.3 / 8.2, 16448: 393 / 288 / 557,
-     262208: 24148 / 25591 / 35907.
+     The algorithm (Brent and Zimmermann, *Modern Computer Arithmetic*, §4.8), measured with a prototype against MPFR
+     (µs; Turquoise's prototype / MPFR): 64 bits 0.57 / 0.43, 1088: 5.9 / 4.3, 16448: 393 / 288,
+     262208: 24148 / 25591.
      - In fixed point, each step is a root and a square, not a root and a product: with `M = a + b` and `b'² + ρ = S = a_prev b_prev`
        (the root's remainder), `a b' = (M² − a² − S + ρ) / 2` exactly, and `(M / 2)²` follows from `M²`. That is the rounded-down step
        exactly, so the proof is that of the plain step.
@@ -579,79 +563,79 @@ Next, in order:
 ## Against MPFR
 
 Measured 2026-12-26 with `benches/float_ops`, on an Intel Xeon Platinum 8481C, against the system's
-MPFR 4.2.1 and GMP 6.3.0 and malachite-float 0.14 as black boxes; all three give the same results
+MPFR 4.2.1 and GMP 6.3.0 as black boxes; both give the same results
 and orderings on the timed inputs. Nanoseconds to the nearest, **Turquoise / MPFR into a
-preallocated result / MPFR with `mpfr_init2` and `mpfr_clear` for each result / Malachite**.
+preallocated result / MPFR with `mpfr_init2` and `mpfr_clear` for each result**.
 Operands of `n` limbs; the result has their precision, half of it or twice it; `gap` is a sum whose
 second operand is smaller by half the width; `word` is a one-limb operand.
 
 | limbs | add | sub | gap | mul | mul, half | mul by word |
 |---|---|---|---|---|---|---|
-| 1 | 22 / 10 / 33 / 15 | 16 / 9 / 32 / 25 | 27 / 12 / 36 / 17 | 20 / 15 / 36 / 18 | 22 / 20 / 44 / 68 | 21 / 15 / 36 / 18 |
-| 2 | 52 / 10 / 33 / 28 | 44 / 10 / 33 / 36 | 55 / 14 / 38 / 30 | 61 / 21 / 47 / 70 | 56 / 20 / 46 / 68 | 51 / 20 / 45 / 68 |
-| 4 | 58 / 15 / 41 / 40 | 47 / 15 / 40 / 53 | 55 / 19 / 40 / 46 | 69 / 31 / 63 / 92 | 69 / 31 / 62 / 92 | 53 / 27 / 54 / 82 |
-| 8 | 62 / 18 / 43 / 44 | 53 / 18 / 42 / 63 | 56 / 21 / 44 / 46 | 101 / 62 / 86 / 134 | 103 / 62 / 88 / 134 | 54 / 28 / 58 / 84 |
-| 16 | 70 / 25 / 50 / 57 | 65 / 29 / 51 / 86 | 60 / 24 / 47 / 54 | 215 / 170 / 193 / 358 | 148 / 78 / 102 / 405 | 60 / 35 / 64 / 116 |
-| 32 | 90 / 44 / 67 / 67 | 92 / 50 / 68 / 121 | 68 / 33 / 53 / 59 | 582 / 463 / 487 / 702 | 276 / 160 / 187 / 264 | 77 / 53 / 74 / 124 |
-| 64 | 123 / 88 / 105 / 100 | 142 / 88 / 103 / 204 | 76 / 48 / 66 / 83 | 1816 / 1384 / 1408 / 2000 | 763 / 458 / 480 / 656 | 106 / 108 / 128 / 185 |
-| 256 | 360 / 312 / 340 / 270 | 484 / 316 / 338 / 699 | 137 / 130 / 158 / 153 | 16503 / 11519 / 11601 / 19279 | 5979 / 3824 / 3871 / 5712 | 279 / 349 / 378 / 330 |
+| 1 | 22 / 10 / 33 | 16 / 9 / 32 | 27 / 12 / 36 | 20 / 15 / 36 | 22 / 20 / 44 | 21 / 15 / 36 |
+| 2 | 52 / 10 / 33 | 44 / 10 / 33 | 55 / 14 / 38 | 61 / 21 / 47 | 56 / 20 / 46 | 51 / 20 / 45 |
+| 4 | 58 / 15 / 41 | 47 / 15 / 40 | 55 / 19 / 40 | 69 / 31 / 63 | 69 / 31 / 62 | 53 / 27 / 54 |
+| 8 | 62 / 18 / 43 | 53 / 18 / 42 | 56 / 21 / 44 | 101 / 62 / 86 | 103 / 62 / 88 | 54 / 28 / 58 |
+| 16 | 70 / 25 / 50 | 65 / 29 / 51 | 60 / 24 / 47 | 215 / 170 / 193 | 148 / 78 / 102 | 60 / 35 / 64 |
+| 32 | 90 / 44 / 67 | 92 / 50 / 68 | 68 / 33 / 53 | 582 / 463 / 487 | 276 / 160 / 187 | 77 / 53 / 74 |
+| 64 | 123 / 88 / 105 | 142 / 88 / 103 | 76 / 48 / 66 | 1816 / 1384 / 1408 | 763 / 458 / 480 | 106 / 108 / 128 |
+| 256 | 360 / 312 / 340 | 484 / 316 / 338 | 137 / 130 / 158 | 16503 / 11519 / 11601 | 5979 / 3824 / 3871 | 279 / 349 / 378 |
 
 | limbs | square | square, half | div | div, half | div by word | div, double |
 |---|---|---|---|---|---|---|
-| 1 | 17 / 14 / 36 / 15 | 18 / 23 / 48 / 66 | 29 / 16 / 35 / 21 | 24 / 49 / 67 / 46 | 29 / 16 / 35 / 20 | 68 / 49 / 71 / 48 |
-| 2 | 57 / 25 / 51 / 75 | 54 / 24 / 47 / 75 | 70 / 43 / 72 / 120 | 64 / 38 / 67 / 128 | 67 / 49 / 72 / 46 | 84 / 52 / 74 / 122 |
-| 4 | 65 / 30 / 56 / 94 | 64 / 28 / 52 / 94 | 96 / 87 / 120 / 177 | 76 / 71 / 101 / 157 | 76 / 53 / 76 / 51 | 136 / 142 / 172 / 216 |
-| 8 | 94 / 51 / 80 / 138 | 94 / 51 / 78 / 137 | 193 / 148 / 180 / 262 | 115 / 76 / 102 / 165 | 102 / 66 / 89 / 73 | 323 / 322 / 344 / 412 |
-| 16 | 168 / 132 / 154 / 258 | 124 / 129 / 152 / 251 | 522 / 316 / 342 / 617 | 218 / 142 / 168 / 284 | 151 / 101 / 121 / 116 | 987 / 852 / 875 / 1025 |
-| 32 | 419 / 296 / 318 / 701 | 214 / 122 / 148 / 256 | 1613 / 855 / 881 / 1980 | 609 / 305 / 342 / 625 | 246 / 170 / 190 / 206 | 3178 / 2543 / 2566 / 4998 |
-| 64 | 1291 / 833 / 862 / 2005 | 494 / 291 / 311 / 444 | 4751 / 2538 / 2567 / 6726 | 1712 / 841 / 862 / 2220 | 440 / 303 / 322 / 357 | 9394 / 7414 / 7429 / 16947 |
-| 256 | 11781 / 7584 / 7650 / 19220 | 4100 / 2437 / 2488 / 3780 | 39179 / 22826 / 22893 / 58802 | 13666 / 7426 / 7462 / 19411 | 1622 / 1129 / 1157 / 1947 | 77744 / 66575 / 66655 / 152408 |
+| 1 | 17 / 14 / 36 | 18 / 23 / 48 | 29 / 16 / 35 | 24 / 49 / 67 | 29 / 16 / 35 | 68 / 49 / 71 |
+| 2 | 57 / 25 / 51 | 54 / 24 / 47 | 70 / 43 / 72 | 64 / 38 / 67 | 67 / 49 / 72 | 84 / 52 / 74 |
+| 4 | 65 / 30 / 56 | 64 / 28 / 52 | 96 / 87 / 120 | 76 / 71 / 101 | 76 / 53 / 76 | 136 / 142 / 172 |
+| 8 | 94 / 51 / 80 | 94 / 51 / 78 | 193 / 148 / 180 | 115 / 76 / 102 | 102 / 66 / 89 | 323 / 322 / 344 |
+| 16 | 168 / 132 / 154 | 124 / 129 / 152 | 522 / 316 / 342 | 218 / 142 / 168 | 151 / 101 / 121 | 987 / 852 / 875 |
+| 32 | 419 / 296 / 318 | 214 / 122 / 148 | 1613 / 855 / 881 | 609 / 305 / 342 | 246 / 170 / 190 | 3178 / 2543 / 2566 |
+| 64 | 1291 / 833 / 862 | 494 / 291 / 311 | 4751 / 2538 / 2567 | 1712 / 841 / 862 | 440 / 303 / 322 | 9394 / 7414 / 7429 |
+| 256 | 11781 / 7584 / 7650 | 4100 / 2437 / 2488 | 39179 / 22826 / 22893 | 13666 / 7426 / 7462 | 1622 / 1129 / 1157 | 77744 / 66575 / 66655 |
 
 The reciprocal (`benches/float_recip`, against `mpfr_ui_div`), in the same order:
 
 | limbs | reciprocal | to half | to double |
 |---|---|---|---|
-| 1 | 25 / 25 / 52 / 17 | 20 / 58 / 79 / 38 | 65 / 62 / 82 / 43 |
-| 2 | 66 / 53 / 78 / 114 | 57 / 49 / 78 / 117 | 80 / 64 / 88 / 114 |
-| 4 | 91 / 96 / 121 / 148 | 72 / 84 / 110 / 138 | 131 / 152 / 174 / 208 |
-| 8 | 183 / 156 / 183 / 252 | 106 / 81 / 105 / 150 | 309 / 318 / 340 / 387 |
-| 16 | 501 / 318 / 341 / 572 | 205 / 142 / 167 / 258 | 969 / 845 / 867 / 1001 |
-| 32 | 1584 / 843 / 865 / 2910 | 577 / 302 / 325 / 624 | 3164 / 2518 / 2533 / 6886 |
-| 64 | 4616 / 2516 / 2534 / 8883 | 1666 / 829 / 850 / 2892 | 9175 / 7311 / 7342 / 21203 |
-| 256 | 39067 / 22615 / 22654 / 83243 | 13698 / 7310 / 7374 / 27707 | 77835 / 66204 / 66392 / 201191 |
-| 1024 | 332555 / 197985 / 197271 / 789384 | 112459 / 66927 / 67006 / 255392 | 664630 / 560526 / 559826 / 1773668 |
-| 4096 | 2013995 / 1414189 / 1416656 / 4356651 | 867363 / 559471 / 559478 / 1922136 | 2856351 / 3816346 / 3824544 / 8555242 |
+| 1 | 25 / 25 / 52 | 20 / 58 / 79 | 65 / 62 / 82 |
+| 2 | 66 / 53 / 78 | 57 / 49 / 78 | 80 / 64 / 88 |
+| 4 | 91 / 96 / 121 | 72 / 84 / 110 | 131 / 152 / 174 |
+| 8 | 183 / 156 / 183 | 106 / 81 / 105 | 309 / 318 / 340 |
+| 16 | 501 / 318 / 341 | 205 / 142 / 167 | 969 / 845 / 867 |
+| 32 | 1584 / 843 / 865 | 577 / 302 / 325 | 3164 / 2518 / 2533 |
+| 64 | 4616 / 2516 / 2534 | 1666 / 829 / 850 | 9175 / 7311 / 7342 |
+| 256 | 39067 / 22615 / 22654 | 13698 / 7310 / 7374 | 77835 / 66204 / 66392 |
+| 1024 | 332555 / 197985 / 197271 | 112459 / 66927 / 67006 | 664630 / 560526 / 559826 |
+| 4096 | 2013995 / 1414189 / 1416656 | 867363 / 559471 / 559478 | 2856351 / 3816346 / 3824544 |
 
 The square root (`benches/float_sqrt`, against `mpfr_sqrt`), in the same order:
 
 | limbs | root | to half | to double |
 |---|---|---|---|
-| 1 | 33 / 20 / 39 / 14 | 32 / 48 / 80 / 67 | 112 / 101 / 130 / 150 |
-| 2 | 114 / 101 / 131 / 152 | 66 / 72 / 106 / 129 | 155 / 135 / 168 / 212 |
-| 4 | 161 / 140 / 170 / 216 | 112 / 101 / 130 / 154 | 254 / 225 / 259 / 352 |
-| 8 | 250 / 233 / 265 / 348 | 162 / 143 / 173 / 217 | 474 / 394 / 431 / 592 |
-| 16 | 470 / 397 / 443 / 605 | 244 / 234 / 266 / 356 | 1124 / 766 / 804 / 1284 |
-| 32 | 1150 / 783 / 814 / 1282 | 480 / 395 / 444 / 679 | 3182 / 1844 / 1880 / 3536 |
-| 64 | 3225 / 1851 / 1887 / 3562 | 1172 / 790 / 828 / 1304 | 9496 / 5264 / 5276 / 10899 |
-| 256 | 27372 / 16074 / 16160 / 34375 | 9552 / 5337 / 5361 / 11391 | 79011 / 51274 / 51426 / 103195 |
-| 1024 | 226725 / 141182 / 141153 / 297963 | 78484 / 51305 / 51384 / 103686 | 625895 / 399638 / 400048 / 881364 |
-| 4096 | 1647991 / 1081326 / 1080146 / 2034632 | 626026 / 402161 / 402338 / 851146 | 4123859 / 2832223 / 2828698 / 4712382 |
+| 1 | 33 / 20 / 39 | 32 / 48 / 80 | 112 / 101 / 130 |
+| 2 | 114 / 101 / 131 | 66 / 72 / 106 | 155 / 135 / 168 |
+| 4 | 161 / 140 / 170 | 112 / 101 / 130 | 254 / 225 / 259 |
+| 8 | 250 / 233 / 265 | 162 / 143 / 173 | 474 / 394 / 431 |
+| 16 | 470 / 397 / 443 | 244 / 234 / 266 | 1124 / 766 / 804 |
+| 32 | 1150 / 783 / 814 | 480 / 395 / 444 | 3182 / 1844 / 1880 |
+| 64 | 3225 / 1851 / 1887 | 1172 / 790 / 828 | 9496 / 5264 / 5276 |
+| 256 | 27372 / 16074 / 16160 | 9552 / 5337 / 5361 | 79011 / 51274 / 51426 |
+| 1024 | 226725 / 141182 / 141153 | 78484 / 51305 / 51384 | 625895 / 399638 / 400048 |
+| 4096 | 1647991 / 1081326 / 1080146 | 626026 / 402161 / 402338 | 4123859 / 2832223 / 2828698 |
 
 The reciprocal square root (`benches/float_reciprocal_sqrt`, against `mpfr_rec_sqrt`), in the same
 order:
 
 | limbs | reciprocal root | to half | to double |
 |---|---|---|---|
-| 1 | 45 / 129 / 158 / 261 | 45 / 97 / 134 / 202 | 97 / 171 / 206 / 361 |
-| 2 | 106 / 173 / 210 / 367 | 61 / 130 / 163 / 266 | 164 / 231 / 264 / 586 |
-| 4 | 182 / 243 / 275 / 603 | 110 / 181 / 214 / 378 | 288 / 335 / 370 / 810 |
-| 8 | 317 / 368 / 398 / 789 | 185 / 248 / 283 / 603 | 558 / 571 / 605 / 1129 |
-| 16 | 631 / 653 / 689 / 1238 | 323 / 374 / 407 / 708 | 1227 / 1309 / 1343 / 2736 |
-| 32 | 1405 / 1586 / 1620 / 2900 | 640 / 669 / 707 / 1396 | 3176 / 3752 / 3792 / 6333 |
-| 64 | 3678 / 4284 / 4316 / 7224 | 1404 / 1597 / 1631 / 2944 | 9646 / 10533 / 10592 / 17375 |
-| 256 | 36518 / 36584 / 36677 / 59009 | 11223 / 12506 / 12506 / 20226 | 102118 / 86637 / 86575 / 141381 |
-| 1024 | 313796 / 280271 / 280645 / 384540 | 119942 / 101087 / 101010 / 167118 | 644415 / 664823 / 665214 / 792245 |
-| 4096 | 1593897 / 1940790 / 1936594 / 1645598 | 717061 / 741975 / 741420 / 800706 | 3056202 / 4506654 / 4511579 / 3167757 |
+| 1 | 45 / 129 / 158 | 45 / 97 / 134 | 97 / 171 / 206 |
+| 2 | 106 / 173 / 210 | 61 / 130 / 163 | 164 / 231 / 264 |
+| 4 | 182 / 243 / 275 | 110 / 181 / 214 | 288 / 335 / 370 |
+| 8 | 317 / 368 / 398 | 185 / 248 / 283 | 558 / 571 / 605 |
+| 16 | 631 / 653 / 689 | 323 / 374 / 407 | 1227 / 1309 / 1343 |
+| 32 | 1405 / 1586 / 1620 | 640 / 669 / 707 | 3176 / 3752 / 3792 |
+| 64 | 3678 / 4284 / 4316 | 1404 / 1597 / 1631 | 9646 / 10533 / 10592 |
+| 256 | 36518 / 36584 / 36677 | 11223 / 12506 / 12506 | 102118 / 86637 / 86575 |
+| 1024 | 313796 / 280271 / 280645 | 119942 / 101087 / 101010 | 644415 / 664823 / 665214 |
+| 4096 | 1593897 / 1940790 / 1936594 | 717061 / 741975 / 741420 | 3056202 / 4506654 / 4511579 |
 
 - **MPFR is faster than Turquoise nearly everywhere but in the reciprocal root.** Into a preallocated result: 1.1× to 5.2×
   for sums, 1.3× to 2.9× for products, 1.1× to 1.9× for quotients to the operands' precision.
@@ -671,9 +655,8 @@ order:
   is ahead).
 - **From 32 limbs products and squares are 1.3× to 1.6× behind**, which allocation does not explain.
 - These times read only the exponent and one limb of each result. `benches/float_add`,
-  `float_mul` and `float_div` hash every limb of it on the clock, through a new `Vec`, which hid
-  that **at one limb Malachite is the faster in sums of one sign, products, squares and quotients to the
-  operands' precision** (by 1.1× to 1.7×).
+  `float_mul` and `float_div` hash every limb of it on the clock, through a new `Vec`,
+  so their times are longer.
 
 ## Special functions
 

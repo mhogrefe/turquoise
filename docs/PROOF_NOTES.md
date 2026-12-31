@@ -2244,7 +2244,7 @@ the Toom-3 notes:
   `omega`.
 - **A proved contract says nothing of time.** `Natural`'s decimal text was right, and quadratic at
   large sizes: each power was divided by once, so half the number could reach the base case.
-  Timing 3 million bits against Malachite showed it. Time a size ten times past the largest you care for.
+  Timing 3 million bits showed it. Time a size ten times past the largest you care for.
 - **Test what a doc comment says.** One said that a `Float` from an `f64` writes Rust's digits. It
   doesn't: `from_f64` keeps the bits that the value needs, so 2^-3 has one bit and writes `0.1`.
 
@@ -2272,7 +2272,7 @@ the Toom-3 notes:
 - **`rw p at h` needs `h`'s type in full.** Where it is still being inferred, use `subst` with a motive.
 - **`unfolding` can't stand under a `where` helper.** It unfolds what its enclosing definition does.
 - **Time the shapes that a random test misses.** The first bench used numbers that fill their top limb, which
-  need no shift. There the loop that shifts lost to Malachite; 17 bits shorter, it won. Both now have their path.
+  need no shift. A loop that always shifts wastes time there; 17 bits shorter, it is needed. Both now have their path.
 
 ## Rounding floats to integers (2026-12-27)
 
@@ -2280,7 +2280,7 @@ the Toom-3 notes:
   one rounding to integers into a rounding that was already proved (`whole-of-rounds`).
 - **State a limb function's result as one relation on numbers.** `Spread N b q l rm v c o` holds what
   `round_spread` ensures; `spread-of` moves it along equations, so each branch that calls it is one line.
-- **Measure before calling it done.** The first proved version was up to 5 times slower than Malachite: it
+- **Measure before calling it done.** The first proved version was several times slower than it had to be: it
   cloned, shifted into a second buffer and shifted back into a third. Its contract served the one-pass version.
 - **`carry ≡ false` in Exact is a lemma to have** (`exact-no-carry`): it spares `fit_range` its Exact condition.
 - **`{:#x}` of Malachite's `Float` leaves out the precision.** Compare by `ComparableFloatRef`, or every hash of
@@ -2318,8 +2318,8 @@ the Toom-3 notes:
 - **A helper's `requires` can say too much.** `carried` asked for no carry at all in Exact. Here 3.9 rounds up
   to 4 and carries, with an exact second rounding. What it needs is that the result isn't out of range; the
   older callers proved that from what they had.
-- **Hash first, then time the shape that the algorithm fears.** All timings but one were ahead of Malachite in
-  the first version. The exception was a long run of ones between the roundings, 1792 ns against 1182 at 1024
+- **Hash first, then time the shape that the algorithm fears.** All timings but one were good in
+  the first version. The exception was a long run of ones between the roundings, 1792 ns at 1024
   limbs, because each step joined two limbs in a `u128`. After one word at `lo` whole limbs compare as they
   are: 187 ns.
 - **Loops that share a fact should share its lemmas.** `extends` (a word as asked adds to the bits below) and
@@ -2798,7 +2798,7 @@ the Toom-3 notes:
   tries is 0.
 - **Decide the exact cases first and only from the lengths.** `D ≥ 2^lift r` says that an angle with `lift ≥ 2` is neither 30 nor 45 degrees, so most angles need no comparison. The first version
   of `sin_cos` took every angle of `lift ≤ 1` for special and computed the two values apart: correct, proved, and half as fast. The timing with another exponent showed it.
-- **Compare the special angles with the other library too.** Random operands never meet 18 degrees. There Malachite took 0.25 µs and the loop 0.62, at 65,536 bits 0.27 against 10 ms. The proof
+- **Compare the special angles with the other library too.** Random operands never meet 18 degrees. There the loop took 0.62 µs, and at 65,536 bits 10 ms, where one square root is enough. The proof
   of `4 sin² 18° + 2 sin 18° = 1` took little: `cos 3η = sin 2η`, one cancellation, and `lin` for the rest.
 - **Reuse a strict cell.** `√5 ± 1` lies in the cell of `⌊2^k √5⌋ ± 2^k`, because adding `2^k` to both ends keeps `<`. No second argument about irrationality is needed.
 - **A public definition that a proof must see through** can't be `pub` alone from another module: `abbrev pub`.
@@ -2844,3 +2844,13 @@ the Toom-3 notes:
 - **`known` differs from goal to goal of one function.** An answer can't be reused for a later goal of the same function, whose `known` has more fields. Put the case analysis into a type of its own
   (`Before` in `proofs/AreaEntry.antt`), and prove the consequences from that.
 - **The special values are lemmas about `elim`.** `area_cosine q` decides `1 ≤ q` inside. Each lemma of `lemmas/AreaValues.antt` states the decision as an argument and refutes the wrong branch.
+
+## The benchmark suite (2026-12-31)
+
+- **Write harnesses in the Rust dialect.** In a `.rs` file an index or an overflow stops the program instead of being a goal, and IO is allowed. In `.rt` the timing loop alone had dozens of goals.
+- **Harnesses still have to be proved.** With `proved = False` the kernels in machine code don't run, and the times are those of other code. The preconditions of what is timed are goals, also in a
+  `.rs` file.
+- **A closure forgets.** What is known where a closure is made isn't known in its body, so a rounding mode or a period stands inside as a literal, and `let s = if s < 4 { 4 } else { s };` too. Where
+  only a check of the operand gives the precondition, such as for an exact division, a loop for each operand is simpler than a closure.
+- **A program can't have the name of a crate that it uses.** Bazel refuses `natural` with a dependency on `//natural` before it builds anything.
+- **Generate the programs from the signatures.** `benches/generate` reads the public functions and picks the operands by type, so a function that nobody timed shows up in `coverage.csv`.
