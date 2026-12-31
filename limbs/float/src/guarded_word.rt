@@ -1,0 +1,69 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding a word and a guard word below it to a precision of at most 64 bits, in registers.
+
+use base::rounding::RoundingMode;
+
+use crate::round_top;
+
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond };
+
+/// The two words of `top · 2^64 + guard` shifted left until the top bit is set, and the shift: none if it is known
+/// to be set, which `normal` says.
+#[total]
+#[inline(always)]
+fn normalized_word(top: u64, guard: u64, normal: bool) -> (u64, u64, u64)
+    requires top { 1 ≤ top }
+    requires normal { normal ≡ true → 2 ^ 63 ≤ top }
+    ensures value { result.0 * 2 ^ 64 + result.1 ≡ (top * 2 ^ 64 + guard) * 2 ^ result.2 }
+    ensures full { 2 ^ 63 ≤ result.0 }
+    ensures shift { result.2 ≤ 63 }
+{
+    if normal {
+        return (top, guard, 0);
+    }
+    let s = top.leading_zeros() as u64;
+    ((top << s) + (guard >> 1 >> (63 - s)), guard << s, s)
+}
+
+/// `N = top · 2^64 + guard`, of `128 - s` bits, rounded to `p` bits by `rm`: `s`, the significand aligned to the top of
+/// its word, whether the rounding carried to `2^p`, and whether the result is exact, or else above `N`. With `normal`
+/// the caller says that `s` is 0. `round_top` decides as in `round_double_word`, and no branch depends on the bits.
+#[total]
+#[inline(always)]
+pub fn round_guarded(top: u64, guard: u64, p: u64, rm: RoundingMode, normal: bool) -> (u64, u64, bool, bool, bool)
+    requires prec_pos { 1 ≤ p }
+    requires one_word { p ≤ 64 }
+    requires top { 1 ≤ top }
+    requires normal { normal ≡ true → 2 ^ 63 ≤ top }
+    ensures below { top * 2 ^ 64 + guard < 2 ^ (128 - result.0) }
+    ensures needed { 2 ^ (128 - result.0 - 1) ≤ top * 2 ^ 64 + guard }
+    ensures bounded { result.0 ≤ 63 }
+    ensures carry { result.2 ≡ eqb (round_div rm (top * 2 ^ 64 + guard) (2 ^ (128 - result.0 - p))) (2 ^ p) }
+    ensures value {
+        result.1 ≡ cond result.2 (2 ^ 63) (round_div rm (top * 2 ^ 64 + guard) (2 ^ (128 - result.0 - p)) * 2 ^ (64 - p))
+    }
+    ensures order {
+        cond result.3 Equal (cond result.4 Greater Less) ≡ nat_cmp (round_div rm (top * 2 ^ 64 + guard) (2 ^ (128 - result.0 - p)) * 2 ^ (128 - result.0 - p)) (top * 2 ^ 64 + guard)
+    }
+{
+    let (h, l, s) = normalized_word(top, guard, normal);
+    let pad = 64 - p;
+    let rest = (h << (63 - pad)) + (l >> 1 >> pad);
+    let (_unit, exact, up) = round_top(rest, l << (63 - pad) != 0, 1, rm);
+    let unit = (up as u64) << pad;
+    let next = (h >> pad << pad).wrapping_add(unit);
+    let carry = next == 0;
+    let significand = if carry { 1u64 << 63 } else { next };
+    prove! {
+        (top * 2 ^ 64 + guard < 2 ^ (128 - s)) × (2 ^ (128 - s - 1) ≤ top * 2 ^ 64 + guard)
+            × (carry ≡ eqb (round_div rm (top * 2 ^ 64 + guard) (2 ^ (128 - s - p))) (2 ^ p))
+            × (significand ≡ cond carry (2 ^ 63) (round_div rm (top * 2 ^ 64 + guard) (2 ^ (128 - s - p)) * 2 ^ (64 - p)))
+            × (cond exact Equal (cond up Greater Less) ≡ nat_cmp (round_div rm (top * 2 ^ 64 + guard) (2 ^ (128 - s - p)) * 2 ^ (128 - s - p)) (top * 2 ^ 64 + guard))
+    };
+    (s, significand, carry, exact, up)
+}

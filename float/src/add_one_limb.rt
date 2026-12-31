@@ -1,15 +1,13 @@
 // Copyright 2026 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sums and differences of floats with significands of one limb, in registers.
+//! Addition for significands of one limb and a precision of at most 64 bits: the sum is formed in a word and a guard
+//! word whose lowest bit is sticky, and rounded there. The two-limb version, a word wider, is `add_three_words`.
 
 use core::cmp::Ordering;
 
 use base::rounding::RoundingMode;
-use natural::Natural;
-
-use crate::Float;
-use crate::add::add_words;
+use big_exponent_float::BigExponentFloat;
 
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
@@ -23,11 +21,94 @@ ghost { use Rattle.big_exponent_float.specs.Value as Big };
 ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
 ghost { use Rattle.float.specs.Lemmas.ThreeWords as Words };
 
-/// The sum of two finite floats with significands of one limb, rounded to `prec ≤ 64` bits by `rm`: its sign, exponent,
-/// significand and ordering; `None` if the two cancel wholly, or if the gap between the exponents is 64 or 65 (the exact
-/// sum then has up to 130 bits). The operand with the larger magnitude goes first.
+/// `c / 2^d` on the scale of two words, `h·2^64 + g`, and whether a bit below is set.
+#[total]
 #[inline(always)]
-fn sum_one_limb<level l>(
+fn shift_guarded(c: u64, d: u64) -> (u64, u64, bool)
+    requires c_top { 2 ^ 63 ≤ c }
+    ensures { Words.Splits3 c d result.0 result.1 result.2 }
+{
+    if d < 64 {
+        return (c >> d, c << 1 << (63 - d), false);
+    }
+    if d >= 128 {
+        return (0, 0, true);
+    }
+    let e = d - 64;
+    (0, c >> e, c & ((1u64 << e) - 1) != 0)
+}
+
+/// `b·2^d ± c` for two numbers of 64 bits, as `(top, guard, u)`: `top·2^64 + guard` is the sum on a scale
+/// with 64 bits below `b`'s lowest (`u = 0`), or 63 after a carry (`u = 1`): exactly, or its floor with the
+/// lowest bit set if bits are lost, which rounds as the sum does. A sum keeps `b`'s top bit or gets a new one. Only the
+/// gap decides a branch.
+#[inline(always)]
+fn sum_guarded(add: bool, d: u64, b: u64, c: u64) -> (u64, u64, u64)
+    requires b_top { 2 ^ 63 ≤ b }
+    requires c_top { 2 ^ 63 ≤ c }
+    requires larger { add ≡ false → c * 2 ^ (64 - d) < b * 2 ^ (64 + (d - 64)) }
+    ensures value { Words.WideTo add d b c (result.0 * 2 ^ 64 + result.1) result.2 }
+    ensures top { add ≡ true → 2 ^ 63 ≤ result.0 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (h, g, dropped) = shift_guarded(c, d);
+    let (top, guard, lost, u) = if add {
+        // Halved, if the sum has 65 bits above the guard.
+        let t = b.wrapping_add(h);
+        let half = (1u64 << 63) + (t >> 1);
+        let half_guard = ((t & 1) << 63) + (g >> 1);
+        let half_lost = dropped | (g & 1 != 0);
+        if t < b { (half, half_guard, half_lost, 1) } else { (t, g, dropped, 0) }
+    } else {
+        prove! { h * 2 ^ 64 + g + cond dropped 1 0 ≤ b * 2 ^ 64 };
+        let low = g as u128 + dropped as u128;
+        let borrow = (low != 0) as u64;
+        (b - h - borrow, (((1u128 << 64) - low) & (u64::MAX as u128)) as u64, dropped, 0)
+    };
+    let guard = guard | lost as u64;
+    (top, guard, u)
+}
+
+/// `±(|b| ± |c|)` for significands of 64 bits, rounded to `prec` bits by `rm`; `None` if a
+/// difference cancels 62 bits or more, which only gaps of 0 and 1 can do.
+#[inline(always)]
+fn add_guarded<level l>(sign: bool, add: bool, eb: i64, b: u64, ec: i64, c: u64, prec: u64, rm: RoundingMode) -> Option<(i64, u64, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires b_range { specs.Value.InRange eb }
+    requires c_range { specs.Value.InRange ec }
+    requires b_top { 2 ^ 63 ≤ b }
+    requires c_top { 2 ^ 63 ≤ c }
+    requires order { ec ≤ℤ eb }
+    requires larger { add ≡ false → specs.Add.magnitude ec 64 c <ℚ specs.Add.magnitude eb 64 b }
+    requires exact { rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb 64 b) (specs.Add.magnitude ec 64 c))))) }
+    ensures {
+        (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (e, m, o)
+            → BigLift.RoundsNum {R = ℝ} prec rm
+                (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb 64 b) (specs.Add.magnitude ec 64 c))))
+                (Big.finite sign e prec m) o
+              × Big.Aligned prec m
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let d = (eb - ec) as u64;
+    let (top, guard, up) = sum_guarded(add, d, b, c);
+    if top < 4 {
+        return None;
+    }
+    let (z, significand, carry, o) = BigExponentFloat::integer_words_one(sign, top, guard, prec, rm, add);
+    let e = eb + up as i64 - z as i64 + carry as i64;
+    Some((e, significand, o))
+}
+
+/// The sum of two finite floats with significands of one limb, rounded to `prec ≤ 64` bits by `rm`: its sign, exponent,
+/// significand and ordering; `None` if the two cancel, wholly or by 62 bits or more. The operand with the larger magnitude
+/// goes first.
+#[inline(always)]
+pub(crate) fn sum_one_limb<level l>(
     sx: bool,
     ex: i64,
     px: u64,
@@ -38,14 +119,12 @@ fn sum_one_limb<level l>(
     y: u64,
     prec: u64,
     rm: RoundingMode,
-) -> Option<(bool, i128, Natural, Ordering)>
+) -> Option<(bool, i64, u64, Ordering)>
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
     requires one_word { prec ≤ 64 }
     requires x_range { specs.Value.InRange ex }
     requires y_range { specs.Value.InRange ey }
-    requires x_prec { px ≤ 64 }
-    requires y_prec { py ≤ 64 }
     requires x_aligned { Big.Aligned px x }
     requires y_aligned { Big.Aligned py y }
     requires exact {
@@ -73,47 +152,14 @@ fn sum_one_limb<level l>(
             × (rat {R = ℝ} (Big.signed s (specs.Add.combine add (specs.Add.magnitude eb 64 b) (specs.Add.magnitude ec 64 c)))
                 ≡ rat (Big.finite_value sx ex px x) +ᵣ rat (Big.finite_value sy ey py y))
     };
-    if eb - ec >= 64 && eb - ec < 66 {
-        return None;
-    }
-    let (e, m, o) = add_words(s, add, eb, 64, b, ec, 64, c, prec, rm);
-    Some((s, e, m, o))
-}
-
-impl Float {
-    /// `add_finite` for significands of one limb and a precision of at most 64 bits; `None` if the operands
-    /// cancel wholly, or if their exponents are 64 or 65 apart.
-    pub(crate) fn add_one_limb<level l>(
-        sx: bool,
-        ex: i64,
-        px: u64,
-        x: u64,
-        sy: bool,
-        ey: i64,
-        py: u64,
-        y: u64,
-        prec: u64,
-        rm: RoundingMode,
-    ) -> Option<(Float, Ordering)>
-        where l >= 1, logic l
-        requires prec_pos { 1 ≤ prec }
-        requires one_word { prec ≤ 64 }
-        requires x_range { specs.Value.InRange ex }
-        requires y_range { specs.Value.InRange ey }
-        requires x_prec { px ≤ 64 }
-        requires y_prec { py ≤ 64 }
-        requires x_aligned { Big.Aligned px x }
-        requires y_aligned { Big.Aligned py y }
-        requires exact { specs.Range.allows_exact prec rm (specs.Add.finite_sum sx ex px x sy ey py y) }
-        ensures {
-            (r : _) → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.not_floor rm) (specs.Add.finite_sum sx ex px x sy ey py y) r
-        }
-        panics_only_if { ⊥ }
-        total_if { ⊤ }
-    {
-        match sum_one_limb(sx, ex, px, x, sy, ey, py, y, prec, rm) {
-            Some((s, e, m, o)) => Some(Float::from_rounded_parts(s, e, m, o, prec, rm)),
-            None => None,
-        }
+    // Twice, so that each knows its sign.
+    let sum = if add {
+        add_guarded(s, true, eb, b, ec, c, prec, rm)
+    } else {
+        add_guarded(s, false, eb, b, ec, c, prec, rm)
+    };
+    match sum {
+        Some((e, m, o)) => Some((s, e, m, o)),
+        None => None,
     }
 }

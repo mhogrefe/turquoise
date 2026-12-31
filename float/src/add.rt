@@ -23,6 +23,7 @@ use integer::Integer;
 use natural::Natural;
 
 use crate::add_five_words::sum_four_limbs;
+use crate::add_one_limb::sum_one_limb;
 use crate::add_three_words::sum_two_limbs;
 use crate::cmp::cmp_significands;
 use crate::{Float, MAX_EXPONENT};
@@ -59,6 +60,47 @@ impl Float {
         }
         let exponent = Integer::from(e);
         Float::fit_range((BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o), prec, rm, true)
+    }
+
+    /// `from_rounded_parts` for a significand and an exponent of a word each.
+    #[inline(always)]
+    pub(crate) fn from_rounded_word(sign: bool, e: i64, m: u64, o: Ordering, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        requires prec_pos { 1 ≤ prec }
+        requires aligned { Big.Aligned prec m }
+        requires exact { rm ≡ Exact → specs.Range.out_of_range (Big.finite sign e prec m) ≡ false }
+        ensures { result ≡ specs.Range.fit (Big.finite sign e prec m) o prec rm true }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let significand = Natural::Small(m);
+        if e >= -(MAX_EXPONENT as i64) && e <= MAX_EXPONENT as i64 {
+            return (Float::Finite { sign, exponent: e, precision: prec, significand }, o);
+        }
+        Float::from_rounded_parts(sign, e as i128, significand, o, prec, rm)
+    }
+
+    /// `*self = from_rounded_word(sign, e, m, o, prec, rm).0`; the ordering.
+    #[inline(always)]
+    pub(crate) fn set_rounded_word(&mut self, sign: bool, e: i64, m: u64, o: Ordering, prec: u64, rm: RoundingMode) -> Ordering
+        requires prec_pos { 1 ≤ prec }
+        requires aligned { Big.Aligned prec m }
+        requires exact { rm ≡ Exact → specs.Range.out_of_range (Big.finite sign e prec m) ≡ false }
+        ensures { (self.new, result) ≡ specs.Range.fit (Big.finite sign e prec m) o prec rm true }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if e >= -(MAX_EXPONENT as i64) && e <= MAX_EXPONENT as i64 {
+            if let Float::Finite { sign: s, exponent, precision, significand, .. } = self {
+                *significand = Natural::Small(m);
+                *s = sign;
+                *exponent = e;
+                *precision = prec;
+                return o;
+            }
+        }
+        let (r, o) = Float::from_rounded_word(sign, e, m, o, prec, rm);
+        *self = r;
+        o
     }
 
     /// `from_rounded_parts` for a significand in two words and an exponent in one.
@@ -495,6 +537,36 @@ impl Float {
     }
 }
 
+/// `x + y`, or `x - y` if `negate`, for finite operands of one limb and a precision of at most 64 bits, before the
+/// exponent is fitted into the range: its sign, exponent, significand and ordering; `None` for other operands, or
+/// if they cancel, wholly or by 62 bits or more.
+#[inline(always)]
+fn small_sum_one<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Option<(bool, i64, u64, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.now)) }
+    ensures {
+        (s : _) (e : ℤ) (m : ℕ) (o : _) → result ≡ Some (s, e, m, o)
+            → (rm ≡ Exact → specs.Range.out_of_range (Big.finite s e prec m) ≡ false) × Big.Aligned prec m
+              × specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.now) rm)
+                  (specs.Add.sum x.now (specs.Add.flipped negate y.now)) (specs.Range.fit (Big.finite s e prec m) o prec rm true)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = x {
+        if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = y {
+            if let Natural::Small(a) = mx {
+                if let Natural::Small(b) = my {
+                    return sum_one_limb(*sx, *ex, *px, *a, *sy != negate, *ey, *py, *b, prec, rm);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// `x + y`, or `x - y` if `negate`, for finite operands of at most two limbs and a precision of 65 to 128 bits, before the
 /// exponent is fitted into the range: its sign, exponent, significand and ordering; `None` for other operands, or
 /// if they cancel, wholly or by 62 bits or more.
@@ -552,6 +624,8 @@ fn small_sum_four<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: Ro
 }
 
 /// `x + y`, or `x - y` if `negate`, rounded to `prec` bits by `rm` and fitted into the range.
+/// Only the choice by size, inlined, so that no size pays for another's registers and stack.
+#[inline(always)]
 pub(crate) fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
@@ -563,17 +637,40 @@ pub(crate) fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64,
     panics_only_if { ⊥ }
     total_if { ⊤ }
 {
-    if 64 < prec && prec <= 128 {
-        if let Some((s, e, m, o)) = small_sum_two(x, y, negate, prec, rm) {
-            return Float::from_rounded_pair(s, e, m, o, prec, rm);
-        }
-    } else if 128 < prec && prec <= 256 {
+    if prec <= 128 {
+        return add_or_sub_two(x, y, negate, prec, rm);
+    }
+    if prec <= 256 {
         return add_or_sub_four(x, y, negate, prec, rm);
     }
     add_or_sub_general(x, y, negate, prec, rm)
 }
 
-/// `add_or_sub` for a precision of 129 to 256 bits. A function by itself: in one with the sum of two limbs, it ran slower.
+/// `add_or_sub` for a precision of at most 128 bits.
+#[inline(never)]
+fn add_or_sub_two<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.now)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.now) rm)
+            (specs.Add.sum x.now (specs.Add.flipped negate y.now)) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        if let Some((s, e, m, o)) = small_sum_one(x, y, negate, prec, rm) {
+            return Float::from_rounded_word(s, e, m, o, prec, rm);
+        }
+    } else if let Some((s, e, m, o)) = small_sum_two(x, y, negate, prec, rm) {
+        return Float::from_rounded_pair(s, e, m, o, prec, rm);
+    }
+    add_or_sub_general(x, y, negate, prec, rm)
+}
+
+/// `add_or_sub` for a precision of 129 to 256 bits.
 #[inline(never)]
 fn add_or_sub_four<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
     where l >= 1, logic l
@@ -593,7 +690,7 @@ fn add_or_sub_four<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: R
     add_or_sub_general(x, y, negate, prec, rm)
 }
 
-/// `add_or_sub` for every size; two to four limbs are best tried by `small_sum_two` and `small_sum_four` first.
+/// `add_or_sub` for every size; one to four limbs are best tried by `small_sum_one`, `small_sum_two` and `small_sum_four` first.
 fn add_or_sub_general<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
@@ -641,15 +738,6 @@ fn add_or_sub_general<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm
             Float::Infinity(b) => (Float::Infinity(*b != negate), Ordering::Equal),
             Float::Zero(_) => Float::round_finite(*sx, *ex, *px, mx, prec, rm),
             Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } => {
-                if prec <= 64 && *px <= 64 && *py <= 64 {
-                    if let Natural::Small(x) = mx {
-                        if let Natural::Small(y) = my {
-                            if let Some(rounded) = Float::add_one_limb(*sx, *ex, *px, *x, *sy != negate, *ey, *py, *y, prec, rm) {
-                                return rounded;
-                            }
-                        }
-                    }
-                }
                 Float::add_finite(*sx, *ex, *px as u128, mx, *sy != negate, *ey, *py as u128, my, prec, rm)
             }
         },
@@ -657,6 +745,8 @@ fn add_or_sub_general<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm
 }
 
 /// `*x = x + y`, or `x - y` if `negate`, as `add_or_sub` rounds it, in the limbs of `x` where the sum is found in registers.
+/// Only the choice by size, and no more: inlined, it made callers copy the operand that they own.
+#[inline(never)]
 pub(crate) fn add_or_sub_assign<level l>(x: &mut Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
@@ -668,11 +758,13 @@ pub(crate) fn add_or_sub_assign<level l>(x: &mut Float, y: &Float, negate: bool,
     panics_only_if { ⊥ }
     total_if { ⊤ }
 {
-    if 64 < prec && prec <= 128 {
-        if let Some((s, e, m, o)) = small_sum_two(x, y, negate, prec, rm) {
-            return x.set_rounded_pair(s, e, m, o, prec, rm);
-        }
-    } else if 128 < prec && prec <= 256 {
+    if prec <= 64 {
+        return add_or_sub_assign_one(x, y, negate, prec, rm);
+    }
+    if prec <= 128 {
+        return add_or_sub_assign_two(x, y, negate, prec, rm);
+    }
+    if prec <= 256 {
         return add_or_sub_assign_four(x, y, negate, prec, rm);
     }
     let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
@@ -680,7 +772,51 @@ pub(crate) fn add_or_sub_assign<level l>(x: &mut Float, y: &Float, negate: bool,
     o
 }
 
-/// `add_or_sub_assign` for a precision of 129 to 256 bits. A function by itself: in one with the sum of two limbs, it ran slower.
+/// `add_or_sub_assign` for a precision of at most 64 bits.
+#[inline(never)]
+fn add_or_sub_assign_one<level l>(x: &mut Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.old (specs.Add.flipped negate y.now)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.old (specs.Add.flipped negate y.now) rm)
+            (specs.Add.sum x.old (specs.Add.flipped negate y.now)) (x.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_sum_one(x, y, negate, prec, rm) {
+        return x.set_rounded_word(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
+    *x = r;
+    o
+}
+
+/// `add_or_sub_assign` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn add_or_sub_assign_two<level l>(x: &mut Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.old (specs.Add.flipped negate y.now)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.old (specs.Add.flipped negate y.now) rm)
+            (specs.Add.sum x.old (specs.Add.flipped negate y.now)) (x.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_sum_two(x, y, negate, prec, rm) {
+        return x.set_rounded_pair(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
+    *x = r;
+    o
+}
+
+/// `add_or_sub_assign` for a precision of 129 to 256 bits.
 #[inline(never)]
 fn add_or_sub_assign_four<level l>(x: &mut Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
     where l >= 1, logic l
@@ -703,6 +839,8 @@ fn add_or_sub_assign_four<level l>(x: &mut Float, y: &Float, negate: bool, prec:
 }
 
 /// `*y = x + y`, or `x - y` if `negate`: `add_or_sub_assign` with the limbs of `y`.
+/// Only the choice by size, and no more: inlined, it made callers copy the operand that they own.
+#[inline(never)]
 pub(crate) fn add_or_sub_assign_right<level l>(x: &Float, y: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
@@ -714,11 +852,13 @@ pub(crate) fn add_or_sub_assign_right<level l>(x: &Float, y: &mut Float, negate:
     panics_only_if { ⊥ }
     total_if { ⊤ }
 {
-    if 64 < prec && prec <= 128 {
-        if let Some((s, e, m, o)) = small_sum_two(x, y, negate, prec, rm) {
-            return y.set_rounded_pair(s, e, m, o, prec, rm);
-        }
-    } else if 128 < prec && prec <= 256 {
+    if prec <= 64 {
+        return add_or_sub_assign_right_one(x, y, negate, prec, rm);
+    }
+    if prec <= 128 {
+        return add_or_sub_assign_right_two(x, y, negate, prec, rm);
+    }
+    if prec <= 256 {
         return add_or_sub_assign_right_four(x, y, negate, prec, rm);
     }
     let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
@@ -726,7 +866,51 @@ pub(crate) fn add_or_sub_assign_right<level l>(x: &Float, y: &mut Float, negate:
     o
 }
 
-/// `add_or_sub_assign_right` for a precision of 129 to 256 bits. A function by itself: in one with the sum of two limbs, it ran slower.
+/// `add_or_sub_assign_right` for a precision of at most 64 bits.
+#[inline(never)]
+fn add_or_sub_assign_right_one<level l>(x: &Float, y: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.old)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.old) rm)
+            (specs.Add.sum x.now (specs.Add.flipped negate y.old)) (y.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_sum_one(x, y, negate, prec, rm) {
+        return y.set_rounded_word(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
+    *y = r;
+    o
+}
+
+/// `add_or_sub_assign_right` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn add_or_sub_assign_right_two<level l>(x: &Float, y: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.old)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.old) rm)
+            (specs.Add.sum x.now (specs.Add.flipped negate y.old)) (y.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_sum_two(x, y, negate, prec, rm) {
+        return y.set_rounded_pair(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
+    *y = r;
+    o
+}
+
+/// `add_or_sub_assign_right` for a precision of 129 to 256 bits.
 #[inline(never)]
 fn add_or_sub_assign_right_four<level l>(x: &Float, y: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
     where l >= 1, logic l
