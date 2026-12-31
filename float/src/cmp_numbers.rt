@@ -7,8 +7,10 @@
 //!
 //! An integer with a float's exponent has its bit length, `2^(e - 1) ≤ |x| < 2^e`, and is then compared
 //! limb by limb from the top, as if shifted to the top of its limbs; nothing is allocated. A fraction
-//! `a / b` is within a factor of 2 of a power of 2, known from the bit lengths, and only a float that
-//! close to it is multiplied by `b`.
+//! `a / b` is within a factor of 2 of a power of 2, known from the bit lengths. For a float that close
+//! to it, the top words of `x`, `b` and `a` nearly always decide. If they don't, `x` may be `a / b`: then
+//! `b` is a power of 2, and `x` with another exponent is compared with `a`. Only for another `b` is `x`
+//! multiplied by it.
 
 use core::cmp::Ordering;
 
@@ -20,6 +22,7 @@ use rational::Rational;
 use crate::Float;
 
 ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less };
 ghost { from native.List use get_or };
 ghost { from native.Rat use nat, ◌//◌ };
 ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
@@ -57,6 +60,57 @@ fn cmp_limbs(e: i64, p: u64, m: &Natural, ys: &[u64]) -> Ordering
     }
 }
 
+/// Compares a finite nonzero magnitude with a natural number other than 0.
+#[total]
+fn cmp_whole(e: i64, p: u64, m: &Natural, a: &Natural) -> Ordering
+    requires aligned { Big.Aligned p m.now }
+    requires positive { 0 < a.now }
+    ensures { result ≡ specs.Compare.q_cmp (specs.Compare.finite_magnitude e p m.now) (nat a.now) }
+{
+    match a {
+        Natural::Small(x) => {
+            let ys = [*x];
+            cmp_limbs(e, p, m, &ys)
+        }
+        Natural::Large { limbs, .. } => cmp_limbs(e, p, m, limbs),
+    }
+}
+
+/// The top 64 bits of a number of `bits` bits, with zeros below them if it is shorter.
+#[total]
+#[inline]
+fn top_word(n: &Natural, bits: u128) -> u64
+    requires low { 2 ^ (bits - 1) ≤ n.now }
+    requires high { n.now < 2 ^ bits }
+    requires some { 1 ≤ bits }
+    ensures { specs.Compare.Top n.now bits result }
+{
+    match n {
+        Natural::Small(x) => *x << (64 - bits as u32),
+        Natural::Large { limbs, .. } => limbs_float::word_at(limbs, bits - 64),
+    }
+}
+
+/// Compares `x · y` with `a · 2^s`, if that is the same for all numbers from `x` up to `x + 1`, and
+/// likewise for `y` and `a`.
+#[total]
+#[inline]
+fn cmp_tops(x: u64, y: u64, a: u64, s: u32) -> Option<Ordering>
+    requires { s ≤ 64 }
+    ensures less { result ≡ Some Less → (x + 1) * (y + 1) ≤ a * 2 ^ s }
+    ensures greater { result ≡ Some Greater → (a + 1) * 2 ^ s ≤ x * y }
+    ensures never { result ≢ Some Equal }
+{
+    let product = x as u128 * y as u128;
+    if product >> s > a as u128 {
+        return Some(Ordering::Greater);
+    }
+    if product + x as u128 + (y as u128) < (a as u128) << s {
+        return Some(Ordering::Less);
+    }
+    None
+}
+
 /// Compares a finite nonzero magnitude with `a / b`.
 #[total]
 fn cmp_ratio(e: i64, p: u64, m: &Natural, a: &Natural, b: &Natural) -> Ordering
@@ -69,14 +123,25 @@ fn cmp_ratio(e: i64, p: u64, m: &Natural, a: &Natural, b: &Natural) -> Ordering
         return Ordering::Greater;
     }
     // `2^(d - 1) < a / b < 2^(d + 1)`
-    let d = num - b.significant_bits() as i128;
+    let den = b.significant_bits();
+    let d = num - den as i128;
     if (e as i128) < d {
         return Ordering::Less;
     }
     if e as i128 > d + 1 {
         return Ordering::Greater;
     }
-    let k = e as i128 - ((p as i128 + 63) / 64 * 64);
+    let width = (p as u128 + 63) / 64 * 64;
+    let s = if e as i128 == d { 64 } else { 63 };
+    if let Some(o) = cmp_tops(top_word(m, width), top_word(b, den), top_word(a, num as u128), s) {
+        return o;
+    }
+    if let Some(z) = b.trailing_zeros() {
+        if z < 1 << 62 && e < 1 << 62 && z + 1 == den {
+            return cmp_whole(e + z as i64, p, m, a);
+        }
+    }
+    let k = e as i128 - width as i128;
     let product = m * b;
     if k >= 0 {
         shl_any(&product, k.unsigned_abs()).cmp(a)

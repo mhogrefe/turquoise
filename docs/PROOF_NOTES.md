@@ -2854,3 +2854,13 @@ the Toom-3 notes:
   only a check of the operand gives the precondition, such as for an exact division, a loop for each operand is simpler than a closure.
 - **A program can't have the name of a crate that it uses.** Bazel refuses `natural` with a dependency on `//natural` before it builds anything.
 - **Generate the programs from the signatures.** `benches/generate` reads the public functions and picks the operands by type, so a function that nobody timed shows up in `coverage.csv`.
+
+## Comparing with a rational (2026-12-31)
+
+- **Look at the ties.** The product of two long numbers was needed only to find that they were equal, and a fraction equal to a float has a power of 2 as its denominator. The general case became
+  rare once that had its own path.
+- **State a cut-off number by two inequalities.** `Top n k r` says `r 2^k ≤ n 2^64 < (r + 1) 2^k`, which holds for long numbers cut to a word and for short ones shifted up to one. The lemmas about
+  products needed no cases.
+- **Compare powers of 2 by contradiction.** From `A 2^X < B 2^Y` and `X + u = Y + v` follows `A 2^v < B 2^u` (`cancel` in `lemmas/Numbers.antt`), also where the exponents go up on one side and down
+  on the other. Multiplying the negation by `2^Y` avoids every subtraction.
+- **Turn a new case into a function that is proved already.** `x` against `a / 2^j` is `x 2^j` against `a`, so `cmp_limbs` serves with another exponent, and its proof wasn't touched.
