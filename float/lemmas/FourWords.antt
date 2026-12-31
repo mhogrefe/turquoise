@@ -1,0 +1,114 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The sum of two significands of 256 bits, its top three words kept (`src/add_four_words.rt`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.Bool use eqb
+from native.Nat use add-mul, div-add-mod', div-eq_of_lt-le, mod-lt, mul-le-mul_right, mul_assoc, mul_comm, pow-add
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- **What `sum_four_words` finds**: `s` is `n`, with its lowest bit set if `lo` is nonzero, where the sum
+-- `b · 2^d ± c` is `n · 2^(d + 64 + u) + lo`.
+abbrev pub FourTo : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+FourTo add d b c s u =
+    (u ≤ 1) × (n : ℕ) × (lo : ℕ) × (lo < 2 ^ (d + 64 + u)) × (n * 2 ^ (d + 64 + u) + lo ≡ cond add (b * 2 ^ d + c) (b * 2 ^ d - c))
+      × (s ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0)
+
+-- The sum before the cut: `m`, with what the shift of `c` loses, `r`.
+abbrev pub Mid : Bool → ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+Mid add d b c m dropped = (r : ℕ) × (r < 2 ^ d) × (m * 2 ^ d + r ≡ cond add (b * 2 ^ d + c) (b * 2 ^ d - c)) × (dropped ≡ not (eqb r 0))
+
+pub mid-add : (d b c m : ℕ) (dropped : Bool) → dropped ≡ not (eqb (c % 2 ^ d) 0) → m ≡ b + c / 2 ^ d → Mid true d b c m dropped
+mid-add d b c m dropped f me =
+    let D = 2 ^ d in
+    (c % D, mod-lt c (two-pow-pos d), omega (ap (λ t. t * D) me, add-mul b (c / D) D, div-add-mod' c D), f)
+
+-- What the shift of `c` leaves, and the lost bits, fit under `b`.
+pub mid-room : (d b c : ℕ) (dropped : Bool) → dropped ≡ not (eqb (c % 2 ^ d) 0) → c < b * 2 ^ d → c / 2 ^ d + cond dropped 1 0 ≤ b
+mid-room d b c dropped f lt =
+    let D = 2 ^ d in
+    let one : cond dropped 1 0 ≤ 1 = grind in
+    elim (let y : (c / D < b) ⊎ (b ≤ c / D) = omega in y) [
+      inl y ↦ omega (y, one)
+    | inr y ↦ absurd (omega (mul-le-mul_right D y, div-add-mod' c D, lt))
+    ]
+
+pub mid-sub : (d b c m : ℕ) (dropped : Bool) → dropped ≡ not (eqb (c % 2 ^ d) 0) → c < b * 2 ^ d
+    → m + (c / 2 ^ d + cond dropped 1 0) ≡ b → Mid false d b c m dropped
+mid-sub d b c m dropped f lt me =
+    let D = 2 ^ d in
+    let q = c / D in
+    let r = c % D in
+    let ce = div-add-mod' c D in
+    let rl = mod-lt c (two-pow-pos d) in
+    elim (let y : (r ≡ 0) ⊎ (0 < r) = omega in y) [
+      inl z ↦
+        let g : dropped ≡ false = f ∙ ap (λ t. not (eqb t 0)) z in
+        let k : ◌≡◌ {A = ℕ} (cond dropped 1 0) 0 = ap (λ t. cond t 1 0) g in
+        let w : m * D + q * D ≡ b * D = sym (add-mul m q D) ∙ ap (λ t. t * D) (let y : m + q ≡ b = omega (me, k) in y) in
+        (0, two-pow-pos d, omega (w, ce, z), g)
+    | inr z ↦
+        let g : dropped ≡ true = f ∙ grind only (z) in
+        let k : ◌≡◌ {A = ℕ} (cond dropped 1 0) 1 = ap (λ t. cond t 1 0) g in
+        let w : m * D + (q * D + 1 * D) ≡ b * D =
+            omega (ap (λ t. t * D) (let y : m + (q + 1) ≡ b = omega (me, k) in y), add-mul m (q + 1) D, add-mul q 1 D) in
+        let pos : 0 < D - r = omega rl in
+        (D - r, omega z, omega (w, ce, rl), g ∙ grind only (pos))
+    ]
+
+-- A number of 256 bits shifted right by less than 128.
+pub shift-low : (ch cl d D E : ℕ) → D * E ≡ 2 ^ 128 → 0 < D → 0 < E → cl < 2 ^ 128
+    → (ch / D * 2 ^ 128 + (cl / D + ch * E % 2 ^ 128) ≡ (ch * 2 ^ 128 + cl) / D) × ((ch * 2 ^ 128 + cl) % D ≡ cl % D)
+      × (cl / D + ch * E % 2 ^ 128 < 2 ^ 128)
+shift-low ch cl d D E de dp ep cll =
+    let B = 2 ^ 128 in
+    let h = ch / D in
+    let t = ch % D in
+    let q = cl / D in
+    let r = cl % D in
+    let tl : t < D = mod-lt ch {m = D} dp in
+    let rl : r < D = mod-lt cl {m = D} dp in
+    let c1 : h * D + t ≡ ch = div-add-mod' ch D in
+    let c2 : q * D + r ≡ cl = div-add-mod' cl D in
+    let e1 : ch * E ≡ h * B + t * E = ap (λ x. x * E) (sym c1) ∙ add-mul (h * D) t E ∙ ap (λ x. x + t * E) (mul_assoc h D E ∙ ap (λ x. h * x) de) in
+    let t1 : t * E + E ≤ B = omega (mul-le-mul_right E (let y : t + 1 ≤ D = omega tl in y), add-mul t 1 E, de) in
+    let e2 : ch * E % B ≡ t * E = omega (e1, t1, ep) in
+    let ql : q < E = elim (let y : (q < E) ⊎ (E ≤ q) = omega in y) [
+        inl y ↦ y
+      | inr y ↦ absurd (omega (mul-le-mul_right D y, mul_comm E D, de, c2, cll))
+      ] in
+    let Q = h * B + (q + t * E) in
+    let back : t * E * D ≡ t * B = mul_assoc t E D ∙ ap (λ x. t * x) (mul_comm E D ∙ de) in
+    let swap : h * B * D ≡ h * D * B = mul_assoc h B D ∙ ap (λ x. h * x) (mul_comm B D) ∙ sym (mul_assoc h D B) in
+    let whole : ch * B + cl ≡ Q * D + r =
+        omega (ap (λ x. x * B) (sym c1), add-mul (h * D) t B, add-mul (h * B) (q + t * E) D, add-mul q (t * E) D, back, swap, c2) in
+    let N = ch * B + cl in
+    let d1 : N / D ≡ Q = div-eq_of_lt-le D (omega whole) (omega (whole, rl, add-mul Q 1 D)) in
+    let d2 : N % D ≡ r = omega (div-add-mod' N D, ap (λ x. x * D) d1, whole) in
+    (ap (λ x. h * B + (q + x)) e2 ∙ sym d1, d2, omega (e2, ql, t1))
+
+-- The cut of `m · 2^d + r` below `n`, for `m = n · 2^(64 + u) + l`.
+pub four-cut : (add : Bool) (d b c m r n l s u : ℕ) (lost : Bool) → u ≤ 1 → r < 2 ^ d → m * 2 ^ d + r ≡ cond add (b * 2 ^ d + c) (b * 2 ^ d - c)
+    → m ≡ n * 2 ^ (64 + u) + l → l < 2 ^ (64 + u) → lost ≡ (not (eqb r 0) || not (eqb l 0))
+    → s ≡ n + cond (lost && eqb (n % 2) 0) 1 0 → FourTo add d b c s u
+four-cut add d b c m r n l s u lost ul rl me ne ll le se =
+    let D = 2 ^ d in
+    let K = 2 ^ (64 + u) in
+    let dp = two-pow-pos d in
+    let i : 2 ^ (d + 64 + u) ≡ K * D = ap (λ t. 2 ^ t) {y = 64 + u + d} omega ∙ pow-add 2 (64 + u) d in
+    let e : n * (K * D) + (l * D + r) ≡ cond add (b * D + c) (b * D - c) =
+        omega (sym (mul_assoc n K D), add-mul (n * K) l D, ap (λ t. t * D) ne) ∙ me in
+    let lt : l * D + r < K * D = omega (mul-le-mul_right D (let q : l + 1 ≤ K = omega ll in q), add-mul l 1 D, rl) in
+    let z : not (eqb (l * D + r) 0) ≡ lost = sum-zero l D r dp ∙ sym le in
+    (ul, n, l * D + r, rw i lt, rw i e, se ∙ ap (λ t. n + cond (t && eqb (n % 2) 0) 1 0) (sym z))
+  where
+    sum-zero : (l D r : ℕ) → 0 < D → not (eqb (l * D + r) 0) ≡ (not (eqb r 0) || not (eqb l 0))
+    sum-zero zero D zero dp = grind
+    sum-zero zero D (suc r) dp = grind
+    sum-zero (suc l) D r dp =
+        let p : 0 < suc l * D + r = omega (add-mul l 1 D, ap (λ t. t * D) (let y : suc l ≡ l + 1 = omega in y), dp) in
+        grind only (p)

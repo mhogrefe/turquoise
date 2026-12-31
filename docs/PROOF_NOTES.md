@@ -2902,4 +2902,7 @@ the Toom-3 notes:
 - **State a split by its remainder.** `Splits3` says that `c` is the kept words times `2^j` plus `r < 2^j`, with a flag for `r ≠ 0`. The three ranges of the gap prove it separately, and the sum's lemmas
   have no cases on the gap.
 - **Long division composes by one lemma.** `three-digits` turns three equations `q_i D + r_i = r_(i+1) W` into one, and nothing else about the 3-by-2 step is used.
+- **Keep the numbers whole and cut once.** The sum in four words has one lemma for its cut (`four-cut`): for a sum `m · 2^d + r` with `m = n · 2^(64 + u) + l`, the flag is `r ≠ 0 or l ≠ 0`. A carry, a
+  difference and every gap only have to give `m` and `r` (`mid-add`, `mid-sub`), which was shorter than three words with a case for each.
+- **Send the odd cases back.** The path for `x ± y · z` returns `None` when the terms cancel, and the general code takes over. So there is no zero to give a sign to, and the order is always strict.
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.
