@@ -1,0 +1,75 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The square root of a number of two words, to two words and a bit, in registers: one more step of
+//! Zimmermann's method (`sqrt_rem`), at 64 bits, over `word_sqrt_rem`.
+
+use crate::word_sqrt_rem;
+
+ghost { from native.Bool use eqb, ltb };
+ghost { from std.Bool use cond, not };
+
+/// The root `q` of `N = n·2^128 + a·2^64`, whether its remainder `r = N − q²` is more than `q`, which is the root's
+/// next bit, and whether `r` is not 0. With `s₁` and `r₁` the root and remainder of `n`, the division by `2 s₁` is
+/// that of `(r₁·2^64 + a) / 2` by `s₁`. Its quotient `q₂` fits a word unless `r₁ = 2 s₁`.
+#[total]
+#[inline(always)]
+fn root_and_bit(n: u128, a: u64) -> (u128, bool, bool)
+    requires top { 2 ^ 126 ≤ n }
+    requires even { a % 2 ≡ 0 }
+    ensures {
+        (r : ℕ) × (result.0 * result.0 + r ≡ n * 2 ^ 128 + a * 2 ^ 64) × (r ≤ 2 * result.0)
+            × (result.1 ≡ ltb result.0 r) × (result.2 ≡ not (eqb r 0)) × (2 ^ 127 ≤ result.0)
+    }
+{
+    let mask = u64::MAX as u128;
+    let (s1, r_low, r_high) = word_sqrt_rem((n >> 64) as u64, (n & mask) as u64);
+    let d = s1 as u128;
+    let r1 = ((r_high as u128) << 64) + r_low as u128;
+    let x = (r1 << 63) + (a >> 1) as u128;
+    if x >> 64 >= d {
+        // `r₁ = 2 s₁`: `q₂` would be `2^64`, which is one too large.
+        return ((d << 64) + mask, a as u128 + d + 1 > 1u128 << 64, true);
+    }
+    let q2 = x / d;
+    let u = 2 * (x - q2 * d);
+    let s = (d << 64) + q2;
+    // The remainder for `s` is `u·2^64 − q₂²`, which takes up to 129 bits.
+    let need = q2 * q2;
+    let low = need & mask;
+    let high = (need >> 64) + (low != 0) as u128;
+    if high <= u {
+        let h = u - high;
+        let l = ((1u128 << 64) - low) & mask;
+        (s, (h > d) | ((h == d) & (l > q2)), (h != 0) | (l != 0))
+    } else {
+        // `s` is one too large.
+        let over = need - (u << 64);
+        let half = over < s;
+        (s - 1, half, half || over - s != s - 1)
+    }
+}
+
+/// `root_word` for a number of two words and a root of two: the root `Q = 2 q + g` of `4·M` for
+/// `M = x·β⁴ / (β²·c)`, with `β = 2^64` and `c` 2 if `odd` and 1 otherwise, and whether `Q` is inexact.
+#[total]
+#[inline]
+pub fn root_two_words(x: u128, odd: bool) -> (u128, bool, bool)
+    requires top { 2 ^ 127 ≤ x }
+    ensures below {
+        (2 * result.0 + cond result.1 1 0) * (2 * result.0 + cond result.1 1 0) * (2 ^ 128 * cond odd 2 1) ≤ 4 * x * 2 ^ 256
+    }
+    ensures above {
+        4 * x * 2 ^ 256
+          < (2 * result.0 + cond result.1 1 0 + 1) * (2 * result.0 + cond result.1 1 0 + 1) * (2 ^ 128 * cond odd 2 1)
+    }
+    ensures inexact {
+        result.2
+          ≡ not (eqb ((2 * result.0 + cond result.1 1 0) * (2 * result.0 + cond result.1 1 0) * (2 ^ 128 * cond odd 2 1)) (4 * x * 2 ^ 256))
+    }
+    ensures size { 2 ^ 127 ≤ result.0 }
+{
+    let (n, a) = if odd { (x >> 1, ((x & 1) as u64) << 63) } else { (x, 0) };
+    prove! { (2 ^ 126 ≤ n) × (a % 2 ≡ 0) × (cond odd 2 1 * (n * 2 ^ 64 + a) ≡ x * 2 ^ 64) };
+    root_and_bit(n, a)
+}

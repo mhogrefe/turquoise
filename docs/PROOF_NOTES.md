@@ -2910,4 +2910,7 @@ the Toom-3 notes:
   what a badly predicted branch costs.
 - **State a rounding's proof over numbers, not over `known`.** `rounded` (`limbs/float/proofs/DoubleWord.antt`) takes what each step computes as equations and gives all three clauses at once; each clause then
   only hands over its facts. It passed at the first trial, where the two-word version repeats a page three times.
+- **Try the algorithm in a throwaway Rust program first.** Six versions of the two-word root were timed and checked against 2 million inputs, many near powers of 2 and squares, before one was proved. That chose the
+  plainest one, and showed that the next bit isn't always 1 in the corner where the low quotient is `2^64`, which the proof would have found much later.
+- **An integer that `integer_parts_two_words` should round** is its own quotient by 1: `N = q = s`, `D = 1`, and nothing left over (`whole` in `float/proofs/SqrtTwoLimbs.antt`).
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.
