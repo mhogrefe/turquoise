@@ -392,6 +392,7 @@ extern "C" {
     #[link_name = "__gmpq_sub"] fn mpq_sub(a0: P, a1: P, a2: P);
     #[link_name = "__gmpz_abs"] fn mpz_abs(a0: P, a1: P);
     #[link_name = "__gmpz_add"] fn mpz_add(a0: P, a1: P, a2: P);
+    #[link_name = "__gmpz_add_ui"] fn mpz_add_ui(a0: P, a1: P, a2: i64);
     #[link_name = "__gmpz_and"] fn mpz_and(a0: P, a1: P, a2: P);
     #[link_name = "__gmpz_cdiv_qr"] fn mpz_cdiv_qr(a0: P, a1: P, a2: P, a3: P);
     #[link_name = "__gmpz_cdiv_r"] fn mpz_cdiv_r(a0: P, a1: P, a2: P);
@@ -434,6 +435,7 @@ extern "C" {
     #[link_name = "__gmpz_sqrt"] fn mpz_sqrt(a0: P, a1: P);
     #[link_name = "__gmpz_sqrtrem"] fn mpz_sqrtrem(a0: P, a1: P, a2: P);
     #[link_name = "__gmpz_sub"] fn mpz_sub(a0: P, a1: P, a2: P);
+    #[link_name = "__gmpz_sub_ui"] fn mpz_sub_ui(a0: P, a1: P, a2: i64);
     #[link_name = "__gmpz_tdiv_q"] fn mpz_tdiv_q(a0: P, a1: P, a2: P);
     #[link_name = "__gmpz_tdiv_q_2exp"] fn mpz_tdiv_q_2exp(a0: P, a1: P, a2: i64);
     #[link_name = "__gmpz_tdiv_qr"] fn mpz_tdiv_qr(a0: P, a1: P, a2: P, a3: P);
@@ -447,1230 +449,1236 @@ fn run_0(l: &Plan, p: &Pool, o: &mut Out) {
     time(l, "Natural.add", p, |i| unsafe { black_box(mpz_add(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_1(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.checked_sub", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.hi[i] as *const _ as P, &p.lo[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.increment", p, |i| unsafe { black_box(mpz_add_ui(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 1)); Nat(&o.rz) });
 }
 fn run_2(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.saturating_sub", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.hi[i] as *const _ as P, &p.lo[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.decrement", p, |i| unsafe { black_box(mpz_sub_ui(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 1)); Nat(&o.rz) });
 }
 fn run_3(l: &Plan, p: &Pool, o: &mut Out) {
     time(l, "Natural.sub", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.hi[i] as *const _ as P, &p.lo[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_4(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.shl", p, |i| unsafe { black_box(mpz_mul_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
+    time(l, "Natural.checked_sub", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.hi[i] as *const _ as P, &p.lo[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_5(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.shr", p, |i| unsafe { black_box(mpz_tdiv_q_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
+    time(l, "Natural.saturating_sub", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.hi[i] as *const _ as P, &p.lo[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_6(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.shl_i128", p, |i| unsafe { black_box(mpz_mul_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
+    time(l, "Natural.shl", p, |i| unsafe { black_box(mpz_mul_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
 }
 fn run_7(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.shr_i128", p, |i| unsafe { black_box(mpz_tdiv_q_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
+    time(l, "Natural.shr", p, |i| unsafe { black_box(mpz_tdiv_q_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
 }
 fn run_8(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.get_bit", p, |i| unsafe { let e = mpz_tstbit(&p.a[i] as *const _ as P, p.s as i64 / 2); e != 0 });
+    time(l, "Natural.shl_i128", p, |i| unsafe { black_box(mpz_mul_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
 }
 fn run_9(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.set_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_setbit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
+    time(l, "Natural.shr_i128", p, |i| unsafe { black_box(mpz_tdiv_q_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 37)); Nat(&o.rz) });
 }
 fn run_10(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.clear_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_clrbit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
+    time(l, "Natural.get_bit", p, |i| unsafe { let e = mpz_tstbit(&p.a[i] as *const _ as P, p.s as i64 / 2); e != 0 });
 }
 fn run_11(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.assign_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_setbit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
+    time(l, "Natural.set_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_setbit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
 }
 fn run_12(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.flip_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_combit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
+    time(l, "Natural.clear_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_clrbit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
 }
 fn run_13(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.trailing_zeros", p, |i| unsafe { black_box(mpz_scan1(&p.a[i] as *const _ as P, 0)); Any });
+    time(l, "Natural.assign_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_setbit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
 }
 fn run_14(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.to_digits_asc", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.flip_bit", p, |i| unsafe { mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P); black_box(mpz_combit(&mut o.rz as *mut _ as P, p.s as i64 / 2)); Nat(&o.rz) });
 }
 fn run_15(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.to_digits_desc", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.trailing_zeros", p, |i| unsafe { black_box(mpz_scan1(&p.a[i] as *const _ as P, 0)); Any });
 }
 fn run_16(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.from_digits_asc", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Any });
+    time(l, "Natural.to_digits_asc", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
 }
 fn run_17(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.from_digits_desc", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Any });
+    time(l, "Natural.to_digits_desc", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
 }
 fn run_18(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.div", p, |i| unsafe { black_box(mpz_tdiv_q(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.from_digits_asc", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Any });
 }
 fn run_19(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.rem", p, |i| unsafe { black_box(mpz_tdiv_r(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.from_digits_desc", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Any });
 }
 fn run_20(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.div_rem", p, |i| unsafe { black_box(mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); (Nat(&o.rz), Nat(&o.sz)) });
+    time(l, "Natural.div", p, |i| unsafe { black_box(mpz_tdiv_q(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_21(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.mod_op", p, |i| unsafe { black_box(mpz_mod(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.rem", p, |i| unsafe { black_box(mpz_tdiv_r(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_22(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.div_mod", p, |i| unsafe { black_box(mpz_fdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); (Nat(&o.rz), Nat(&o.sz)) });
+    time(l, "Natural.div_rem", p, |i| unsafe { black_box(mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); (Nat(&o.rz), Nat(&o.sz)) });
 }
 fn run_23(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.div_round", p, |i| unsafe { mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P); mpz_mul_2exp(&mut o.sz as *mut _ as P, &mut o.sz as *mut _ as P, 1); black_box(mpz_cmp(&mut o.sz as *mut _ as P, &p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.mod_op", p, |i| unsafe { black_box(mpz_mod(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_24(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.gcd", p, |i| unsafe { black_box(mpz_gcd(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.div_mod", p, |i| unsafe { black_box(mpz_fdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P)); (Nat(&o.rz), Nat(&o.sz)) });
 }
 fn run_25(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.lcm", p, |i| unsafe { black_box(mpz_lcm(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.div_round", p, |i| unsafe { mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P, &p.a[i] as *const _ as P); mpz_mul_2exp(&mut o.sz as *mut _ as P, &mut o.sz as *mut _ as P, 1); black_box(mpz_cmp(&mut o.sz as *mut _ as P, &p.a[i] as *const _ as P)); Any });
 }
 fn run_26(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.to_limbs_asc", p, |i| unsafe { black_box(mpz_export(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, -1, 8, 0, 0, &p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.gcd", p, |i| unsafe { black_box(mpz_gcd(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_27(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.limb_count", p, |i| unsafe { black_box(mpz_size(&p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.lcm", p, |i| unsafe { black_box(mpz_lcm(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_28(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.significant_bits", p, |i| unsafe { black_box(mpz_sizeinbase(&p.a[i] as *const _ as P, 2)); Any });
+    time(l, "Natural.to_limbs_asc", p, |i| unsafe { black_box(mpz_export(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, -1, 8, 0, 0, &p.a[i] as *const _ as P)); Any });
 }
 fn run_29(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.from_owned_limbs_asc", p, |i| unsafe { black_box(mpz_import(&mut o.rz as *mut _ as P, p.la[i].len() as i64, -1, 8, 0, 0, p.la[i].as_ptr() as P)); Any });
+    time(l, "Natural.limb_count", p, |i| unsafe { black_box(mpz_size(&p.a[i] as *const _ as P)); Any });
 }
 fn run_30(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.clone", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.significant_bits", p, |i| unsafe { black_box(mpz_sizeinbase(&p.a[i] as *const _ as P, 2)); Any });
 }
 fn run_31(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.eq", p, |i| unsafe { black_box(mpz_cmp(&p.a[i] as *const _ as P, &p.a2[i] as *const _ as P)); Any });
+    time(l, "Natural.from_owned_limbs_asc", p, |i| unsafe { black_box(mpz_import(&mut o.rz as *mut _ as P, p.la[i].len() as i64, -1, 8, 0, 0, p.la[i].as_ptr() as P)); Any });
 }
 fn run_32(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.partial_cmp", p, |i| unsafe { let e = mpz_cmp(&p.a[i] as *const _ as P, &p.a2[i] as *const _ as P); ord(e) });
+    time(l, "Natural.clone", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_33(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.cmp", p, |i| unsafe { let e = mpz_cmp(&p.a[i] as *const _ as P, &p.a2[i] as *const _ as P); ord(e) });
+    time(l, "Natural.eq", p, |i| unsafe { black_box(mpz_cmp(&p.a[i] as *const _ as P, &p.a2[i] as *const _ as P)); Any });
 }
 fn run_34(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.mul", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.partial_cmp", p, |i| unsafe { let e = mpz_cmp(&p.a[i] as *const _ as P, &p.a2[i] as *const _ as P); ord(e) });
 }
 fn run_35(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.square", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.cmp", p, |i| unsafe { let e = mpz_cmp(&p.a[i] as *const _ as P, &p.a2[i] as *const _ as P); ord(e) });
 }
 fn run_36(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.pow", p, |i| unsafe { black_box(mpz_pow_ui(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 10)); Nat(&o.rz) });
+    time(l, "Natural.mul", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_37(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.mod_power_of_two", p, |i| unsafe { black_box(mpz_tdiv_r_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, p.s as i64 / 2)); Nat(&o.rz) });
+    time(l, "Natural.square", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.a[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_38(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.divisible_by_power_of_two", p, |i| unsafe { let e = mpz_divisible_2exp_p(&p.a[i] as *const _ as P, p.s as i64 / 2); e != 0 });
+    time(l, "Natural.pow", p, |i| unsafe { black_box(mpz_pow_ui(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, 10)); Nat(&o.rz) });
 }
 fn run_39(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.floor_sqrt", p, |i| unsafe { black_box(mpz_sqrt(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.mod_power_of_two", p, |i| unsafe { black_box(mpz_tdiv_r_2exp(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, p.s as i64 / 2)); Nat(&o.rz) });
 }
 fn run_40(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.ceiling_sqrt", p, |i| unsafe { black_box(mpz_sqrtrem(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P)); Any });
+    time(l, "Natural.divisible_by_power_of_two", p, |i| unsafe { let e = mpz_divisible_2exp_p(&p.a[i] as *const _ as P, p.s as i64 / 2); e != 0 });
 }
 fn run_41(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.checked_sqrt", p, |i| unsafe { black_box(mpz_sqrtrem(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.aa[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.floor_sqrt", p, |i| unsafe { black_box(mpz_sqrt(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_42(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.sqrt_rem", p, |i| unsafe { black_box(mpz_sqrtrem(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P)); (Nat(&o.rz), Nat(&o.sz)) });
+    time(l, "Natural.ceiling_sqrt", p, |i| unsafe { black_box(mpz_sqrtrem(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P)); Any });
 }
 fn run_43(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.decimal_string", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.checked_sqrt", p, |i| unsafe { black_box(mpz_sqrtrem(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.aa[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_44(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.to_string_base", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.sqrt_rem", p, |i| unsafe { black_box(mpz_sqrtrem(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.c[i] as *const _ as P)); (Nat(&o.rz), Nat(&o.sz)) });
 }
 fn run_45(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.from_string_base", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Nat(&o.rz) });
+    time(l, "Natural.decimal_string", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
 }
 fn run_46(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.fmt", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.to_string_base", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
 }
 fn run_47(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.from_str", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Nat(&o.rz) });
+    time(l, "Natural.from_string_base", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Nat(&o.rz) });
 }
 fn run_48(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.bitand", p, |i| unsafe { black_box(mpz_and(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.fmt", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.a[i] as *const _ as P)); Any });
 }
 fn run_49(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.bitor", p, |i| unsafe { black_box(mpz_ior(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.from_str", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.sa[i].as_ptr() as P, 10)); Nat(&o.rz) });
 }
 fn run_50(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.bitxor", p, |i| unsafe { black_box(mpz_xor(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Natural.bitand", p, |i| unsafe { black_box(mpz_and(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_51(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.from_u64", p, |i| unsafe { black_box(mpz_set_ui(&mut o.rz as *mut _ as P, 12345678901)); Nat(&o.rz) });
+    time(l, "Natural.bitor", p, |i| unsafe { black_box(mpz_ior(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_52(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.checked_from_i64", p, |i| unsafe { black_box(mpz_set_si(&mut o.rz as *mut _ as P, 12345678901)); Nat(&o.rz) });
+    time(l, "Natural.bitxor", p, |i| unsafe { black_box(mpz_xor(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_53(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "u64.convertible_from_natural", p, |i| unsafe { let e = mpz_fits_ulong_p(&p.a[i] as *const _ as P); e != 0 });
+    time(l, "Natural.from_u64", p, |i| unsafe { black_box(mpz_set_ui(&mut o.rz as *mut _ as P, 12345678901)); Nat(&o.rz) });
 }
 fn run_54(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "u64.checked_from_natural", p, |i| unsafe { mpz_fits_ulong_p(&p.a[i] as *const _ as P); black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
+    time(l, "Natural.checked_from_i64", p, |i| unsafe { black_box(mpz_set_si(&mut o.rz as *mut _ as P, 12345678901)); Nat(&o.rz) });
 }
 fn run_55(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "u64.wrapping_from_natural", p, |i| unsafe { black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
+    time(l, "u64.convertible_from_natural", p, |i| unsafe { let e = mpz_fits_ulong_p(&p.a[i] as *const _ as P); e != 0 });
 }
 fn run_56(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "u64.overflowing_from_natural", p, |i| unsafe { mpz_fits_ulong_p(&p.a[i] as *const _ as P); black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
+    time(l, "u64.checked_from_natural", p, |i| unsafe { mpz_fits_ulong_p(&p.a[i] as *const _ as P); black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
 }
 fn run_57(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "u64.saturating_from_natural", p, |i| unsafe { mpz_fits_ulong_p(&p.a[i] as *const _ as P); black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
+    time(l, "u64.wrapping_from_natural", p, |i| unsafe { black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
 }
 fn run_58(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.div_exact", p, |i| unsafe { black_box(mpz_divexact(&mut o.rz as *mut _ as P, &p.ab[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "u64.overflowing_from_natural", p, |i| unsafe { mpz_fits_ulong_p(&p.a[i] as *const _ as P); black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
 }
 fn run_59(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.div_exact", p, |i| unsafe { black_box(mpz_divexact(&mut o.rz as *mut _ as P, &p.ij[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "u64.saturating_from_natural", p, |i| unsafe { mpz_fits_ulong_p(&p.a[i] as *const _ as P); black_box(mpz_get_ui(&p.a[i] as *const _ as P)); Any });
 }
 fn run_60(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.add", p, |i| unsafe { black_box(mpz_add(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Natural.div_exact", p, |i| unsafe { black_box(mpz_divexact(&mut o.rz as *mut _ as P, &p.ab[i] as *const _ as P, &p.b[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_61(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.sub", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.div_exact", p, |i| unsafe { black_box(mpz_divexact(&mut o.rz as *mut _ as P, &p.ij[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_62(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.mul", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.add", p, |i| unsafe { black_box(mpz_add(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_63(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.shl", p, |i| unsafe { black_box(mpz_mul_2exp(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, 37)); Int(&o.rz) });
+    time(l, "Integer.sub", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_64(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.shr", p, |i| unsafe { black_box(mpz_fdiv_q_2exp(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, 37)); Int(&o.rz) });
+    time(l, "Integer.mul", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_65(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.checked_from", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.j[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Integer.shl", p, |i| unsafe { black_box(mpz_mul_2exp(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, 37)); Int(&o.rz) });
 }
 fn run_66(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Natural.saturating_from", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.j[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Integer.shr", p, |i| unsafe { black_box(mpz_fdiv_q_2exp(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, 37)); Int(&o.rz) });
 }
 fn run_67(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.div", p, |i| unsafe { black_box(mpz_tdiv_q(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Natural.checked_from", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.j[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_68(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.rem", p, |i| unsafe { black_box(mpz_tdiv_r(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Natural.saturating_from", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.j[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_69(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.div_rem", p, |i| unsafe { black_box(mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); (Int(&o.rz), Int(&o.sz)) });
+    time(l, "Integer.div", p, |i| unsafe { black_box(mpz_tdiv_q(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_70(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.div_round", p, |i| unsafe { mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P); mpz_mul_2exp(&mut o.sz as *mut _ as P, &mut o.sz as *mut _ as P, 1); black_box(mpz_cmpabs(&mut o.sz as *mut _ as P, &p.j[i] as *const _ as P)); Any });
+    time(l, "Integer.rem", p, |i| unsafe { black_box(mpz_tdiv_r(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_71(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.mod_op", p, |i| unsafe { black_box(mpz_fdiv_r(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.div_rem", p, |i| unsafe { black_box(mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); (Int(&o.rz), Int(&o.sz)) });
 }
 fn run_72(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.div_mod", p, |i| unsafe { black_box(mpz_fdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); (Int(&o.rz), Int(&o.sz)) });
+    time(l, "Integer.div_round", p, |i| unsafe { mpz_tdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P); mpz_mul_2exp(&mut o.sz as *mut _ as P, &mut o.sz as *mut _ as P, 1); black_box(mpz_cmpabs(&mut o.sz as *mut _ as P, &p.j[i] as *const _ as P)); Any });
 }
 fn run_73(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.ceiling_mod", p, |i| unsafe { black_box(mpz_cdiv_r(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.mod_op", p, |i| unsafe { black_box(mpz_fdiv_r(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_74(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.ceiling_div_mod", p, |i| unsafe { black_box(mpz_cdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); (Int(&o.rz), Int(&o.sz)) });
+    time(l, "Integer.div_mod", p, |i| unsafe { black_box(mpz_fdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); (Int(&o.rz), Int(&o.sz)) });
 }
 fn run_75(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.from_sign_and_abs", p, |i| unsafe { black_box(mpz_neg(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.ceiling_mod", p, |i| unsafe { black_box(mpz_cdiv_r(&mut o.rz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_76(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.abs", p, |i| unsafe { black_box(mpz_abs(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.ceiling_div_mod", p, |i| unsafe { black_box(mpz_cdiv_qr(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.k[i] as *const _ as P, &p.j[i] as *const _ as P)); (Int(&o.rz), Int(&o.sz)) });
 }
 fn run_77(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.unsigned_abs", p, |i| unsafe { black_box(mpz_abs(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Integer.from_sign_and_abs", p, |i| unsafe { black_box(mpz_neg(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_78(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.into_unsigned_abs", p, |i| unsafe { black_box(mpz_abs(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Integer.abs", p, |i| unsafe { black_box(mpz_abs(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_79(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.eq_natural", p, |i| unsafe { black_box(mpz_cmp(&p.ia[i] as *const _ as P, &p.a[i] as *const _ as P)); Any });
+    time(l, "Integer.unsigned_abs", p, |i| unsafe { black_box(mpz_abs(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_80(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.cmp_natural", p, |i| unsafe { let e = mpz_cmp(&p.ia[i] as *const _ as P, &p.a[i] as *const _ as P); ord(e) });
+    time(l, "Integer.into_unsigned_abs", p, |i| unsafe { black_box(mpz_abs(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_81(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.from", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.eq_natural", p, |i| unsafe { black_box(mpz_cmp(&p.ia[i] as *const _ as P, &p.a[i] as *const _ as P)); Any });
 }
 fn run_82(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.clone", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.cmp_natural", p, |i| unsafe { let e = mpz_cmp(&p.ia[i] as *const _ as P, &p.a[i] as *const _ as P); ord(e) });
 }
 fn run_83(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.eq", p, |i| unsafe { black_box(mpz_cmp(&p.i[i] as *const _ as P, &p.i2[i] as *const _ as P)); Any });
+    time(l, "Integer.from", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.a[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_84(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.partial_cmp", p, |i| unsafe { let e = mpz_cmp(&p.i[i] as *const _ as P, &p.i2[i] as *const _ as P); ord(e) });
+    time(l, "Integer.clone", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_85(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.cmp", p, |i| unsafe { let e = mpz_cmp(&p.i[i] as *const _ as P, &p.i2[i] as *const _ as P); ord(e) });
+    time(l, "Integer.eq", p, |i| unsafe { black_box(mpz_cmp(&p.i[i] as *const _ as P, &p.i2[i] as *const _ as P)); Any });
 }
 fn run_86(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.neg", p, |i| unsafe { black_box(mpz_neg(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.partial_cmp", p, |i| unsafe { let e = mpz_cmp(&p.i[i] as *const _ as P, &p.i2[i] as *const _ as P); ord(e) });
 }
 fn run_87(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.not", p, |i| unsafe { black_box(mpz_com(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.cmp", p, |i| unsafe { let e = mpz_cmp(&p.i[i] as *const _ as P, &p.i2[i] as *const _ as P); ord(e) });
 }
 fn run_88(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.pow", p, |i| unsafe { black_box(mpz_pow_ui(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, 11)); Int(&o.rz) });
+    time(l, "Integer.neg", p, |i| unsafe { black_box(mpz_neg(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_89(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.square", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.not", p, |i| unsafe { black_box(mpz_com(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_90(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.fmt", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.i[i] as *const _ as P)); Any });
+    time(l, "Integer.pow", p, |i| unsafe { black_box(mpz_pow_ui(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, 11)); Int(&o.rz) });
 }
 fn run_91(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.from_str", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.si[i].as_ptr() as P, 10)); Int(&o.rz) });
+    time(l, "Integer.square", p, |i| unsafe { black_box(mpz_mul(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.i[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_92(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.zero", p, |i| unsafe { black_box(mpq_set_ui(&mut o.rq as *mut _ as P, 0, 1)); Any });
+    time(l, "Integer.fmt", p, |i| unsafe { black_box(mpz_get_str(o.buf.as_mut_ptr() as P, 10, &p.i[i] as *const _ as P)); Any });
 }
 fn run_93(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.abs", p, |i| unsafe { black_box(mpq_abs(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Integer.from_str", p, |i| unsafe { black_box(mpz_set_str(&mut o.rz as *mut _ as P, p.si[i].as_ptr() as P, 10)); Int(&o.rz) });
 }
 fn run_94(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.reciprocal", p, |i| unsafe { black_box(mpq_inv(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.zero", p, |i| unsafe { black_box(mpq_set_ui(&mut o.rq as *mut _ as P, 0, 1)); Any });
 }
 fn run_95(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.add", p, |i| unsafe { black_box(mpq_add(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.abs", p, |i| unsafe { black_box(mpq_abs(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_96(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.sub", p, |i| unsafe { black_box(mpq_sub(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.reciprocal", p, |i| unsafe { black_box(mpq_inv(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_97(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.neg", p, |i| unsafe { black_box(mpq_neg(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.add", p, |i| unsafe { black_box(mpq_add(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_98(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.mul", p, |i| unsafe { black_box(mpq_mul(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.sub", p, |i| unsafe { black_box(mpq_sub(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_99(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.div", p, |i| unsafe { black_box(mpq_div(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.neg", p, |i| unsafe { black_box(mpq_neg(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_100(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.numerator", p, |i| unsafe { black_box(mpq_get_num(&mut o.rz as *mut _ as P, &p.p[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Rational.mul", p, |i| unsafe { black_box(mpq_mul(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_101(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.denominator", p, |i| unsafe { black_box(mpq_get_den(&mut o.rz as *mut _ as P, &p.p[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Rational.div", p, |i| unsafe { black_box(mpq_div(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P, &p.q[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_102(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.from_naturals", p, |i| unsafe { mpq_set_num(&mut o.rq as *mut _ as P, &p.a[i] as *const _ as P); mpq_set_den(&mut o.rq as *mut _ as P, &p.b[i] as *const _ as P); black_box(mpq_canonicalize(&mut o.rq as *mut _ as P)); Rat(&o.rq) });
+    time(l, "Rational.numerator", p, |i| unsafe { black_box(mpq_get_num(&mut o.rz as *mut _ as P, &p.p[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_103(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.from_natural", p, |i| unsafe { black_box(mpq_set_z(&mut o.rq as *mut _ as P, &p.a[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.denominator", p, |i| unsafe { black_box(mpq_get_den(&mut o.rz as *mut _ as P, &p.p[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_104(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.from_integer", p, |i| unsafe { black_box(mpq_set_z(&mut o.rq as *mut _ as P, &p.i[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.from_naturals", p, |i| unsafe { mpq_set_num(&mut o.rq as *mut _ as P, &p.a[i] as *const _ as P); mpq_set_den(&mut o.rq as *mut _ as P, &p.b[i] as *const _ as P); black_box(mpq_canonicalize(&mut o.rq as *mut _ as P)); Rat(&o.rq) });
 }
 fn run_105(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.clone", p, |i| unsafe { black_box(mpq_set(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
+    time(l, "Rational.from_natural", p, |i| unsafe { black_box(mpq_set_z(&mut o.rq as *mut _ as P, &p.a[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_106(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.eq", p, |i| unsafe { black_box(mpq_equal(&p.p[i] as *const _ as P, &p.p2[i] as *const _ as P)); Any });
+    time(l, "Rational.from_integer", p, |i| unsafe { black_box(mpq_set_z(&mut o.rq as *mut _ as P, &p.i[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_107(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.partial_cmp", p, |i| unsafe { let e = mpq_cmp(&p.p[i] as *const _ as P, &p.p2[i] as *const _ as P); ord(e) });
+    time(l, "Rational.clone", p, |i| unsafe { black_box(mpq_set(&mut o.rq as *mut _ as P, &p.p[i] as *const _ as P)); Rat(&o.rq) });
 }
 fn run_108(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Rational.cmp", p, |i| unsafe { let e = mpq_cmp(&p.p[i] as *const _ as P, &p.p2[i] as *const _ as P); ord(e) });
+    time(l, "Rational.eq", p, |i| unsafe { black_box(mpq_equal(&p.p[i] as *const _ as P, &p.p2[i] as *const _ as P)); Any });
 }
 fn run_109(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.bitand", p, |i| unsafe { black_box(mpz_and(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Rational.partial_cmp", p, |i| unsafe { let e = mpq_cmp(&p.p[i] as *const _ as P, &p.p2[i] as *const _ as P); ord(e) });
 }
 fn run_110(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.bitor", p, |i| unsafe { black_box(mpz_ior(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Rational.cmp", p, |i| unsafe { let e = mpq_cmp(&p.p[i] as *const _ as P, &p.p2[i] as *const _ as P); ord(e) });
 }
 fn run_111(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.bitxor", p, |i| unsafe { black_box(mpz_xor(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
+    time(l, "Integer.bitand", p, |i| unsafe { black_box(mpz_and(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_112(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Integer.from_i64", p, |i| unsafe { black_box(mpz_set_si(&mut o.rz as *mut _ as P, -12345678901)); Int(&o.rz) });
+    time(l, "Integer.bitor", p, |i| unsafe { black_box(mpz_ior(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_113(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "i64.convertible_from_integer", p, |i| unsafe { let e = mpz_fits_slong_p(&p.i[i] as *const _ as P); e != 0 });
+    time(l, "Integer.bitxor", p, |i| unsafe { black_box(mpz_xor(&mut o.rz as *mut _ as P, &p.i[i] as *const _ as P, &p.j[i] as *const _ as P)); Int(&o.rz) });
 }
 fn run_114(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "i64.checked_from_integer", p, |i| unsafe { mpz_fits_slong_p(&p.i[i] as *const _ as P); black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
+    time(l, "Integer.from_i64", p, |i| unsafe { black_box(mpz_set_si(&mut o.rz as *mut _ as P, -12345678901)); Int(&o.rz) });
 }
 fn run_115(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "i64.wrapping_from_integer", p, |i| unsafe { black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
+    time(l, "i64.convertible_from_integer", p, |i| unsafe { let e = mpz_fits_slong_p(&p.i[i] as *const _ as P); e != 0 });
 }
 fn run_116(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "i64.overflowing_from_integer", p, |i| unsafe { mpz_fits_slong_p(&p.i[i] as *const _ as P); black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
+    time(l, "i64.checked_from_integer", p, |i| unsafe { mpz_fits_slong_p(&p.i[i] as *const _ as P); black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
 }
 fn run_117(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "i64.saturating_from_integer", p, |i| unsafe { mpz_fits_slong_p(&p.i[i] as *const _ as P); black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
+    time(l, "i64.wrapping_from_integer", p, |i| unsafe { black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
 }
 fn run_118(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acos", p, |i| unsafe { let e = mpfr_acos(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "i64.overflowing_from_integer", p, |i| unsafe { mpz_fits_slong_p(&p.i[i] as *const _ as P); black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
 }
 fn run_119(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acos_pi", p, |i| unsafe { let e = mpfr_acospi(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "i64.saturating_from_integer", p, |i| unsafe { mpz_fits_slong_p(&p.i[i] as *const _ as P); black_box(mpz_get_si(&p.i[i] as *const _ as P)); Any });
 }
 fn run_120(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acos_with_period", p, |i| unsafe { let e = mpfr_acosu(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acos", p, |i| unsafe { let e = mpfr_acos(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_121(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acosh", p, |i| unsafe { let e = mpfr_acosh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acos_pi", p, |i| unsafe { let e = mpfr_acospi(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_122(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acot", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atan(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acos_with_period", p, |i| unsafe { let e = mpfr_acosu(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_123(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acot_pi", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atanpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acosh", p, |i| unsafe { let e = mpfr_acosh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_124(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acot_with_period", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atanu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acot", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atan(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_125(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acoth", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atanh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acot_pi", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atanpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_126(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsc", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asin(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acot_with_period", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atanu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_127(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsc_pi", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asinpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acoth", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_atanh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_128(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsc_with_period", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asinu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsc", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asin(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_129(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsch", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asinh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsc_pi", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asinpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_130(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.add", p, |i| unsafe { let e = mpfr_add(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsc_with_period", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asinu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_131(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.add_mul", p, |i| unsafe { let e = mpfr_fma(&mut o.r as *mut _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsch", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_asinh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_132(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.agm", p, |i| unsafe { let e = mpfr_agm(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.add", p, |i| unsafe { let e = mpfr_add(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_133(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asec", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_acos(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.add_mul", p, |i| unsafe { let e = mpfr_fma(&mut o.r as *mut _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_134(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asec_pi", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_acospi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.agm", p, |i| unsafe { let e = mpfr_agm(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_135(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asec_with_period", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_acosu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asec", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_acos(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_136(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asech", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.f[i] as *const _ as P, 0); let e = mpfr_acosh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asec_pi", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_acospi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_137(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asin", p, |i| unsafe { let e = mpfr_asin(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asec_with_period", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); let e = mpfr_acosu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_138(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asin_pi", p, |i| unsafe { let e = mpfr_asinpi(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asech", p, |i| unsafe { mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &p.f[i] as *const _ as P, 0); let e = mpfr_acosh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_139(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asin_with_period", p, |i| unsafe { let e = mpfr_asinu(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asin", p, |i| unsafe { let e = mpfr_asin(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_140(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asinh", p, |i| unsafe { let e = mpfr_asinh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asin_pi", p, |i| unsafe { let e = mpfr_asinpi(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_141(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan", p, |i| unsafe { let e = mpfr_atan(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asin_with_period", p, |i| unsafe { let e = mpfr_asinu(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_142(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan2", p, |i| unsafe { let e = mpfr_atan2(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asinh", p, |i| unsafe { let e = mpfr_asinh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_143(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan2_pi", p, |i| unsafe { let e = mpfr_atan2pi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan", p, |i| unsafe { let e = mpfr_atan(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_144(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan2_with_period", p, |i| unsafe { let e = mpfr_atan2u(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan2", p, |i| unsafe { let e = mpfr_atan2(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_145(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan_pi", p, |i| unsafe { let e = mpfr_atanpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan2_pi", p, |i| unsafe { let e = mpfr_atan2pi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_146(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan_with_period", p, |i| unsafe { let e = mpfr_atanu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan2_with_period", p, |i| unsafe { let e = mpfr_atan2u(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_147(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atanh", p, |i| unsafe { let e = mpfr_atanh(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan_pi", p, |i| unsafe { let e = mpfr_atanpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_148(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.eq", p, |i| unsafe { let e = mpfr_equal_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P); e != 0 });
+    time(l, "Float.atan_with_period", p, |i| unsafe { let e = mpfr_atanu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_149(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.eq_abs", p, |i| unsafe { black_box(mpfr_cmpabs(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
+    time(l, "Float.atanh", p, |i| unsafe { let e = mpfr_atanh(&mut o.r as *mut _ as P, &p.f[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_150(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.clone", p, |i| unsafe { black_box(mpfr_set(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0)); Fl(&o.r) });
+    time(l, "Float.eq", p, |i| unsafe { let e = mpfr_equal_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P); e != 0 });
 }
 fn run_151(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "ComparableFloat.eq", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
+    time(l, "Float.eq_abs", p, |i| unsafe { black_box(mpfr_cmpabs(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
 }
 fn run_152(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "ComparableFloat.cmp", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
+    time(l, "Float.clone", p, |i| unsafe { black_box(mpfr_set(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0)); Fl(&o.r) });
 }
 fn run_153(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cos", p, |i| unsafe { let e = mpfr_cos(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "ComparableFloat.eq", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
 }
 fn run_154(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cos_pi", p, |i| unsafe { let e = mpfr_cospi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "ComparableFloat.cmp", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
 }
 fn run_155(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cos_with_period", p, |i| unsafe { let e = mpfr_cosu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cos", p, |i| unsafe { let e = mpfr_cos(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_156(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cosh", p, |i| unsafe { let e = mpfr_cosh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cos_pi", p, |i| unsafe { let e = mpfr_cospi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_157(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cot", p, |i| unsafe { let e = mpfr_cot(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cos_with_period", p, |i| unsafe { let e = mpfr_cosu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_158(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cot_pi", p, |i| unsafe { mpfr_tanpi(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cosh", p, |i| unsafe { let e = mpfr_cosh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_159(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cot_with_period", p, |i| unsafe { mpfr_tanu(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cot", p, |i| unsafe { let e = mpfr_cot(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_160(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.coth", p, |i| unsafe { let e = mpfr_coth(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cot_pi", p, |i| unsafe { mpfr_tanpi(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_161(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csc", p, |i| unsafe { let e = mpfr_csc(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cot_with_period", p, |i| unsafe { mpfr_tanu(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_162(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csc_pi", p, |i| unsafe { mpfr_sinpi(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.coth", p, |i| unsafe { let e = mpfr_coth(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_163(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csc_with_period", p, |i| unsafe { mpfr_sinu(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csc", p, |i| unsafe { let e = mpfr_csc(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_164(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csch", p, |i| unsafe { let e = mpfr_csch(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csc_pi", p, |i| unsafe { mpfr_sinpi(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_165(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.div", p, |i| unsafe { let e = mpfr_div(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csc_with_period", p, |i| unsafe { mpfr_sinu(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_166(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.exp", p, |i| unsafe { let e = mpfr_exp(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csch", p, |i| unsafe { let e = mpfr_csch(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_167(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.exp_x_minus_1", p, |i| unsafe { let e = mpfr_expm1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.div", p, |i| unsafe { let e = mpfr_div(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_168(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.abs", p, |i| unsafe { black_box(mpfr_abs(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0)); Fl(&o.r) });
+    time(l, "Float.exp", p, |i| unsafe { let e = mpfr_exp(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_169(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.decrement", p, |i| unsafe { mpfr_set(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_nextbelow(&mut o.r as *mut _ as P)); Any });
+    time(l, "Float.exp_x_minus_1", p, |i| unsafe { let e = mpfr_expm1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_170(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acos_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_acos(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.abs", p, |i| unsafe { black_box(mpfr_abs(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0)); Fl(&o.r) });
 }
 fn run_171(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acos_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_acospi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.decrement", p, |i| unsafe { mpfr_set(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_nextbelow(&mut o.r as *mut _ as P)); Any });
 }
 fn run_172(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acos_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_acosu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acos_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_acos(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_173(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acosh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); let e = mpfr_acosh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acos_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_acospi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_174(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acot_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atan(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acos_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_acosu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_175(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acot_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atanpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acosh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); let e = mpfr_acosh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_176(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acot_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atanu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acot_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atan(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_177(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acoth_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atanh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acot_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atanpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_178(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsc_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asin(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acot_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atanu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_179(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsc_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asinpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acoth_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_atanh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_180(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsc_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asinu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsc_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asin(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_181(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.acsch_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asinh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsc_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asinpi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_182(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.add_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_fma(&mut o.r as *mut _ as P, &p.y[i] as *const _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsc_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asinu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_183(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.add_rational", p, |i| unsafe { let e = mpfr_add_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.acsch_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_asinh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_184(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.agm_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_agm(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.add_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_fma(&mut o.r as *mut _ as P, &p.y[i] as *const _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_185(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.agm_float_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_agm(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.add_rational", p, |i| unsafe { let e = mpfr_add_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_186(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asec_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acos(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.agm_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_agm(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_187(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asec_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acospi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.agm_float_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_agm(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_188(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asec_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acosu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asec_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acos(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_189(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asech_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acosh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asec_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acospi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_190(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asin_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_asin(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asec_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.g[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acosu(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_191(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asin_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_asinpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asech_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); mpfr_ui_div(&mut o.t1 as *mut _ as P, 1, &mut o.t3 as *mut _ as P, 0); let e = mpfr_acosh(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_192(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asin_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_asinu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asin_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_asin(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_193(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.asinh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_asinh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asin_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_asinpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_194(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_atan(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asin_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_asinu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_195(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_atan2(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.asinh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_asinh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_196(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan2_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_atan2pi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_atan(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_197(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan2_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_atan2u(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_atan2(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_198(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_atanpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan2_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_atan2pi(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_199(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atan_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_atanu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan2_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_atan2u(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_200(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.atanh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_atanh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_atanpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_201(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cos_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cos(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atan_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_atanu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_202(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cos_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cospi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.atanh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.h[i] as *const _ as P, 0); let e = mpfr_atanh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_203(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cos_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cosu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cos_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cos(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_204(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cosh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cosh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cos_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cospi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_205(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cot_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cot(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cos_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cosu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_206(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cot_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_tanpi(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cosh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cosh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_207(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.cot_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_tanu(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cot_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_cot(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_208(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.coth_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_coth(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cot_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_tanpi(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_209(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csc_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_csc(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.cot_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_tanu(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_210(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csc_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_sinpi(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.coth_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_coth(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_211(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csc_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_sinu(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csc_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_csc(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_212(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.csch_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_csch(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csc_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_sinpi(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_213(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.div_rational", p, |i| unsafe { let e = mpfr_div_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csc_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_sinu(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_214(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.exp_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.csch_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_csch(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_215(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.exp_x_minus_1_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_expm1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.div_rational", p, |i| unsafe { let e = mpfr_div_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_216(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sub", p, |i| unsafe { let e = mpfr_sub(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.exp_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_217(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.total_cmp", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
+    time(l, "Float.exp_x_minus_1_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_expm1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_218(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.set", p, |i| unsafe { mpfr_set_prec(&mut o.tp as *mut _ as P, p.s as i64); mpfr_set(&mut o.tp as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_prec_round(&mut o.tp as *mut _ as P, p.s as i64 / 2, 0)); Any });
+    time(l, "Float.sub", p, |i| unsafe { let e = mpfr_sub(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_219(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_decimal_string", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 10, 0, &p.x[i] as *const _ as P, 0)); Any });
+    time(l, "Float.total_cmp", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
 }
 fn run_220(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_decimal_string_with_precision", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 10, 0, &p.x[i] as *const _ as P, 0)); Any });
+    time(l, "Float.set", p, |i| unsafe { mpfr_set_prec(&mut o.tp as *mut _ as P, p.s as i64); mpfr_set(&mut o.tp as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_prec_round(&mut o.tp as *mut _ as P, p.s as i64 / 2, 0)); Any });
 }
 fn run_221(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_hex_string", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 16, 0, &p.x[i] as *const _ as P, 0)); Any });
+    time(l, "Float.to_decimal_string", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 10, 0, &p.x[i] as *const _ as P, 0)); Any });
 }
 fn run_222(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_hex_string_upper", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, -16, 0, &p.x[i] as *const _ as P, 0)); Any });
+    time(l, "Float.to_decimal_string_with_precision", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 10, 0, &p.x[i] as *const _ as P, 0)); Any });
 }
 fn run_223(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_f64", p, |i| unsafe { let e = mpfr_get_d(&p.x[i] as *const _ as P, 0); (e, Any) });
+    time(l, "Float.to_hex_string", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 16, 0, &p.x[i] as *const _ as P, 0)); Any });
 }
 fn run_224(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_f32", p, |i| unsafe { let e = mpfr_get_flt(&p.x[i] as *const _ as P, 0); (e, Any) });
+    time(l, "Float.to_hex_string_upper", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, -16, 0, &p.x[i] as *const _ as P, 0)); Any });
 }
 fn run_225(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.zero", p, |i| unsafe { black_box(mpfr_set_zero(&mut o.r as *mut _ as P, 1)); Any });
+    time(l, "Float.to_f64", p, |i| unsafe { let e = mpfr_get_d(&p.x[i] as *const _ as P, 0); (e, Any) });
 }
 fn run_226(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.unsigned_pow_unsigned", p, |i| unsafe { let e = mpfr_ui_pow_ui(&mut o.r as *mut _ as P, 7, 1000, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.to_f32", p, |i| unsafe { let e = mpfr_get_flt(&p.x[i] as *const _ as P, 0); (e, Any) });
 }
 fn run_227(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.unsigned_pow", p, |i| unsafe { let e = mpfr_ui_pow(&mut o.r as *mut _ as P, 7, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.zero", p, |i| unsafe { black_box(mpfr_set_zero(&mut o.r as *mut _ as P, 1)); Any });
 }
 fn run_228(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.two", p, |i| unsafe { black_box(mpfr_set_ui(&mut o.r as *mut _ as P, 2, 0)); Fl(&o.r) });
+    time(l, "Float.unsigned_pow_unsigned", p, |i| unsafe { let e = mpfr_ui_pow_ui(&mut o.r as *mut _ as P, 7, 1000, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_229(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sec", p, |i| unsafe { let e = mpfr_sec(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.unsigned_pow", p, |i| unsafe { let e = mpfr_ui_pow(&mut o.r as *mut _ as P, 7, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_230(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sec_pi", p, |i| unsafe { mpfr_cospi(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.two", p, |i| unsafe { black_box(mpfr_set_ui(&mut o.r as *mut _ as P, 2, 0)); Fl(&o.r) });
 }
 fn run_231(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sec_with_period", p, |i| unsafe { mpfr_cosu(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sec", p, |i| unsafe { let e = mpfr_sec(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_232(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sech", p, |i| unsafe { let e = mpfr_sech(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sec_pi", p, |i| unsafe { mpfr_cospi(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_233(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin", p, |i| unsafe { let e = mpfr_sin(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sec_with_period", p, |i| unsafe { mpfr_cosu(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_234(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_cos", p, |i| unsafe { let e = mpfr_sin_cos(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
+    time(l, "Float.sech", p, |i| unsafe { let e = mpfr_sech(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_235(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_cos_pi", p, |i| unsafe { let e1 = mpfr_sinpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_cospi(&mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
+    time(l, "Float.sin", p, |i| unsafe { let e = mpfr_sin(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_236(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_cos_with_period", p, |i| unsafe { let e1 = mpfr_sinu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_cosu(&mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
+    time(l, "Float.sin_cos", p, |i| unsafe { let e = mpfr_sin_cos(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
 }
 fn run_237(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_pi", p, |i| unsafe { let e = mpfr_sinpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sin_cos_pi", p, |i| unsafe { let e1 = mpfr_sinpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_cospi(&mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
 }
 fn run_238(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_with_period", p, |i| unsafe { let e = mpfr_sinu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sin_cos_with_period", p, |i| unsafe { let e1 = mpfr_sinu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); let e = mpfr_cosu(&mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
 }
 fn run_239(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sinh", p, |i| unsafe { let e = mpfr_sinh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sin_pi", p, |i| unsafe { let e = mpfr_sinpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_240(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sinh_cosh", p, |i| unsafe { let e = mpfr_sinh_cosh(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
+    time(l, "Float.sin_with_period", p, |i| unsafe { let e = mpfr_sinu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_241(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sqrt", p, |i| unsafe { let e = mpfr_sqrt(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sinh", p, |i| unsafe { let e = mpfr_sinh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_242(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.square", p, |i| unsafe { let e = mpfr_sqr(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sinh_cosh", p, |i| unsafe { let e = mpfr_sinh_cosh(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
 }
 fn run_243(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sub_mul", p, |i| unsafe { let e1 = mpfr_fms(&mut o.t0 as *mut _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_neg(&mut o.r as *mut _ as P, &mut o.t0 as *mut _ as P, 0)); (Fl(&o.r), ord(-e1)) });
+    time(l, "Float.sqrt", p, |i| unsafe { let e = mpfr_sqrt(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_244(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tan", p, |i| unsafe { let e = mpfr_tan(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.square", p, |i| unsafe { let e = mpfr_sqr(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_245(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tan_pi", p, |i| unsafe { let e = mpfr_tanpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sub_mul", p, |i| unsafe { let e1 = mpfr_fms(&mut o.t0 as *mut _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_neg(&mut o.r as *mut _ as P, &mut o.t0 as *mut _ as P, 0)); (Fl(&o.r), ord(-e1)) });
 }
 fn run_246(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tan_with_period", p, |i| unsafe { let e = mpfr_tanu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.tan", p, |i| unsafe { let e = mpfr_tan(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_247(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tanh", p, |i| unsafe { let e = mpfr_tanh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.tan_pi", p, |i| unsafe { let e = mpfr_tanpi(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_248(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_integer", p, |i| unsafe { let e = mpfr_get_z(&mut o.rz as *mut _ as P, &p.t[i] as *const _ as P, 0); (Int(&o.rz), ord(e)) });
+    time(l, "Float.tan_with_period", p, |i| unsafe { let e = mpfr_tanu(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_249(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.to_natural", p, |i| unsafe { let e = mpfr_get_z(&mut o.rz as *mut _ as P, &p.t[i] as *const _ as P, 0); (Nat(&o.rz), ord(e)) });
+    time(l, "Float.tanh", p, |i| unsafe { let e = mpfr_tanh(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_250(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.shl", p, |i| unsafe { black_box(mpfr_mul_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0)); Fl(&o.r) });
+    time(l, "Float.to_integer", p, |i| unsafe { let e = mpfr_get_z(&mut o.rz as *mut _ as P, &p.t[i] as *const _ as P, 0); (Int(&o.rz), ord(e)) });
 }
 fn run_251(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.shr", p, |i| unsafe { black_box(mpfr_div_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0)); Fl(&o.r) });
+    time(l, "Float.to_natural", p, |i| unsafe { let e = mpfr_get_z(&mut o.rz as *mut _ as P, &p.t[i] as *const _ as P, 0); (Nat(&o.rz), ord(e)) });
 }
 fn run_252(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.shl_i64", p, |i| unsafe { black_box(mpfr_mul_2si(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, -37, 0)); Fl(&o.r) });
+    time(l, "Float.shl", p, |i| unsafe { black_box(mpfr_mul_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0)); Fl(&o.r) });
 }
 fn run_253(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.shr_i64", p, |i| unsafe { black_box(mpfr_div_2si(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, -37, 0)); Fl(&o.r) });
+    time(l, "Float.shr", p, |i| unsafe { black_box(mpfr_div_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0)); Fl(&o.r) });
 }
 fn run_254(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.shl_round", p, |i| unsafe { let e = mpfr_mul_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.shl_i64", p, |i| unsafe { black_box(mpfr_mul_2si(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, -37, 0)); Fl(&o.r) });
 }
 fn run_255(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.shr_round", p, |i| unsafe { let e = mpfr_div_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.shr_i64", p, |i| unsafe { black_box(mpfr_div_2si(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, -37, 0)); Fl(&o.r) });
 }
 fn run_256(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sub_rational", p, |i| unsafe { let e = mpfr_sub_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.shl_round", p, |i| unsafe { let e = mpfr_mul_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_257(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.unsigned_pow_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_ui_pow(&mut o.r as *mut _ as P, 7, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.shr_round", p, |i| unsafe { let e = mpfr_div_2ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 37, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_258(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sec_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sec(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sub_rational", p, |i| unsafe { let e = mpfr_sub_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_259(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sec_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_cospi(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.unsigned_pow_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_ui_pow(&mut o.r as *mut _ as P, 7, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_260(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sec_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_cosu(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sec_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sec(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_261(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sech_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sech(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sec_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_cospi(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_262(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sin(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sec_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_cosu(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_263(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_cos_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sin_cos(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
+    time(l, "Float.sech_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sech(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_264(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_cos_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e1 = mpfr_sinpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_cospi(&mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
+    time(l, "Float.sin_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sin(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_265(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_cos_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e1 = mpfr_sinu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_cosu(&mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
+    time(l, "Float.sin_cos_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sin_cos(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
 }
 fn run_266(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sin_cos_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e1 = mpfr_sinpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_cospi(&mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
 }
 fn run_267(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sin_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sin_cos_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e1 = mpfr_sinu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); let e = mpfr_cosu(&mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), Fl(&o.s), ord(e1), ord(e)) });
 }
 fn run_268(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sinh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sin_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_269(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sinh_cosh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinh_cosh(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
+    time(l, "Float.sin_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_270(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sqrt_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sqrt(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sinh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_271(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.sub_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e1 = mpfr_fms(&mut o.t0 as *mut _ as P, &p.y[i] as *const _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_neg(&mut o.r as *mut _ as P, &mut o.t0 as *mut _ as P, 0)); (Fl(&o.r), ord(-e1)) });
+    time(l, "Float.sinh_cosh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sinh_cosh(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), Fl(&o.s), two(e & 3), two(e >> 2)) });
 }
 fn run_272(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tan_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tan(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sqrt_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_sqrt(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_273(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tan_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tanpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.sub_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e1 = mpfr_fms(&mut o.t0 as *mut _ as P, &p.y[i] as *const _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_neg(&mut o.r as *mut _ as P, &mut o.t0 as *mut _ as P, 0)); (Fl(&o.r), ord(-e1)) });
 }
 fn run_274(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tan_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tanu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.tan_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tan(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_275(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.tanh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tanh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.tan_pi_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tanpi(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_276(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.rational_add_float", p, |i| unsafe { black_box(mpfr_add_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0)); Fl(&o.r) });
+    time(l, "Float.tan_with_period_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tanu(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 360, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_277(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.rational_sub_float", p, |i| unsafe { mpfr_sub_q(&mut o.t0 as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); black_box(mpfr_neg(&mut o.r as *mut _ as P, &mut o.t0 as *mut _ as P, 0)); Fl(&o.r) });
+    time(l, "Float.tanh_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_tanh(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_278(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_rational", p, |i| unsafe { let e = mpfr_cmp_q(&p.x[i] as *const _ as P, &p.px[i] as *const _ as P); ord(e) });
+    time(l, "Float.rational_add_float", p, |i| unsafe { black_box(mpfr_add_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0)); Fl(&o.r) });
 }
 fn run_279(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.rational_div_float", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.rational_sub_float", p, |i| unsafe { mpfr_sub_q(&mut o.t0 as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); black_box(mpfr_neg(&mut o.r as *mut _ as P, &mut o.t0 as *mut _ as P, 0)); Fl(&o.r) });
 }
 fn run_280(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.rational_mul_float", p, |i| unsafe { black_box(mpfr_mul_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0)); Fl(&o.r) });
+    time(l, "Float.partial_cmp_rational", p, |i| unsafe { let e = mpfr_cmp_q(&p.x[i] as *const _ as P, &p.px[i] as *const _ as P); ord(e) });
 }
 fn run_281(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.rational_pow_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_pow(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.rational_div_float", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_282(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.rational_pow", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_pow(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.rational_mul_float", p, |i| unsafe { black_box(mpfr_mul_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0)); Fl(&o.r) });
 }
 fn run_283(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.pow_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_pow(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.rational_pow_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_set_q(&mut o.t2 as *mut _ as P, &p.q[i] as *const _ as P, 0); let e = mpfr_pow(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_284(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_10_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp10(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.rational_pow", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_pow(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_285(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_10_x_minus_1_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp10m1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.pow_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_pow(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_286(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp2(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_10_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp10(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_287(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_2_x_minus_1_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp2m1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_10_x_minus_1_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp10m1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_288(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.reciprocal_sqrt_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_rec_sqrt(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp2(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_289(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp", p, |i| unsafe { let e = mpfr_cmp(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P); ord(e) });
+    time(l, "Float.power_of_2_x_minus_1_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp2m1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_290(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_abs", p, |i| unsafe { let e = mpfr_cmpabs(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P); ord(e) });
+    time(l, "Float.reciprocal_sqrt_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_rec_sqrt(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_291(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "ComparableFloat.partial_cmp", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
+    time(l, "Float.partial_cmp", p, |i| unsafe { let e = mpfr_cmp(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P); ord(e) });
 }
 fn run_292(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_natural", p, |i| unsafe { let e = mpfr_cmp_z(&p.n[i] as *const _ as P, &p.a[i] as *const _ as P); ord(e) });
+    time(l, "Float.partial_cmp_abs", p, |i| unsafe { let e = mpfr_cmpabs(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P); ord(e) });
 }
 fn run_293(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_integer", p, |i| unsafe { let e = mpfr_cmp_z(&p.n[i] as *const _ as P, &p.ia[i] as *const _ as P); ord(e) });
+    time(l, "ComparableFloat.partial_cmp", p, |i| unsafe { black_box(mpfr_total_order_p(&p.x[i] as *const _ as P, &p.x2[i] as *const _ as P)); Any });
 }
 fn run_294(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_u64", p, |i| unsafe { let e = mpfr_cmp_ui(&p.x[i] as *const _ as P, 3); ord(e) });
+    time(l, "Float.partial_cmp_natural", p, |i| unsafe { let e = mpfr_cmp_z(&p.n[i] as *const _ as P, &p.a[i] as *const _ as P); ord(e) });
 }
 fn run_295(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_i64", p, |i| unsafe { let e = mpfr_cmp_si(&p.x[i] as *const _ as P, -3); ord(e) });
+    time(l, "Float.partial_cmp_integer", p, |i| unsafe { let e = mpfr_cmp_z(&p.n[i] as *const _ as P, &p.ia[i] as *const _ as P); ord(e) });
 }
 fn run_296(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_f64", p, |i| unsafe { let e = mpfr_cmp_d(&p.x[i] as *const _ as P, p.fd[i]); ord(e) });
+    time(l, "Float.partial_cmp_u64", p, |i| unsafe { let e = mpfr_cmp_ui(&p.x[i] as *const _ as P, 3); ord(e) });
 }
 fn run_297(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.partial_cmp_f32", p, |i| unsafe { black_box(mpfr_cmp_d(&p.x[i] as *const _ as P, p.ff[i] as f64)); Any });
+    time(l, "Float.partial_cmp_i64", p, |i| unsafe { let e = mpfr_cmp_si(&p.x[i] as *const _ as P, -3); ord(e) });
 }
 fn run_298(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.pi", p, |i| unsafe { mpfr_free_cache(); let e = mpfr_const_pi(&mut o.r as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.partial_cmp_f64", p, |i| unsafe { let e = mpfr_cmp_d(&p.x[i] as *const _ as P, p.fd[i]); ord(e) });
 }
 fn run_299(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.pow", p, |i| unsafe { let e = mpfr_pow(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.partial_cmp_f32", p, |i| unsafe { black_box(mpfr_cmp_d(&p.x[i] as *const _ as P, p.ff[i] as f64)); Any });
 }
 fn run_300(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.pow_integer", p, |i| unsafe { let e = mpfr_pow_z(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.l[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.pi", p, |i| unsafe { mpfr_free_cache(); let e = mpfr_const_pi(&mut o.r as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_301(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.pow_u", p, |i| unsafe { let e = mpfr_pow_ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 1000, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.pow", p, |i| unsafe { let e = mpfr_pow(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_302(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.pow_s", p, |i| unsafe { let e = mpfr_pow_si(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, -1000, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.pow_integer", p, |i| unsafe { let e = mpfr_pow_z(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.l[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_303(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_10_of_float", p, |i| unsafe { let e = mpfr_exp10(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.pow_u", p, |i| unsafe { let e = mpfr_pow_ui(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 1000, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_304(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_10_x_minus_1", p, |i| unsafe { let e = mpfr_exp10m1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.pow_s", p, |i| unsafe { let e = mpfr_pow_si(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, -1000, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_305(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_2", p, |i| unsafe { let e = mpfr_set_ui_2exp(&mut o.r as *mut _ as P, 1, -5, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_10_of_float", p, |i| unsafe { let e = mpfr_exp10(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_306(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_2_of_float", p, |i| unsafe { let e = mpfr_exp2(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_10_x_minus_1", p, |i| unsafe { let e = mpfr_exp10m1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_307(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.power_of_2_x_minus_1", p, |i| unsafe { let e = mpfr_exp2m1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_2", p, |i| unsafe { let e = mpfr_set_ui_2exp(&mut o.r as *mut _ as P, 1, -5, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_308(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.powr", p, |i| unsafe { let e = mpfr_powr(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_2_of_float", p, |i| unsafe { let e = mpfr_exp2(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_309(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.reciprocal", p, |i| unsafe { let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.power_of_2_x_minus_1", p, |i| unsafe { let e = mpfr_exp2m1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_310(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.reciprocal_sqrt", p, |i| unsafe { let e = mpfr_rec_sqrt(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.powr", p, |i| unsafe { let e = mpfr_powr(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_311(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.round_to_integer_then", p, |i| unsafe { let e = mpfr_rint_roundeven(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.reciprocal", p, |i| unsafe { let e = mpfr_ui_div(&mut o.r as *mut _ as P, 1, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_312(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.round_to_integer_ties_away_then", p, |i| unsafe { let e = mpfr_rint_round(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.reciprocal_sqrt", p, |i| unsafe { let e = mpfr_rec_sqrt(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_313(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.round_to_integer", p, |i| unsafe { black_box(mpfr_rint(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0)); Any });
+    time(l, "Float.round_to_integer_then", p, |i| unsafe { let e = mpfr_rint_roundeven(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_314(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.round_to_integer_ties_away", p, |i| unsafe { black_box(mpfr_round(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P)); Any });
+    time(l, "Float.round_to_integer_ties_away_then", p, |i| unsafe { let e = mpfr_rint_round(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_315(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_rational", p, |i| unsafe { let e = mpfr_set_q(&mut o.r as *mut _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.round_to_integer", p, |i| unsafe { black_box(mpfr_rint(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0)); Any });
 }
 fn run_316(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.ln_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log1p(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.round_to_integer_ties_away", p, |i| unsafe { black_box(mpfr_round(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P)); Any });
 }
 fn run_317(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.ln_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.from_rational", p, |i| unsafe { let e = mpfr_set_q(&mut o.r as *mut _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_318(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_10_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log10(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.ln_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log1p(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_319(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_10_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log10p1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.ln_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_320(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log1p(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_10_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log10(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_321(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log2(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_10_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log10p1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_322(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_2_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log2p1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log1p(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_323(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log2(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_324(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_power_of_2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log2(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_2_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_log2p1(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_325(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_power_of_2_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log2p1(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_326(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.max_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_max(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_power_of_2_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log2(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_327(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.min_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_min(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_power_of_2_1_plus_x_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); mpfr_log2p1(&mut o.t1 as *mut _ as P, &mut o.t3 as *mut _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_328(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.mul_add_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_fmma(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.max_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_max(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_329(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.mul_rational", p, |i| unsafe { let e = mpfr_mul_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.min_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_min(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_330(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.mul_sub_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_fmms(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.mul_add_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_fmma(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_331(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_natural", p, |i| unsafe { let e = mpfr_set_z(&mut o.r as *mut _ as P, &p.a[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.mul_rational", p, |i| unsafe { let e = mpfr_mul_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_332(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_integer", p, |i| unsafe { let e = mpfr_set_z(&mut o.r as *mut _ as P, &p.j[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.mul_sub_mul_rational", p, |i| unsafe { mpfr_set_q(&mut o.t1 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_fmms(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &mut o.t1 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_333(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_float_prec", p, |i| unsafe { let e = mpfr_set(&mut o.rh as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.rh), ord(e)) });
+    time(l, "Float.from_natural", p, |i| unsafe { let e = mpfr_set_z(&mut o.r as *mut _ as P, &p.a[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_334(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.fmt", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 10, 0, &p.x[i] as *const _ as P, 0)); Any });
+    time(l, "Float.from_integer", p, |i| unsafe { let e = mpfr_set_z(&mut o.r as *mut _ as P, &p.j[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_335(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_decimal_string", p, |i| unsafe { black_box(mpfr_strtofr(&mut o.r as *mut _ as P, p.sx[i].as_ptr() as P, std::ptr::null_mut(), 10, 0)); Any });
+    time(l, "Float.from_float_prec", p, |i| unsafe { let e = mpfr_set(&mut o.rh as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.rh), ord(e)) });
 }
 fn run_336(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_str", p, |i| unsafe { black_box(mpfr_strtofr(&mut o.r as *mut _ as P, p.sx[i].as_ptr() as P, std::ptr::null_mut(), 10, 0)); Any });
+    time(l, "Float.fmt", p, |i| unsafe { black_box(mpfr_get_str(o.buf.as_mut_ptr() as P, &mut o.exp as *mut _ as P, 10, 0, &p.x[i] as *const _ as P, 0)); Any });
 }
 fn run_337(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.fractional_part", p, |i| unsafe { let e = mpfr_frac(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.from_decimal_string", p, |i| unsafe { black_box(mpfr_strtofr(&mut o.r as *mut _ as P, p.sx[i].as_ptr() as P, std::ptr::null_mut(), 10, 0)); Any });
 }
 fn run_338(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.integer_and_fractional_parts", p, |i| unsafe { black_box(mpfr_modf(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &p.t[i] as *const _ as P, 0)); Any });
+    time(l, "Float.from_str", p, |i| unsafe { black_box(mpfr_strtofr(&mut o.r as *mut _ as P, p.sx[i].as_ptr() as P, std::ptr::null_mut(), 10, 0)); Any });
 }
 fn run_339(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_hex_string", p, |i| unsafe { black_box(mpfr_strtofr(&mut o.r as *mut _ as P, p.hx[i].as_ptr() as P, std::ptr::null_mut(), 16, 0)); Any });
+    time(l, "Float.fractional_part", p, |i| unsafe { let e = mpfr_frac(&mut o.r as *mut _ as P, &p.t[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_340(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_f64", p, |i| unsafe { black_box(mpfr_set_d(&mut o.r as *mut _ as P, p.fd[i], 0)); Any });
+    time(l, "Float.integer_and_fractional_parts", p, |i| unsafe { black_box(mpfr_modf(&mut o.r as *mut _ as P, &mut o.s as *mut _ as P, &p.t[i] as *const _ as P, 0)); Any });
 }
 fn run_341(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.from_f32", p, |i| unsafe { black_box(mpfr_set_flt(&mut o.r as *mut _ as P, p.ff[i], 0)); Any });
+    time(l, "Float.from_hex_string", p, |i| unsafe { black_box(mpfr_strtofr(&mut o.r as *mut _ as P, p.hx[i].as_ptr() as P, std::ptr::null_mut(), 16, 0)); Any });
 }
 fn run_342(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.nan", p, |i| unsafe { black_box(mpfr_set_nan(&mut o.r as *mut _ as P)); Any });
+    time(l, "Float.from_f64", p, |i| unsafe { black_box(mpfr_set_d(&mut o.r as *mut _ as P, p.fd[i], 0)); Any });
 }
 fn run_343(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.infinity", p, |i| unsafe { black_box(mpfr_set_inf(&mut o.r as *mut _ as P, 1)); Any });
+    time(l, "Float.from_f32", p, |i| unsafe { black_box(mpfr_set_flt(&mut o.r as *mut _ as P, p.ff[i], 0)); Any });
 }
 fn run_344(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.negative_infinity", p, |i| unsafe { black_box(mpfr_set_inf(&mut o.r as *mut _ as P, -1)); Any });
+    time(l, "Float.nan", p, |i| unsafe { black_box(mpfr_set_nan(&mut o.r as *mut _ as P)); Any });
 }
 fn run_345(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.negative_zero", p, |i| unsafe { black_box(mpfr_set_zero(&mut o.r as *mut _ as P, -1)); Any });
+    time(l, "Float.infinity", p, |i| unsafe { black_box(mpfr_set_inf(&mut o.r as *mut _ as P, 1)); Any });
 }
 fn run_346(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.one", p, |i| unsafe { black_box(mpfr_set_ui(&mut o.r as *mut _ as P, 1, 0)); Fl(&o.r) });
+    time(l, "Float.negative_infinity", p, |i| unsafe { black_box(mpfr_set_inf(&mut o.r as *mut _ as P, -1)); Any });
 }
 fn run_347(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_nan", p, |i| unsafe { let e = mpfr_nan_p(&p.x[i] as *const _ as P); e != 0 });
+    time(l, "Float.negative_zero", p, |i| unsafe { black_box(mpfr_set_zero(&mut o.r as *mut _ as P, -1)); Any });
 }
 fn run_348(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_infinite", p, |i| unsafe { let e = mpfr_inf_p(&p.x[i] as *const _ as P); e != 0 });
+    time(l, "Float.one", p, |i| unsafe { black_box(mpfr_set_ui(&mut o.r as *mut _ as P, 1, 0)); Fl(&o.r) });
 }
 fn run_349(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_zero", p, |i| unsafe { let e = mpfr_zero_p(&p.x[i] as *const _ as P); e != 0 });
+    time(l, "Float.is_nan", p, |i| unsafe { let e = mpfr_nan_p(&p.x[i] as *const _ as P); e != 0 });
 }
 fn run_350(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_finite", p, |i| unsafe { let e = mpfr_number_p(&p.x[i] as *const _ as P); e != 0 });
+    time(l, "Float.is_infinite", p, |i| unsafe { let e = mpfr_inf_p(&p.x[i] as *const _ as P); e != 0 });
 }
 fn run_351(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_sign_negative", p, |i| unsafe { let e = mpfr_signbit(&p.x[i] as *const _ as P); e != 0 });
+    time(l, "Float.is_zero", p, |i| unsafe { let e = mpfr_zero_p(&p.x[i] as *const _ as P); e != 0 });
 }
 fn run_352(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.get_prec", p, |i| unsafe { black_box(mpfr_get_prec(&p.x[i] as *const _ as P)); Any });
+    time(l, "Float.is_finite", p, |i| unsafe { let e = mpfr_number_p(&p.x[i] as *const _ as P); e != 0 });
 }
 fn run_353(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.get_exponent", p, |i| unsafe { black_box(mpfr_get_exp(&p.x[i] as *const _ as P)); Any });
+    time(l, "Float.is_sign_negative", p, |i| unsafe { let e = mpfr_signbit(&p.x[i] as *const _ as P); e != 0 });
 }
 fn run_354(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.neg", p, |i| unsafe { black_box(mpfr_neg(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0)); Fl(&o.r) });
+    time(l, "Float.get_prec", p, |i| unsafe { black_box(mpfr_get_prec(&p.x[i] as *const _ as P)); Any });
 }
 fn run_355(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.ln", p, |i| unsafe { let e = mpfr_log(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.get_exponent", p, |i| unsafe { black_box(mpfr_get_exp(&p.x[i] as *const _ as P)); Any });
 }
 fn run_356(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.ln_1_plus_x", p, |i| unsafe { let e = mpfr_log1p(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.neg", p, |i| unsafe { black_box(mpfr_neg(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0)); Fl(&o.r) });
 }
 fn run_357(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.ln_2", p, |i| unsafe { mpfr_free_cache(); let e = mpfr_const_log2(&mut o.r as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.ln", p, |i| unsafe { let e = mpfr_log(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_358(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_10", p, |i| unsafe { let e = mpfr_log10(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.ln_1_plus_x", p, |i| unsafe { let e = mpfr_log1p(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_359(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_10_1_plus_x", p, |i| unsafe { let e = mpfr_log10p1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.ln_2", p, |i| unsafe { mpfr_free_cache(); let e = mpfr_const_log2(&mut o.r as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_360(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_1_plus_x", p, |i| unsafe { mpfr_log1p(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_10", p, |i| unsafe { let e = mpfr_log10(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_361(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_2", p, |i| unsafe { let e = mpfr_log2(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_10_1_plus_x", p, |i| unsafe { let e = mpfr_log10p1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_362(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_2_1_plus_x", p, |i| unsafe { let e = mpfr_log2p1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_1_plus_x", p, |i| unsafe { mpfr_log1p(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_363(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base", p, |i| unsafe { mpfr_log(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_2", p, |i| unsafe { let e = mpfr_log2(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_364(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_power_of_2", p, |i| unsafe { mpfr_log2(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_2_1_plus_x", p, |i| unsafe { let e = mpfr_log2p1(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_365(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.log_base_power_of_2_1_plus_x", p, |i| unsafe { mpfr_log2p1(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base", p, |i| unsafe { mpfr_log(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); mpfr_log_ui(&mut o.t2 as *mut _ as P, 7, 0); let e = mpfr_div(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, &mut o.t2 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_366(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.max", p, |i| unsafe { let e = mpfr_max(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_power_of_2", p, |i| unsafe { mpfr_log2(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_367(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.min", p, |i| unsafe { let e = mpfr_min(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.log_base_power_of_2_1_plus_x", p, |i| unsafe { mpfr_log2p1(&mut o.t1 as *mut _ as P, &p.x[i] as *const _ as P, 0); let e = mpfr_div_ui(&mut o.r as *mut _ as P, &mut o.t1 as *mut _ as P, 3, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_368(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.mul", p, |i| unsafe { let e = mpfr_mul(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.max", p, |i| unsafe { let e = mpfr_max(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_369(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.mul_add_mul", p, |i| unsafe { let e = mpfr_fmma(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.w[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.min", p, |i| unsafe { let e = mpfr_min(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_370(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.mul_sub_mul", p, |i| unsafe { let e = mpfr_fmms(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.w[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.mul", p, |i| unsafe { let e = mpfr_mul(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_371(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.increment", p, |i| unsafe { mpfr_set(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_nextabove(&mut o.r as *mut _ as P)); Any });
+    time(l, "Float.mul_add_mul", p, |i| unsafe { let e = mpfr_fmma(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.w[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_372(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_normal", p, |i| unsafe { let e = mpfr_regular_p(&p.x[i] as *const _ as P); e != 0 });
+    time(l, "Float.mul_sub_mul", p, |i| unsafe { let e = mpfr_fmms(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.y[i] as *const _ as P, &p.z[i] as *const _ as P, &p.w[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_373(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.one_half", p, |i| unsafe { black_box(mpfr_set_ui_2exp(&mut o.r as *mut _ as P, 1, -1, 0)); Fl(&o.r) });
+    time(l, "Float.increment", p, |i| unsafe { mpfr_set(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, 0); black_box(mpfr_nextabove(&mut o.r as *mut _ as P)); Any });
 }
 fn run_374(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.negative_one", p, |i| unsafe { black_box(mpfr_set_si(&mut o.r as *mut _ as P, -1, 0)); Fl(&o.r) });
+    time(l, "Float.is_normal", p, |i| unsafe { let e = mpfr_regular_p(&p.x[i] as *const _ as P); e != 0 });
 }
 fn run_375(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.max_finite_value_with", p, |i| unsafe { mpfr_set_inf(&mut o.r as *mut _ as P, 1); black_box(mpfr_nextbelow(&mut o.r as *mut _ as P)); Any });
+    time(l, "Float.one_half", p, |i| unsafe { black_box(mpfr_set_ui_2exp(&mut o.r as *mut _ as P, 1, -1, 0)); Fl(&o.r) });
 }
 fn run_376(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.min_positive_value", p, |i| unsafe { mpfr_set_zero(&mut o.r as *mut _ as P, 1); black_box(mpfr_nextabove(&mut o.r as *mut _ as P)); Any });
+    time(l, "Float.negative_one", p, |i| unsafe { black_box(mpfr_set_si(&mut o.r as *mut _ as P, -1, 0)); Fl(&o.r) });
 }
 fn run_377(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.get_min_prec", p, |i| unsafe { black_box(mpfr_min_prec(&p.x[i] as *const _ as P)); Any });
+    time(l, "Float.max_finite_value_with", p, |i| unsafe { mpfr_set_inf(&mut o.r as *mut _ as P, 1); black_box(mpfr_nextbelow(&mut o.r as *mut _ as P)); Any });
 }
 fn run_378(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_power_of_2", p, |i| unsafe { black_box(mpfr_min_prec(&p.x[i] as *const _ as P)); Any });
+    time(l, "Float.min_positive_value", p, |i| unsafe { mpfr_set_zero(&mut o.r as *mut _ as P, 1); black_box(mpfr_nextabove(&mut o.r as *mut _ as P)); Any });
 }
 fn run_379(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.is_integer", p, |i| unsafe { let e = mpfr_integer_p(&p.t[i] as *const _ as P); e != 0 });
+    time(l, "Float.get_min_prec", p, |i| unsafe { black_box(mpfr_min_prec(&p.x[i] as *const _ as P)); Any });
 }
 fn run_380(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.modulus", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Float.is_power_of_2", p, |i| unsafe { black_box(mpfr_min_prec(&p.x[i] as *const _ as P)); Any });
 }
 fn run_381(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.reduce", p, |i| unsafe { black_box(mpz_mod(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Float.is_integer", p, |i| unsafe { let e = mpfr_integer_p(&p.t[i] as *const _ as P); e != 0 });
 }
 fn run_382(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.add", p, |i| unsafe { mpz_add(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Modulus.modulus", p, |i| unsafe { black_box(mpz_set(&mut o.rz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_383(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.sub", p, |i| unsafe { mpz_sub(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Modulus.reduce", p, |i| unsafe { black_box(mpz_mod(&mut o.rz as *mut _ as P, &p.c[i] as *const _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_384(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.neg", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.m[i] as *const _ as P, &p.u[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Modulus.add", p, |i| unsafe { mpz_add(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_385(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.mul", p, |i| unsafe { mpz_mul(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Modulus.sub", p, |i| unsafe { mpz_sub(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_386(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.square", p, |i| unsafe { mpz_mul(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.u[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Modulus.neg", p, |i| unsafe { black_box(mpz_sub(&mut o.rz as *mut _ as P, &p.m[i] as *const _ as P, &p.u[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_387(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Modulus.inverse", p, |i| unsafe { black_box(mpz_invert(&mut o.rz as *mut _ as P, &p.u[i] as *const _ as P, &p.m[i] as *const _ as P)); Any });
+    time(l, "Modulus.mul", p, |i| unsafe { mpz_mul(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_388(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s > 16384 { return; } time(l, "Modulus.pow", p, |i| unsafe { black_box(mpz_powm(&mut o.rz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
+    time(l, "Modulus.square", p, |i| unsafe { mpz_mul(&mut o.sz as *mut _ as P, &p.u[i] as *const _ as P, &p.u[i] as *const _ as P); black_box(mpz_mod(&mut o.rz as *mut _ as P, &mut o.sz as *mut _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_389(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_add.add", p, |i| unsafe { black_box(mpn_add_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    time(l, "Modulus.inverse", p, |i| unsafe { black_box(mpz_invert(&mut o.rz as *mut _ as P, &p.u[i] as *const _ as P, &p.m[i] as *const _ as P)); Any });
 }
 fn run_390(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_add.add_in_place", p, |i| unsafe { black_box(mpn_add_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s > 16384 { return; } time(l, "Modulus.pow", p, |i| unsafe { black_box(mpz_powm(&mut o.rz as *mut _ as P, &p.u[i] as *const _ as P, &p.v[i] as *const _ as P, &p.m[i] as *const _ as P)); Nat(&o.rz) });
 }
 fn run_391(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_add.add_limb_in_place", p, |i| unsafe { black_box(mpn_add_1(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 5)); Any });
+    if p.s < 128 { return; } time(l, "limbs_add.add", p, |i| unsafe { black_box(mpn_add_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_392(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_cmp.cmp_same_length", p, |i| unsafe { let e = mpn_cmp(p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64); ord(e) });
+    if p.s < 128 { return; } time(l, "limbs_add.add_in_place", p, |i| unsafe { black_box(mpn_add_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_393(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_cmp.all_zero", p, |i| unsafe { let e = mpn_zero_p(p.lz[i].as_ptr() as P, p.la[i].len() as i64); e != 0 });
+    if p.s < 128 { return; } time(l, "limbs_add.add_limb_in_place", p, |i| unsafe { black_box(mpn_add_1(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 5)); Any });
 }
 fn run_394(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_mul.mul_limb", p, |i| unsafe { black_box(mpn_mul_1(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 0x9e3779b97f4a7c15u64 as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_cmp.cmp_same_length", p, |i| unsafe { let e = mpn_cmp(p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64); ord(e) });
 }
 fn run_395(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_mul.add_mul_limb_at", p, |i| unsafe { mpn_copyi(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64); black_box(mpn_addmul_1(o.l0.as_mut_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64, 0x9e3779b97f4a7c15u64 as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_cmp.all_zero", p, |i| unsafe { let e = mpn_zero_p(p.lz[i].as_ptr() as P, p.la[i].len() as i64); e != 0 });
 }
 fn run_396(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_mul.sub_mul_limb_at", p, |i| unsafe { mpn_copyi(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64); black_box(mpn_submul_1(o.l0.as_mut_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64, 0x9e3779b97f4a7c15u64 as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_mul.mul_limb", p, |i| unsafe { black_box(mpn_mul_1(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 0x9e3779b97f4a7c15u64 as i64)); Any });
 }
 fn run_397(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s > 65536 { return; } if p.s < 128 { return; } time(l, "limbs_mul.mul", p, |i| unsafe { black_box(mpn_mul_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_mul.add_mul_limb_at", p, |i| unsafe { mpn_copyi(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64); black_box(mpn_addmul_1(o.l0.as_mut_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64, 0x9e3779b97f4a7c15u64 as i64)); Any });
 }
 fn run_398(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s > 65536 { return; } if p.s < 128 { return; } time(l, "limbs_mul.square", p, |i| unsafe { black_box(mpn_sqr(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_mul.sub_mul_limb_at", p, |i| unsafe { mpn_copyi(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64); black_box(mpn_submul_1(o.l0.as_mut_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64, 0x9e3779b97f4a7c15u64 as i64)); Any });
 }
 fn run_399(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_product.mul", p, |i| unsafe { black_box(mpn_mul_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s > 65536 { return; } if p.s < 128 { return; } time(l, "limbs_mul.mul", p, |i| unsafe { black_box(mpn_mul_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_400(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_product.square", p, |i| unsafe { black_box(mpn_sqr(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s > 65536 { return; } if p.s < 128 { return; } time(l, "limbs_mul.square", p, |i| unsafe { black_box(mpn_sqr(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_401(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_div.div_mod_limb", p, |i| unsafe { black_box(mpn_divrem_1(o.l0.as_mut_ptr() as P, 0, p.la[i].as_ptr() as P, p.la[i].len() as i64, 1000000007)); Any });
+    if p.s < 128 { return; } time(l, "limbs_product.mul", p, |i| unsafe { black_box(mpn_mul_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_402(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s > 65536 { return; } if p.s < 128 { return; } time(l, "limbs_div.div_mod", p, |i| unsafe { black_box(mpn_tdiv_qr(o.l0.as_mut_ptr() as P, o.l1.as_mut_ptr() as P, 0, p.lc[i].as_ptr() as P, p.lc[i].len() as i64, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_product.square", p, |i| unsafe { black_box(mpn_sqr(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_403(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_quotient.div_mod", p, |i| unsafe { black_box(mpn_tdiv_qr(o.l0.as_mut_ptr() as P, o.l1.as_mut_ptr() as P, 0, p.lc[i].as_ptr() as P, p.lc[i].len() as i64, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_div.div_mod_limb", p, |i| unsafe { black_box(mpn_divrem_1(o.l0.as_mut_ptr() as P, 0, p.la[i].as_ptr() as P, p.la[i].len() as i64, 1000000007)); Any });
 }
 fn run_404(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_shift.shl", p, |i| unsafe { black_box(mpn_lshift(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 37)); Any });
+    if p.s > 65536 { return; } if p.s < 128 { return; } time(l, "limbs_div.div_mod", p, |i| unsafe { black_box(mpn_tdiv_qr(o.l0.as_mut_ptr() as P, o.l1.as_mut_ptr() as P, 0, p.lc[i].as_ptr() as P, p.lc[i].len() as i64, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_405(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_shift.shr", p, |i| unsafe { black_box(mpn_rshift(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 37)); Any });
+    if p.s < 128 { return; } time(l, "limbs_quotient.div_mod", p, |i| unsafe { black_box(mpn_tdiv_qr(o.l0.as_mut_ptr() as P, o.l1.as_mut_ptr() as P, 0, p.lc[i].as_ptr() as P, p.lc[i].len() as i64, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_406(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_logic.and", p, |i| unsafe { black_box(mpn_and_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_shift.shl", p, |i| unsafe { black_box(mpn_lshift(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 37)); Any });
 }
 fn run_407(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_logic.or", p, |i| unsafe { black_box(mpn_ior_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_shift.shr", p, |i| unsafe { black_box(mpn_rshift(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.la[i].len() as i64, 37)); Any });
 }
 fn run_408(l: &Plan, p: &Pool, o: &mut Out) {
-    if p.s < 128 { return; } time(l, "limbs_logic.xor", p, |i| unsafe { black_box(mpn_xor_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+    if p.s < 128 { return; } time(l, "limbs_logic.and", p, |i| unsafe { black_box(mpn_and_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
 }
 fn run_409(l: &Plan, p: &Pool, o: &mut Out) {
+    if p.s < 128 { return; } time(l, "limbs_logic.or", p, |i| unsafe { black_box(mpn_ior_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+}
+fn run_410(l: &Plan, p: &Pool, o: &mut Out) {
+    if p.s < 128 { return; } time(l, "limbs_logic.xor", p, |i| unsafe { black_box(mpn_xor_n(o.l0.as_mut_ptr() as P, p.la[i].as_ptr() as P, p.lb[i].as_ptr() as P, p.la[i].len() as i64)); Any });
+}
+fn run_411(l: &Plan, p: &Pool, o: &mut Out) {
     if p.s < 128 { return; } time(l, "limbs_sqrt.floor_sqrt_rem", p, |i| unsafe { black_box(mpn_sqrtrem(o.l0.as_mut_ptr() as P, o.l1.as_mut_ptr() as P, p.lc[i].as_ptr() as P, p.lc[i].len() as i64)); Any });
 }
 
@@ -2085,4 +2093,6 @@ fn run(l: &Plan, p: &Pool, o: &mut Out) {
     run_407(l, p, o);
     run_408(l, p, o);
     run_409(l, p, o);
+    run_410(l, p, o);
+    run_411(l, p, o);
 }

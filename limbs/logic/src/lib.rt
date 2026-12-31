@@ -22,90 +22,216 @@ pub fn and(xs: &[u64], ys: &[u64]) -> Vec<u64>
     out
 }
 
-/// The bitwise `or`, as limbs: as many as the longer input has.
+/// The bitwise `or`, as limbs: as many as the longer input has. A copy of the longer, with the
+/// shorter combined in.
 #[total]
 pub fn or(xs: &[u64], ys: &[u64]) -> Vec<u64>
     ensures { value result ≡ bit_or (value xs.now) (value ys.now) }
 {
-    let n = if xs.len() < ys.len() { ys.len() } else { xs.len() };
-    let mut out = Vec::with_capacity(n);
-    let mut i = 0;
-    while i < n {
-        let x = if i < xs.len() { xs[i] } else { 0 };
-        let y = if i < ys.len() { ys[i] } else { 0 };
-        out.push(x | y);
-        i += 1;
+    if xs.len() < ys.len() {
+        let mut out = Vec::with_capacity(ys.len());
+        out.extend_from_slice(ys);
+        or_in_place(&mut out, xs);
+        out
+    } else {
+        let mut out = Vec::with_capacity(xs.len());
+        out.extend_from_slice(xs);
+        or_in_place(&mut out, ys);
+        out
     }
-    out
 }
 
-/// The bitwise `xor`, as limbs: as many as the longer input has.
+/// The bitwise `xor`, as limbs: as many as the longer input has. A copy of the longer, with the
+/// shorter combined in.
 #[total]
 pub fn xor(xs: &[u64], ys: &[u64]) -> Vec<u64>
     ensures { value result ≡ bit_xor (value xs.now) (value ys.now) }
 {
-    let n = if xs.len() < ys.len() { ys.len() } else { xs.len() };
-    let mut out = Vec::with_capacity(n);
-    let mut i = 0;
-    while i < n {
-        let x = if i < xs.len() { xs[i] } else { 0 };
-        let y = if i < ys.len() { ys[i] } else { 0 };
-        out.push(x ^ y);
-        i += 1;
+    if xs.len() < ys.len() {
+        let mut out = Vec::with_capacity(ys.len());
+        out.extend_from_slice(ys);
+        xor_in_place(&mut out, xs);
+        out
+    } else {
+        let mut out = Vec::with_capacity(xs.len());
+        out.extend_from_slice(xs);
+        xor_in_place(&mut out, ys);
+        out
     }
-    out
 }
 
-/// The bitwise `and`, in place: `xs` is cut to the shorter length, then each limb is masked.
+// The four loops below combine `xs` with `ys`, or with `ys - 1` if `less` is `true`: the bits that two's complement flips
+// in the negative number of magnitude `ys`. The borrow of the 1 runs up to the lowest limb of `ys` that isn't 0, and the
+// limbs above that one are taken as they are, by a loop that the compiler makes vectors of.
+
+/// The bitwise `and`.
 #[total]
-pub fn and_in_place(xs: &mut Vec<u64>, ys: &[u64])
-    ensures { value xs.new ≡ bit_and (value xs.old) (value ys.now) }
+fn and_limbs(xs: &mut [u64], ys: &[u64], less: bool)
+    requires short { length xs.old ≤ length ys.now }
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ bit_and (value xs.old) (value ys.now - cond less 1 0) }
+{
+    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() };
+    let mut borrow = less;
+    let mut i = 0;
+    while borrow && i < n {
+        let x = xs[i];
+        let (y, next) = ys[i].overflowing_sub(1);
+        xs[i] = x & y;
+        borrow = next;
+        i += 1;
+    }
+    'rest: while i < n {
+        let x = xs[i];
+        let y = ys[i];
+        xs[i] = x & y;
+        i += 1;
+    }
+}
+
+/// The bitwise `or`.
+#[total]
+fn or_limbs(xs: &mut [u64], ys: &[u64], less: bool)
+    requires short { length ys.now ≤ length xs.old }
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ bit_or (value xs.old) (value ys.now - cond less 1 0) }
+{
+    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() };
+    let mut borrow = less;
+    let mut i = 0;
+    while borrow && i < n {
+        let x = xs[i];
+        let (y, next) = ys[i].overflowing_sub(1);
+        xs[i] = x | y;
+        borrow = next;
+        i += 1;
+    }
+    'rest: while i < n {
+        let x = xs[i];
+        let y = ys[i];
+        xs[i] = x | y;
+        i += 1;
+    }
+}
+
+/// The bitwise `xor`.
+#[total]
+fn xor_limbs(xs: &mut [u64], ys: &[u64], less: bool)
+    requires short { length ys.now ≤ length xs.old }
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ bit_xor (value xs.old) (value ys.now - cond less 1 0) }
+{
+    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() };
+    let mut borrow = less;
+    let mut i = 0;
+    while borrow && i < n {
+        let x = xs[i];
+        let (y, next) = ys[i].overflowing_sub(1);
+        xs[i] = x ^ y;
+        borrow = next;
+        i += 1;
+    }
+    'rest: while i < n {
+        let x = xs[i];
+        let y = ys[i];
+        xs[i] = x ^ y;
+        i += 1;
+    }
+}
+
+/// The bits of `xs` that the other lacks.
+#[total]
+fn and_not_limbs(xs: &mut [u64], ys: &[u64], less: bool)
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ specs.and_not (value xs.old) (value ys.now - cond less 1 0) }
+{
+    let n = if xs.len() < ys.len() { xs.len() } else { ys.len() };
+    let mut borrow = less;
+    let mut i = 0;
+    while borrow && i < n {
+        let x = xs[i];
+        let (y, next) = ys[i].overflowing_sub(1);
+        xs[i] = x ^ (x & y);
+        borrow = next;
+        i += 1;
+    }
+    'rest: while i < n {
+        let x = xs[i];
+        let y = ys[i];
+        xs[i] = x ^ (x & y);
+        i += 1;
+    }
+}
+
+/// The bitwise `and` with `ys`, or with `ys - 1` if `less` is `true`, in place. `xs` is cut to the shorter
+/// length first.
+#[total]
+pub fn and_less_in_place(xs: &mut Vec<u64>, ys: &[u64], less: bool)
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ bit_and (value xs.old) (value ys.now - cond less 1 0) }
 {
     if xs.len() > ys.len() {
         xs.truncate(ys.len());
     }
-    let n = xs.len();
-    let mut i = 0;
-    while i < n {
-        let x = xs[i];
-        xs[i] = x & ys[i];
-        i += 1;
-    }
+    and_limbs(xs, ys, less);
 }
 
-/// The bitwise `or`, in place: `xs` grows with zeros to the length of `ys` if it is shorter, and
-/// only the limbs that `ys` has are touched.
+/// The bitwise `and`, in place.
+#[total]
+pub fn and_in_place(xs: &mut Vec<u64>, ys: &[u64])
+    ensures { value xs.new ≡ bit_and (value xs.old) (value ys.now) }
+{
+    and_less_in_place(xs, ys, false)
+}
+
+/// The bitwise `or` with `ys`, or with `ys - 1` if `less` is `true`, in place. `xs` grows with zeros
+/// to the length of `ys` if it is shorter, and only the limbs that `ys` has are touched.
+#[total]
+pub fn or_less_in_place(xs: &mut Vec<u64>, ys: &[u64], less: bool)
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ bit_or (value xs.old) (value ys.now - cond less 1 0) }
+{
+    if xs.len() < ys.len() {
+        xs.resize_with_copies(ys.len(), 0);
+    }
+    or_limbs(xs, ys, less);
+}
+
+/// The bitwise `or`, in place.
 #[total]
 pub fn or_in_place(xs: &mut Vec<u64>, ys: &[u64])
     ensures { value xs.new ≡ bit_or (value xs.old) (value ys.now) }
 {
-    if xs.len() < ys.len() {
-        xs.resize_with_copies(ys.len(), 0);
-    }
-    let m = ys.len();
-    let mut i = 0;
-    while i < m {
-        let x = xs[i];
-        xs[i] = x | ys[i];
-        i += 1;
-    }
+    or_less_in_place(xs, ys, false)
 }
 
-/// The bitwise `xor`, in place, as `or_in_place`.
+/// The bitwise `xor` with `ys`, or with `ys - 1` if `less` is `true`, in place. As `or_less_in_place`.
 #[total]
-pub fn xor_in_place(xs: &mut Vec<u64>, ys: &[u64])
-    ensures { value xs.new ≡ bit_xor (value xs.old) (value ys.now) }
+pub fn xor_less_in_place(xs: &mut Vec<u64>, ys: &[u64], less: bool)
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ bit_xor (value xs.old) (value ys.now - cond less 1 0) }
 {
     if xs.len() < ys.len() {
         xs.resize_with_copies(ys.len(), 0);
     }
-    let m = ys.len();
-    let mut i = 0;
-    while i < m {
-        let x = xs[i];
-        xs[i] = x ^ ys[i];
-        i += 1;
-    }
+    xor_limbs(xs, ys, less);
+}
+
+/// The bitwise `xor`, in place.
+#[total]
+pub fn xor_in_place(xs: &mut Vec<u64>, ys: &[u64])
+    ensures { value xs.new ≡ bit_xor (value xs.old) (value ys.now) }
+{
+    xor_less_in_place(xs, ys, false)
+}
+
+/// The bits of `xs` that `ys` lacks, or that `ys - 1` lacks if `less` is `true`, in place.
+#[total]
+pub fn and_not_in_place(xs: &mut [u64], ys: &[u64], less: bool)
+    requires one { less ≡ true → 1 ≤ value ys.now }
+    ensures { value xs.new ≡ specs.and_not (value xs.old) (value ys.now - cond less 1 0) }
+{
+    and_not_limbs(xs, ys, less)
 }
 
 /// Sets bit `index`, in place: one limb changes, and `xs` grows with zeros if it is too short.

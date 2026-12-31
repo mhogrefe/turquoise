@@ -139,6 +139,7 @@ NUMBERS = {
     "Natural checked_sub(Natural)": ("hi lo", "z: mpz_sub(rz, hi, lo)"),
     "Natural saturating_sub(Natural)": ("hi lo", "z: mpz_sub(rz, hi, lo)"),
     "Natural sub(Natural)": ("hi lo", "z: mpz_sub(rz, hi, lo)"),
+    "Natural increment()": ("a", "z: mpz_add_ui(rz, a, 1)"), "Natural decrement()": ("a", "z: mpz_sub_ui(rz, a, 1)"),
     "Natural shl(u128)": ("a 37", "z: mpz_mul_2exp(rz, a, 37)"), "Natural shr(u128)": ("a 37", "z: mpz_tdiv_q_2exp(rz, a, 37)"),
     "Natural shl(i128)": ("a 37", "z: mpz_mul_2exp(rz, a, 37)"), "Natural shr(i128)": ("a 37", "z: mpz_tdiv_q_2exp(rz, a, 37)"),
     "Natural get_bit(u64)": ("a HS", "b: mpz_tstbit(a, HS)"),

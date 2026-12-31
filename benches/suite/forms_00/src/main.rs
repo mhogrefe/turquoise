@@ -45,31 +45,31 @@ fn run_4(o: Plan<'_>, p: &Pool) {
 }
 
 fn run_5(o: Plan<'_>, p: &Pool) {
-    time(o, "Natural.checked_sub:vv", p, |i: usize| { p.hi[i].clone().checked_sub(p.lo[i].clone()) });
-}
-
-fn run_6(o: Plan<'_>, p: &Pool) {
-    time(o, "Natural.saturating_sub:vv", p, |i: usize| { p.hi[i].clone().saturating_sub(p.lo[i].clone()) });
-}
-
-fn run_7(o: Plan<'_>, p: &Pool) {
     time(o, "Natural.sub:vv", p, |i: usize| { p.hi[i].clone().sub(p.lo[i].clone()) });
 }
 
-fn run_8(o: Plan<'_>, p: &Pool) {
+fn run_6(o: Plan<'_>, p: &Pool) {
     time(o, "Natural.sub:vr", p, |i: usize| { p.hi[i].clone().sub(&p.lo[i]) });
 }
 
-fn run_9(o: Plan<'_>, p: &Pool) {
+fn run_7(o: Plan<'_>, p: &Pool) {
     time(o, "Natural.sub:rv", p, |i: usize| { (&p.hi[i]).sub(p.lo[i].clone()) });
 }
 
-fn run_10(o: Plan<'_>, p: &Pool) {
+fn run_8(o: Plan<'_>, p: &Pool) {
     time(o, "Natural.sub_assign:rv", p, |i: usize| { { let mut r = p.hi[i].clone(); let o = r.sub_assign(p.lo[i].clone()); (o, r) } });
 }
 
-fn run_11(o: Plan<'_>, p: &Pool) {
+fn run_9(o: Plan<'_>, p: &Pool) {
     time(o, "Natural.sub_assign:rr", p, |i: usize| { { let mut r = p.hi[i].clone(); let o = r.sub_assign(&p.lo[i]); (o, r) } });
+}
+
+fn run_10(o: Plan<'_>, p: &Pool) {
+    time(o, "Natural.checked_sub:vv", p, |i: usize| { p.hi[i].clone().checked_sub(p.lo[i].clone()) });
+}
+
+fn run_11(o: Plan<'_>, p: &Pool) {
+    time(o, "Natural.saturating_sub:vv", p, |i: usize| { p.hi[i].clone().saturating_sub(p.lo[i].clone()) });
 }
 
 fn run_12(o: Plan<'_>, p: &Pool) {

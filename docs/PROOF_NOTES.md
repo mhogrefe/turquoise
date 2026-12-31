@@ -2864,3 +2864,15 @@ the Toom-3 notes:
 - **Compare powers of 2 by contradiction.** From `A 2^X < B 2^Y` and `X + u = Y + v` follows `A 2^v < B 2^u` (`cancel` in `lemmas/Numbers.antt`), also where the exponents go up on one side and down
   on the other. Multiplying the negation by `2^Y` avoids every subtraction.
 - **Turn a new case into a function that is proved already.** `x` against `a / 2^j` is `x 2^j` against `a`, so `cmp_limbs` serves with another exponent, and its proof wasn't touched.
+
+## Linear operations in one buffer (2026-12-31)
+
+- **Copy, then use the kernel that is proved.** `a + b` as a copy of the longer number and a sum in place needs no new kernel and no zeroed output, and its proof is the one for the sum in place.
+- **A kernel's contract has to bound its carry.** `add_into` returned a carry that was 0 or 1, but promised only the equation, from which the bound doesn't follow without the sizes of the limbs. The bound
+  was provable inside with one lemma, and every caller needs it.
+- **Two loops for a borrow.** The second operand less 1 differs from the operand only up to its first limb that isn't 0. With the borrow in a loop of its own the other loop is vectorized. The invariant says what
+  the borrow still owes, and the lemmas on the bits split both numbers at the limb where it ends.
+- **Cut both slices to one length first.** `let n = min(xs.len(), ys.len())` and slices of that length let the compiler drop the bounds checks.
+- **A step gets a new name when another call comes before it.** After `deref_mut` was called once more in a function, the facts of the later one moved to `deref_mut-2`, and the answers that cited it broke.
+- **Symmetric operations need their laws.** Which operand is copied depends on the lengths, so the proof for references is one line with `int_and_comm`, `int_or_comm` or `int_xor_comm`.
+- **`omega` between two `∙` has no statement.** State the equation in a typed `let` first.

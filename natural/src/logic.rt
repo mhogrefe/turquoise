@@ -10,7 +10,7 @@ use crate::Natural;
 /// `$Op` and `$OpAssign` through the limb functions `$limbs` and `$in_place`, with `$bit` their
 /// meaning on ℕ. The forms that take a `Large` number by value work in its own limbs.
 macro_rules! logic {
-    ($Op:ident $op:ident $OpAssign:ident $op_assign:ident $limbs:path, $in_place:path, $bit:path) => {
+    ($Op:ident $op:ident $OpAssign:ident $op_assign:ident $op_less:ident $sign:tt $limbs:path, $in_place:path, $less_in_place:path, $bit:path) => {
         impl<'a, 'b> $Op<&'b Natural> for &'a Natural {
             type Output = Natural;
 
@@ -20,7 +20,7 @@ macro_rules! logic {
             fn $op(self, other: &'b Natural) -> Natural {
                 match self {
                     Natural::Small(x) => match other {
-                        Natural::Small(y) => Natural::from_owned_limbs_asc($limbs(&[*x], &[*y])),
+                        Natural::Small(y) => Natural::Small(*x $sign *y),
                         Natural::Large { limbs: ys, .. } => Natural::from_owned_limbs_asc($limbs(&[*x], ys)),
                     },
                     Natural::Large { limbs: xs, .. } => match other {
@@ -76,6 +76,37 @@ macro_rules! logic {
             }
         }
 
+        impl Natural {
+            /// The operation with `other`, or with `other - 1` if `less` is `true`, in this number's own limbs. For
+            /// `Integer`, whose negative numbers have the bits of the magnitude less 1, flipped.
+            #[total]
+            pub fn $op_less(self, other: &Natural, less: bool) -> Natural
+                requires { less ≡ true → 1 ≤ other.now }
+                ensures { result ≡ $bit self (other.now - cond less 1 0) }
+            {
+                match self {
+                    Natural::Small(x) => match other {
+                        Natural::Small(y) => {
+                            let y = if less { *y - 1 } else { *y };
+                            Natural::Small(x $sign y)
+                        }
+                        Natural::Large { limbs: ys, .. } => {
+                            let mut limbs = vec![x];
+                            $less_in_place(&mut limbs, ys, less);
+                            Natural::from_owned_limbs_asc(limbs)
+                        }
+                    },
+                    Natural::Large { mut limbs, .. } => {
+                        match other {
+                            Natural::Small(y) => $less_in_place(&mut limbs, &[*y], less),
+                            Natural::Large { limbs: ys, .. } => $less_in_place(&mut limbs, ys, less),
+                        }
+                        Natural::from_owned_limbs_asc(limbs)
+                    }
+                }
+            }
+        }
+
         impl $OpAssign<Natural> for Natural {
             ghost gives = { λ before b after. after ≡ $bit before b };
 
@@ -98,6 +129,34 @@ macro_rules! logic {
     };
 }
 
-logic!(BitAnd bitand BitAndAssign bitand_assign limbs_logic::and, limbs_logic::and_in_place, specs::Logic::and);
-logic!(BitOr bitor BitOrAssign bitor_assign limbs_logic::or, limbs_logic::or_in_place, specs::Logic::or);
-logic!(BitXor bitxor BitXorAssign bitxor_assign limbs_logic::xor, limbs_logic::xor_in_place, specs::Logic::xor);
+logic!(BitAnd bitand BitAndAssign bitand_assign bitand_less & limbs_logic::and, limbs_logic::and_in_place, limbs_logic::and_less_in_place, specs::Logic::and);
+logic!(BitOr bitor BitOrAssign bitor_assign bitor_less | limbs_logic::or, limbs_logic::or_in_place, limbs_logic::or_less_in_place, specs::Logic::or);
+logic!(BitXor bitxor BitXorAssign bitxor_assign bitxor_less ^ limbs_logic::xor, limbs_logic::xor_in_place, limbs_logic::xor_less_in_place, specs::Logic::xor);
+
+impl Natural {
+    /// The bits of this number that `other` lacks, or that `other - 1` lacks if `less` is `true`, in this number's own
+    /// limbs. For `Integer`, as `bitand_less`.
+    #[total]
+    pub fn and_not_less(self, other: &Natural, less: bool) -> Natural
+        requires { less ≡ true → 1 ≤ other.now }
+        ensures { result ≡ specs.Logic.and_not self (other.now - cond less 1 0) }
+    {
+        match self {
+            Natural::Small(x) => {
+                let y = match other {
+                    Natural::Small(y) => *y,
+                    Natural::Large { limbs: ys, .. } => ys[0],
+                };
+                let y = if less { y.wrapping_sub(1) } else { y };
+                Natural::Small(x ^ (x & y))
+            }
+            Natural::Large { mut limbs, .. } => {
+                match other {
+                    Natural::Small(y) => limbs_logic::and_not_in_place(&mut limbs, &[*y], less),
+                    Natural::Large { limbs: ys, .. } => limbs_logic::and_not_in_place(&mut limbs, ys, less),
+                }
+                Natural::from_owned_limbs_asc(limbs)
+            }
+        }
+    }
+}

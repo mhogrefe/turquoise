@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Bitwise logic on `Integer` in two's complement, whose meaning is `specs.Logic`. A negative
-//! integer of magnitude `m` has the bits of `m - 1` flipped, so each operation is one or two
-//! operations on `Natural`s, by De Morgan's laws.
+//! integer of magnitude `m` has the bits of `m - 1` flipped, so each operation is one on `Natural`s, by
+//! De Morgan's laws, with 1 subtracted before and added after where a sign asks for it, all in one buffer.
 
-use base::arithmetic::SaturatingSub;
 use core::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not};
 
 use natural::Natural;
@@ -14,43 +13,87 @@ use crate::Integer;
 
 ghost { from RattleIntegers.Integer use negsuc };
 
-/// The bits of `a` that `b` lacks.
-#[total]
-fn and_not(a: &Natural, b: &Natural) -> Natural
-    ensures { result ≡ specs.Logic.and_not a.now b.now }
-{
-    a ^ &(a & b)
-}
-
-/// `m - 1`: for a negative integer of magnitude `m`, the bits that two's complement flips.
-#[total]
-fn flipped(m: &Natural) -> Natural
-    ensures { result ≡ m.now - 1 }
-{
-    m.saturating_sub(&Natural::Small(1))
-}
-
 /// The negative integer whose flipped bits are `n`, that is `-n - 1`.
 #[total]
 fn negsuc(n: Natural) -> Integer
     ensures { result ≡ negsuc n }
 {
-    Integer::from_sign_and_abs(false, n + Natural::Small(1))
+    Integer { sign: false, abs: n.increment() }
 }
 
 impl Integer {
+    /// The `and`, in the buffer of `self`, except for a negative `self` and an `other` that isn't: that answer has the
+    /// length of `other`, so `other` is copied.
+    #[total]
+    fn and_taking(self, other: &Integer) -> Integer
+        ensures { result ≡ specs.Logic.int_and self other.now }
+    {
+        if self.sign {
+            if other.sign {
+                Integer::from(self.abs & &other.abs)
+            } else {
+                Integer::from(self.abs.and_not_less(&other.abs, true))
+            }
+        } else if other.sign {
+            Integer::from(other.abs.clone().and_not_less(&self.abs, true))
+        } else {
+            negsuc(self.abs.decrement().bitor_less(&other.abs, true))
+        }
+    }
+
+    /// The `or`, in the buffer of `self`, except for a negative `other` and a `self` that isn't.
+    #[total]
+    fn or_taking(self, other: &Integer) -> Integer
+        ensures { result ≡ specs.Logic.int_or self other.now }
+    {
+        if self.sign {
+            if other.sign {
+                Integer::from(self.abs | &other.abs)
+            } else {
+                negsuc(other.abs.clone().decrement().and_not_less(&self.abs, false))
+            }
+        } else if other.sign {
+            negsuc(self.abs.decrement().and_not_less(&other.abs, false))
+        } else {
+            negsuc(self.abs.decrement().bitand_less(&other.abs, true))
+        }
+    }
+
+    /// The `xor`, in the buffer of `self`.
+    #[total]
+    fn xor_taking(self, other: &Integer) -> Integer
+        ensures { result ≡ specs.Logic.int_xor self other.now }
+    {
+        if self.sign {
+            if other.sign {
+                Integer::from(self.abs ^ &other.abs)
+            } else {
+                negsuc(self.abs.bitxor_less(&other.abs, true))
+            }
+        } else if other.sign {
+            negsuc(self.abs.decrement() ^ &other.abs)
+        } else {
+            Integer::from(self.abs.decrement().bitxor_less(&other.abs, true))
+        }
+    }
+
+    // By reference, one operand is copied and the answer made in the copy: the one whose length the answer has, or the
+    // longer.
+
     #[total]
     fn and_ref(&self, other: &Integer) -> Integer
         ensures { result ≡ specs.Logic.int_and self.now other.now }
     {
-        if self.sign && other.sign {
-            Integer::from(&self.abs & &other.abs)
-        } else if self.sign {
-            Integer::from(and_not(&self.abs, &flipped(&other.abs)))
-        } else if other.sign {
-            Integer::from(and_not(&other.abs, &flipped(&self.abs)))
+        if self.sign {
+            if other.sign {
+                Integer::from(&self.abs & &other.abs)
+            } else {
+                self.clone().and_taking(other)
+            }
+        } else if other.sign || self.abs < other.abs {
+            other.clone().and_taking(self)
         } else {
-            negsuc(&flipped(&self.abs) | &flipped(&other.abs))
+            self.clone().and_taking(other)
         }
     }
 
@@ -58,14 +101,16 @@ impl Integer {
     fn or_ref(&self, other: &Integer) -> Integer
         ensures { result ≡ specs.Logic.int_or self.now other.now }
     {
-        if self.sign && other.sign {
-            Integer::from(&self.abs | &other.abs)
-        } else if self.sign {
-            negsuc(and_not(&flipped(&other.abs), &self.abs))
-        } else if other.sign {
-            negsuc(and_not(&flipped(&self.abs), &other.abs))
+        if self.sign {
+            if other.sign {
+                Integer::from(&self.abs | &other.abs)
+            } else {
+                other.clone().or_taking(self)
+            }
+        } else if other.sign || self.abs < other.abs {
+            self.clone().or_taking(other)
         } else {
-            negsuc(&flipped(&self.abs) & &flipped(&other.abs))
+            other.clone().or_taking(self)
         }
     }
 
@@ -73,32 +118,28 @@ impl Integer {
     fn xor_ref(&self, other: &Integer) -> Integer
         ensures { result ≡ specs.Logic.int_xor self.now other.now }
     {
-        if self.sign && other.sign {
-            Integer::from(&self.abs ^ &other.abs)
-        } else if self.sign {
-            negsuc(&self.abs ^ &flipped(&other.abs))
-        } else if other.sign {
-            negsuc(&flipped(&self.abs) ^ &other.abs)
+        if self.abs < other.abs {
+            other.clone().xor_taking(self)
         } else {
-            Integer::from(&flipped(&self.abs) ^ &flipped(&other.abs))
+            self.clone().xor_taking(other)
         }
     }
 
     #[total]
-    fn not_ref(&self) -> Integer
-        ensures { result ≡ specs.Logic.int_not self.now }
+    fn not_taking(self) -> Integer
+        ensures { result ≡ specs.Logic.int_not self }
     {
         if self.sign {
-            negsuc(self.abs.clone())
+            negsuc(self.abs)
         } else {
-            Integer::from(flipped(&self.abs))
+            Integer::from(self.abs.decrement())
         }
     }
 }
 
 /// `$Trait` by reference and by value, and `$Assign`, whose meaning is `$spec`.
 macro_rules! logic {
-    ($Trait:ident $method:ident $Assign:ident $assign:ident $inner:ident, $spec:path) => {
+    ($Trait:ident $method:ident $Assign:ident $assign:ident $inner:ident $taking:ident, $spec:path) => {
         impl<'a, 'b> $Trait<&'b Integer> for &'a Integer {
             type Output = Integer;
 
@@ -117,7 +158,7 @@ macro_rules! logic {
 
             #[total]
             fn $method(self, other: Integer) -> Integer {
-                self.$inner(&other)
+                self.$taking(&other)
             }
         }
 
@@ -126,7 +167,8 @@ macro_rules! logic {
 
             #[total]
             fn $assign(&mut self, other: &'a Integer) {
-                *self = self.$inner(other);
+                let a = core::mem::replace(self, Integer::from(Natural::Small(0)));
+                *self = a.$taking(other);
             }
         }
 
@@ -135,15 +177,16 @@ macro_rules! logic {
 
             #[total]
             fn $assign(&mut self, other: Integer) {
-                *self = self.$inner(&other);
+                let a = core::mem::replace(self, Integer::from(Natural::Small(0)));
+                *self = a.$taking(&other);
             }
         }
     };
 }
 
-logic!(BitAnd bitand BitAndAssign bitand_assign and_ref, specs::Logic::int_and);
-logic!(BitOr bitor BitOrAssign bitor_assign or_ref, specs::Logic::int_or);
-logic!(BitXor bitxor BitXorAssign bitxor_assign xor_ref, specs::Logic::int_xor);
+logic!(BitAnd bitand BitAndAssign bitand_assign and_ref and_taking, specs::Logic::int_and);
+logic!(BitOr bitor BitOrAssign bitor_assign or_ref or_taking, specs::Logic::int_or);
+logic!(BitXor bitxor BitXorAssign bitxor_assign xor_ref xor_taking, specs::Logic::int_xor);
 
 impl<'a> Not for &'a Integer {
     type Output = Integer;
@@ -152,7 +195,7 @@ impl<'a> Not for &'a Integer {
 
     #[total]
     fn not(self) -> Integer {
-        self.not_ref()
+        self.clone().not_taking()
     }
 }
 
@@ -163,6 +206,6 @@ impl Not for Integer {
 
     #[total]
     fn not(self) -> Integer {
-        self.not_ref()
+        self.not_taking()
     }
 }

@@ -27,8 +27,8 @@ The other folders hold older benchmarks of single functions, mostly to compare a
   rounded, as Turquoise's is.
 
 Machine: Intel Xeon Platinum 8481C at 2.70 GHz, one core of a virtual machine, Ubuntu 24.04. GMP 6.3.0 and MPFR 4.2.1 are
-Ubuntu's packages, which pick GMP's assembly for the processor at run time. Turquoise is built with `-O3`, and its transform and
-its products use AVX2, `mulx` and carry chains written in assembly.
+Ubuntu's packages, which pick GMP's assembly for the processor at run time. Turquoise is built with `-O3`. Its transform
+and its products use AVX2, `mulx` and carry chains written in assembly, and integer sums and differences from 4 limbs up use the carry chains.
 
 ## Running it
 

@@ -8,7 +8,8 @@
 
 ghost { from Rattle.limbs_value.specs.Value use value };
 
-/// The difference of two numbers, the second no larger, as limbs: as many as `xs` has.
+/// The difference of two numbers, the second no larger, as limbs: as many as `xs` has. A copy of `xs`,
+/// with `ys` subtracted from it.
 #[total]
 pub fn sub(xs: &[u64], ys: &[u64]) -> Vec<u64>
     requires { length ys.now ≤ length xs.now }
@@ -16,17 +17,9 @@ pub fn sub(xs: &[u64], ys: &[u64]) -> Vec<u64>
     ensures value { value result ≡ value xs.now - value ys.now }
     ensures length { length result ≡ length xs.now }
 {
-    let n = xs.len();
-    let mut out = Vec::with_capacity(n);
-    let mut borrow = false;
-    let mut i = 0;
-    while i < n {
-        let y = if i < ys.len() { ys[i] } else { 0 };
-        let (difference, next) = xs[i].borrowing_sub(y, borrow);
-        out.push(difference);
-        borrow = next;
-        i += 1;
-    }
+    let mut out = Vec::with_capacity(xs.len());
+    out.extend_from_slice(xs);
+    sub_in_place(&mut out, ys);
     out
 }
 
@@ -44,6 +37,10 @@ pub fn sub_in_place(xs: &mut [u64], ys: &[u64])
     let m = ys.len();
     let mut borrow = false;
     let mut i = 0;
+    if m >= 4 {
+        borrow = limbs_asm::sub_from(xs, 0, ys) != 0;
+        i = m;
+    }
     while i < m {
         let (difference, next) = xs[i].borrowing_sub(ys[i], borrow);
         xs[i] = difference;
@@ -59,8 +56,8 @@ pub fn sub_in_place(xs: &mut [u64], ys: &[u64])
 }
 
 /// Subtracts `ys` from `xs` into `ys`'s buffer, the second no larger: the reversed in-place
-/// subtraction, for a difference whose subtrahend is owned. `ys` grows with zeros to the length
-/// of `xs`, and every limb is written, since the upper limbs of `xs` are copied in.
+/// subtraction, for a difference whose subtrahend is owned. The common part is one borrow chain in
+/// machine code, the limbs of `xs` above it are copied, and the borrow runs on through them.
 #[total]
 pub fn sub_in_place_right(xs: &[u64], ys: &mut Vec<u64>)
     requires { length ys.old ≤ length xs.now }
@@ -68,14 +65,33 @@ pub fn sub_in_place_right(xs: &[u64], ys: &mut Vec<u64>)
     ensures { value ys.new ≡ value xs.now - value ys.old }
 {
     let n = xs.len();
-    ys.resize_with_copies(n, 0);
-    let mut borrow = false;
-    let mut i = 0;
-    while i < n {
-        let y = ys[i];
-        let (difference, next) = xs[i].borrowing_sub(y, borrow);
+    let m = ys.len();
+    let mut borrow = limbs_asm::rsub_n(ys, &xs[..m]) != 0;
+    ys.extend_from_slice(&xs[m..]);
+    let mut i = m;
+    while borrow && i < n {
+        let (difference, next) = ys[i].overflowing_sub(1);
         ys[i] = difference;
         borrow = next;
+        i += 1;
+    }
+}
+
+/// Subtracts the limb `y` from `xs` in place, where the number is no smaller. The borrow stops at the
+/// first limb that isn't 0, so this mostly touches one or two limbs.
+#[total]
+pub fn sub_limb_in_place(xs: &mut [u64], y: u64)
+    requires { y ≤ value xs.old }
+    ensures value { value xs.new ≡ value xs.old - y }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let n = xs.len();
+    let mut take = y;
+    let mut i = 0;
+    while take != 0 && i < n {
+        let (difference, next) = xs[i].overflowing_sub(take);
+        xs[i] = difference;
+        take = if next { 1 } else { 0 };
         i += 1;
     }
 }

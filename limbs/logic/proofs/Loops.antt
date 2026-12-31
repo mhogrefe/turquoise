@@ -1,0 +1,164 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The four loops of `src/lib.rt` that combine one number with another, or with another less 1, over plain lists.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_logic.crate.proofs.Bits use bit_and-split, bit_xor-split
+from Rattle.limbs_logic.specs use and_not
+from Rattle.limbs_logic.specs.Less use less_limbs
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use value-lt, value-take-drop, value-take-lt, value-take-suc
+from native.Bits use bit_and-le_left, bit_and-zero, bit_xor-zero, zero-bit_and
+from native.Bool use ltb
+from native.List use drop, drop-drop, drop-eq-get_or-cons, drop_of_length-le, get_or, get_or-drop, get_or-set-ne, get_or-set_same, length, set, take,
+    take-set_of_le, take_of_length-le
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The prefix after writing limb `i` is the old prefix and the new limb.
+take-set-suc : (i : ℕ) (xs : List ℕ) (v : ℕ) → i < length xs
+    → value (take (suc i) (set xs i v)) ≡ value (take i xs) + 2 ^ (64 * i) * v
+take-set-suc i xs v inside =
+    value-take-suc i (set xs i v)
+    ∙ ap (λ l. value l + 2 ^ (64 * i) * get_or (set xs i v) i 0) (take-set_of_le i xs i v (omega))
+    ∙ ap (λ t. value (take i xs) + 2 ^ (64 * i) * t) (get_or-set_same xs i v 0 inside)
+
+-- One more limb of an operation in place, given its split law.
+step-in-place : (op : ℕ → ℕ → ℕ)
+    → ((k t u x y : ℕ) → t < 2 ^ k → u < 2 ^ k → op (t + 2 ^ k * x) (u + 2 ^ k * y) ≡ op t u + 2 ^ k * op x y)
+    → (cur xs ys : List ℕ) → AreLimbs xs → AreLimbs ys → (i : ℕ) → i < length cur → get_or cur i 0 ≡ get_or xs i 0
+    → value (take i cur) ≡ op (value (take i xs)) (value (take i ys))
+    → value (take (suc i) (set cur i (op (get_or xs i 0) (get_or ys i 0)))) ≡ op (value (take (suc i) xs)) (value (take (suc i) ys))
+step-in-place op split cur xs ys xfits yfits i inside same before =
+    let r = op (get_or xs i 0) (get_or ys i 0) in
+    take-set-suc i cur r inside
+    ∙ ap (λ v. v + 2 ^ (64 * i) * r) before
+    ∙ sym (split (64 * i) (value (take i xs)) (value (take i ys)) (get_or xs i 0) (get_or ys i 0)
+        (value-take-lt i xs xfits) (value-take-lt i ys yfits))
+    ∙ ap (λ a. op a (value (take i ys) + 2 ^ (64 * i) * get_or ys i 0)) (sym (value-take-suc i xs))
+    ∙ ap (λ b. op (value (take (suc i) xs)) b) (sym (value-take-suc i ys))
+
+-- Lists that agree at every index have one value, whatever their lengths.
+value-of-get_or : (xs ys : List ℕ) → ((j : ℕ) → get_or xs j 0 ≡ get_or ys j 0) → value xs ≡ value ys
+value-of-get_or [] [] same = refl
+value-of-get_or [] (y ∷ ys) same = let rest = value-of-get_or [] ys (λ j. same (suc j)) in omega (same 0, rest)
+value-of-get_or (x ∷ xs) [] same = let rest = value-of-get_or xs [] (λ j. same (suc j)) in omega (same 0, rest)
+value-of-get_or (x ∷ xs) (y ∷ ys) same = let rest = value-of-get_or xs ys (λ j. same (suc j)) in omega (same 0, rest)
+
+-- ---- The limbs of a number less 1
+
+pub less-length : (b : Bool) (ys : List ℕ) → length (less_limbs b ys) ≡ length ys
+less-length false ys = refl
+less-length true [] = refl
+less-length true (y ∷ ys) = ap suc (less-length (ltb y 1) ys)
+
+pub less-fits : (b : Bool) (ys : List ℕ) → AreLimbs ys → AreLimbs (less_limbs b ys)
+less-fits false ys f = f
+less-fits true [] f = f
+less-fits true (y ∷ ys) f = (mod-lt (y + 2 ^ 64 - 1) {m = 2 ^ 64} omega, less-fits (ltb y 1) ys f.1)
+
+less-one : (ys : List ℕ) → AreLimbs ys → 1 ≤ value ys → value (less_limbs true ys) + 1 ≡ value ys
+less-one [] f h = absurd (omega h)
+less-one (zero ∷ ys) f h = omega (less-one ys f.1 (omega h))
+less-one (suc y ∷ ys) f h =
+    let e : (suc y + 2 ^ 64 - 1) % 2 ^ 64 ≡ y = omega (f.0) in
+    let t : ltb (suc y) 1 ≡ false = grind in
+    ap (λ b. (suc y + 2 ^ 64 - 1) % 2 ^ 64 + 2 ^ 64 * value (less_limbs b ys) + 1) t ∙ omega e
+
+pub less-value : (b : Bool) (ys : List ℕ) → AreLimbs ys → (b ≡ true → 1 ≤ value ys) → value (less_limbs b ys) ≡ value ys - cond b 1 0
+less-value false ys f h = omega
+less-value true ys f h = omega (less-one ys f (h refl))
+
+-- ---- One step
+
+-- The first limb from `i` up, and those after it.
+uncons : (L : List ℕ) (i h : ℕ) (t : List ℕ) → drop i L ≡ h ∷ t → (get_or L i 0 ≡ h) × (drop (suc i) L ≡ t)
+uncons L i h t e =
+    ( ap (λ k. get_or L k 0) {x = i} {y = i + 0} omega ∙ sym (get_or-drop i L 0 0) ∙ ap (λ l. get_or l 0 0) e
+    , ap (λ k. drop k L) {x = suc i} {y = i + 1} omega ∙ sym (drop-drop 1 i L) ∙ ap (drop 1) e )
+
+head-is : (ys : List ℕ) (i v : ℕ) → i < length ys → get_or ys i 0 ≡ v → drop i ys ≡ v ∷ drop (suc i) ys
+head-is ys i v l e = drop-eq-get_or-cons ys i 0 l ∙ ap (λ h. h ∷ drop (suc i) ys) e
+
+pub borrowed : (L ys : List ℕ) (b : Bool) (i v : ℕ) → i < length ys → get_or ys i 0 ≡ v → b ≡ true → drop i L ≡ less_limbs b (drop i ys)
+    → (get_or L i 0 ≡ (v + 2 ^ 64 - 1) % 2 ^ 64) × (drop (suc i) L ≡ less_limbs (ltb v 1) (drop (suc i) ys))
+borrowed L ys b i v l e t d =
+    uncons L i ((v + 2 ^ 64 - 1) % 2 ^ 64) (less_limbs (ltb v 1) (drop (suc i) ys)) (d ∙ ap (λ b. less_limbs b (drop i ys)) t ∙ ap (less_limbs true) (head-is ys i v l e))
+
+pub plain : (L ys : List ℕ) (i v : ℕ) → i < length ys → get_or ys i 0 ≡ v → drop i L ≡ drop i ys
+    → (get_or L i 0 ≡ v) × (drop (suc i) L ≡ drop (suc i) ys)
+plain L ys i v l e d = uncons L i v (drop (suc i) ys) (d ∙ head-is ys i v l e)
+
+-- Limb `i` of `cur` becomes `op x y`.
+pub stepped : (op : ℕ → ℕ → ℕ) → ((k t u x y : ℕ) → t < 2 ^ k → u < 2 ^ k → op (t + 2 ^ k * x) (u + 2 ^ k * y) ≡ op t u + 2 ^ k * op x y)
+    → (cur orig L : List ℕ) → AreLimbs orig → AreLimbs L → (i k x y : ℕ) → k ≡ suc i → i < length cur → get_or cur i 0 ≡ x → get_or L i 0 ≡ y
+    → ((j : ℕ) → i ≤ j → get_or cur j 0 ≡ get_or orig j 0) → value (take i cur) ≡ op (value (take i orig)) (value (take i L))
+    → ((j : ℕ) → k ≤ j → get_or (set cur i (op x y)) j 0 ≡ get_or orig j 0)
+        × (value (take k (set cur i (op x y))) ≡ op (value (take k orig)) (value (take k L)))
+stepped op split cur orig L of lf i k x y ks inside cx ly same before =
+    let ox : get_or orig i 0 ≡ x = sym (same i omega) ∙ cx in
+    let new : op x y ≡ op (get_or orig i 0) (get_or L i 0) = ap (λ a. op a y) (sym ox) ∙ ap (λ b. op (get_or orig i 0) b) (sym ly) in
+    ( λ j later. get_or-set-ne cur i j (op x y) 0 (λ e. omega (e, later, ks)) ∙ same j (omega (later, ks))
+    , ap (λ k. value (take k (set cur i (op x y)))) ks
+      ∙ ap (λ v. value (take (suc i) (set cur i v))) new
+      ∙ step-in-place op split cur orig L of lf i inside (cx ∙ sym ox) before
+      ∙ ap (λ k. op (value (take k orig)) (value (take k L))) (sym ks) )
+
+-- ---- The end
+
+-- The limbs from `n` up are those of `orig`, which is right if `op` keeps them.
+pub ended : (op : ℕ → ℕ → ℕ) → ((k t u x y : ℕ) → t < 2 ^ k → u < 2 ^ k → op (t + 2 ^ k * x) (u + 2 ^ k * y) ≡ op t u + 2 ^ k * op x y)
+    → (cur orig L : List ℕ) → AreLimbs orig → AreLimbs L → (n : ℕ)
+    → ((j : ℕ) → n ≤ j → get_or cur j 0 ≡ get_or orig j 0) → value (take n cur) ≡ op (value (take n orig)) (value (take n L))
+    → op (value (drop n orig)) (value (drop n L)) ≡ value (drop n orig)
+    → value cur ≡ op (value orig) (value L)
+ended op split cur orig L of lf n same low top =
+    let W = 2 ^ (64 * n) in
+    let upper : value (drop n cur) ≡ value (drop n orig) =
+        value-of-get_or (drop n cur) (drop n orig) (λ j. get_or-drop n cur j 0 ∙ same (n + j) omega ∙ sym (get_or-drop n orig j 0)) in
+    value-take-drop n cur
+    ∙ ap (λ t. t + W * value (drop n cur)) low
+    ∙ ap (λ t. op (value (take n orig)) (value (take n L)) + W * t) (upper ∙ sym top)
+    ∙ sym (split (64 * n) (value (take n orig)) (value (take n L)) (value (drop n orig)) (value (drop n L)) (value-take-lt n orig of) (value-take-lt n L lf))
+    ∙ ap (λ a. op a (value (take n L) + W * value (drop n L))) (sym (value-take-drop n orig))
+    ∙ ap (λ b. op (value orig) b) (sym (value-take-drop n L))
+
+none-left : (l : List ℕ) (n : ℕ) → length l ≤ n → value (drop n l) ≡ 0
+none-left l n h = ap value (drop_of_length-le l h)
+
+-- `op x 0 ≡ x`, for the operations whose second operand is the shorter.
+pub top-right : (op : ℕ → ℕ → ℕ) → ((a : ℕ) → op a 0 ≡ a) → (orig L : List ℕ) (n : ℕ) → length L ≤ n
+    → op (value (drop n orig)) (value (drop n L)) ≡ value (drop n orig)
+top-right op z orig L n h = ap (λ t. op (value (drop n orig)) t) (none-left L n h) ∙ z (value (drop n orig))
+
+-- `op 0 y ≡ 0`, for those whose first is.
+pub top-left : (op : ℕ → ℕ → ℕ) → ((a : ℕ) → op 0 a ≡ 0) → (orig L : List ℕ) (n : ℕ) → length orig ≤ n
+    → op (value (drop n orig)) (value (drop n L)) ≡ value (drop n orig)
+top-left op z orig L n h = ap (λ t. op t (value (drop n L))) (none-left orig n h) ∙ z (value (drop n L)) ∙ sym (none-left orig n h)
+
+pub and_not-split : (k t u x y : ℕ) → t < 2 ^ k → u < 2 ^ k → and_not (t + 2 ^ k * x) (u + 2 ^ k * y) ≡ and_not t u + 2 ^ k * and_not x y
+and_not-split k t u x y ts us =
+    ap (λ b. bit_xor (t + 2 ^ k * x) b) (bit_and-split k t u x y ts us)
+    ∙ bit_xor-split k t (bit_and t u) x (bit_and x y) ts (omega (bit_and-le_left t u, ts))
+
+pub and_not-zero : (a : ℕ) → and_not a 0 ≡ a
+and_not-zero a = ap (bit_xor a) (bit_and-zero a) ∙ bit_xor-zero a
+
+pub zero-and_not : (a : ℕ) → and_not 0 a ≡ 0
+zero-and_not a = ap (bit_xor 0) (zero-bit_and a) ∙ bit_xor-zero 0
+
+-- The limbs of `xs` above a number don't count in their `and`.
+pub and-cut : (xs : List ℕ) (k v : ℕ) → AreLimbs xs → v < 2 ^ (64 * k) → bit_and (value (take k xs)) v ≡ bit_and (value xs) v
+and-cut xs k v f h =
+    let W = 2 ^ (64 * k) in
+    omega ∙ ap (λ z. bit_and (value (take k xs)) v + W * z) {x = 0} (sym (bit_and-zero (value (drop k xs))))
+    ∙ sym (bit_and-split (64 * k) (value (take k xs)) v (value (drop k xs)) 0 (value-take-lt k xs f) h)
+    ∙ ap (λ a. bit_and a (v + W * 0)) (sym (value-take-drop k xs))
+    ∙ ap (λ b. bit_and (value xs) b) {x = v + W * 0} {y = v} omega
+
+pub below : (ys : List ℕ) (b : Bool) → AreLimbs ys → value ys - cond b 1 0 < 2 ^ (64 * length ys)
+below ys b f = omega (value-lt ys f)
