@@ -217,8 +217,9 @@ Next, in order:
    over ℝ is in `Type 1`, so `gives` states the rounding over ℚ (`specs.Add.AddGives`), and a
    transfer lemma carries a rounding over any ordered field down to ℚ (`base/lemmas/Transfer.antt`,
    then `big_exponent_float`'s and `float`'s). The lemma is generic, so multiplication, division
-   and the square root can state their traits the same way. The by-value forms reuse no buffer yet
-   (ALGORITHMS).
+   and the square root can state their traits the same way. From 129 to 256 bits
+   the by-value and assign forms of the sum write over an operand's limbs (2026-12-31); at other sizes they
+   reuse no buffer yet (ALGORITHMS).
 5. **Multiplication** (step 5 above), done (2026-12-26): `mul_prec_round`, `mul_prec`,
    `mul_round` in all the forms of addition, and `Mul` and `MulAssign`, as the full product of the
    significands rounded once by `integer_parts`, with a `u128` path for one-word significands.
@@ -654,7 +655,7 @@ order:
   `x ± y·z` followed (`src/add_four_words.rt`): 115, 31 and 43. The square root
   (`src/sqrt_two_limbs.rt`): 110, 48, and MPFR's 19 to 100 bits, 36 at 127 and 94 at 128. `x·y ± z·w`
   (`src/add_four_words.rt` too): 135, 43 and 74. From 129 to 256 bits, addition and
-  subtraction (`src/add_five_words.rt`): 48, 33 and 14. Multiplication at 256 bits
+  subtraction (`src/add_five_words.rt`): 48, 26 and 14. Multiplication at 256 bits
   (`src/product_four_words.rt`): 61, 39 and 29; squaring 59, 35 and 28. At 256 bits
   `x ± y·z` (`src/add_eight_words.rt`): 126, 53 and 50; `x·y ± z·w`: 171, 75 and 81. Division at 256
   bits (`src/quotient_four_words.rt`): 94, 73 and 84; the reciprocal 93, 72 and 91; the square root

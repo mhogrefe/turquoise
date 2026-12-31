@@ -2923,3 +2923,8 @@ the Toom-3 notes:
 - **Let the code pick the scale.** Rounding wants a quotient of at least 258 bits, whichever operand is larger. Returning the scale `k` with the parts, and stating the contract for that `k`, needs no lemma that moves a power of 2 between the quotient and the exponent.
 - **An integer that `integer_parts_two_words` should round** is its own quotient by 1: `N = q = s`, `D = 1`, and nothing left over (`whole` in `float/proofs/SqrtTwoLimbs.antt`).
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.
+- **Return the parts of a result, and let the caller place it.** `sum_four_limbs` gives a sign, an exponent and two halves of a significand, with the claim about `Big.of_high_words prec hi lo`. One proof then serves a new float (`from_rounded_words`) and an old
+  one (`set_rounded_words`), and the borrow of the operand has ended when its limbs are written over.
+- **Pass a constant where a call knows more.** `round_four_words(…, normal)` has one proof, with `normal ≡ true → 2 ^ 127 ≤ high` as a requirement. Inlined with `true`, the shifts vanish. The sum does the same with `add`.
+- **A write over each limb of a short list** goes through four `deref_mut` steps. Give each step's list a name in terms of the last (`set (set xs 0 a) 1 b`), then prove the value of the whole by cases on the list (`written` in `natural/proofs/FourWords.antt`).
+- **Profile before blaming the allocator.** Taking and freeing a block was a tenth of a 256-bit sum's time. More went to 128-bit exponents, a mode mirrored and an ordering reversed for the sign, and results passed on as wide tuples.

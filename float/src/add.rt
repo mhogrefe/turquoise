@@ -22,6 +22,7 @@ use big_exponent_float::BigExponentFloat;
 use integer::Integer;
 use natural::Natural;
 
+use crate::add_five_words::sum_four_limbs;
 use crate::cmp::cmp_significands;
 use crate::{Float, MAX_EXPONENT};
 
@@ -57,6 +58,49 @@ impl Float {
         }
         let exponent = Integer::from(e);
         Float::fit_range((BigExponentFloat::Finite { sign, exponent, precision: prec, significand }, o), prec, rm, true)
+    }
+
+    /// `from_rounded_parts` for a significand of three or four limbs in two halves and an exponent in a word.
+    #[inline(always)]
+    pub(crate) fn from_rounded_words(sign: bool, e: i64, hi: u128, lo: u128, o: Ordering, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        requires more { 129 ≤ prec }
+        requires top { 2 ^ 64 ≤ hi }
+        requires aligned { Big.Aligned prec (Big.of_high_words prec hi lo) }
+        requires exact { rm ≡ Exact → specs.Range.out_of_range (Big.finite sign e prec (Big.of_high_words prec hi lo)) ≡ false }
+        ensures { result ≡ specs.Range.fit (Big.finite sign e prec (Big.of_high_words prec hi lo)) o prec rm true }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let significand = Natural::from_high_words(hi, lo, prec > 192);
+        if e >= -(MAX_EXPONENT as i64) && e <= MAX_EXPONENT as i64 {
+            return (Float::Finite { sign, exponent: e, precision: prec, significand }, o);
+        }
+        Float::from_rounded_parts(sign, e as i128, significand, o, prec, rm)
+    }
+
+    /// `*self = from_rounded_words(sign, e, hi, lo, o, prec, rm).0`, in the limbs of `self` if they are as many; the ordering.
+    #[inline(always)]
+    pub(crate) fn set_rounded_words(&mut self, sign: bool, e: i64, hi: u128, lo: u128, o: Ordering, prec: u64, rm: RoundingMode) -> Ordering
+        requires more { 129 ≤ prec }
+        requires top { 2 ^ 64 ≤ hi }
+        requires aligned { Big.Aligned prec (Big.of_high_words prec hi lo) }
+        requires exact { rm ≡ Exact → specs.Range.out_of_range (Big.finite sign e prec (Big.of_high_words prec hi lo)) ≡ false }
+        ensures { (self.new, result) ≡ specs.Range.fit (Big.finite sign e prec (Big.of_high_words prec hi lo)) o prec rm true }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if e >= -(MAX_EXPONENT as i64) && e <= MAX_EXPONENT as i64 {
+            if let Float::Finite { sign: s, exponent, precision, significand, .. } = self {
+                significand.set_high_words(hi, lo, prec > 192);
+                *s = sign;
+                *exponent = e;
+                *precision = prec;
+                return o;
+            }
+        }
+        let (r, o) = Float::from_rounded_words(sign, e, hi, lo, o, prec, rm);
+        *self = r;
+        o
     }
 }
 
@@ -421,6 +465,32 @@ pub(crate) fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64,
     panics_only_if { ⊥ }
     total_if { ⊤ }
 {
+    if 128 < prec && prec <= 256 {
+        if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = x {
+            if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = y {
+                if *px <= 256 && *py <= 256 {
+                    if let Some((s, e, hi, lo, o)) = sum_four_limbs(*sx, *ex, *px, mx, *sy != negate, *ey, *py, my, prec, rm) {
+                        return Float::from_rounded_words(s, e, hi, lo, o, prec, rm);
+                    }
+                }
+            }
+        }
+    }
+    add_or_sub_general(x, y, negate, prec, rm)
+}
+
+/// `add_or_sub` for every size; three and four limbs are best tried by `sum_four_limbs` first.
+fn add_or_sub_general<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.now)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.now) rm)
+            (specs.Add.sum x.now (specs.Add.flipped negate y.now)) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
     match x {
         Float::NaN => (Float::NaN, Ordering::Equal),
         Float::Infinity(a) => match y {
@@ -471,15 +541,66 @@ pub(crate) fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64,
                         return rounded;
                     }
                 }
-                if 128 < prec && prec <= 256 && *px <= 256 && *py <= 256 {
-                    if let Some(rounded) = Float::add_four_limbs(*sx, *ex, *px, mx, *sy != negate, *ey, *py, my, prec, rm) {
-                        return rounded;
-                    }
-                }
                 Float::add_finite(*sx, *ex, *px as u128, mx, *sy != negate, *ey, *py as u128, my, prec, rm)
             }
         },
     }
+}
+
+/// `*x = x + y`, or `x - y` if `negate`, as `add_or_sub` rounds it, in the limbs of `x` where the sum is found in registers.
+pub(crate) fn add_or_sub_assign<level l>(x: &mut Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.old (specs.Add.flipped negate y.now)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.old (specs.Add.flipped negate y.now) rm)
+            (specs.Add.sum x.old (specs.Add.flipped negate y.now)) (x.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if 128 < prec && prec <= 256 {
+        if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = &*x {
+            if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = &*y {
+                if *px <= 256 && *py <= 256 {
+                    if let Some((s, e, hi, lo, o)) = sum_four_limbs(*sx, *ex, *px, mx, *sy != negate, *ey, *py, my, prec, rm) {
+                        return x.set_rounded_words(s, e, hi, lo, o, prec, rm);
+                    }
+                }
+            }
+        }
+    }
+    let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
+    *x = r;
+    o
+}
+
+/// `*y = x + y`, or `x - y` if `negate`: `add_or_sub_assign` with the limbs of `y`.
+pub(crate) fn add_or_sub_assign_right<level l>(x: &Float, y: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.old)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.old) rm)
+            (specs.Add.sum x.now (specs.Add.flipped negate y.old)) (y.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if 128 < prec && prec <= 256 {
+        if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = &*x {
+            if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = &*y {
+                if *px <= 256 && *py <= 256 {
+                    if let Some((s, e, hi, lo, o)) = sum_four_limbs(*sx, *ex, *px, mx, *sy != negate, *ey, *py, my, prec, rm) {
+                        return y.set_rounded_words(s, e, hi, lo, o, prec, rm);
+                    }
+                }
+            }
+        }
+    }
+    let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
+    *y = r;
+    o
 }
 
 impl Float {
@@ -606,7 +727,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_prec_round_ref_ref(&other, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, &other, false, prec, rm);
+        (x, o)
     }
 
     /// `self + other`, rounded to `prec` bits by `rm`, taking `self` by value and `other` by
@@ -622,7 +745,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_prec_round_ref_ref(other, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, other, false, prec, rm);
+        (x, o)
     }
 
     /// `self + other`, rounded to `prec` bits by `rm`, taking `self` by reference and `other` by
@@ -638,7 +763,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (self).add_prec_round_ref_ref(&other, prec, rm)
+        let mut other = other;
+        let o = add_or_sub_assign_right(self, &mut other, false, prec, rm);
+        (other, o)
     }
 
     /// `self += other`, rounded to `prec` bits by `rm`, taking `other` by value; how the result
@@ -654,9 +781,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_prec_round_ref_ref(&other, prec, rm);
-        *self = r;
-        o
+        add_or_sub_assign(self, &other, false, prec, rm)
     }
 
     /// `self += other`, rounded to `prec` bits by `rm`, taking `other` by reference; how the result
@@ -672,9 +797,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_prec_round_ref_ref(other, prec, rm);
-        *self = r;
-        o
+        add_or_sub_assign(self, other, false, prec, rm)
     }
 
     /// `self + other`, to the nearest float of precision `prec`, taking both operands by value
@@ -689,7 +812,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_prec_ref_ref(&other, prec)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, &other, false, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// `self + other`, to the nearest float of precision `prec`, taking `self` by value and `other`
@@ -704,7 +829,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_prec_ref_ref(other, prec)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, other, false, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// `self + other`, to the nearest float of precision `prec`, taking `self` by reference and
@@ -719,7 +846,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (self).add_prec_ref_ref(&other, prec)
+        let mut other = other;
+        let o = add_or_sub_assign_right(self, &mut other, false, prec, RoundingMode::Nearest);
+        (other, o)
     }
 
     /// `self += other`, to the nearest float of precision `prec`, taking `other` by value; how the
@@ -734,9 +863,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_prec_ref_ref(&other, prec);
-        *self = r;
-        o
+        add_or_sub_assign(self, &other, false, prec, RoundingMode::Nearest)
     }
 
     /// `self += other`, to the nearest float of precision `prec`, taking `other` by reference; how
@@ -751,9 +878,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_prec_ref_ref(other, prec);
-        *self = r;
-        o
+        add_or_sub_assign(self, other, false, prec, RoundingMode::Nearest)
     }
 
     /// `self + other`, rounded by `rm` to the larger of the operands' precisions, taking both
@@ -768,7 +893,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_round_ref_ref(&other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, &other, false, prec, rm);
+        (x, o)
     }
 
     /// `self + other`, rounded by `rm` to the larger of the operands' precisions, taking `self` by
@@ -783,7 +913,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_round_ref_ref(other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, other, false, prec, rm);
+        (x, o)
     }
 
     /// `self + other`, rounded by `rm` to the larger of the operands' precisions, taking `self` by
@@ -798,7 +933,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (self).add_round_ref_ref(&other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut other = other;
+        let o = add_or_sub_assign_right(self, &mut other, false, prec, rm);
+        (other, o)
     }
 
     /// `self += other`, rounded by `rm` to the larger of the operands' precisions, taking `other`
@@ -814,9 +954,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_round_ref_ref(&other, rm);
-        *self = r;
-        o
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        add_or_sub_assign(self, &other, false, prec, rm)
     }
 
     /// `self += other`, rounded by `rm` to the larger of the operands' precisions, taking `other`
@@ -832,9 +973,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_round_ref_ref(other, rm);
-        *self = r;
-        o
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        add_or_sub_assign(self, other, false, prec, rm)
     }
 
     /// `self - other`, rounded to `prec` bits by `rm`, taking both operands by value (Malachite's
@@ -850,7 +992,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).sub_prec_round_ref_ref(&other, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, &other, true, prec, rm);
+        (x, o)
     }
 
     /// `self - other`, rounded to `prec` bits by `rm`, taking `self` by value and `other` by
@@ -866,7 +1010,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).sub_prec_round_ref_ref(other, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, other, true, prec, rm);
+        (x, o)
     }
 
     /// `self - other`, rounded to `prec` bits by `rm`, taking `self` by reference and `other` by
@@ -882,7 +1028,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (self).sub_prec_round_ref_ref(&other, prec, rm)
+        let mut other = other;
+        let o = add_or_sub_assign_right(self, &mut other, true, prec, rm);
+        (other, o)
     }
 
     /// `self -= other`, rounded to `prec` bits by `rm`, taking `other` by value; how the result
@@ -898,9 +1046,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.sub_prec_round_ref_ref(&other, prec, rm);
-        *self = r;
-        o
+        add_or_sub_assign(self, &other, true, prec, rm)
     }
 
     /// `self -= other`, rounded to `prec` bits by `rm`, taking `other` by reference; how the result
@@ -916,9 +1062,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.sub_prec_round_ref_ref(other, prec, rm);
-        *self = r;
-        o
+        add_or_sub_assign(self, other, true, prec, rm)
     }
 
     /// `self - other`, to the nearest float of precision `prec`, taking both operands by value
@@ -933,7 +1077,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).sub_prec_ref_ref(&other, prec)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, &other, true, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// `self - other`, to the nearest float of precision `prec`, taking `self` by value and `other`
@@ -948,7 +1094,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).sub_prec_ref_ref(other, prec)
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, other, true, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// `self - other`, to the nearest float of precision `prec`, taking `self` by reference and
@@ -963,7 +1111,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (self).sub_prec_ref_ref(&other, prec)
+        let mut other = other;
+        let o = add_or_sub_assign_right(self, &mut other, true, prec, RoundingMode::Nearest);
+        (other, o)
     }
 
     /// `self -= other`, to the nearest float of precision `prec`, taking `other` by value; how the
@@ -978,9 +1128,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.sub_prec_ref_ref(&other, prec);
-        *self = r;
-        o
+        add_or_sub_assign(self, &other, true, prec, RoundingMode::Nearest)
     }
 
     /// `self -= other`, to the nearest float of precision `prec`, taking `other` by reference; how
@@ -995,9 +1143,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.sub_prec_ref_ref(other, prec);
-        *self = r;
-        o
+        add_or_sub_assign(self, other, true, prec, RoundingMode::Nearest)
     }
 
     /// `self - other`, rounded by `rm` to the larger of the operands' precisions, taking both
@@ -1012,7 +1158,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).sub_round_ref_ref(&other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, &other, true, prec, rm);
+        (x, o)
     }
 
     /// `self - other`, rounded by `rm` to the larger of the operands' precisions, taking `self` by
@@ -1027,7 +1178,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).sub_round_ref_ref(other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut x = self;
+        let o = add_or_sub_assign(&mut x, other, true, prec, rm);
+        (x, o)
     }
 
     /// `self - other`, rounded by `rm` to the larger of the operands' precisions, taking `self` by
@@ -1042,7 +1198,12 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (self).sub_round_ref_ref(&other, rm)
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        let mut other = other;
+        let o = add_or_sub_assign_right(self, &mut other, true, prec, rm);
+        (other, o)
     }
 
     /// `self -= other`, rounded by `rm` to the larger of the operands' precisions, taking `other`
@@ -1058,9 +1219,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.sub_round_ref_ref(&other, rm);
-        *self = r;
-        o
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        add_or_sub_assign(self, &other, true, prec, rm)
     }
 
     /// `self -= other`, rounded by `rm` to the larger of the operands' precisions, taking `other`
@@ -1076,9 +1238,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.sub_round_ref_ref(other, rm);
-        *self = r;
-        o
+        let p = self.prec_or_one();
+        let q = other.prec_or_one();
+        let prec = if p >= q { p } else { q };
+        add_or_sub_assign(self, other, true, prec, rm)
     }
 }
 
@@ -1093,7 +1256,7 @@ impl<level l> Add<Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).add_round_ref_ref(&other, RoundingMode::Nearest);
+        let (result, _) = self.add_round(other, RoundingMode::Nearest);
         result
     }
 }
@@ -1108,7 +1271,7 @@ impl<'a, level l> Add<&'a Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).add_round_ref_ref(other, RoundingMode::Nearest);
+        let (result, _) = self.add_round_val_ref(other, RoundingMode::Nearest);
         result
     }
 }
@@ -1123,7 +1286,7 @@ impl<'a, level l> Add<Float> for &'a Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = self.add_round_ref_ref(&other, RoundingMode::Nearest);
+        let (result, _) = self.add_round_ref_val(other, RoundingMode::Nearest);
         result
     }
 }
@@ -1177,7 +1340,7 @@ impl<level l> Sub<Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).sub_round_ref_ref(&other, RoundingMode::Nearest);
+        let (result, _) = self.sub_round(other, RoundingMode::Nearest);
         result
     }
 }
@@ -1192,7 +1355,7 @@ impl<'a, level l> Sub<&'a Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).sub_round_ref_ref(other, RoundingMode::Nearest);
+        let (result, _) = self.sub_round_val_ref(other, RoundingMode::Nearest);
         result
     }
 }
@@ -1207,7 +1370,7 @@ impl<'a, level l> Sub<Float> for &'a Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = self.sub_round_ref_ref(&other, RoundingMode::Nearest);
+        let (result, _) = self.sub_round_ref_val(other, RoundingMode::Nearest);
         result
     }
 }

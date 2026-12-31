@@ -356,8 +356,50 @@ impl BigExponentFloat {
     }
 
     /// `integer_parts_sticky` in registers, for a precision of 129 to 256 bits and
-    /// `s = high·2^192 + low·2^64 + guard` below `2^320`: nothing is allocated but the significand. `s` is `q = ⌊N / D⌋`, with its
-    /// lowest bit set if the remainder is nonzero, and the result is `±(N / D) · 2^w` rounded.
+    /// `s = high·2^192 + low·2^64 + guard` below `2^320`: nothing is allocated. `s` is `q = ⌊N / D⌋`, with its
+    /// lowest bit set if the remainder is nonzero, and the result is `±(N / D) · 2^w` rounded: how far `s` is below 320 bits, the
+    /// significand's words, for `Natural::from_high_words`, the carry and the ordering. The caller may know that `s` has
+    /// 320 bits, and says so by `normal`.
+    #[inline(always)]
+    pub fn integer_words_four<level l>(sign: bool, high: u128, low: u128, guard: u64, prec: u64, rm: RoundingMode, normal: bool) -> (u64, u128, u128, bool, Ordering)
+        where l >= 1, logic l
+        requires more { 129 ≤ prec }
+        requires four_words { prec ≤ 256 }
+        requires top { 2 ^ 64 ≤ high }
+        requires normal { normal ≡ true → 2 ^ 127 ≤ high }
+        requires above { 2 ^ (prec + 1) ≤ high * 2 ^ 192 + low * 2 ^ 64 + guard }
+        requires exact {
+            rm ≡ Exact → (N : ℕ) × (D : ℕ) × (q : ℕ) × (w : ℤ) × (0 < D) × (q * D ≤ N) × (N < (q + 1) * D)
+                × (high * 2 ^ 192 + low * 2 ^ 64 + guard ≡ q + cond (not (eqb (N - q * D) 0) && eqb (q % 2) 0) 1 0)
+                × is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign N D w)))
+        }
+        ensures ratio {
+            (N D q : ℕ) (w : ℤ) → 0 < D → q * D ≤ N → N < (q + 1) * D
+                → high * 2 ^ 192 + low * 2 ^ 64 + guard ≡ q + cond (not (eqb (N - q * D) 0) && eqb (q % 2) 0) 1 0
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D w))
+                    (specs.Value.finite sign (cond result.3 ((w +ℤ pos (320 - result.0)) +ℤ pos 1) (w +ℤ pos (320 - result.0))) prec
+                        (specs.Value.of_high_words prec result.1 result.2)) result.4
+        }
+        ensures aligned { specs.Value.Aligned prec (specs.Value.of_high_words prec result.1 result.2) }
+        ensures shift { result.0 ≤ 63 }
+        ensures top { 2 ^ 64 ≤ result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        let (s, hi, lo, carry, exact, up) = limbs_float::round_four_words(high, low, guard, prec, y_rm, normal);
+        prove! { rm ≡ Exact → (high * 2 ^ 192 + low * 2 ^ 64 + guard) % 2 ^ (320 - s - prec) ≡ 0 };
+        let o = if exact {
+            Ordering::Equal
+        } else if up == sign {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        (s, hi, lo, carry, o)
+    }
+
+    /// `integer_words_four` with the significand as a `Natural`, and the number of bits of `s`.
     pub fn integer_parts_four_words<level l>(sign: bool, high: u128, low: u128, guard: u64, prec: u64, rm: RoundingMode) -> (u128, Natural, bool, Ordering)
         where l >= 1, logic l
         requires more { 129 ≤ prec }
@@ -380,12 +422,8 @@ impl BigExponentFloat {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
-        let (b, hi, lo, carry, o) = limbs_float::round_four_words(high, low, guard, prec, y_rm);
-        prove! { rm ≡ Exact → (high * 2 ^ 192 + low * 2 ^ 64 + guard) % 2 ^ (b - prec) ≡ 0 };
-        let o = if sign { o } else { o.reverse() };
-        let significand = Natural::from_high_words(hi, lo, prec > 192);
-        (b, significand, carry, o)
+        let (s, hi, lo, carry, o) = BigExponentFloat::integer_words_four(sign, high, low, guard, prec, rm, false);
+        (320 - s as u128, Natural::from_high_words(hi, lo, prec > 192), carry, o)
     }
 
     /// The finite float `±significand · 2^(e - w)` of precision `precision` rounded to `prec` bits
