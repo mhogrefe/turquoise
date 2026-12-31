@@ -1,0 +1,559 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Rounding three words to two (`src/two_words.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod TwoWords ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Lemmas.Rounding use round-exact
+from Rattle.base.specs.Rounding use ceiling_div, nearest_div, round_div
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, nat_cmp
+from Rattle.limbs_float.crate.needs use two_words-normalized-overflow_add-th-goal, two_words-normalized-overflow_add-tl-goal,
+    two_words-normalized-returns-goal, two_words-normalized-returns-clause-full-goal, two_words-round_two_words-overflow_add-rest-goal,
+    two_words-round_two_words-returns-clause-below-goal, two_words-round_two_words-returns-clause-needed-goal,
+    two_words-round_two_words-returns-clause-carry-goal, two_words-round_two_words-returns-goal, two_words-round_two_words-returns-clause-order-goal
+from Rattle.limbs_float.crate.proofs.Top use shifted-rest
+from Rattle.limbs_float.crate.proofs.Twice use mod-two, order-of, round-far
+from native.Bits use bit_and-two-pow-sub-one, log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from native.Nat use add-mul, add-mul-div_left, add-mul-mod_self_left, div-add-mod, div-add-mod', div-div-eq-div-mul, div-eq_of_lt-le, div-lt_iff_lt-mul, mod-eq_of_lt,
+    mod-lt, mod-mod_of_dvd, mul-add, mul-div_left, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-mod_left, mul_assoc, mul_comm, pow-add
+from std.Bool use Bool, cond, false, not, true
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The shift to a full pair
+
+-- What the leading zeros of the top word say.
+shift-facts : (h s : ℕ) → 1 ≤ h → LeadingZeros 64 h s → (s ≤ 63) × (2 ^ 63 ≤ h * 2 ^ s) × (h * 2 ^ s + 2 ^ s ≤ 2 ^ 64)
+shift-facts h s lo z =
+    let L = log2 h in
+    let pos : 0 < h = omega lo in
+    let e : L + 1 + s ≡ 64 = z.above_one pos in
+    let a : 2 ^ L ≤ h = log2_self-le h pos in
+    let b : h + 1 ≤ 2 ^ (L + 1) = omega (lt-log2_self h, ap (λ k. 2 ^ k) (one-more L)) in
+    let p1 : 2 ^ L * 2 ^ s ≡ 2 ^ 63 = sym (pow-add 2 L s) ∙ ap (λ k. 2 ^ k) {y = 63} (omega e) in
+    let p2 : 2 ^ (L + 1) * 2 ^ s ≡ 2 ^ 64 = sym (pow-add 2 (L + 1) s) ∙ ap (λ k. 2 ^ k) e in
+    (omega e, omega (p1, mul-le-mul_right (2 ^ s) a), omega (p2, mul-le-mul_right (2 ^ s) b, add-mul h 1 (2 ^ s)))
+  where
+    one-more : (l : ℕ) → suc l ≡ l + 1
+    one-more l = omega
+
+-- **One word shifted left into the next**: the bits of `x` that move up, those that stay, and that what
+-- moves in fills the room exactly.
+moved : (x s : ℕ) → s ≤ 63 → x < 2 ^ 64
+    → (x / 2 ^ 1 / 2 ^ (63 - s) < 2 ^ s) × (x / 2 ^ 1 / 2 ^ (63 - s) * 2 ^ 64 + x * 2 ^ s % 2 ^ 64 ≡ x * 2 ^ s)
+      × (x * 2 ^ s % 2 ^ 64 + 2 ^ s ≤ 2 ^ 64)
+moved x s le xl =
+    let G = 2 ^ (64 - s) in
+    let S = 2 ^ s in
+    let two : x / 2 ^ 1 / 2 ^ (63 - s) ≡ x / G =
+        div-div-eq-div-mul x (2 ^ 1) (2 ^ (63 - s)) ∙ ap (λ t. x / t) (sym (pow-add 2 1 (63 - s)) ∙ ap (λ k. 2 ^ k) {y = 64 - s} (omega le)) in
+    let full : S * G ≡ 2 ^ 64 = sym (pow-add 2 s (64 - s)) ∙ ap (λ k. 2 ^ k) {y = 64} (omega le) in
+    let dm : x / G * G + x % G ≡ x = div-add-mod' x G in
+    let e : x * S ≡ x / G * (S * G) + x % G * S =
+        ap (λ t. t * S) (sym dm) ∙ add-mul (x / G * G) (x % G) S ∙ ap (λ t. t + x % G * S) (mul_assoc (x / G) G S ∙ ap (λ t. x / G * t) (mul_comm G S)) in
+    let rest = shifted-rest x s (omega le) in
+    let room : x % G * S + S ≤ G * S = omega (mul-le-mul_right {m = suc (x % G)} {n = G} S (mod-lt x (two-pow-pos (64 - s))), add-mul (x % G) 1 S) in
+    ( omega (two, (div-lt_iff_lt-mul {k = G} {x = x} {y = S} (two-pow-pos (64 - s))).1 (omega (xl, full)))
+    , omega (rest, e, two, ap (λ t. t * 2 ^ 64) two, ap (λ t. x / G * t) full)
+    , omega (rest, room, mul_comm G S, full) )
+
+pub two_words-normalized-overflow_add-th {𝓁} : two_words-normalized-overflow_add-th-goal {𝓁}
+two_words-normalized-overflow_add-th known =
+    let s = known.s.result in
+    let f = shift-facts known.h.result s (omega (known.h.is, known.requires)) (subst (λ k. LeadingZeros 64 known.h.result k) (sym known.s.is) known.leading_zeros.ensures.value) in
+    omega ((moved known.h.result s f.0 known.h.range).2, (moved known.l.result s f.0 known.l.range).0)
+
+pub two_words-normalized-overflow_add-tl {𝓁} : two_words-normalized-overflow_add-tl-goal {𝓁}
+two_words-normalized-overflow_add-tl known =
+    let s = known.s.result in
+    let f = shift-facts known.h.result s (omega (known.h.is, known.requires)) (subst (λ k. LeadingZeros 64 known.h.result k) (sym known.s.is) known.leading_zeros.ensures.value) in
+    omega ((moved known.l.result s f.0 known.l.range).2, (moved known.args.guard s f.0 known.ranges.guard).0)
+
+pub two_words-normalized-returns {𝓁} : two_words-normalized-returns-goal {𝓁}
+two_words-normalized-returns known =
+    let h = known.h.result in
+    let l = known.l.result in
+    let g = known.args.guard in
+    let s = known.s.result in
+    let W = 2 ^ 64 in
+    let S = 2 ^ s in
+    let f = shift-facts h s (omega (known.h.is, known.requires)) (subst (λ k. LeadingZeros 64 h k) (sym known.s.is) known.leading_zeros.ensures.value) in
+    let l1 : l ≡ known.args.top % W = known.l.is ∙ ap (λ m. bit_and known.args.top m) known.mask.is ∙ bit_and-two-pow-sub-one 64 known.args.top in
+    let keep : h * S % W ≡ h * S = mod-eq_of_lt {n = h * S} {m = W} (omega (f.2, two-pow-pos s)) in
+    let th : known.th.result ≡ h * S + l / 2 ^ 1 / 2 ^ (63 - s) = known.th.is ∙ ap (λ v. v + l / 2 ^ 1 / 2 ^ (63 - s)) keep in
+    let shut : known.th.result * W % 2 ^ 128 ≡ known.th.result * W = mod-eq_of_lt {n = known.th.result * W} {m = 2 ^ 128} (omega known.th.range) in
+    let ml = moved l s f.0 known.l.range in
+    let mg = moved g s f.0 known.ranges.guard in
+    let t1 : known.args.top ≡ h * W + l = omega (known.h.is, l1) in
+    let hs : (h * W + l) * S ≡ h * S * W + l * S = omega (add-mul (h * W) l S, turn h S) in
+    let tw : (h * W + l) * W * S ≡ (h * W + l) * S * W = turn (h * W + l) S in
+    omega (shut, th, known.tl.is, ml.1, mg.1, hs, tw, add-mul ((h * W + l) * W) g S, ap (λ t. (t * W + g) * S) t1)
+  where
+    turn : (a b : ℕ) → a * 2 ^ 64 * b ≡ a * b * 2 ^ 64
+    turn a b = mul_assoc a (2 ^ 64) b ∙ ap (λ t. a * t) (mul_comm (2 ^ 64) b) ∙ sym (mul_assoc a b (2 ^ 64))
+
+pub two_words-normalized-returns-clause-full {𝓁} : two_words-normalized-returns-clause-full-goal {𝓁}
+two_words-normalized-returns-clause-full known =
+    let h = known.h.result in
+    let l = known.l.result in
+    let g = known.args.guard in
+    let s = known.s.result in
+    let W = 2 ^ 64 in
+    let S = 2 ^ s in
+    let f = shift-facts h s (omega (known.h.is, known.requires)) (subst (λ k. LeadingZeros 64 h k) (sym known.s.is) known.leading_zeros.ensures.value) in
+    let l1 : l ≡ known.args.top % W = known.l.is ∙ ap (λ m. bit_and known.args.top m) known.mask.is ∙ bit_and-two-pow-sub-one 64 known.args.top in
+    let keep : h * S % W ≡ h * S = mod-eq_of_lt {n = h * S} {m = W} (omega (f.2, two-pow-pos s)) in
+    let th : known.th.result ≡ h * S + l / 2 ^ 1 / 2 ^ (63 - s) = known.th.is ∙ ap (λ v. v + l / 2 ^ 1 / 2 ^ (63 - s)) keep in
+    let shut : known.th.result * W % 2 ^ 128 ≡ known.th.result * W = mod-eq_of_lt {n = known.th.result * W} {m = 2 ^ 128} (omega known.th.range) in
+    omega (shut, th, f.1)
+-- ---- The rounding
+
+-- An even number of divisors taken from a number comes off its rounded quotient.
+lift : (rm : rounding-RoundingMode) (A D T : ℕ) → 0 < D → round_div rm (A * (2 * D) + T) D ≡ 2 * A + round_div rm T D
+lift rm A D T dp = go rm
+  where
+    shape : A * (2 * D) + T ≡ T + D * (2 * A)
+    shape = omega (mul_assoc A 2 D, mul_comm (A * 2) D, mul_comm A 2)
+
+    q-is : (A * (2 * D) + T) / D ≡ 2 * A + T / D
+    q-is = ap (λ t. t / D) shape ∙ add-mul-div_left T (2 * A) dp ∙ omega
+
+    r-is : (A * (2 * D) + T) % D ≡ T % D
+    r-is = ap (λ t. t % D) shape ∙ add-mul-mod_self_left T D (2 * A)
+
+    ceil : ceiling_div (A * (2 * D) + T) D ≡ 2 * A + ceiling_div T D
+    ceil = rw (q-is, r-is) omega
+
+    even : (x : ℕ) → (2 * A + x) % 2 ≡ x % 2
+    even x = omega
+
+    pick : (c1 c2 : Bool) (x : ℕ) → cond c1 (2 * A + x) (cond c2 (2 * A + x + 1) (2 * A + x + x % 2)) ≡ 2 * A + cond c1 x (cond c2 (x + 1) (x + x % 2))
+    pick true c2 x = omega
+    pick false true x = omega
+    pick false false x = omega
+
+    near : nearest_div (A * (2 * D) + T) D ≡ 2 * A + nearest_div T D
+    near = rw (q-is, r-is, even (T / D)) (pick (ltb (2 * (T % D)) D) (ltb D (2 * (T % D))) (T / D))
+
+    go : (rm : rounding-RoundingMode) → round_div rm (A * (2 * D) + T) D ≡ 2 * A + round_div rm T D
+    go Down = q-is
+    go Floor = q-is
+    go Exact = q-is
+    go Up = ceil
+    go Ceiling = ceil
+    go Nearest = near
+
+-- **What `round_top` reads.** `N'` is the pair `t`, `g`, and `u` the pair without `t`'s high word.
+window : (t g pad u : ℕ) → pad ≤ 63 → g < 2 ^ 64 → u ≡ t * 2 ^ 64 % 2 ^ 128 + g
+    → (A : ℕ) × (t * 2 ^ 64 + g ≡ A * (2 * 2 ^ (64 + pad)) + (u / 2 ^ (pad + 1) % 2 ^ 64 * 2 ^ (pad + 1) + u % 2 ^ (pad + 1)))
+window t g pad u le gl ue =
+    let B = 2 ^ (pad + 1) in
+    let N = t * 2 ^ 64 + g in
+    let w = u / B in
+    let A1 = t / 2 ^ 64 in
+    let hi : t * 2 ^ 64 ≡ A1 * 2 ^ 128 + t * 2 ^ 64 % 2 ^ 128 = omega in
+    let n1 : N ≡ A1 * 2 ^ 128 + u = omega (hi, ue) in
+    let split : 2 ^ 128 ≡ 2 ^ (63 - pad) * (2 * 2 ^ (64 + pad)) =
+        ap (λ k. 2 ^ k) (parts pad le) ∙ pow-add 2 (63 - pad) (1 + (64 + pad)) ∙ ap (λ v. 2 ^ (63 - pad) * v) (pow-add 2 1 (64 + pad)) in
+    let mid : 2 ^ 64 * B ≡ 2 * 2 ^ (64 + pad) = sym (pow-add 2 64 (pad + 1)) ∙ ap (λ k. 2 ^ k) (next pad) ∙ pow-add 2 1 (64 + pad) in
+    let u1 : u ≡ w * B + u % B = sym (div-add-mod' u B) in
+    let w1 : w ≡ w / 2 ^ 64 * 2 ^ 64 + w % 2 ^ 64 = omega in
+    let u2 : u ≡ w / 2 ^ 64 * (2 * 2 ^ (64 + pad)) + (w % 2 ^ 64 * B + u % B) =
+        omega (u1, ap (λ v. v * B) w1, add-mul (w / 2 ^ 64 * 2 ^ 64) (w % 2 ^ 64) B, mul_assoc (w / 2 ^ 64) (2 ^ 64) B, ap (λ v. w / 2 ^ 64 * v) mid) in
+    let E = 2 * 2 ^ (64 + pad) in
+    ( A1 * 2 ^ (63 - pad) + w / 2 ^ 64
+    , omega (n1, u2, ap (λ v. A1 * v) split, mul_assoc A1 (2 ^ (63 - pad)) E, add-mul (A1 * 2 ^ (63 - pad)) (w / 2 ^ 64) E) )
+  where
+    parts : (pad : ℕ) → pad ≤ 63 → 128 ≡ 63 - pad + (1 + (64 + pad))
+    parts pad le = omega
+    next : (pad : ℕ) → 64 + (pad + 1) ≡ 1 + (64 + pad)
+    next pad = omega
+
+-- **The decision**, for `N` and its own divisor `D = 2^(b - p)`.
+decided : (rm : rounding-RoundingMode) (N t g s p pad u : ℕ) (exact up : Bool) → pad ≡ 128 - p → s ≤ 63 → 65 ≤ p → p ≤ 128 → g < 2 ^ 64 → t < 2 ^ 128 → 2 ^ 127 ≤ t
+    → t * 2 ^ 64 + g ≡ N * 2 ^ s → u ≡ t * 2 ^ 64 % 2 ^ 128 + g
+    → let B = 2 ^ (pad + 1) in
+      let T = u / B % 2 ^ 64 * B + u % B in
+      (exact ≡ eqb (T % (2 ^ (64 - 1) * B)) 0) → (round_div rm T (2 ^ (64 - 1) * B) ≡ T / (2 ^ (64 - 1) * B) + cond up 1 0)
+    → let D = 2 ^ (192 - s - p) in
+      (N / D ≡ t / 2 ^ pad) × (exact ≡ eqb (N % D) 0) × (round_div rm N D ≡ t / 2 ^ pad + cond up 1 0)
+decided rm N t g s p pad u exact up pe sl p1 p2 gl tl tb ne ue ex ru =
+    let B = 2 ^ (pad + 1) in
+    let T = u / B % 2 ^ 64 * B + u % B in
+    let D = 2 ^ (192 - s - p) in
+    let D' = 2 ^ (64 + pad) in
+    let S = 2 ^ s in
+    let dp : 0 < D = two-pow-pos (192 - s - p) in
+    let dp' : 0 < D' = two-pow-pos (64 + pad) in
+    let sp : 0 < S = two-pow-pos s in
+    let N' = t * 2 ^ 64 + g in
+    let wide : 2 ^ (64 - 1) * B ≡ D' = sym (pow-add 2 63 (pad + 1)) ∙ ap (λ k. 2 ^ k) (up63 pad) in
+    let scale : S * D ≡ D' = sym (pow-add 2 s (192 - s - p)) ∙ ap (λ k. 2 ^ k) (gap s p pad pe sl p2) in
+    let W = window t g pad u (omega (pe, p1)) gl ue in
+    let A = W.0 in
+    let ne' : N' ≡ A * (2 * D') + T = W.1 in
+    let flip : A * (2 * D') + T ≡ T + D' * (2 * A) = omega (mul_assoc A 2 D', mul_comm (A * 2) D', mul_comm A 2) in
+    -- the quotient, three ways
+    let q1 : N' / D' ≡ 2 * A + T / D' = ap (λ v. v / D') (ne' ∙ flip) ∙ add-mul-div_left T (2 * A) dp' ∙ omega in
+    let r1 : N' % D' ≡ T % D' = ap (λ v. v % D') (ne' ∙ flip) ∙ add-mul-mod_self_left T D' (2 * A) in
+    let back : N' / S ≡ N = ap (λ v. v / S) ne ∙ mul-div_left N sp in
+    let whole : N' % S ≡ 0 = ap (λ v. v % S) ne ∙ mul-mod_left N S in
+    let q2 : N' / D' ≡ N / D = ap (λ v. N' / v) (sym scale) ∙ sym (div-div-eq-div-mul N' S D) ∙ ap (λ v. v / D) back in
+    let q3 : N' / D' ≡ t / 2 ^ pad =
+        ap (λ v. N' / v) (pow-add 2 64 pad) ∙ sym (div-div-eq-div-mul N' (2 ^ 64) (2 ^ pad)) ∙ ap (λ v. v / 2 ^ pad) (div-eq_of_lt-le (2 ^ 64) omega (omega gl)) in
+    let r2 : N' % D' ≡ S * (N % D) =
+        ap (λ v. N' % v) (sym scale) ∙ mod-two N' S D sp dp ∙ ap (λ v. v + S * (N' / S % D)) whole ∙ ap (λ v. 0 + S * (v % D)) back ∙ omega in
+    let same : eqb (N' % D') 0 ≡ eqb (N % D) 0 = zero-same S (N % D) (N' % D') sp r2 in
+    let rd1 : round_div rm N' D' ≡ round_div rm N D =
+        ap (λ v. round_div rm N' v) (sym scale) ∙ round-far rm N' S D sp dp whole ∙ ap (λ v. round_div rm v D) back in
+    let ru' : round_div rm T D' ≡ T / D' + cond up 1 0 = ap (λ v. round_div rm T v) (sym wide) ∙ ru ∙ ap (λ v. T / v + cond up 1 0) wide in
+    let rd2 : round_div rm N' D' ≡ 2 * A + (T / D' + cond up 1 0) = ap (λ v. round_div rm v D') ne' ∙ lift rm A D' T dp' ∙ ap (λ v. 2 * A + v) ru' in
+    ( sym q2 ∙ q3
+    , ex ∙ ap (λ v. eqb (T % v) 0) wide ∙ ap (λ v. eqb v 0) (sym r1) ∙ same
+    , sym rd1 ∙ rd2 ∙ omega (q1, q3) )
+  where
+    up63 : (pad : ℕ) → 63 + (pad + 1) ≡ 64 + pad
+    up63 pad = omega
+    gap : (s p pad : ℕ) → pad ≡ 128 - p → s ≤ 63 → p ≤ 128 → s + (192 - s - p) ≡ 64 + pad
+    gap s p pad e a b = omega
+    zero-same : (S r m : ℕ) → 0 < S → m ≡ S * r → eqb m 0 ≡ eqb r 0
+    zero-same S zero m sp e = grind (e)
+    zero-same S (suc r) m sp e =
+        let big : 0 < m = omega (e, mul-add S r 1, sp) in
+        grind_qf (big)
+
+-- **The word that `round_top` reads**, from one-word shifts of `t`'s low word `l` and of `g`.
+read-off : (l g pad u rest : ℕ) → pad ≤ 63 → l < 2 ^ 64 → g < 2 ^ 64 → u ≡ l * 2 ^ 64 + g
+    → rest ≡ l * 2 ^ (63 - pad) % 2 ^ 64 + g / 2 ^ 1 / 2 ^ pad
+    → (rest < 2 ^ 64) × (rest ≡ u / 2 ^ (pad + 1) % 2 ^ 64) × (not (eqb (g * 2 ^ (63 - pad) % 2 ^ 64) 0) ≡ not (eqb (u % 2 ^ (pad + 1)) 0))
+read-off l g pad u rest le ll gl ue re =
+    let k = 63 - pad in
+    let E = 2 ^ k in
+    let B = 2 ^ (pad + 1) in
+    let kk : 63 - k ≡ pad = omega le in
+    let k2 : 64 - k ≡ pad + 1 = omega le in
+    let W : E * B ≡ 2 ^ 64 = sym (pow-add 2 k (pad + 1)) ∙ ap (λ t. 2 ^ t) {y = 64} (omega le) in
+    let ml = moved l k omega ll in
+    let mg = moved g k omega gl in
+    let gb : g / 2 ^ 1 / 2 ^ pad ≡ g / B = div-div-eq-div-mul g (2 ^ 1) (2 ^ pad) ∙ ap (λ t. g / t) (sym (pow-add 2 1 pad) ∙ ap (λ t. 2 ^ t) {y = pad + 1} (omega)) in
+    let small : g / 2 ^ 1 / 2 ^ pad < E = subst (λ t. g / 2 ^ 1 / 2 ^ t < E) kk mg.0 in
+    let fits : rest < 2 ^ 64 = omega (re, small, ml.2) in
+    let u1 : u ≡ g + B * (l * E) = omega (ue, ap (λ t. l * t) (sym W), sym (mul_assoc l E B), mul_comm (l * E) B) in
+    let bp = two-pow-pos (pad + 1) in
+    let q : u / B ≡ g / B + l * E = ap (λ t. t / B) u1 ∙ add-mul-div_left g (l * E) bp in
+    let r : u % B ≡ g % B = ap (λ t. t % B) u1 ∙ add-mul-mod_self_left g B (l * E) in
+    let sticky : g * E % 2 ^ 64 ≡ g % B * E = shifted-rest g k (omega) ∙ ap (λ t. g % 2 ^ t * E) k2 in
+    (fits, omega (re, q, gb, fits), ap (λ t. not (eqb t 0)) (sticky ∙ ap (λ t. t * E) (sym r)) ∙ ap not (scaled (u % B) E (two-pow-pos k)))
+  where
+    scaled : (m E : ℕ) → 0 < E → eqb (m * E) 0 ≡ eqb m 0
+    scaled zero E ep = ap (λ x. eqb x 0) {x = 0 * E} {y = 0} (omega)
+    scaled (suc m) E ep =
+        let big : 0 < suc m * E = omega (ep, add-mul m 1 E) in
+        grind (big)
+
+-- `t` cut at `pad`, by its low word.
+cut : (t l pad : ℕ) → pad ≤ 63 → l ≡ t % 2 ^ 64 → (t - l) + l / 2 ^ pad * 2 ^ pad % 2 ^ 64 ≡ t / 2 ^ pad * 2 ^ pad
+cut t l pad le lt =
+    let P = 2 ^ pad in
+    let H = 2 ^ (64 - pad) in
+    let W : P * H ≡ 2 ^ 64 = sym (pow-add 2 pad (64 - pad)) ∙ ap (λ k. 2 ^ k) {y = 64} (omega le) in
+    let T = t / 2 ^ 64 in
+    let t1 : t ≡ l + P * (T * H) = omega (lt, ap (λ x. T * x) (sym W), sym (mul_assoc T P H), mul_comm T P, mul_assoc P T H, ap (λ x. x * H) (mul_comm T P)) in
+    let q : t / P ≡ l / P + T * H = ap (λ x. x / P) t1 ∙ add-mul-div_left l (T * H) (two-pow-pos pad) in
+    let part : l / P * P + l % P ≡ l = div-add-mod' l P in
+    let ll : l < 2 ^ 64 = omega lt in
+    let keep : l / P * P % 2 ^ 64 ≡ l / P * P = mod-eq_of_lt {n = l / P * P} {m = 2 ^ 64} (omega (part, ll)) in
+    let r : t / P * P ≡ l / P * P + P * (T * H) = ap (λ x. x * P) q ∙ add-mul (l / P) (T * H) P ∙ ap (λ x. l / P * P + x) (mul_comm (T * H) P) in
+    omega (keep, r, t1)
+
+pub two_words-round_two_words-overflow_add-rest {𝓁} : two_words-round_two_words-overflow_add-rest-goal {𝓁}
+two_words-round_two_words-overflow_add-rest known =
+    let l = known.tl.result in
+    let g = known.normalized-t.result.1 in
+    let pad = known.pad.result in
+    (read-off l g pad (l * 2 ^ 64 + g) _ (omega (known.pad.is, known.requires.more)) known.tl.range known.normalized-t.range-field-1 refl refl).0
+
+-- The ways through the code: rounded up to a carry, rounded up without one, and the floor.
+abbrev Ways : (pad q sig : ℕ) (up carry : Bool) → Type 0
+Ways pad q sig up carry =
+    ((up ≡ true) × (q * 2 ^ pad + 2 ^ pad ≡ 2 ^ 128) × (sig ≡ 2 ^ 127) × (carry ≡ true))
+      ⊎ ((up ≡ true) × (q * 2 ^ pad + 2 ^ pad < 2 ^ 128) × (sig ≡ q * 2 ^ pad + 2 ^ pad) × (carry ≡ false))
+      ⊎ ((up ≡ false) × (sig ≡ q * 2 ^ pad) × (carry ≡ false))
+
+-- **The three answers**, from the floor `q`, the decision, and the pair that the code makes.
+answers : (rm : rounding-RoundingMode) (N D p pad q sig : ℕ) (exact up carry : Bool) (o : Ordering) → 0 < D → 2 ^ p * 2 ^ pad ≡ 2 ^ 128 → q < 2 ^ p
+    → N / D ≡ q → exact ≡ eqb (N % D) 0 → round_div rm N D ≡ q + cond up 1 0 → Ways pad q sig up carry → o ≡ cond exact Equal (cond up Greater Less)
+    → (carry ≡ eqb (round_div rm N D) (2 ^ p)) × (sig ≡ cond carry (2 ^ 127) (round_div rm N D * 2 ^ pad)) × (o ≡ nat_cmp (round_div rm N D * D) N)
+answers rm N D p pad q sig exact up carry o dp full ql qe ex ru cases oe =
+    let R = round_div rm N D in
+    let P = 2 ^ p in
+    let W = 2 ^ pad in
+    let wp : 0 < W = two-pow-pos pad in
+    let step : (q + 1) * W ≡ q * W + W = omega (add-mul q 1 W) in
+    let ord : o ≡ nat_cmp (R * D) N = oe ∙ order-of rm N D q exact up dp ex (λ _. qe) ru in
+    elim cases [
+      inl a ↦
+        let r : R ≡ q + 1 = ru ∙ ap (λ c. q + cond c 1 0) a.0 in
+        let top : q + 1 ≡ P = reach (q + 1) P W wp (step ∙ a.1 ∙ sym full) in
+        (a.3 ∙ sym ((eqb-eq-true_iff R P).1 (r ∙ top)), a.2 ∙ ap (λ c. cond c (2 ^ 127) (R * W)) (sym a.3), ord)
+    | inr b ↦ elim b [
+        inl a ↦
+          let r : R ≡ q + 1 = ru ∙ ap (λ c. q + cond c 1 0) a.0 in
+          let ne : R ≢ P = λ e. omega (ap (λ v. v * W) (sym r ∙ e), step, a.1, full) in
+          (a.3 ∙ sym ((eqb-eq-false_iff R P).1 ne), a.2 ∙ sym step ∙ ap (λ v. v * W) (sym r) ∙ ap (λ c. cond c (2 ^ 127) (R * W)) (sym a.3), ord)
+      | inr a ↦
+          let r : R ≡ q = ru ∙ ap (λ c. q + cond c 1 0) a.0 ∙ omega in
+          let ne : R ≢ P = λ e. omega (r, e, ql) in
+          (a.2 ∙ sym ((eqb-eq-false_iff R P).1 ne), a.1 ∙ ap (λ v. v * W) (sym r) ∙ ap (λ c. cond c (2 ^ 127) (R * W)) (sym a.2), ord)
+      ]
+    ]
+  where
+    reach : (a b w : ℕ) → 0 < w → a * w ≡ b * w → a ≡ b
+    reach a b w wp e = sym (mul-div_left a wp) ∙ ap (λ v. v / w) e ∙ mul-div_left b wp
+
+pub two_words-round_two_words-returns-clause-carry {𝓁} : two_words-round_two_words-returns-clause-carry-goal {𝓁}
+two_words-round_two_words-returns-clause-carry known =
+    let N = known.args.top * 2 ^ 64 + known.args.guard in
+    let rm = known.args.rm in
+    let p = known.args.p in
+    let pad = known.pad.result in
+    let r = known.normalized-t.result in
+    let l = known.tl.result in
+    let u = l * 2 ^ 64 + r.1 in
+    let B = 2 ^ (pad + 1) in
+    let pl : pad ≤ 63 = omega (known.pad.is, known.requires.more) in
+    let lt : l ≡ r.0 % 2 ^ 64 = known.tl.is ∙ bit_and-two-pow-sub-one 64 r.0 in
+    let ro = read-off l r.1 pad u known.rest.result pl known.tl.range known.normalized-t.range-field-1 refl known.rest.is in
+    let ue : u ≡ r.0 * 2 ^ 64 % 2 ^ 128 + r.1 = omega (lt, known.normalized-t.range-field-0) in
+    let rt = known.round_top-_unit in
+    let bl = mod-lt u (two-pow-pos (pad + 1)) in
+    let at = ro.1 in
+    let e1 : rt.result.1 ≡ eqb ((u / B % 2 ^ 64 * B + u % B) % (2 ^ (64 - 1) * B)) 0 =
+        rt.ensures.exact B (u % B) bl ro.2 ∙ ap (λ x. eqb ((x * B + u % B) % (2 ^ (64 - 1) * B)) 0) at in
+    let e2 : round_div rm (u / B % 2 ^ 64 * B + u % B) (2 ^ (64 - 1) * B) ≡ (u / B % 2 ^ 64 * B + u % B) / (2 ^ (64 - 1) * B) + cond rt.result.2 1 0 =
+        subst (λ x. round_div rm (x * B + u % B) (2 ^ (64 - 1) * B) ≡ (x * B + u % B) / (2 ^ (64 - 1) * B) + cond rt.result.2 1 0) at (rt.ensures.up B (u % B) bl ro.2) in
+    let d = decided rm N r.0 r.1 r.2 p pad u rt.result.1 rt.result.2 known.pad.is known.normalized-t.ensures.shift known.requires.more known.requires.two_words
+        known.normalized-t.range-field-1 known.normalized-t.range-field-0 known.normalized-t.ensures.full known.normalized-t.ensures.value ue e1 e2 in
+    let q = r.0 / 2 ^ pad in
+    let full : 2 ^ p * 2 ^ pad ≡ 2 ^ 128 = sym (pow-add 2 p pad) ∙ ap (λ k. 2 ^ k) {y = 128} (omega (known.pad.is, known.requires.two_words)) in
+    let ql : q < 2 ^ p = (div-lt_iff_lt-mul {k = 2 ^ pad} {x = r.0} {y = 2 ^ p} (two-pow-pos pad)).1 (omega (known.normalized-t.range-field-0, full)) in
+    let room : q * 2 ^ pad + 2 ^ pad ≤ 2 ^ 128 = omega (mul-le-mul_right {m = suc q} {n = 2 ^ p} (2 ^ pad) ql, add-mul q 1 (2 ^ pad), full) in
+    let wp = two-pow-pos pad in
+    let w63 : 2 ^ pad ≤ 2 ^ 63 = two-pow-le-two-pow pad 63 pl in
+    let some : 0 < q * 2 ^ pad = omega (div-add-mod' r.0 (2 ^ pad), mod-lt r.0 wp, known.normalized-t.ensures.full, w63) in
+    let ke : known.kept.result ≡ q * 2 ^ pad = known.kept.is ∙ cut r.0 l pad pl lt in
+    let one : 1 * 2 ^ pad % 2 ^ 64 ≡ 2 ^ pad = mod-eq_of_lt {n = 1 * 2 ^ pad} {m = 2 ^ 64} (omega w63) ∙ omega in
+    let sig = known.if-carry.significand in
+    let c = known.carry.result in
+    let nv = known.wrapping_add-next.result in
+    let sum : nv ≡ (q * 2 ^ pad + known.if-up.unit) % 2 ^ 128 = known.wrapping_add-next.ensures.value ∙ ap (λ x. (x + known.if-up.unit) % 2 ^ 128) ke in
+    let cc0 : nv ≡ 0 → c ≡ true = λ z. known.carry.is ∙ (eqb-eq-true_iff nv 0).1 z in
+    let cc1 : nv ≢ 0 → c ≡ false = λ z. known.carry.is ∙ (eqb-eq-false_iff nv 0).1 z in
+    let sig1 : sig ≡ cond c (2 ^ 127) nv = elim known.if-carry.branch [
+        inl w ↦ rw w.if-carry.is (w.significand-is ∙ omega)
+      | inr w ↦ rw w.if-carry.is w.significand-is
+      ] in
+    let ways : Ways pad q sig rt.result.2 c = elim known.if-up.branch [
+        inl w ↦
+          let nx : nv ≡ (q * 2 ^ pad + 2 ^ pad) % 2 ^ 128 = sum ∙ ap (λ x. (q * 2 ^ pad + x) % 2 ^ 128) (w.unit-is ∙ w.unit.is ∙ one) in
+          let cases : (q * 2 ^ pad + 2 ^ pad ≡ 2 ^ 128) ⊎ (q * 2 ^ pad + 2 ^ pad < 2 ^ 128) = omega room in
+          elim cases [
+            inl f ↦ (let z = cc0 (nx ∙ ap (λ x. x % 2 ^ 128) f) in inl (w.if-up.is, f, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z, z))
+          | inr f ↦
+              let n1 : nv ≡ q * 2 ^ pad + 2 ^ pad = nx ∙ mod-eq_of_lt f in
+              let z = cc1 (λ e. omega (e, n1, wp)) in
+              inr (inl (w.if-up.is, f, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z ∙ n1, z))
+          ]
+      | inr w ↦
+          let n1 : nv ≡ q * 2 ^ pad = sum ∙ ap (λ x. (q * 2 ^ pad + x) % 2 ^ 128) w.unit-is ∙ omega (room, wp) in
+          let z = cc1 (λ e. omega (e, n1, some)) in
+          inr (inr (w.if-up.is, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z ∙ n1, z))
+      ] in
+    let oe : known.if-exact.o ≡ cond rt.result.1 Equal (cond rt.result.2 Greater Less) = elim known.if-exact.branch [
+        inl w ↦ rw w.if-exact.is w.o-is
+      | inr w ↦ elim w.if-up-else-exact.branch [
+          inl v ↦ rw (w.if-exact.is, v.if-up-else-exact.is) (w.o-is ∙ v.o-is)
+        | inr v ↦ rw (w.if-exact.is, v.if-up-else-exact.is) (w.o-is ∙ v.o-is)
+        ]
+      ] in
+    let a = answers rm N (2 ^ (192 - r.2 - p)) p pad q sig rt.result.1 rt.result.2 c known.if-exact.o (two-pow-pos (192 - r.2 - p)) full ql d.0 d.1 d.2 ways oe in
+    let be : 192 - r.2 ≡ known.b.result = sym known.b.is in
+    a.0 ∙ ap (λ k. eqb (round_div rm N (2 ^ (k - p))) (2 ^ p)) be
+
+pub two_words-round_two_words-returns {𝓁} : two_words-round_two_words-returns-goal {𝓁}
+two_words-round_two_words-returns known =
+    let N = known.args.top * 2 ^ 64 + known.args.guard in
+    let rm = known.args.rm in
+    let p = known.args.p in
+    let pad = known.pad.result in
+    let r = known.normalized-t.result in
+    let l = known.tl.result in
+    let u = l * 2 ^ 64 + r.1 in
+    let B = 2 ^ (pad + 1) in
+    let pl : pad ≤ 63 = omega (known.pad.is, known.requires.more) in
+    let lt : l ≡ r.0 % 2 ^ 64 = known.tl.is ∙ bit_and-two-pow-sub-one 64 r.0 in
+    let ro = read-off l r.1 pad u known.rest.result pl known.tl.range known.normalized-t.range-field-1 refl known.rest.is in
+    let ue : u ≡ r.0 * 2 ^ 64 % 2 ^ 128 + r.1 = omega (lt, known.normalized-t.range-field-0) in
+    let rt = known.round_top-_unit in
+    let bl = mod-lt u (two-pow-pos (pad + 1)) in
+    let at = ro.1 in
+    let e1 : rt.result.1 ≡ eqb ((u / B % 2 ^ 64 * B + u % B) % (2 ^ (64 - 1) * B)) 0 =
+        rt.ensures.exact B (u % B) bl ro.2 ∙ ap (λ x. eqb ((x * B + u % B) % (2 ^ (64 - 1) * B)) 0) at in
+    let e2 : round_div rm (u / B % 2 ^ 64 * B + u % B) (2 ^ (64 - 1) * B) ≡ (u / B % 2 ^ 64 * B + u % B) / (2 ^ (64 - 1) * B) + cond rt.result.2 1 0 =
+        subst (λ x. round_div rm (x * B + u % B) (2 ^ (64 - 1) * B) ≡ (x * B + u % B) / (2 ^ (64 - 1) * B) + cond rt.result.2 1 0) at (rt.ensures.up B (u % B) bl ro.2) in
+    let d = decided rm N r.0 r.1 r.2 p pad u rt.result.1 rt.result.2 known.pad.is known.normalized-t.ensures.shift known.requires.more known.requires.two_words
+        known.normalized-t.range-field-1 known.normalized-t.range-field-0 known.normalized-t.ensures.full known.normalized-t.ensures.value ue e1 e2 in
+    let q = r.0 / 2 ^ pad in
+    let full : 2 ^ p * 2 ^ pad ≡ 2 ^ 128 = sym (pow-add 2 p pad) ∙ ap (λ k. 2 ^ k) {y = 128} (omega (known.pad.is, known.requires.two_words)) in
+    let ql : q < 2 ^ p = (div-lt_iff_lt-mul {k = 2 ^ pad} {x = r.0} {y = 2 ^ p} (two-pow-pos pad)).1 (omega (known.normalized-t.range-field-0, full)) in
+    let room : q * 2 ^ pad + 2 ^ pad ≤ 2 ^ 128 = omega (mul-le-mul_right {m = suc q} {n = 2 ^ p} (2 ^ pad) ql, add-mul q 1 (2 ^ pad), full) in
+    let wp = two-pow-pos pad in
+    let w63 : 2 ^ pad ≤ 2 ^ 63 = two-pow-le-two-pow pad 63 pl in
+    let some : 0 < q * 2 ^ pad = omega (div-add-mod' r.0 (2 ^ pad), mod-lt r.0 wp, known.normalized-t.ensures.full, w63) in
+    let ke : known.kept.result ≡ q * 2 ^ pad = known.kept.is ∙ cut r.0 l pad pl lt in
+    let one : 1 * 2 ^ pad % 2 ^ 64 ≡ 2 ^ pad = mod-eq_of_lt {n = 1 * 2 ^ pad} {m = 2 ^ 64} (omega w63) ∙ omega in
+    let sig = known.if-carry.significand in
+    let c = known.carry.result in
+    let nv = known.wrapping_add-next.result in
+    let sum : nv ≡ (q * 2 ^ pad + known.if-up.unit) % 2 ^ 128 = known.wrapping_add-next.ensures.value ∙ ap (λ x. (x + known.if-up.unit) % 2 ^ 128) ke in
+    let cc0 : nv ≡ 0 → c ≡ true = λ z. known.carry.is ∙ (eqb-eq-true_iff nv 0).1 z in
+    let cc1 : nv ≢ 0 → c ≡ false = λ z. known.carry.is ∙ (eqb-eq-false_iff nv 0).1 z in
+    let sig1 : sig ≡ cond c (2 ^ 127) nv = elim known.if-carry.branch [
+        inl w ↦ rw w.if-carry.is (w.significand-is ∙ omega)
+      | inr w ↦ rw w.if-carry.is w.significand-is
+      ] in
+    let ways : Ways pad q sig rt.result.2 c = elim known.if-up.branch [
+        inl w ↦
+          let nx : nv ≡ (q * 2 ^ pad + 2 ^ pad) % 2 ^ 128 = sum ∙ ap (λ x. (q * 2 ^ pad + x) % 2 ^ 128) (w.unit-is ∙ w.unit.is ∙ one) in
+          let cases : (q * 2 ^ pad + 2 ^ pad ≡ 2 ^ 128) ⊎ (q * 2 ^ pad + 2 ^ pad < 2 ^ 128) = omega room in
+          elim cases [
+            inl f ↦ (let z = cc0 (nx ∙ ap (λ x. x % 2 ^ 128) f) in inl (w.if-up.is, f, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z, z))
+          | inr f ↦
+              let n1 : nv ≡ q * 2 ^ pad + 2 ^ pad = nx ∙ mod-eq_of_lt f in
+              let z = cc1 (λ e. omega (e, n1, wp)) in
+              inr (inl (w.if-up.is, f, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z ∙ n1, z))
+          ]
+      | inr w ↦
+          let n1 : nv ≡ q * 2 ^ pad = sum ∙ ap (λ x. (q * 2 ^ pad + x) % 2 ^ 128) w.unit-is ∙ omega (room, wp) in
+          let z = cc1 (λ e. omega (e, n1, some)) in
+          inr (inr (w.if-up.is, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z ∙ n1, z))
+      ] in
+    let oe : known.if-exact.o ≡ cond rt.result.1 Equal (cond rt.result.2 Greater Less) = elim known.if-exact.branch [
+        inl w ↦ rw w.if-exact.is w.o-is
+      | inr w ↦ elim w.if-up-else-exact.branch [
+          inl v ↦ rw (w.if-exact.is, v.if-up-else-exact.is) (w.o-is ∙ v.o-is)
+        | inr v ↦ rw (w.if-exact.is, v.if-up-else-exact.is) (w.o-is ∙ v.o-is)
+        ]
+      ] in
+    let a = answers rm N (2 ^ (192 - r.2 - p)) p pad q sig rt.result.1 rt.result.2 c known.if-exact.o (two-pow-pos (192 - r.2 - p)) full ql d.0 d.1 d.2 ways oe in
+    let be : 192 - r.2 ≡ known.b.result = sym known.b.is in
+    a.1 ∙ ap (λ k. cond c (2 ^ 127) (round_div rm N (2 ^ (k - p)) * 2 ^ pad)) be
+      ∙ ap (λ k. cond c (2 ^ 127) (round_div rm N (2 ^ (known.b.result - p)) * 2 ^ k)) known.pad.is
+
+pub two_words-round_two_words-returns-clause-order {𝓁} : two_words-round_two_words-returns-clause-order-goal {𝓁}
+two_words-round_two_words-returns-clause-order known =
+    let N = known.args.top * 2 ^ 64 + known.args.guard in
+    let rm = known.args.rm in
+    let p = known.args.p in
+    let pad = known.pad.result in
+    let r = known.normalized-t.result in
+    let l = known.tl.result in
+    let u = l * 2 ^ 64 + r.1 in
+    let B = 2 ^ (pad + 1) in
+    let pl : pad ≤ 63 = omega (known.pad.is, known.requires.more) in
+    let lt : l ≡ r.0 % 2 ^ 64 = known.tl.is ∙ bit_and-two-pow-sub-one 64 r.0 in
+    let ro = read-off l r.1 pad u known.rest.result pl known.tl.range known.normalized-t.range-field-1 refl known.rest.is in
+    let ue : u ≡ r.0 * 2 ^ 64 % 2 ^ 128 + r.1 = omega (lt, known.normalized-t.range-field-0) in
+    let rt = known.round_top-_unit in
+    let bl = mod-lt u (two-pow-pos (pad + 1)) in
+    let at = ro.1 in
+    let e1 : rt.result.1 ≡ eqb ((u / B % 2 ^ 64 * B + u % B) % (2 ^ (64 - 1) * B)) 0 =
+        rt.ensures.exact B (u % B) bl ro.2 ∙ ap (λ x. eqb ((x * B + u % B) % (2 ^ (64 - 1) * B)) 0) at in
+    let e2 : round_div rm (u / B % 2 ^ 64 * B + u % B) (2 ^ (64 - 1) * B) ≡ (u / B % 2 ^ 64 * B + u % B) / (2 ^ (64 - 1) * B) + cond rt.result.2 1 0 =
+        subst (λ x. round_div rm (x * B + u % B) (2 ^ (64 - 1) * B) ≡ (x * B + u % B) / (2 ^ (64 - 1) * B) + cond rt.result.2 1 0) at (rt.ensures.up B (u % B) bl ro.2) in
+    let d = decided rm N r.0 r.1 r.2 p pad u rt.result.1 rt.result.2 known.pad.is known.normalized-t.ensures.shift known.requires.more known.requires.two_words
+        known.normalized-t.range-field-1 known.normalized-t.range-field-0 known.normalized-t.ensures.full known.normalized-t.ensures.value ue e1 e2 in
+    let q = r.0 / 2 ^ pad in
+    let full : 2 ^ p * 2 ^ pad ≡ 2 ^ 128 = sym (pow-add 2 p pad) ∙ ap (λ k. 2 ^ k) {y = 128} (omega (known.pad.is, known.requires.two_words)) in
+    let ql : q < 2 ^ p = (div-lt_iff_lt-mul {k = 2 ^ pad} {x = r.0} {y = 2 ^ p} (two-pow-pos pad)).1 (omega (known.normalized-t.range-field-0, full)) in
+    let room : q * 2 ^ pad + 2 ^ pad ≤ 2 ^ 128 = omega (mul-le-mul_right {m = suc q} {n = 2 ^ p} (2 ^ pad) ql, add-mul q 1 (2 ^ pad), full) in
+    let wp = two-pow-pos pad in
+    let w63 : 2 ^ pad ≤ 2 ^ 63 = two-pow-le-two-pow pad 63 pl in
+    let some : 0 < q * 2 ^ pad = omega (div-add-mod' r.0 (2 ^ pad), mod-lt r.0 wp, known.normalized-t.ensures.full, w63) in
+    let ke : known.kept.result ≡ q * 2 ^ pad = known.kept.is ∙ cut r.0 l pad pl lt in
+    let one : 1 * 2 ^ pad % 2 ^ 64 ≡ 2 ^ pad = mod-eq_of_lt {n = 1 * 2 ^ pad} {m = 2 ^ 64} (omega w63) ∙ omega in
+    let sig = known.if-carry.significand in
+    let c = known.carry.result in
+    let nv = known.wrapping_add-next.result in
+    let sum : nv ≡ (q * 2 ^ pad + known.if-up.unit) % 2 ^ 128 = known.wrapping_add-next.ensures.value ∙ ap (λ x. (x + known.if-up.unit) % 2 ^ 128) ke in
+    let cc0 : nv ≡ 0 → c ≡ true = λ z. known.carry.is ∙ (eqb-eq-true_iff nv 0).1 z in
+    let cc1 : nv ≢ 0 → c ≡ false = λ z. known.carry.is ∙ (eqb-eq-false_iff nv 0).1 z in
+    let sig1 : sig ≡ cond c (2 ^ 127) nv = elim known.if-carry.branch [
+        inl w ↦ rw w.if-carry.is (w.significand-is ∙ omega)
+      | inr w ↦ rw w.if-carry.is w.significand-is
+      ] in
+    let ways : Ways pad q sig rt.result.2 c = elim known.if-up.branch [
+        inl w ↦
+          let nx : nv ≡ (q * 2 ^ pad + 2 ^ pad) % 2 ^ 128 = sum ∙ ap (λ x. (q * 2 ^ pad + x) % 2 ^ 128) (w.unit-is ∙ w.unit.is ∙ one) in
+          let cases : (q * 2 ^ pad + 2 ^ pad ≡ 2 ^ 128) ⊎ (q * 2 ^ pad + 2 ^ pad < 2 ^ 128) = omega room in
+          elim cases [
+            inl f ↦ (let z = cc0 (nx ∙ ap (λ x. x % 2 ^ 128) f) in inl (w.if-up.is, f, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z, z))
+          | inr f ↦
+              let n1 : nv ≡ q * 2 ^ pad + 2 ^ pad = nx ∙ mod-eq_of_lt f in
+              let z = cc1 (λ e. omega (e, n1, wp)) in
+              inr (inl (w.if-up.is, f, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z ∙ n1, z))
+          ]
+      | inr w ↦
+          let n1 : nv ≡ q * 2 ^ pad = sum ∙ ap (λ x. (q * 2 ^ pad + x) % 2 ^ 128) w.unit-is ∙ omega (room, wp) in
+          let z = cc1 (λ e. omega (e, n1, some)) in
+          inr (inr (w.if-up.is, sig1 ∙ ap (λ x. cond x (2 ^ 127) nv) z ∙ n1, z))
+      ] in
+    let oe : known.if-exact.o ≡ cond rt.result.1 Equal (cond rt.result.2 Greater Less) = elim known.if-exact.branch [
+        inl w ↦ rw w.if-exact.is w.o-is
+      | inr w ↦ elim w.if-up-else-exact.branch [
+          inl v ↦ rw (w.if-exact.is, v.if-up-else-exact.is) (w.o-is ∙ v.o-is)
+        | inr v ↦ rw (w.if-exact.is, v.if-up-else-exact.is) (w.o-is ∙ v.o-is)
+        ]
+      ] in
+    let a = answers rm N (2 ^ (192 - r.2 - p)) p pad q sig rt.result.1 rt.result.2 c known.if-exact.o (two-pow-pos (192 - r.2 - p)) full ql d.0 d.1 d.2 ways oe in
+    let be : 192 - r.2 ≡ known.b.result = sym known.b.is in
+    a.2 ∙ ap (λ k. nat_cmp (round_div rm N (2 ^ (k - p)) * 2 ^ (k - p)) N) be
+
+pub two_words-round_two_words-returns-clause-below {𝓁} : two_words-round_two_words-returns-clause-below-goal {𝓁}
+two_words-round_two_words-returns-clause-below known =
+    let N = known.args.top * 2 ^ 64 + known.args.guard in
+    let s = known.normalized-t.result.2 in
+    let b0 : known.b.result ≡ 192 - s = known.b.is in
+    let sl = known.normalized-t.ensures.shift in
+    let ne = known.normalized-t.ensures.value in
+    let e : 2 ^ (192 - s) * 2 ^ s ≡ 2 ^ 192 = sym (pow-add 2 (192 - s) s) ∙ ap (λ k. 2 ^ k) {y = 192} (omega sl) in
+    let n : N * 2 ^ s < 2 ^ (192 - s) * 2 ^ s = omega (e, ne, known.normalized-t.range-field-0, known.normalized-t.range-field-1) in
+    subst (λ k. N < 2 ^ k) (sym b0) (cancel N (2 ^ (192 - s)) (2 ^ s) n)
+  where
+    cancel : (a b k : ℕ) → a * k < b * k → a < b
+    cancel a b k h =
+        let cases : (a < b) ⊎ (b ≤ a) = omega in
+        elim cases [ inl ok ↦ ok | inr bad ↦ absurd (omega (h, mul-le-mul_right k bad)) ]
+
+pub two_words-round_two_words-returns-clause-needed {𝓁} : two_words-round_two_words-returns-clause-needed-goal {𝓁}
+two_words-round_two_words-returns-clause-needed known =
+    let N = known.args.top * 2 ^ 64 + known.args.guard in
+    let s = known.normalized-t.result.2 in
+    let b0 : known.b.result ≡ 192 - s = known.b.is in
+    let sl = known.normalized-t.ensures.shift in
+    let ne = known.normalized-t.ensures.value in
+    let e : 2 ^ (191 - s) * 2 ^ s ≡ 2 ^ 191 = sym (pow-add 2 (191 - s) s) ∙ ap (λ k. 2 ^ k) {y = 191} (omega sl) in
+    let n : 2 ^ (191 - s) * 2 ^ s ≤ N * 2 ^ s = omega (e, ne, known.normalized-t.ensures.full) in
+    let i : 191 - s ≡ known.b.result - 1 = omega (b0, sl) in
+    subst (λ k. 2 ^ k ≤ N) i (cancel (2 ^ (191 - s)) N (2 ^ s) (two-pow-pos s) n)
+  where
+    cancel : (a b k : ℕ) → 0 < k → a * k ≤ b * k → a ≤ b
+    cancel a b k kp h =
+        let cases : (a ≤ b) ⊎ (suc b ≤ a) = omega in
+        elim cases [ inl ok ↦ ok | inr bad ↦ absurd (omega (h, kp, mul-le-mul_right k bad, add-mul b 1 k)) ]

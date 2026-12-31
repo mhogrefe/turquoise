@@ -1,0 +1,89 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The rounded product of two significands, for `mul_finite` and `square_finite`. Significands of two limbs
+//! and a precision of 65 to 128 bits stay in registers: the product's top three words, the lowest made odd
+//! if the fourth isn't zero, are rounded by `integer_parts_two_words`, and the only `Natural` built is the
+//! result.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::Square;
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from native.Rat use nat, ◌*◌ as ◌*ℚ◌ };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+
+/// `x · y` in four words: the top two, the next and the lowest.
+#[total]
+#[inline(always)]
+pub(crate) fn mul_two_words(x: u128, y: u128) -> (u128, u64, u64)
+    ensures { (result.0 * 2 ^ 64 + result.1) * 2 ^ 64 + result.2 ≡ x * y }
+{
+    let mask = u64::MAX as u128;
+    let x0 = x & mask;
+    let x1 = x >> 64;
+    let y0 = y & mask;
+    let y1 = y >> 64;
+    let p00 = x0 * y0;
+    let p01 = x0 * y1;
+    let p10 = x1 * y0;
+    let p11 = x1 * y1;
+    let mid = (p00 >> 64) + (p01 & mask) + (p10 & mask);
+    let top = p11 + (p01 >> 64) + (p10 >> 64) + (mid >> 64);
+    (top, (mid & mask) as u64, (p00 & mask) as u64)
+}
+
+/// `±(mx · my) · 2^w` rounded to `prec` bits by `rm`, as the parts that `integer_parts` gives. `wx` and `wy`
+/// are the significands' widths, and `square` says that they are the same number.
+pub(crate) fn product_parts<level l>(
+    sign: bool,
+    mx: &Natural,
+    wx: u128,
+    my: &Natural,
+    wy: u128,
+    square: bool,
+    prec: u64,
+    rm: RoundingMode,
+) -> (u128, Natural, bool, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires x_top { 2 ^ (wx - 1) ≤ mx.now }
+    requires x_below { mx.now < 2 ^ wx }
+    requires y_top { 2 ^ (wy - 1) ≤ my.now }
+    requires y_below { my.now < 2 ^ wy }
+    requires same { square ≡ true → my.now ≡ mx.now }
+    requires exact { rm ≡ Exact → (w : ℤ) × is_float {R = ℝ} prec (fin (rat (Big.signed sign (nat (mx.now * my.now) *ℚ Big.pow2 w)))) }
+    ensures rounds {
+        (w : ℤ) → BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.signed sign (nat (mx.now * my.now) *ℚ Big.pow2 w)))
+            (Big.finite sign (cond result.2 ((w +ℤ pos result.0) +ℤ pos 1) (w +ℤ pos result.0)) prec result.1) result.3
+    }
+    ensures aligned { Big.Aligned prec result.1 }
+    ensures bits { result.0 ≤ 2 ^ 70 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if wx == 128 && wy == 128 && prec > 64 && prec <= 128 {
+        let (x, _whole_x) = mx.low_u128();
+        let (y, _whole_y) = my.low_u128();
+        prove! { (x ≡ mx.now) × (y ≡ my.now) };
+        let (top, guard, rest) = mul_two_words(x, y);
+        prove! { 2 ^ 190 ≤ top * 2 ^ 64 + guard };
+        let guard = if rest != 0 && guard % 2 == 0 { guard + 1 } else { guard };
+        let (bits, significand, carry, o) = BigExponentFloat::integer_parts_two_words(sign, top, guard, prec, rm);
+        return (64 + bits, Natural::from_u128(significand), carry, o);
+    }
+    let s = if square { mx.square() } else { mx * my };
+    prove! { s ≡ mx.now * my.now };
+    BigExponentFloat::integer_parts(sign, s, prec, rm)
+}

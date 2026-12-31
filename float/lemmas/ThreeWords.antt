@@ -1,0 +1,110 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The sum of two significands of 128 bits in three words (`src/add_three_words.rt`): on the scale of the
+-- guard word, 64 bits below the larger operand's lowest, exactly, or as its floor made odd.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.Bool use eqb
+from native.Nat use add-mul, mul-le-mul_right, mul_assoc, mul_comm, pow-add
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The sum on the finer of the two scales, that of `c` and that of the guard word.
+abbrev pub wide_sum : Bool → ℕ → ℕ → ℕ → ℕ
+wide_sum add d b c = cond add (b * 2 ^ (64 + (d - 64)) + c * 2 ^ (64 - d)) (b * 2 ^ (64 + (d - 64)) - c * 2 ^ (64 - d))
+
+-- **What `sum_three_words` finds**: `s` is `n`, with its lowest bit set if `lo` is nonzero, where the sum
+-- is `n · 2^j + lo` for `j` the bits of the sum below the guard word.
+abbrev pub WideTo : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+WideTo add d b c s u =
+    (u ≤ 1) × (n : ℕ) × (lo : ℕ) × (lo < 2 ^ (d - 64 + u)) × (n * 2 ^ (d - 64 + u) + lo ≡ wide_sum add d b c)
+      × (s ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0)
+
+-- `c` on the scale of the three words, with what falls below it.
+abbrev pub Splits3 : ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+Splits3 c d h g dropped =
+    (r : ℕ) × (c * 2 ^ (64 - d) ≡ (h * 2 ^ 64 + g) * 2 ^ (d - 64) + r) × (r < 2 ^ (d - 64)) × (dropped ≡ not (eqb r 0))
+
+-- `b` on that scale.
+upper : (b d : ℕ) → b * 2 ^ (64 + (d - 64)) ≡ b * 2 ^ 64 * 2 ^ (d - 64)
+upper b d = ap (λ t. b * t) (pow-add 2 64 (d - 64)) ∙ sym (mul_assoc b (2 ^ 64) (2 ^ (d - 64)))
+
+-- An addition without a carry.
+pub wide-add : (d b c h g s : ℕ) (dropped : Bool) → Splits3 c d h g dropped
+    → s ≡ ((b + h) * 2 ^ 64 + g) + cond (dropped && eqb (((b + h) * 2 ^ 64 + g) % 2) 0) 1 0 → WideTo true d b c s 0
+wide-add d b c h g s dropped sp se =
+    let K = 2 ^ (d - 64) in
+    let n = (b + h) * 2 ^ 64 + g in
+    let i : 2 ^ (d - 64 + 0) ≡ K = ap (λ t. 2 ^ t) (omega) in
+    let e : n * K + sp.0 ≡ wide_sum true d b c =
+        omega (upper b d, sp.1, add-mul (b * 2 ^ 64) (h * 2 ^ 64 + g) K, ap (λ t. t * K) (shape b h g)) in
+    (omega, n, sp.0, rw i sp.2, rw i e, se ∙ ap (λ t. n + cond (t && eqb (n % 2) 0) 1 0) sp.3)
+  where
+    shape : (b h g : ℕ) → (b + h) * 2 ^ 64 + g ≡ b * 2 ^ 64 + (h * 2 ^ 64 + g)
+    shape b h g = omega
+
+not-zero : (r : ℕ) → 0 < r → not (eqb r 0) ≡ true
+not-zero r h = grind
+
+-- An addition with a carry, halved.
+pub wide-carry : (d b c h g t n s : ℕ) (dropped lost : Bool) → b + h ≡ 2 ^ 128 + t → Splits3 c d h g dropped
+    → n ≡ (2 ^ 127 + t / 2) * 2 ^ 64 + (t % 2 * 2 ^ 63 + g / 2)
+    → (((dropped ≡ true) ⊎ ((dropped ≡ false) × (g % 2 ≡ 0 → ⊥))) × (lost ≡ true)) ⊎ ((dropped ≡ false) × (g % 2 ≡ 0) × (lost ≡ false))
+    → s ≡ n + cond (lost && eqb (n % 2) 0) 1 0 → WideTo true d b c s 1
+wide-carry d b c h g t n s dropped lost bh sp ne ls se =
+    let K = 2 ^ (d - 64) in
+    let l = g % 2 in
+    let i : 2 ^ (d - 64 + 1) ≡ 2 * K = pow-add 2 (d - 64) 1 ∙ omega in
+    let whole : b * 2 ^ 64 + (h * 2 ^ 64 + g) ≡ (n + n) + l = omega only (bh, ne) in
+    let e : n * (2 * K) + (l * K + sp.0) ≡ wide_sum true d b c =
+        omega (upper b d, sp.1, add-mul (b * 2 ^ 64) (h * 2 ^ 64 + g) K, ap (λ t. t * K) whole, add-mul (n + n) l K, add-mul n n K,
+          mul_assoc n 2 K, mul_comm n 2, mul_assoc 2 n K) in
+    let lp : (l ≡ 0) ⊎ (l ≡ 1) = omega in
+    let kp = two-pow-pos (d - 64) in
+    let lt : l * K + sp.0 < 2 * K = elim lp [ inl z ↦ rw z (omega only (sp.2, kp)) | inr z ↦ rw z (omega only (sp.2, kp)) ] in
+    let le : lost ≡ not (eqb (l * K + sp.0) 0) =
+        elim lp [
+          inl z ↦ rw z (grind (sp.3, ls, z))
+        | inr z ↦ rw z ((let t : lost ≡ true = grind (ls, z) in t) ∙ sym (not-zero (1 * K + sp.0) (omega only kp)))
+        ] in
+    (omega, n, l * K + sp.0, rw i lt, rw i e, se ∙ ap (λ t. n + cond (t && eqb (n % 2) 0) 1 0) le)
+
+-- A difference: what is taken from `b · 2^64` fits in it.
+pub wide-room : (d b c h g : ℕ) (dropped : Bool) → c * 2 ^ (64 - d) < b * 2 ^ (64 + (d - 64)) → Splits3 c d h g dropped
+    → h * 2 ^ 64 + g + cond dropped 1 0 ≤ b * 2 ^ 64
+wide-room d b c h g dropped lt sp =
+    let K = 2 ^ (d - 64) in
+    let H = h * 2 ^ 64 + g in
+    let kp = two-pow-pos (d - 64) in
+    let cases : (H < b * 2 ^ 64) ⊎ (b * 2 ^ 64 ≤ H) = omega in
+    elim cases [
+      inl ok ↦ (let one : cond dropped 1 0 ≤ 1 = grind in omega (ok, one))
+    | inr bad ↦ absurd (omega (lt, upper b d, sp.1, mul-le-mul_right K bad))
+    ]
+
+-- A difference that loses nothing.
+pub wide-exact : (d b c h g s : ℕ) (dropped : Bool) → c * 2 ^ (64 - d) < b * 2 ^ (64 + (d - 64)) → Splits3 c d h g dropped → dropped ≡ false
+    → s + (h * 2 ^ 64 + g) ≡ b * 2 ^ 64 → WideTo false d b c s 0
+wide-exact d b c h g s dropped lt sp f se =
+    let K = 2 ^ (d - 64) in
+    let r0 : sp.0 ≡ 0 = grind (sp.3, f) in
+    let i : 2 ^ (d - 64 + 0) ≡ K = ap (λ t. 2 ^ t) (omega) in
+    let e : s * K + 0 ≡ wide_sum false d b c = omega (upper b d, sp.1, r0, ap (λ t. t * K) se, add-mul s (h * 2 ^ 64 + g) K) in
+    (omega, s, 0, rw i (two-pow-pos (d - 64)), rw i e, omega)
+
+-- A difference that loses bits: the floor is one less.
+pub wide-sticky : (d b c h g n s : ℕ) (dropped : Bool) → Splits3 c d h g dropped → dropped ≡ true
+    → n + (h * 2 ^ 64 + g + 1) ≡ b * 2 ^ 64 → s ≡ n + cond (true && eqb (n % 2) 0) 1 0 → WideTo false d b c s 0
+wide-sticky d b c h g n s dropped sp f ne se =
+    let K = 2 ^ (d - 64) in
+    let r = sp.0 in
+    let r1 : 0 < r = grind (sp.3, f) in
+    let i : 2 ^ (d - 64 + 0) ≡ K = ap (λ t. 2 ^ t) (omega) in
+    let m : b * 2 ^ 64 * K ≡ n * K + (h * 2 ^ 64 + g) * K + K =
+        ap (λ t. t * K) (sym ne) ∙ add-mul n (h * 2 ^ 64 + g + 1) K ∙ omega (add-mul (h * 2 ^ 64 + g) 1 K) in
+    let e : n * K + (K - r) ≡ wide_sum false d b c = omega (upper b d, sp.1, sp.2, m) in
+    ( omega, n, K - r, rw i (omega (r1, sp.2)), rw i e
+    , se ∙ ap (λ t. n + cond (t && eqb (n % 2) 0) 1 0) (sym (not-zero (K - r) (omega sp.2))) )

@@ -2891,3 +2891,15 @@ the Toom-3 notes:
 - **A constant's value is part of the names of the goals.** `if n < HALVES_THRESHOLD` with 48 gives the fact `if-n-lt48`, so tuning a threshold renames what the answers cite. A failed build leaves
   the old program in `bazel-bin`, and timing that shows equal columns: check the build's exit before copying the program.
 - **Tune with proved programs.** Without its proof a program runs the reference loops, whose rows are about twice as slow. The guess of 48 limbs for the change from rows to halves turned out to be 320.
+
+## Floats of two limbs (2026-12-31)
+
+- **One rounding for every operation.** The sum, the product and the quotient of two-limb significands all come down to three words whose lowest bit stands for what was lost, and one function rounds them.
+  Its contract is about a quotient `N / D` (`ratio`): a sum with `j` bits lost is `N / 2^j`, so no second clause was needed.
+- **A remainder by a power of 2 isn't always a mask.** `x % (1 << k)` with a variable `k` compiles to `divq`, which ate most of the first version's gain (49 to 43 ns; 34 with masks). Look at the machine
+  code when a fast path isn't fast.
+- **Put a fast path behind a function of its own.** A `prove!` or a call added early in a function renames the later steps of the same kind, and their answers break. A wrapper that returns an `Option` adds one step.
+- **State a split by its remainder.** `Splits3` says that `c` is the kept words times `2^j` plus `r < 2^j`, with a flag for `r ≠ 0`. The three ranges of the gap prove it separately, and the sum's lemmas
+  have no cases on the gap.
+- **Long division composes by one lemma.** `three-digits` turns three equations `q_i D + r_i = r_(i+1) W` into one, and nothing else about the 3-by-2 step is used.
+- **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.

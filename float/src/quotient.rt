@@ -1,0 +1,77 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Division for significands of two limbs and a precision of 65 to 128 bits. `⌊x · 2^191 / y⌋` is above
+//! `2^190` and below `2^192`, so it is three words, found by three divisions of three words by two
+//! (Möller and Granlund, *Improved division by invariant integers*) with one reciprocal, and
+//! `integer_parts_two_words` rounds it with the remainder as a sticky bit. The only `Natural` built is the
+//! result.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond, not, ◌&&◌ };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+
+/// `⌊x · 2^191 / y⌋`, as a pair and a guard word, with its lowest bit set if the division is inexact.
+#[total]
+pub(crate) fn div_two_words(x: u128, y: u128) -> (u128, u64)
+    requires y_top { 2 ^ 127 ≤ y }
+    ensures {
+        result.0 * 2 ^ 64 + result.1
+            ≡ x * 2 ^ 191 / y + cond (not (eqb (x * 2 ^ 191 % y) 0) && eqb (x * 2 ^ 191 / y % 2) 0) 1 0
+    }
+{
+    let mask = u64::MAX as u128;
+    let d1 = (y >> 64) as u64;
+    let d0 = (y & mask) as u64;
+    let v = limbs_div::reciprocal_3_by_2(d1, d0);
+    let (q2, a1, a0) = limbs_div::div_3_by_2((x >> 65) as u64, ((x >> 1) & mask) as u64, (((x & mask) as u64) & 1) << 63, d1, d0, v);
+    let (q1, b1, b0) = limbs_div::div_3_by_2(a1, a0, 0, d1, d0, v);
+    let (q0, c1, c0) = limbs_div::div_3_by_2(b1, b0, 0, d1, d0, v);
+    let inexact = c1 | c0 != 0;
+    let guard = if inexact && q0 % 2 == 0 { q0 + 1 } else { q0 };
+    (((q2 as u128) << 64) + q1 as u128, guard)
+}
+
+/// `±(mx / my) · 2^(w + 191)` rounded to `prec` bits by `rm`, for significands of two limbs, as the parts that
+/// `integer_parts` gives for the exponent `w`.
+pub(crate) fn div_two_limbs<level l>(sign: bool, mx: &Natural, my: &Natural, prec: u64, rm: RoundingMode) -> (u128, Natural, bool, Ordering)
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires x_top { 2 ^ 127 ≤ mx.now }
+    requires x_below { mx.now < 2 ^ 128 }
+    requires y_top { 2 ^ 127 ≤ my.now }
+    requires y_below { my.now < 2 ^ 128 }
+    requires exact { rm ≡ Exact → (w : ℤ) × is_float {R = ℝ} prec (fin (rat (BigConvert.scaled_value sign (mx.now * 2 ^ 191) my.now w))) }
+    ensures rounds {
+        (w : ℤ) → BigLift.RoundsNum {R = ℝ} prec rm (rat (BigConvert.scaled_value sign (mx.now * 2 ^ 191) my.now w))
+            (Big.finite sign (cond result.2 ((w +ℤ pos result.0) +ℤ pos 1) (w +ℤ pos result.0)) prec result.1) result.3
+    }
+    ensures aligned { Big.Aligned prec result.1 }
+    ensures bits { result.0 ≤ 192 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (x, _whole_x) = mx.low_u128();
+    let (y, _whole_y) = my.low_u128();
+    prove! { (x ≡ mx.now) × (y ≡ my.now) };
+    let (top, guard) = div_two_words(x, y);
+    prove! { 2 ^ 190 ≤ top * 2 ^ 64 + guard };
+    let (bits, significand, carry, o) = BigExponentFloat::integer_parts_two_words(sign, top, guard, prec, rm);
+    (bits, Natural::from_u128(significand), carry, o)
+}

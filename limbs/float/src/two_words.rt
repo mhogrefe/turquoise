@@ -1,0 +1,77 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding to a precision of 65 to 128 bits in registers: the significand is one `u128`, and
+//! nothing is allocated.
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+
+use crate::round_top;
+
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond, not };
+
+/// The three words of `top · 2^64 + guard` shifted left until the top bit is set, as a pair again,
+/// and the shift.
+#[total]
+#[inline(always)]
+fn normalized(top: u128, guard: u64) -> (u128, u64, u64)
+    requires { 2 ^ 64 ≤ top }
+    ensures value { result.0 * 2 ^ 64 + result.1 ≡ (top * 2 ^ 64 + guard) * 2 ^ result.2 }
+    ensures full { 2 ^ 127 ≤ result.0 }
+    ensures shift { result.2 ≤ 63 }
+{
+    let mask = u64::MAX as u128;
+    let h = (top >> 64) as u64;
+    let l = (top & mask) as u64;
+    let s = h.leading_zeros() as u64;
+    let th = (h << s) + (l >> 1 >> (63 - s));
+    let tl = (l << s) + (guard >> 1 >> (63 - s));
+    (((th as u128) << 64) + tl as u128, guard << s, s)
+}
+
+/// `N = top · 2^64 + guard`, of `b` bits, rounded to `p` bits by `rm`: `b`, the significand
+/// aligned to the top of two words, whether the rounding carried to `2^p`, and how the result
+/// compares with `N`. `round_top` decides from the 64 bits whose first is the last bit kept, and
+/// from whether any bit below them is set. Every shift is of one word.
+#[total]
+#[inline(always)]
+pub fn round_two_words(top: u128, guard: u64, p: u64, rm: RoundingMode) -> (u128, u128, bool, Ordering)
+    requires more { 65 ≤ p }
+    requires two_words { p ≤ 128 }
+    requires top { 2 ^ 64 ≤ top }
+    ensures below { top * 2 ^ 64 + guard < 2 ^ result.0 }
+    ensures needed { 2 ^ (result.0 - 1) ≤ top * 2 ^ 64 + guard }
+    ensures bounded { (129 ≤ result.0) × (result.0 ≤ 192) }
+    ensures carry { result.2 ≡ eqb (round_div rm (top * 2 ^ 64 + guard) (2 ^ (result.0 - p))) (2 ^ p) }
+    ensures value {
+        result.1 ≡ cond result.2 (2 ^ 127) (round_div rm (top * 2 ^ 64 + guard) (2 ^ (result.0 - p)) * 2 ^ (128 - p))
+    }
+    ensures order {
+        result.3 ≡ nat_cmp (round_div rm (top * 2 ^ 64 + guard) (2 ^ (result.0 - p)) * 2 ^ (result.0 - p)) (top * 2 ^ 64 + guard)
+    }
+{
+    let (t, g, s) = normalized(top, guard);
+    let b = 192 - s as u128;
+    let pad = 128 - p;
+    // Every place below the last bit kept is in `t`'s low word and in `g`.
+    let tl = (t & (u64::MAX as u128)) as u64;
+    let rest = (tl << (63 - pad)) + (g >> 1 >> pad);
+    let (_unit, exact, up) = round_top(rest, g << (63 - pad) != 0, 1, rm);
+    let kept = (t - tl as u128) + ((tl >> pad << pad) as u128);
+    let unit = if up { 1u64 << pad } else { 0 };
+    let next = kept.wrapping_add(unit as u128);
+    let carry = next == 0;
+    let significand = if carry { 1u128 << 127 } else { next };
+    let o = if exact {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (b, significand, carry, o)
+}

@@ -1,0 +1,134 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The rounded product of two significands (`src/product.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Product ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.big_exponent_float.specs.Convert use scaled_value
+from Rattle.big_exponent_float.specs.Lemmas.Add use add-sub-cancel, shifted-scale
+from Rattle.big_exponent_float.specs.Lift use RoundsNum
+from Rattle.big_exponent_float.specs.Target use is-float
+from Rattle.big_exponent_float.specs.Value use finite, pow2, signed
+from Rattle.float.crate.needs use product-mul_two_words-returns-goal, product-product_parts-integer_parts_two_words-bits-requires-clause-above-goal,
+    product-product_parts-integer_parts_two_words-bits-requires-clause-exact-goal, product-product_parts-returns-then-prec-le128-clause-rounds-goal
+from Rattle.float.crate.proofs.Add use exp-shift
+from Rattle.float.specs.Lemmas.AddMul use odd-of
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+use native.Rat as Q
+from native.Rat use nat, ◌*◌ as ◌*ℚ◌
+from native.Bool use eqb
+from native.Nat use add-mul, div-add-mod', mod-eq_of_lt, mod-lt, mul-add, mul-le-mul, mul_assoc, mul_comm
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow, two-pow-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Four words of a product
+
+-- The schoolbook product of two numbers of two digits, with the digits' products named.
+four : (x y x0 x1 y0 y1 a b c d W : ℕ) → x ≡ x1 * W + x0 → y ≡ y1 * W + y0 → a ≡ x0 * y0 → b ≡ x0 * y1 → c ≡ x1 * y0 → d ≡ x1 * y1
+    → x * y ≡ (d * W + b + c) * W + a
+four x y x0 x1 y0 y1 a b c d W xe ye ae be ce de =
+    rw (xe, ye, ae, be, ce, de)
+      (add-mul (x1 * W) x0 (y1 * W + y0) ∙ omega (mul-add (x1 * W) (y1 * W) y0, mul-add x0 (y1 * W) y0,
+        add-mul (x1 * y1 * W + x0 * y1) (x1 * y0) W, add-mul (x1 * y1 * W) (x0 * y1) W,
+        sym (mul_assoc x0 y1 W), swap x1 W y0, sym (mul_assoc (x1 * W) y1 W), ap (λ t. t * W) (swap x1 W y1)))
+  where
+    swap : (a b c : ℕ) → a * b * c ≡ a * c * b
+    swap a b c = mul_assoc a b c ∙ ap (λ t. a * t) (mul_comm b c) ∙ sym (mul_assoc a c b)
+
+pub product-mul_two_words-returns {𝓁} : product-mul_two_words-returns-goal {𝓁}
+product-mul_two_words-returns known =
+    let W = 2 ^ 64 in
+    let low : (v : ℕ) → bit_and v known.mask.result ≡ v % W = λ v. ap (bit_and v) known.mask.is ∙ bit_and-two-pow-sub-one 64 v in
+    let a = known.p00.result in
+    let b = known.p01.result in
+    let c = known.p10.result in
+    let d = known.p11.result in
+    let xe : known.args.x ≡ known.x1.result * W + known.x0.result = omega (known.x1.is, known.x0.is ∙ low known.args.x) in
+    let ye : known.args.y ≡ known.y1.result * W + known.y0.result = omega (known.y1.is, known.y0.is ∙ low known.args.y) in
+    let whole = four known.args.x known.args.y known.x0.result known.x1.result known.y0.result known.y1.result a b c d W xe ye
+        known.p00.is known.p01.is known.p10.is known.p11.is in
+    let m1 : known.mid.result ≡ a / W + b % W + c % W = known.mid.is ∙ ap (λ t. a / W + t + bit_and c known.mask.result) (low b) ∙ ap (λ t. a / W + b % W + t) (low c) in
+    omega (whole, m1, known.top.is, low a, low known.mid.result)
+
+-- ---- The rounded product
+
+-- The four words as a quotient by `2^64` with a sticky bit.
+odd-pair : (T g0 g rest : ℕ) → (((rest ≡ 0 → ⊥) × (g0 % 2 ≡ 0) × (g ≡ g0 + 1)) ⊎ (((rest ≡ 0) ⊎ ((rest ≡ 0 → ⊥) × (g0 % 2 ≡ 0 → ⊥))) × (g ≡ g0)))
+    → rest < 2 ^ 64
+    → T * 2 ^ 64 + g ≡ (T * 2 ^ 64 + g0) + cond (not (eqb (((T * 2 ^ 64 + g0) * 2 ^ 64 + rest) - (T * 2 ^ 64 + g0) * 2 ^ 64) 0) && eqb ((T * 2 ^ 64 + g0) % 2) 0) 1 0
+odd-pair T g0 g rest h rl =
+    let q = T * 2 ^ 64 + g0 in
+    let r : (q * 2 ^ 64 + rest) - q * 2 ^ 64 ≡ rest = omega in
+    let even : q % 2 ≡ g0 % 2 = omega in
+    let lost = not (eqb rest 0) in
+    let on : (rest ≡ 0 → ⊥) → lost ≡ true = λ n. grind (n) in
+    let off : rest ≡ 0 → lost ≡ false = λ n. grind (n) in
+    let odd : g ≡ g0 + cond (lost && eqb (g0 % 2) 0) 1 0 = odd-of lost g0 g (elim h [
+        inl a ↦ inl (on a.0, a.1, a.2)
+      | inr a ↦ inr (elim a.0 [ inl z ↦ inl (off z) | inr z ↦ inr (on z.0, z.1) ], a.1)
+      ]) in
+    rw (r, even) (omega odd)
+
+product-scale : (s : Bool) (N : ℕ) (w : ℤ) → scaled_value s N (2 ^ 64) ((w +ℤ pos 64) -ℤ pos 0) ≡ signed s (nat N *ℚ pow2 w)
+product-scale s N w = shifted-scale s N 64 0 (w +ℤ pos 64) omega ∙ ap (λ z. signed s (nat N *ℚ pow2 z)) (add-sub-cancel w 64)
+
+-- `(w + 64 - 0) + b = w + (64 + b)`.
+product-exp : (w : ℤ) (b : ℕ) → ((w +ℤ pos 64) -ℤ pos 0) +ℤ pos b ≡ w +ℤ pos (64 + b)
+product-exp w b = sym (exp-shift (w +ℤ pos 64) 64 64 b omega) ∙ ap (λ z. z +ℤ pos (64 + b)) (add-sub-cancel w 64)
+
+pub product-product_parts-integer_parts_two_words-bits-requires-clause-above {𝓁} : product-product_parts-integer_parts_two_words-bits-requires-clause-above-goal {𝓁}
+product-product_parts-integer_parts_two_words-bits-requires-clause-above known =
+    let up : known.mul_two_words-top.result.1 ≤ known.after-if-rest-ne0.guard = elim known.after-if-rest-ne0.branch [
+        inl w ↦ omega (w.guard-is, w.guard.is)
+      | inr w ↦ omega w.guard-is
+      ] in
+    omega (up, known.prove-then-prec-le128, two-pow-le-two-pow (known.args.prec + 1) 190 (omega known.if-prec-le128.is))
+
+pub product-product_parts-integer_parts_two_words-bits-requires-clause-exact {𝓁} : product-product_parts-integer_parts_two_words-bits-requires-clause-exact-goal {𝓁}
+product-product_parts-integer_parts_two_words-bits-requires-clause-exact known h =
+    let a = known.args in
+    let r = known.mul_two_words-top.result in
+    let q = r.0 * 2 ^ 64 + r.1 in
+    let N = a.mx.now * a.my.now in
+    let whole : q * 2 ^ 64 + r.2 ≡ N = known.mul_two_words-top.ensures.value ∙ ap (λ t. t * known.low_u128-y.result.0) known.prove.0 ∙ ap (λ t. a.mx.now * t) known.prove.1 in
+    let rl : r.2 < 2 ^ 64 = known.mul_two_words-top.range-field-2 in
+    let g = known.after-if-rest-ne0.guard in
+    let odd : r.0 * 2 ^ 64 + g ≡ q + cond (not (eqb (N - q * 2 ^ 64) 0) && eqb (q % 2) 0) 1 0 =
+        odd-pair r.0 r.1 g r.2 (elim known.after-if-rest-ne0.branch [
+          inl w ↦ inl (w.if-rest-ne0.is, w.if-guard-eq0.is, w.guard-is ∙ w.guard.is)
+        | inr w ↦ inr (elim w.not-then-rest-ne0.branch [ inl v ↦ inl v.if-rest-ne0.is | inr v ↦ inr (v.if-rest-ne0.is, v.if-guard-eq0.is) ], w.guard-is)
+        ]) rl ∙ ap (λ t. q + cond (not (eqb (t - q * 2 ^ 64) 0) && eqb (q % 2) 0) 1 0) whole in
+    let lo : q * 2 ^ 64 ≤ N = omega whole in
+    let hi : N < (q + 1) * 2 ^ 64 = omega (whole, rl) in
+    let x = known.requires.exact h in
+    (N, 2 ^ 64, q, (x.0 +ℤ pos 64) -ℤ pos 0, omega, lo, hi, odd, subst (λ v. is-float {R = ℝ} a.prec (fin (rat v))) (sym (product-scale a.sign N x.0)) x.1)
+
+pub product-product_parts-returns-then-prec-le128-clause-rounds {𝓁} : product-product_parts-returns-then-prec-le128-clause-rounds-goal {𝓁}
+product-product_parts-returns-then-prec-le128-clause-rounds known w =
+    let a = known.args in
+    let r = known.mul_two_words-top.result in
+    let q = r.0 * 2 ^ 64 + r.1 in
+    let N = a.mx.now * a.my.now in
+    let whole : q * 2 ^ 64 + r.2 ≡ N = known.mul_two_words-top.ensures.value ∙ ap (λ t. t * known.low_u128-y.result.0) known.prove.0 ∙ ap (λ t. a.mx.now * t) known.prove.1 in
+    let rl : r.2 < 2 ^ 64 = known.mul_two_words-top.range-field-2 in
+    let g = known.after-if-rest-ne0.guard in
+    let odd : r.0 * 2 ^ 64 + g ≡ q + cond (not (eqb (N - q * 2 ^ 64) 0) && eqb (q % 2) 0) 1 0 =
+        odd-pair r.0 r.1 g r.2 (elim known.after-if-rest-ne0.branch [
+          inl w ↦ inl (w.if-rest-ne0.is, w.if-guard-eq0.is, w.guard-is ∙ w.guard.is)
+        | inr w ↦ inr (elim w.not-then-rest-ne0.branch [ inl v ↦ inl v.if-rest-ne0.is | inr v ↦ inr (v.if-rest-ne0.is, v.if-guard-eq0.is) ], w.guard-is)
+        ]) rl ∙ ap (λ t. q + cond (not (eqb (t - q * 2 ^ 64) 0) && eqb (q % 2) 0) 1 0) whole in
+    let lo : q * 2 ^ 64 ≤ N = omega whole in
+    let hi : N < (q + 1) * 2 ^ 64 = omega (whole, rl) in
+    let i = known.integer_parts_two_words-bits in
+    let me : known.from_u128.result ≡ i.result.1 = known.from_u128.ensures.value in
+    let base = i.ensures.ratio N (2 ^ 64) q ((w +ℤ pos 64) -ℤ pos 0) omega lo hi odd in
+    rw (sym (product-scale a.sign N w), sym (product-exp w i.result.0), me) base

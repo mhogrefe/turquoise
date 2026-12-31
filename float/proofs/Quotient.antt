@@ -1,0 +1,133 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The rounded quotient of two significands of two limbs (`src/quotient.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Quotient ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.big_exponent_float.specs.Convert use scaled_value
+from Rattle.big_exponent_float.specs.Target use is-float
+from Rattle.float.crate.needs use quotient-div_two_words-returns-goal, quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-above-goal,
+    quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-exact-goal, quotient-div_two_limbs-returns-clause-rounds-goal
+from Rattle.float.specs.Lemmas.AddMul use odd-of
+from native.Bits use bit_and-two-pow-sub-one, bit_or-eq-zero_iff, two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff
+from native.Nat use add-mul, div-add-mod', div-eq_of_lt-le, mod-lt, mul_assoc, mul_comm
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Three steps of long division, each bringing in one word.
+three-digits : (X D W q2 q1 q0 r2 r1 r0 : ℕ) → q2 * D + r2 ≡ X → q1 * D + r1 ≡ r2 * W → q0 * D + r0 ≡ r1 * W
+    → X * W * W ≡ ((q2 * W + q1) * W + q0) * D + r0
+three-digits X D W q2 q1 q0 r2 r1 r0 e2 e1 e0 =
+    let a : X * W ≡ (q2 * W + q1) * D + r1 =
+        ap (λ t. t * W) (sym e2) ∙ add-mul (q2 * D) r2 W ∙ omega (swap q2 D W, add-mul (q2 * W) q1 D, e1) in
+    ap (λ t. t * W) a ∙ add-mul ((q2 * W + q1) * D) r1 W ∙ omega (swap (q2 * W + q1) D W, add-mul ((q2 * W + q1) * W) q0 D, e0)
+  where
+    swap : (a b c : ℕ) → a * b * c ≡ a * c * b
+    swap a b c = mul_assoc a b c ∙ ap (λ t. a * t) (mul_comm b c) ∙ sym (mul_assoc a c b)
+
+pub quotient-div_two_words-returns {𝓁} : quotient-div_two_words-returns-goal {𝓁}
+quotient-div_two_words-returns known =
+    let x = known.args.x in
+    let y = known.args.y in
+    let W = 2 ^ 64 in
+    let low : (v : ℕ) → bit_and v known.mask.result ≡ v % W = λ v. ap (bit_and v) known.mask.is ∙ bit_and-two-pow-sub-one 64 v in
+    let D = known.d1.result * W + known.d0.result in
+    let ye : D ≡ y = omega (known.d1.is, known.d0.is ∙ low y) in
+    let s2 = known.div_3_by_2-q2 in
+    let s1 = known.div_3_by_2-q1 in
+    let s0 = known.div_3_by_2-q0 in
+    let r2 = s2.result.1 * W + s2.result.2 in
+    let r1 = s1.result.1 * W + s1.result.2 in
+    let r0 = s0.result.1 * W + s0.result.2 in
+    let odd-x : bit_and (bit_and x known.mask.result) 1 ≡ x % 2 = bit_and-two-pow-sub-one 1 (bit_and x known.mask.result) ∙ ap (λ t. t % 2) (low x) ∙ omega in
+    let first : (x / 2 ^ 65 * W + bit_and (x / 2 ^ 1) known.mask.result) * W + (bit_and (bit_and x known.mask.result) 1 * 2 ^ 63) % 2 ^ 64 ≡ x * 2 ^ 63 =
+        omega (low (x / 2 ^ 1), odd-x) in
+    let e2 : s2.result.0 * D + r2 ≡ x * 2 ^ 63 = s2.ensures.quotient ∙ first in
+    let e1 : s1.result.0 * D + r1 ≡ r2 * W = s1.ensures.quotient ∙ omega in
+    let e0 : s0.result.0 * D + r0 ≡ r1 * W = s0.ensures.quotient ∙ omega in
+    let Q = (s2.result.0 * W + s1.result.0) * W + s0.result.0 in
+    let whole : x * 2 ^ 191 ≡ Q * D + r0 = omega (three-digits (x * 2 ^ 63) D W s2.result.0 s1.result.0 s0.result.0 r2 r1 r0 e2 e1 e0) in
+    let rl : r0 < D = s0.ensures.remainder in
+    let N = x * 2 ^ 191 in
+    let q : N / D ≡ Q = div-eq_of_lt-le D (omega whole) (omega (whole, rl, add-mul Q 1 D)) in
+    let r : N % D ≡ r0 = omega (div-add-mod' N D, ap (λ t. t * D) q, whole) in
+    let top : (s2.result.0 * W) % 2 ^ 128 ≡ s2.result.0 * W = omega s2.range-field-0 in
+    let g0 = s0.result.0 in
+    let g = known.after-if-inexact.guard in
+    let lost : known.inexact.result ≡ not (eqb r0 0) = known.inexact.is ∙ ap not (or-zero s0.result.1 s0.result.2) in
+    let odd : g ≡ g0 + cond (known.inexact.result && eqb (g0 % 2) 0) 1 0 = odd-of known.inexact.result g0 g (elim known.after-if-inexact.branch [
+        inl w ↦ inl (w.if-inexact.is, w.if-q0-eq0.is, w.guard-is ∙ w.guard.is)
+      | inr w ↦ inr (elim w.not-then-inexact.branch [ inl v ↦ inl v.if-inexact.is | inr v ↦ inr (v.if-inexact.is, v.if-q0-eq0.is) ], w.guard-is)
+      ]) in
+    let even : g0 % 2 ≡ Q % 2 = omega in
+    let mine : ((s2.result.0 * W) % 2 ^ 128 + s1.result.0) * W + g ≡ Q + cond (not (eqb r0 0) && eqb (Q % 2) 0) 1 0 =
+        omega (top, odd) ∙ ap (λ t. Q + cond (t && eqb (g0 % 2) 0) 1 0) lost ∙ ap (λ t. Q + cond (not (eqb r0 0) && eqb t 0) 1 0) even in
+    let there : N / D + cond (not (eqb (N % D) 0) && eqb (N / D % 2) 0) 1 0 ≡ Q + cond (not (eqb r0 0) && eqb (Q % 2) 0) 1 0 =
+        ap (λ t. t + cond (not (eqb (N % D) 0) && eqb (t % 2) 0) 1 0) q ∙ ap (λ t. Q + cond (not (eqb t 0) && eqb (Q % 2) 0) 1 0) r in
+    mine ∙ sym there ∙ ap (λ d. N / d + cond (not (eqb (N % d) 0) && eqb (N / d % 2) 0) 1 0) ye
+  where
+    or-zero : (a b : ℕ) → eqb (bit_or a b) 0 ≡ eqb (a * 2 ^ 64 + b) 0
+    or-zero a b =
+        let cases : ((a ≡ 0) × (b ≡ 0)) ⊎ (0 < a + b) = omega in
+        elim cases [
+          inl z ↦
+            let l : bit_or a b ≡ 0 = (bit_or-eq-zero_iff a b).1 z in
+            let r : a * 2 ^ 64 + b ≡ 0 = omega z in
+            ap (λ t. eqb t 0) (l ∙ sym r)
+        | inr p ↦
+            let l : bit_or a b ≡ 0 → ⊥ = λ e. (let z = (bit_or-eq-zero_iff a b).0 e in omega (z.0, z.1, p)) in
+            let r : a * 2 ^ 64 + b ≡ 0 → ⊥ = λ e. omega (e, p) in
+            (eqb-eq-false_iff (bit_or a b) 0).1 l ∙ sym ((eqb-eq-false_iff (a * 2 ^ 64 + b) 0).1 r)
+        ]
+
+pub quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-above {𝓁} : quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-above-goal {𝓁}
+quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-above known =
+    omega (known.prove-2, two-pow-le-two-pow (known.args.prec + 1) 190 (omega known.requires.two_words))
+
+-- The pair as the floor of the quotient with a sticky bit.
+as-floor : (N D S : ℕ) → 0 < D → S ≡ N / D + cond (not (eqb (N % D) 0) && eqb (N / D % 2) 0) 1 0
+    → (N / D * D ≤ N) × (N < (N / D + 1) * D) × (S ≡ N / D + cond (not (eqb (N - N / D * D) 0) && eqb (N / D % 2) 0) 1 0)
+as-floor N D S dp e =
+    let dm = div-add-mod' N D in
+    let ml = mod-lt N {m = D} dp in
+    let rem : N % D ≡ N - N / D * D = omega dm in
+    (omega dm, omega (dm, ml, add-mul (N / D) 1 D), e ∙ ap (λ t. N / D + cond (not (eqb t 0) && eqb (N / D % 2) 0) 1 0) rem)
+
+pub quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-exact {𝓁} : quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-exact-goal {𝓁}
+quotient-div_two_limbs-integer_parts_two_words-bits-requires-clause-exact known h =
+    let a = known.args in
+    let S = known.div_two_words-top.result.0 * 2 ^ 64 + known.div_two_words-top.result.1 in
+    let N = a.mx.now * 2 ^ 191 in
+    let D = a.my.now in
+    let dp : 0 < D = omega known.requires.y_top in
+    let se : S ≡ N / D + cond (not (eqb (N % D) 0) && eqb (N / D % 2) 0) 1 0 =
+        known.div_two_words-top.ensures.value
+          ∙ ap (λ t. t * 2 ^ 191 / known.low_u128-y.result.0 + cond (not (eqb (t * 2 ^ 191 % known.low_u128-y.result.0) 0) && eqb (t * 2 ^ 191 / known.low_u128-y.result.0 % 2) 0) 1 0) known.prove.0
+          ∙ ap (λ t. N / t + cond (not (eqb (N % t) 0) && eqb (N / t % 2) 0) 1 0) known.prove.1 in
+    let f = as-floor N D S dp se in
+    let x = known.requires.exact h in
+    (N, D, N / D, x.0, dp, f.0, f.1, f.2, x.1)
+
+pub quotient-div_two_limbs-returns-clause-rounds {𝓁} : quotient-div_two_limbs-returns-clause-rounds-goal {𝓁}
+quotient-div_two_limbs-returns-clause-rounds known w =
+    let a = known.args in
+    let S = known.div_two_words-top.result.0 * 2 ^ 64 + known.div_two_words-top.result.1 in
+    let N = a.mx.now * 2 ^ 191 in
+    let D = a.my.now in
+    let dp : 0 < D = omega known.requires.y_top in
+    let se : S ≡ N / D + cond (not (eqb (N % D) 0) && eqb (N / D % 2) 0) 1 0 =
+        known.div_two_words-top.ensures.value
+          ∙ ap (λ t. t * 2 ^ 191 / known.low_u128-y.result.0 + cond (not (eqb (t * 2 ^ 191 % known.low_u128-y.result.0) 0) && eqb (t * 2 ^ 191 / known.low_u128-y.result.0 % 2) 0) 1 0) known.prove.0
+          ∙ ap (λ t. N / t + cond (not (eqb (N % t) 0) && eqb (N / t % 2) 0) 1 0) known.prove.1 in
+    let f = as-floor N D S dp se in
+    let me : known.from_u128.result ≡ known.integer_parts_two_words-bits.result.1 = known.from_u128.ensures.value in
+    rw me (known.integer_parts_two_words-bits.ensures.ratio N D (N / D) w dp f.0 f.1 f.2)
