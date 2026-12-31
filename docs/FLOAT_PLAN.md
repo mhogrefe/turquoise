@@ -656,8 +656,9 @@ order:
   (`src/add_four_words.rt` too): 135, 43 and 74. From 129 to 256 bits, addition and
   subtraction (`src/add_five_words.rt`): 48, 33 and 14. Multiplication at 256 bits
   (`src/product_four_words.rt`): 61, 39 and 29; squaring 59, 35 and 28. At 256 bits
-  `x ± y·z` (`src/add_eight_words.rt`): 126, 53 and 50; `x·y ± z·w`: 171, 75 and 81. To do in the same way: division and
-  square roots from 129 to 256 bits, operands of unequal lengths to 65 to 128 bits, and the rest of what addition costs.
+  `x ± y·z` (`src/add_eight_words.rt`): 126, 53 and 50; `x·y ± z·w`: 171, 75 and 81. Division at 256
+  bits (`src/quotient_four_words.rt`): 94, 73 and 84; the reciprocal 93, 72 and 91; the square root
+  (`src/sqrt_four_limbs.rt`) 155, 73 and 136. To do in the same way: operands of unequal lengths to 65 to 128 bits, and the rest of what addition costs.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
   and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
 - **A square root** is level with MPFR to 8 limbs with its allocation counted, and 1.2× to 1.8×

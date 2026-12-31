@@ -1,0 +1,152 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Division for significands of at most four limbs and a precision of 129 to 256 bits. Both are raised to four
+//! words. The quotient's first bit comes from a subtraction, the next 256 from two steps of long division with digits of
+//! 128 bits, and the last from comparing twice the remainder with the divisor; `integer_parts_four_words` rounds the
+//! 258 bits, with the remainder as a sticky bit. The only `Natural` built is the result.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::product_four_words::mul_halves;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+ghost { use Rattle.big_exponent_float.specs.Convert as BigConvert };
+ghost { use Rattle.float.specs.Lemmas.QuotientWords as Words };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+
+/// One digit of 128 bits of a long division: the quotient and the remainder of `(rh·2^128 + rl)·2^128` by
+/// `y = yh·2^128 + yl`, with `v` the reciprocal of `yh`. The quotient by `yh` alone is at most two too large.
+#[total]
+#[inline(always)]
+fn div_digit(rh: u128, rl: u128, yh: u128, yl: u128, v: u64) -> (u128, u128, u128)
+    requires top { 2 ^ 127 ≤ yh }
+    requires fits { rh < yh }
+    requires below { (2 ^ 64 + v) * yh < 2 ^ 192 }
+    requires above { 2 ^ 192 ≤ (2 ^ 64 + v + 1) * yh }
+    ensures quotient {
+        result.0 * (yh * 2 ^ 128 + yl) + (result.1 * 2 ^ 128 + result.2) ≡ (rh * 2 ^ 128 + rl) * 2 ^ 128
+    }
+    ensures remainder { result.1 * 2 ^ 128 + result.2 < yh * 2 ^ 128 + yl }
+{
+    let (q, r) = limbs_div::div_4_by_2(rh, rl, yh, v);
+    let (ph, pl) = mul_halves(q, yl);
+    let (l0, b) = 0u128.borrowing_sub(pl, false);
+    let (h0, negative) = r.borrowing_sub(ph, b);
+    let (dh, dl) = if negative { (yh, yl) } else { (0, 0) };
+    let (l1, c) = l0.carrying_add(dl, false);
+    let (h1, back) = h0.carrying_add(dh, c);
+    prove! {
+        (negative ≡ true → 1 ≤ q)
+            × (negative ≡ true → back ≡ false → 2 ≤ q)
+    };
+    if negative && !back {
+        let (l2, c2) = l1.carrying_add(yl, false);
+        let (h2, _back) = h1.carrying_add(yh, c2);
+        (q - 2, h2, l2)
+    } else {
+        (q - negative as u128, h1, l1)
+    }
+}
+
+/// `q = ⌊x · 2^k / y⌋` for `x = xh·2^128 + xl` and `y = yh·2^128 + yl`, with `k` 258 if `x < y` and 257 otherwise, so that `q` has 258
+/// bits: `high · 2^192 + low · 2^64 + guard`, with the lowest bit set if the division is inexact, and `x < y`. There is no answer
+/// if a remainder agrees with `y` in its high half, which `div_digit` has no digit for.
+#[total]
+#[inline(always)]
+fn div_four_words(xh: u128, xl: u128, yh: u128, yl: u128) -> Option<(u128, u128, u64, bool)>
+    requires x_top { 2 ^ 127 ≤ xh }
+    requires y_top { 2 ^ 127 ≤ yh }
+    ensures {
+        (r : _) → result ≡ Some r
+            → Words.Sticky ((xh * 2 ^ 128 + xl) * 2 ^ cond r.3 258 257) (yh * 2 ^ 128 + yl)
+                (r.0 * 2 ^ 192 + r.1 * 2 ^ 64 + r.2)
+    }
+{
+    let mask = u64::MAX as u128;
+    let (l0, b0) = xl.borrowing_sub(yl, false);
+    let (h0, less) = xh.borrowing_sub(yh, b0);
+    let (ah, al) = if less { (xh, xl) } else { (0, 0) };
+    let (l, c) = l0.carrying_add(al, false);
+    let (h, _wrapped) = h0.carrying_add(ah, c);
+    // `x − y` or `2 x − y`
+    prove! {
+        h * 2 ^ 128 + l + (yh * 2 ^ 128 + yl) ≡ (xh * 2 ^ 128 + xl) * cond less 2 1
+    };
+    if h >= yh {
+        return None;
+    }
+    let v = limbs_div::reciprocal_3_by_2((yh >> 64) as u64, (yh & mask) as u64);
+    prove! { ((2 ^ 64 + v) * yh < 2 ^ 192) × (2 ^ 192 ≤ (2 ^ 64 + v + 1) * yh) };
+    let (q1, r1, s1) = div_digit(h, l, yh, yl, v);
+    if r1 >= yh {
+        return None;
+    }
+    let (q0, r0, s0) = div_digit(r1, s1, yh, yl, v);
+    let twice = (r0 << 1) + (s0 >> 127);
+    let (ul, b) = (s0 << 1).borrowing_sub(yl, false);
+    let (uh, small) = twice.borrowing_sub(yh, b);
+    let bit = (r0 >> 127 != 0) | !small;
+    let rest = if bit { (uh != 0) | (ul != 0) } else { (r0 != 0) | (s0 != 0) };
+    let guard = ((q0 & (mask >> 1)) << 1) as u64 + (bit | rest) as u64;
+    Some(((1 << 65) + (q1 >> 63), (q1 << 65) + (q0 >> 63), guard, less))
+}
+
+/// `±(mx / my) · 2^(w + k − wx + wy)` rounded to `prec` bits by `rm`, for significands of at most four limbs, `wx` and `wy`
+/// bits long, as the parts that `integer_parts` gives for the exponent `w`; `k` is the last part of the result.
+pub(crate) fn div_four_limbs<level l>(
+    sign: bool,
+    mx: &Natural,
+    wx: u128,
+    my: &Natural,
+    wy: u128,
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(u128, Natural, bool, Ordering, u64)>
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires x_limbs { (wx % 64 ≡ 0) × (64 ≤ wx) × (wx ≤ 256) }
+    requires y_limbs { (wy % 64 ≡ 0) × (64 ≤ wy) × (wy ≤ 256) }
+    requires x_top { 2 ^ (wx - 1) ≤ mx.now }
+    requires x_below { mx.now < 2 ^ wx }
+    requires y_top { 2 ^ (wy - 1) ≤ my.now }
+    requires y_below { my.now < 2 ^ wy }
+    requires exact {
+        rm ≡ Exact → (k : ℕ) → 257 ≤ k → (w : ℤ) × is_float {R = ℝ} prec (fin (rat (BigConvert.scaled_value sign (mx.now * 2 ^ (k + wy - wx)) my.now w)))
+    }
+    ensures rounds {
+        (r : _) → result ≡ Some r → (w : ℤ)
+            → BigLift.RoundsNum {R = ℝ} prec rm (rat (BigConvert.scaled_value sign (mx.now * 2 ^ (r.4 + wy - wx)) my.now w))
+                (Big.finite sign (cond r.2 ((w +ℤ pos r.0) +ℤ pos 1) (w +ℤ pos r.0)) prec r.1) r.3
+    }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec r.1 }
+    ensures bits { (r : _) → result ≡ Some r → (r.0 ≤ 320) × (257 ≤ r.4) × (r.4 ≤ 258) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (xh, xl) = mx.high_four_words();
+    let (yh, yl) = my.high_four_words();
+    prove! {
+        (2 ^ 255 ≤ xh * 2 ^ 128 + xl) × (2 ^ 255 ≤ yh * 2 ^ 128 + yl) × (xh * 2 ^ 128 + xl ≡ mx.now * 2 ^ (256 - wx))
+            × (yh * 2 ^ 128 + yl ≡ my.now * 2 ^ (256 - wy))
+    };
+    let (high, low, guard, less) = div_four_words(xh, xl, yh, yl)?;
+    let k: u64 = if less { 258 } else { 257 };
+    prove! {
+        Words.Sticky (mx.now * 2 ^ (k + wy - wx)) my.now (high * 2 ^ 192 + low * 2 ^ 64 + guard) × (257 ≤ k) × (k ≤ 258)
+    };
+    let (bits, significand, carry, o) = BigExponentFloat::integer_parts_four_words(sign, high, low, guard, prec, rm);
+    Some((bits, significand, carry, o, k))
+}

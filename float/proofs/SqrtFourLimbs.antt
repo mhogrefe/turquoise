@@ -1,0 +1,135 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The square root in four limbs (`src/sqrt_four_limbs.rt`): `proofs/SqrtTwoLimbs.antt` for twice the limbs, with the
+-- significand raised to four words.
+
+from RattleGenerated.Prelude use ThisTarget
+mod SqrtFourLimbs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.big_exponent_float.specs.Lift use RoundsNum
+from Rattle.big_exponent_float.specs.Value use finite_value
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.float.crate.needs use sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-above-goal,
+    sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-exact-goal, sqrt_four_limbs-impl-Float-sqrt_four_limbs-returns-goal
+from Rattle.float.crate.proofs.Add use fits-finite
+from Rattle.float.crate.proofs.Sqrt use Formed, float-scaled, rounds-root
+from RattleIntegers.Integer use pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from Rattle.float.specs.Value use InRange
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.Nat use add-mul, mul-le-mul_right, mul_assoc, mul_comm, pow-add
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `A · (2^256 · c)` against `4 X · 2^512`, for `X = m · 2^(256 − w)`, is `A · (2^w · c)` against `4 m · 2^512`.
+module-lhs : (A w c : ℕ) → w ≤ 256 → A * (2 ^ 256 * c) ≡ A * (2 ^ w * c) * 2 ^ (256 - w)
+module-lhs A w c h =
+    let T = 2 ^ (256 - w) in
+    let p : 2 ^ 256 ≡ 2 ^ w * T = ap (λ t. 2 ^ t) {x = 256} {y = w + (256 - w)} (omega h) ∙ pow-add 2 w (256 - w) in
+    ap (λ t. A * (t * c)) p ∙ ap (λ t. A * t) (mul_assoc (2 ^ w) T c ∙ ap (λ t. 2 ^ w * t) (mul_comm T c) ∙ sym (mul_assoc (2 ^ w) c T)) ∙ sym (mul_assoc A (2 ^ w * c) T)
+
+module-rhs : (m X T : ℕ) → X ≡ m * T → 4 * X * 2 ^ 512 ≡ 4 * m * 2 ^ 512 * T
+module-rhs m X T e = ap (λ t. 4 * t * 2 ^ 512) e ∙ omega (add-mul (4 * m * 2 ^ 512) 0 T, scale m T)
+  where
+    scale : (m T : ℕ) → 4 * m * 2 ^ 512 * T ≡ 4 * (m * T) * 2 ^ 512
+    scale m T = mul_assoc (4 * m) (2 ^ 512) T ∙ ap (λ t. 4 * m * t) (mul_comm (2 ^ 512) T) ∙ sym (mul_assoc (4 * m) T (2 ^ 512)) ∙ ap (λ t. t * 2 ^ 512) (mul_assoc 4 m T)
+
+below-back : (a b T : ℕ) → a * T ≤ b * T → 0 < T → a ≤ b
+below-back a b T h tp =
+    let c : (a ≤ b) ⊎ (b + 1 ≤ a) = omega in
+    elim c [ inl k ↦ k | inr k ↦ absurd (omega (mul-le-mul_right T k, add-mul b 1 T, h, tp)) ]
+
+above-back : (a b T : ℕ) → a * T < b * T → a < b
+above-back a b T h =
+    let c : (a < b) ⊎ (b ≤ a) = omega in
+    elim c [ inl k ↦ k | inr k ↦ absurd (omega (mul-le-mul_right T k, h)) ]
+
+equal-back : (a b T : ℕ) → 0 < T → eqb (a * T) (b * T) ≡ eqb a b
+equal-back a b T tp =
+    let c : (a ≡ b) ⊎ (a < b) ⊎ (b < a) = omega in
+    elim c [
+      inl k ↦ rw k (let s : (n : ℕ) → eqb n n ≡ true = λ n. grind in s (b * T) ∙ sym (s b))
+    | inr (inl k) ↦ (let l : a * T < b * T = omega (mul-le-mul_right T k, add-mul a 1 T, ap (λ t. t * T) {x = suc a} {y = a + 1} omega, tp) in grind only (k, l))
+    | inr (inr k) ↦ (let l : b * T < a * T = omega (mul-le-mul_right T k, add-mul b 1 T, ap (λ t. t * T) {x = suc b} {y = b + 1} omega, tp) in grind only (k, l))
+    ]
+
+formed : (e : ℤ) (p m X q s t H : ℕ) (h i odd : Bool) (u : ℤ) → X ≡ m * 2 ^ (256 - Big.width p) → Big.width p ≤ 256
+    → (2 * q + cond h 1 0) * (2 * q + cond h 1 0) * (2 ^ 256 * cond odd 2 1) ≤ 4 * X * 2 ^ 512
+    → 4 * X * 2 ^ 512 < (2 * q + cond h 1 0 + 1) * (2 * q + cond h 1 0 + 1) * (2 ^ 256 * cond odd 2 1)
+    → i ≡ not (eqb ((2 * q + cond h 1 0) * (2 * q + cond h 1 0) * (2 ^ 256 * cond odd 2 1)) (4 * X * 2 ^ 512))
+    → 2 ^ 255 ≤ q → s ≡ q * 2 ^ 64 + (cond h 1 0 * 2 ^ 63 + cond i 1 0) → InRange e → t ≡ positive_part (e +ℤ pos 1073741824)
+    → odd ≡ eqb (t % 2) 1 → H ≡ t / 2 + t % 2 → u ≡ (pos H -ℤ pos 536870912) -ℤ pos 320 → Formed e p m 4 q h i s t H odd u
+formed e p m X q s t H h i odd u xe we lo hi ie size se range te oe he ue =
+    let w = Big.width p in
+    let T = 2 ^ (256 - w) in
+    let tp = two-pow-pos (256 - w) in
+    let Q = 2 * q + cond h 1 0 in
+    let c = cond odd 2 1 in
+    let R = module-rhs m X T xe in
+    let L = module-lhs (Q * Q) w c we in
+    let U = module-lhs ((Q + 1) * (Q + 1)) w c we in
+    record {
+      below = below-back (Q * Q * (2 ^ w * c)) (4 * m * 2 ^ 512) T (omega (lo, R, L)) tp;
+      above = above-back (4 * m * 2 ^ 512) ((Q + 1) * (Q + 1) * (2 ^ w * c)) T (omega (hi, R, U));
+      inexact = ie ∙ ap not (ap (λ t. eqb t (4 * X * 2 ^ 512)) L ∙ ap (λ t. eqb (Q * Q * (2 ^ w * c) * T) t) R ∙ equal-back (Q * Q * (2 ^ w * c)) (4 * m * 2 ^ 512) T tp);
+      size = size;
+      one = omega;
+      s-is = se;
+      range = range;
+      t-is = te;
+      odd-is = oe;
+      half-is = he;
+      u-is = ue;
+    }
+
+pub sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-above {𝓁} : sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-above-goal {𝓁}
+sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-above known =
+    omega (known.root_four_words-high.ensures.size, two-pow-le-two-pow (known.args.prec + 1) 257 (omega known.requires.four_words))
+
+-- An integer is its own quotient by 1, with nothing left over.
+whole : (s : ℕ) → (s * 1 ≤ s) × (s < (s + 1) * 1) × (s ≡ s + cond (not (eqb (s - s * 1) 0) && eqb (s % 2) 0) 1 0)
+whole s = let z : s - s * 1 ≡ 0 = omega in (omega, omega, rw z omega)
+
+pub sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-exact {𝓁} : sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-exact-goal {𝓁}
+sqrt_four_limbs-impl-Float-sqrt_four_limbs-integer_parts_four_words-bits-requires-clause-exact known h =
+    let a = known.args in
+    let u = (pos known.h.result -ℤ pos 536870912) -ℤ pos 320 in
+    let r = known.root_four_words-high in
+    let s = r.result.0 * 2 ^ 192 + r.result.1 * 2 ^ 64 + known.guard_limb-guard.result in
+    let E = r.ensures in
+    let F = formed a.ex a.px a.mx.now (known.high_four_words-xh.result.0 * 2 ^ 128 + known.high_four_words-xh.result.1) (r.result.0 * 2 ^ 128 + r.result.1) s
+        known.t.result known.h.result r.result.2 r.result.3 known.odd.result u known.prove.1 known.prove.2 E.below E.above E.inexact E.size
+        (omega known.guard_limb-guard.ensures.value) known.requires.range known.t.is known.odd.is known.h.is refl in
+    let w = whole s in
+    (s, 1, s, u, omega, w.0, w.1, w.2, float-scaled _ _ _ _ _ _ _ _ _ _ _ _ F a.prec (omega known.requires.more) known.requires.four_words (known.requires.exact h))
+
+pub sqrt_four_limbs-impl-Float-sqrt_four_limbs-returns {𝓁} : sqrt_four_limbs-impl-Float-sqrt_four_limbs-returns-goal {𝓁}
+sqrt_four_limbs-impl-Float-sqrt_four_limbs-returns known zs =
+    let a = known.args in
+    let b = known.integer_parts_four_words-bits.result in
+    let u = (pos known.h.result -ℤ pos 536870912) -ℤ pos 320 in
+    let r = known.root_four_words-high in
+    let s = r.result.0 * 2 ^ 192 + r.result.1 * 2 ^ 64 + known.guard_limb-guard.result in
+    let E = r.ensures in
+    let F = formed a.ex a.px a.mx.now (known.high_four_words-xh.result.0 * 2 ^ 128 + known.high_four_words-xh.result.1) (r.result.0 * 2 ^ 128 + r.result.1) s
+        known.t.result known.h.result r.result.2 r.result.3 known.odd.result u known.prove.1 known.prove.2 E.below E.above E.inexact E.size
+        (omega known.guard_limb-guard.ensures.value) known.requires.range known.t.is known.odd.is known.h.is refl in
+    let w = whole s in
+    let e = cond b.2 ((u +ℤ pos b.0) +ℤ pos 1) (u +ℤ pos b.0) in
+    let ee : known.if-carry.e ≡ e = elim known.if-carry.branch [
+          inl w ↦ rw (w.if-carry.is, sym known.u.is) (w.e-is ∙ w.e.is)
+        | inr w ↦ rw (w.if-carry.is, sym known.u.is) (w.e-is ∙ w.e.is)
+        ] in
+    let N = b.1 in
+    let R = rounds-root _ _ _ _ _ _ _ _ _ _ _ _ F a.prec a.rm (Big.finite true e a.prec b.1) b.3 (omega known.requires.more) known.requires.four_words
+        (known.integer_parts_four_words-bits.ensures.ratio s 1 s u omega w.0 w.1 w.2) in
+    fits-finite a.prec a.rm zs _ true known.if-carry.e N b.3 _
+      (subst (λ e. RoundsNum {R = ℝ} a.prec a.rm (sqrt (rat (finite_value true a.ex a.px a.mx.now))) (Big.finite true e a.prec b.1) b.3) (sym ee) R)
+      known.integer_parts_four_words-bits.ensures.aligned known.from_rounded_parts.ensures.value

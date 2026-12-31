@@ -1,0 +1,137 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The square root of a number of four words, to four words and a bit, in registers: two more steps of
+//! Zimmermann's method (`sqrt_rem`) over `word_sqrt_rem`, at 64 and at 128 bits.
+
+use crate::word_sqrt_rem;
+
+ghost { from native.Bool use eqb, ltb };
+ghost { from std.Bool use cond, not };
+
+/// The square root of `n·2^128 + a`, its remainder, and whether that passes `2^128`. With `s₁` and `r₁` the root and
+/// remainder of `n`, and `a = a₁·2^64 + a₀`, the division by `2 s₁` is that of `⌊(r₁·2^64 + a₁) / 2⌋` by `s₁`.
+/// Its quotient fits a word unless `r₁ = 2 s₁`; then `2^64 − 1` is right.
+#[total]
+#[inline(always)]
+fn four_word_sqrt_rem(n: u128, a: u128) -> (u128, u128, bool)
+    requires { 2 ^ 126 ≤ n }
+    ensures root { result.0 * result.0 + (result.1 + 2 ^ 128 * cond result.2 1 0) ≡ n * 2 ^ 128 + a }
+    ensures rest { result.1 + 2 ^ 128 * cond result.2 1 0 ≤ 2 * result.0 }
+{
+    let mask = u64::MAX as u128;
+    let (s1, r_low, r_high) = word_sqrt_rem((n >> 64) as u64, (n & mask) as u64);
+    let d = s1 as u128;
+    let r1 = ((r_high as u128) << 64) + r_low as u128;
+    let a1 = a >> 64;
+    let a0 = a & mask;
+    let x = (r1 << 63) + (a1 >> 1);
+    let q = if x >> 64 >= d { mask } else { x / d };
+    let u = 2 * (x - q * d) + (a1 & 1);
+    let s = (d << 64) + q;
+    // The remainder for `s` is `u·2^64 + a₀ − q²`.
+    let t = u >> 64;
+    let (l, b) = (((u & mask) << 64) + a0).borrowing_sub(q * q, false);
+    if t == 0 && b {
+        // `s` is one too large.
+        let (l1, c1) = l.carrying_add(s, false);
+        let (l2, c2) = l1.carrying_add(s - 1, false);
+        (s - 1, l2, c1 && c2)
+    } else {
+        (s, l, t > b as u128)
+    }
+}
+
+/// `x²` as its high and its low half.
+#[total]
+#[inline(always)]
+fn square_halves(x: u128) -> (u128, u128)
+    ensures { result.0 * 2 ^ 128 + result.1 ≡ x * x }
+{
+    let mask = u64::MAX as u128;
+    let x1 = x >> 64;
+    let x0 = x & mask;
+    let m = x1 * x0;
+    let (low, c) = (x0 * x0).carrying_add(m << 65, false);
+    (x1 * x1 + (m >> 63) + c as u128, low)
+}
+
+/// `two_words::root_and_bit` for twice the words: the root `S` of `N = (n₁·2^128 + n₀)·2^256 + a·2^128` in two halves, whether
+/// its remainder is more than `S`, which is the root's next bit, and whether the remainder is not 0.
+#[total]
+#[inline(always)]
+fn root_and_bit(n1: u128, n0: u128, a: u128) -> (u128, u128, bool, bool)
+    requires top { 2 ^ 126 ≤ n1 }
+    requires even { a % 2 ≡ 0 }
+    ensures {
+        (r : ℕ)
+            × ((result.0 * 2 ^ 128 + result.1) * (result.0 * 2 ^ 128 + result.1) + r ≡ (n1 * 2 ^ 128 + n0) * 2 ^ 256 + a * 2 ^ 128)
+            × (r ≤ 2 * (result.0 * 2 ^ 128 + result.1)) × (result.2 ≡ ltb (result.0 * 2 ^ 128 + result.1) r)
+            × (result.3 ≡ not (eqb r 0)) × (2 ^ 255 ≤ result.0 * 2 ^ 128 + result.1)
+    }
+{
+    let mask = u64::MAX as u128;
+    let (d, r_low, r_high) = four_word_sqrt_rem(n1, n0);
+    prove! { 2 ^ 127 ≤ d };
+    let xh = ((r_high as u128) << 127) + (r_low >> 1);
+    let xl = (r_low << 127) + (a >> 1);
+    if xh >= d {
+        // The remainder is `2 d`: the quotient would be `2^128`, which is one too large.
+        let (_sum, half) = a.carrying_add(d, false);
+        return (d, u128::MAX, half, true);
+    }
+    let v = limbs_div::reciprocal_3_by_2((d >> 64) as u64, (d & mask) as u64);
+    let (q, rest) = limbs_div::div_4_by_2(xh, xl, d, v);
+    // The remainder for `d·2^128 + q` is `2 rest·2^128 − q²`.
+    let uh = rest >> 127 != 0;
+    let ul = rest << 1;
+    let (ph, pl) = square_halves(q);
+    let (l, b) = 0u128.borrowing_sub(pl, false);
+    let (h, neg) = ul.borrowing_sub(ph, b);
+    if uh || !neg {
+        let top = uh && !neg;
+        (d, q, top | (h > d) | ((h == d) & (l > q)), top | (h != 0) | (l != 0))
+    } else {
+        // The candidate is one too large.
+        let w = ph - ul;
+        let half = w < d || (w == d && pl < q);
+        let inexact = if half {
+            true
+        } else {
+            let (tl, borrow) = pl.borrowing_sub(q, false);
+            let th = w - d - borrow as u128;
+            th != d || tl != q - 1
+        };
+        (d, q - 1, half, inexact)
+    }
+}
+
+/// `root_two_words` for twice the words: the root `Q = 2 q + g` of `4·M` for `M = x·β⁸ / (β⁴·c)`, with `β = 2^64`, `x` and
+/// `q` in two halves, and `c` 2 if `odd` and 1 otherwise, and whether `Q` is inexact.
+#[total]
+#[inline]
+pub fn root_four_words(xh: u128, xl: u128, odd: bool) -> (u128, u128, bool, bool)
+    requires top { 2 ^ 127 ≤ xh }
+    ensures below {
+        (2 * (result.0 * 2 ^ 128 + result.1) + cond result.2 1 0) * (2 * (result.0 * 2 ^ 128 + result.1) + cond result.2 1 0) * (2 ^ 256 * cond odd 2 1)
+          ≤ 4 * (xh * 2 ^ 128 + xl) * 2 ^ 512
+    }
+    ensures above {
+        4 * (xh * 2 ^ 128 + xl) * 2 ^ 512
+          < (2 * (result.0 * 2 ^ 128 + result.1) + cond result.2 1 0 + 1) * (2 * (result.0 * 2 ^ 128 + result.1) + cond result.2 1 0 + 1)
+              * (2 ^ 256 * cond odd 2 1)
+    }
+    ensures inexact {
+        result.3
+          ≡ not (eqb ((2 * (result.0 * 2 ^ 128 + result.1) + cond result.2 1 0) * (2 * (result.0 * 2 ^ 128 + result.1) + cond result.2 1 0) * (2 ^ 256 * cond odd 2 1))
+              (4 * (xh * 2 ^ 128 + xl) * 2 ^ 512))
+    }
+    ensures size { 2 ^ 255 ≤ result.0 * 2 ^ 128 + result.1 }
+{
+    let (n1, n0, a) = if odd { (xh >> 1, (xh << 127) + (xl >> 1), xl << 127) } else { (xh, xl, 0) };
+    prove! {
+        (2 ^ 126 ≤ n1) × (a % 2 ≡ 0)
+            × (cond odd 2 1 * ((n1 * 2 ^ 128 + n0) * 2 ^ 128 + a) ≡ (xh * 2 ^ 128 + xl) * 2 ^ 128)
+    };
+    root_and_bit(n1, n0, a)
+}

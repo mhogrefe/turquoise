@@ -2917,5 +2917,9 @@ the Toom-3 notes:
 - **Split a wide shift into steps with one claim each.** `shift_eight_words` moves by halves, by a word and by bits, each with a `prove! { Words.Moved c d v lost }`: `v = ⌊c / 2^d⌋`, and `lost` says whether a bit set is gone. `both-lost`
   composes two of them, so no step needs to know the others, and the tactic closed the first by itself.
 - **Prototype machine code before proving it.** For fixed sizes up to eight words the compiled Rust was as fast or faster (`docs/ALGORITHMS.md`, `add_mul`), and Rattle's `asm fn` adds a call and passes operands of more than a word through memory.
+- **A lemma for two goals of one function takes values, not `known`.** A later goal's facts have another type than an earlier one's, so a lemma on `f-at-returns` can't serve a `requires` in the middle of `f`. Pass it the numbers and the equations
+  (`four-rounds` in `proofs/Div.antt`, `formed` in `proofs/SqrtFourLimbs.antt`).
+- **Doubling the word size of a proof can be a substitution.** The lemmas of `limbs/sqrt/proofs/FourWords.antt` for the step at 128 bits are those of `TwoWords.antt` with every power of 2 squared; `omega` took the larger numbers without a change.
+- **Let the code pick the scale.** Rounding wants a quotient of at least 258 bits, whichever operand is larger. Returning the scale `k` with the parts, and stating the contract for that `k`, needs no lemma that moves a power of 2 between the quotient and the exponent.
 - **An integer that `integer_parts_two_words` should round** is its own quotient by 1: `N = q = s`, `D = 1`, and nothing left over (`whole` in `float/proofs/SqrtTwoLimbs.antt`).
 - **The benchmark generator reads every public function.** A new helper that is public only for another crate has to be in its list of helpers (`benches/generate/suite.py`), or the tables aren't written.

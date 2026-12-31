@@ -248,8 +248,9 @@ pub fn reciprocal_3_by_2(d1: u64, d0: u64) -> u64
 /// estimate `q1` is the high word of `(2 ^ 64 + v) * u2 + u1`, and the remainder of `q1 + 1` is
 /// computed modulo `2 ^ 128`, wrapping. By Theorem 3 it is negative exactly when its high word
 /// reaches the estimate's low word `q0`, or else below `2 ^ 128 - d`; adding `d` back then
-/// leaves it below `2 * d`, and one more step makes it exact.
+/// leaves it below `2 * d`, and one more step, which is rarely needed, makes it exact.
 #[total]
+#[inline]
 pub fn div_3_by_2(u2: u64, u1: u64, u0: u64, d1: u64, d0: u64, v: u64) -> (u64, u64, u64)
     requires { 2 ^ 63 ≤ d1 }
     requires { u2 * 2 ^ 64 + u1 < d1 * 2 ^ 64 + d0 }
@@ -269,11 +270,43 @@ pub fn div_3_by_2(u2: u64, u1: u64, u0: u64, d1: u64, d0: u64, v: u64) -> (u64, 
     let r = (((r1 as u128) << 64) + u0 as u128).wrapping_sub(t).wrapping_sub(d);
     let (q, r) = if (r >> 64) as u64 >= q0 { (q1, r.wrapping_add(d)) } else { (q1.wrapping_add(1), r) };
     if r >= d {
-        let s = r - d;
-        (q.wrapping_add(1), (s >> 64) as u64, (s & (u64::MAX as u128)) as u64)
+        one_more(q, r, d)
     } else {
         (q, (r >> 64) as u64, (r & (u64::MAX as u128)) as u64)
     }
+}
+
+/// The last step of `div_3_by_2`, kept out of its way.
+#[total]
+#[cold]
+#[inline(never)]
+fn one_more(q: u64, r: u128, d: u128) -> (u64, u64, u64)
+    requires { d ≤ r }
+    ensures { (result.0 ≡ (q + 1) % 2 ^ 64) × (result.1 ≡ (r - d) / 2 ^ 64) × (result.2 ≡ (r - d) % 2 ^ 64) }
+{
+    let s = r - d;
+    (q.wrapping_add(1), (s >> 64) as u64, (s & (u64::MAX as u128)) as u64)
+}
+
+/// The quotient and remainder of the four words `hi, lo` by a divisor `d` of two, normalized and above `hi`,
+/// given its reciprocal from `reciprocal_3_by_2`: two steps of `div_3_by_2`.
+#[total]
+#[inline]
+pub fn div_4_by_2(hi: u128, lo: u128, d: u128, v: u64) -> (u128, u128)
+    requires top { 2 ^ 127 ≤ d }
+    requires fits { hi < d }
+    requires below { (2 ^ 64 + v) * d < 2 ^ 192 }
+    requires above { 2 ^ 192 ≤ (2 ^ 64 + v + 1) * d }
+    ensures quotient { result.0 * d + result.1 ≡ hi * 2 ^ 128 + lo }
+    ensures remainder { result.1 < d }
+{
+    let mask = u64::MAX as u128;
+    let d1 = (d >> 64) as u64;
+    let d0 = (d & mask) as u64;
+    prove! { d1 * 2 ^ 64 + d0 ≡ d };
+    let (q1, r1, r0) = div_3_by_2((hi >> 64) as u64, (hi & mask) as u64, (lo >> 64) as u64, d1, d0, v);
+    let (q0, s1, s0) = div_3_by_2(r1, r0, (lo & mask) as u64, d1, d0, v);
+    (((q1 as u128) << 64) + q0 as u128, ((s1 as u128) << 64) + s0 as u128)
 }
 
 /// One step of long division, in place: the lowest quotient limb of `w`, `n + 1` limbs, by `d`, `n`

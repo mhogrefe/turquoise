@@ -1,0 +1,75 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A quotient of 258 bits or more with a sticky bit, as `integer_parts_four_words` takes it, and long division by
+-- digits of 128 bits (`src/quotient_four_words.rt`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.Bool use eqb
+from native.Nat use add-mul, mul-add, mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, pow-add
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- `s` is `⌊N / D⌋`, made odd if the division is inexact.
+abbrev pub Sticky : (N D s : ℕ) → Type 0
+Sticky N D s = (q : ℕ) × (2 ^ 257 ≤ q) × (q * D ≤ N) × (N < (q + 1) * D) × (s ≡ q + cond (not (eqb (N - q * D) 0) && eqb (q % 2) 0) 1 0)
+
+-- The same for a dividend and a divisor with a common factor.
+pub sticky-cancel : (N D s T : ℕ) → 0 < T → Sticky (N * T) (D * T) s → Sticky N D s
+sticky-cancel N D s T tp S =
+    let q = S.0 in
+    let e : q * (D * T) ≡ q * D * T = sym (mul_assoc q D T) in
+    let e1 : (q + 1) * (D * T) ≡ (q + 1) * D * T = sym (mul_assoc (q + 1) D T) in
+    let lo : q * D ≤ N = below (q * D) N (omega (S.2, e)) in
+    let hi : N < (q + 1) * D =
+        let c : (N < (q + 1) * D) ⊎ ((q + 1) * D ≤ N) = omega in
+        elim c [ inl h ↦ h | inr h ↦ absurd (omega (mul-le-mul_right T h, S.3, e1)) ] in
+    let r : N * T - q * (D * T) ≡ (N - q * D) * T = omega (e, add-mul (N - q * D) (q * D) T, ap (λ t. t * T) {x = N - q * D + q * D} {y = N} (omega lo)) in
+    (q, S.1, lo, hi, S.4 ∙ ap (λ t. q + cond (not t && eqb (q % 2) 0) 1 0) (ap (λ t. eqb t 0) r ∙ null (N - q * D)))
+  where
+    below : (a b : ℕ) → a * T ≤ b * T → a ≤ b
+    below a b h =
+        let c : (a ≤ b) ⊎ (b + 1 ≤ a) = omega in
+        elim c [ inl k ↦ k | inr k ↦ absurd (omega (mul-le-mul_right T k, add-mul b 1 T, h, tp)) ]
+    null : (a : ℕ) → eqb (a * T) 0 ≡ eqb a 0
+    null zero = grind
+    null (suc a) = let p : 0 < suc a * T = omega (add-mul a 1 T, tp, ap (λ t. t * T) {x = suc a} {y = a + 1} omega) in grind only (p)
+
+-- ---- One digit
+
+-- `q` is the quotient of `R` by `H` alone, `r` its remainder and `P` is `q · L`: what `q · Y` leaves of `R · 2^128`, or lacks.
+pub digit : (R H L q r : ℕ) → q * H + r ≡ R → q * (H * 2 ^ 128 + L) + r * 2 ^ 128 ≡ R * 2 ^ 128 + q * L
+digit R H L q r e =
+    let a : q * (H * 2 ^ 128 + L) ≡ q * H * 2 ^ 128 + q * L = mul-add q (H * 2 ^ 128) L ∙ ap (λ t. t + q * L) (sym (mul_assoc q H (2 ^ 128))) in
+    omega (a, e)
+
+-- How far a digit can be too large: `P` is below `2^256`, which is at most twice the divisor.
+pub digit-back : (q L P : ℕ) → P ≡ q * L → 0 < P → 1 ≤ q
+digit-back zero L P e h = absurd (omega (e, h))
+digit-back (suc q) L P e h = omega
+
+pub fewer : (q Y j : ℕ) → j ≤ q → (q - j) * Y + j * Y ≡ q * Y
+fewer q Y j h = sym (add-mul (q - j) j Y) ∙ ap (λ t. t * Y) {x = q - j + j} {y = q} (omega h)
+
+-- ---- The digits together
+
+-- `x · m = y + r`, two digits of `r / y`, and a last bit from twice the remainder.
+pub gather : (X Y m r q1 r1 q0 r0 b t : ℕ) → r + Y ≡ X * m → q1 * Y + r1 ≡ r * 2 ^ 128 → q0 * Y + r0 ≡ r1 * 2 ^ 128 → b * Y + t ≡ 2 * r0
+    → (2 ^ 257 + 2 * (q1 * 2 ^ 128 + q0) + b) * Y + t ≡ X * (m * 2 ^ 257)
+gather X Y m r q1 r1 q0 r0 b t e0 e1 e2 e3 =
+    let a : (2 ^ 257 + 2 * (q1 * 2 ^ 128 + q0) + b) * Y ≡ 2 ^ 257 * Y + 2 * (q1 * Y * 2 ^ 128 + q0 * Y) + b * Y =
+        add-mul (2 ^ 257 + 2 * (q1 * 2 ^ 128 + q0)) b Y
+          ∙ ap (λ z. z + b * Y) (add-mul (2 ^ 257) (2 * (q1 * 2 ^ 128 + q0)) Y ∙ ap (λ z. 2 ^ 257 * Y + z)
+              (mul_assoc 2 (q1 * 2 ^ 128 + q0) Y ∙ ap (λ z. 2 * z) (add-mul (q1 * 2 ^ 128) q0 Y
+                ∙ ap (λ z. z + q0 * Y) (mul_assoc q1 (2 ^ 128) Y ∙ ap (λ z. q1 * z) (mul_comm (2 ^ 128) Y) ∙ sym (mul_assoc q1 Y (2 ^ 128)))))) in
+    let c : X * (m * 2 ^ 257) ≡ X * m * 2 ^ 257 = sym (mul_assoc X m (2 ^ 257)) in
+    omega (a, c, e0, e1, e2, e3, mul_comm (2 ^ 257) Y)
+
+-- The code's sum of a floor and its sticky bit.
+pub sticky : (N Y q t s : ℕ) (rest : Bool) → 2 ^ 257 ≤ q → q * Y + t ≡ N → t < Y → rest ≡ not (eqb t 0)
+    → s ≡ q + cond (rest && eqb (q % 2) 0) 1 0 → Sticky N Y s
+sticky N Y q t s rest big e l re se =
+    let r : t ≡ N - q * Y = omega e in
+    (q, big, omega e, omega (e, l, add-mul q 1 Y), se ∙ ap (λ z. q + cond (z && eqb (q % 2) 0) 1 0) (re ∙ ap (λ z. not (eqb z 0)) r))
