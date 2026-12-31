@@ -12,9 +12,8 @@ use base::rounding::RoundingMode;
 use natural::Natural;
 
 use crate::add::{add_far, add_or_sub};
-use crate::add_eight_words::fused_four_limbs;
-use crate::add_four_words::fused_two_limbs;
 use crate::Float;
+use crate::small_fused::{small_fused_four, small_fused_one, small_fused_two};
 
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
@@ -145,16 +144,6 @@ fn add_mul_finite<level l>(
             }
         }
     }
-    if 64 < prec && prec <= 128 && 64 < px && px <= 128 && 64 < py && py <= 128 && 64 < pz && pz <= 128 {
-        if let Some((s, e, m, o)) = fused_two_limbs(sx, ex, px, mx, sy == sz, ey, py, my, ez, pz, mz, prec, rm) {
-            return Float::from_rounded_parts(s, e, m, o, prec, rm);
-        }
-    }
-    if 128 < prec && prec <= 256 && px <= 256 && py <= 256 && pz <= 256 {
-        if let Some((s, e, m, o)) = fused_four_limbs(sx, ex, px, mx, sy == sz, ey, py, my, ez, pz, mz, prec, rm) {
-            return Float::from_rounded_parts(s, e, m, o, prec, rm);
-        }
-    }
     add_product(sx, ex, px as u128, mx, sy, ey, py, my, sz, ez, pz, mz, prec, rm)
 }
 
@@ -211,7 +200,7 @@ fn add_special<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64
 }
 
 /// `x + y·z`, or `x − y·z` if `negate`, rounded once to `prec` bits by `rm` and fitted into the range.
-pub(crate) fn add_or_sub_mul<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+fn add_mul_general<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
     requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.now) }
@@ -236,6 +225,370 @@ pub(crate) fn add_or_sub_mul<level l>(x: &Float, y: &Float, z: &Float, negate: b
         },
         _ => add_special(x, y, z, negate, prec, rm),
     }
+}
+
+/// `x + y·z`, or `x − y·z` if `negate`, rounded once to `prec` bits by `rm` and fitted into the range. Only the choice by size.
+#[inline(always)]
+pub(crate) fn add_or_sub_mul<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return add_or_sub_mul_one(x, y, z, negate, prec, rm);
+    }
+    if prec <= 128 {
+        return add_or_sub_mul_two(x, y, z, negate, prec, rm);
+    }
+    if prec <= 256 {
+        return add_or_sub_mul_four(x, y, z, negate, prec, rm);
+    }
+    add_mul_general(x, y, z, negate, prec, rm)
+}
+
+/// `add_or_sub_mul` for a precision of at most 64 bits.
+#[inline(never)]
+fn add_or_sub_mul_one<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_one(x, y, z, negate, prec, rm) {
+        return Float::from_rounded_word(s, e, m, o, prec, rm);
+    }
+    add_mul_general(x, y, z, negate, prec, rm)
+}
+
+/// `add_or_sub_mul` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn add_or_sub_mul_two<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_two(x, y, z, negate, prec, rm) {
+        return Float::from_rounded_pair(s, e, m, o, prec, rm);
+    }
+    add_mul_general(x, y, z, negate, prec, rm)
+}
+
+/// `add_or_sub_mul` for a precision of 129 to 256 bits.
+#[inline(never)]
+fn add_or_sub_mul_four<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.now) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, hi, lo, o)) = small_fused_four(x, y, z, negate, prec, rm) {
+        return Float::from_rounded_words(s, e, hi, lo, o, prec, rm);
+    }
+    add_mul_general(x, y, z, negate, prec, rm)
+}
+
+/// `add_or_sub_mul` in place of `x`, in its limbs where the result is found in registers. Only the choice by size, and no more.
+#[inline(never)]
+pub(crate) fn add_or_sub_mul_assign<level l>(x: &mut Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.old (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.old (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.old (specs.Add.flipped negate y.now) z.now) (x.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return add_or_sub_mul_assign_one(x, y, z, negate, prec, rm);
+    }
+    if prec <= 128 {
+        return add_or_sub_mul_assign_two(x, y, z, negate, prec, rm);
+    }
+    if prec <= 256 {
+        return add_or_sub_mul_assign_four(x, y, z, negate, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *x = r;
+    o
+}
+
+/// `add_or_sub_mul_assign` for a precision of at most 64 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_one<level l>(x: &mut Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.old (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.old (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.old (specs.Add.flipped negate y.now) z.now) (x.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_one(x, y, z, negate, prec, rm) {
+        return x.set_rounded_word(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *x = r;
+    o
+}
+
+/// `add_or_sub_mul_assign` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_two<level l>(x: &mut Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.old (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.old (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.old (specs.Add.flipped negate y.now) z.now) (x.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_two(x, y, z, negate, prec, rm) {
+        return x.set_rounded_pair(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *x = r;
+    o
+}
+
+/// `add_or_sub_mul_assign` for a precision of 129 to 256 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_four<level l>(x: &mut Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.old (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.old (specs.Add.flipped negate y.now) z.now rm)
+            (specs.AddMul.product_sum x.old (specs.Add.flipped negate y.now) z.now) (x.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, hi, lo, o)) = small_fused_four(x, y, z, negate, prec, rm) {
+        return x.set_rounded_words(s, e, hi, lo, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *x = r;
+    o
+}
+
+/// `add_or_sub_mul` in place of `y`, in its limbs where the result is found in registers. Only the choice by size, and no more.
+#[inline(never)]
+pub(crate) fn add_or_sub_mul_assign_y<level l>(x: &Float, y: &mut Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.old) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.old) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.old) z.now) (y.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return add_or_sub_mul_assign_y_one(x, y, z, negate, prec, rm);
+    }
+    if prec <= 128 {
+        return add_or_sub_mul_assign_y_two(x, y, z, negate, prec, rm);
+    }
+    if prec <= 256 {
+        return add_or_sub_mul_assign_y_four(x, y, z, negate, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *y = r;
+    o
+}
+
+/// `add_or_sub_mul_assign_y` for a precision of at most 64 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_y_one<level l>(x: &Float, y: &mut Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.old) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.old) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.old) z.now) (y.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_one(x, y, z, negate, prec, rm) {
+        return y.set_rounded_word(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *y = r;
+    o
+}
+
+/// `add_or_sub_mul_assign_y` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_y_two<level l>(x: &Float, y: &mut Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.old) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.old) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.old) z.now) (y.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_two(x, y, z, negate, prec, rm) {
+        return y.set_rounded_pair(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *y = r;
+    o
+}
+
+/// `add_or_sub_mul_assign_y` for a precision of 129 to 256 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_y_four<level l>(x: &Float, y: &mut Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.old) z.now) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.old) z.now rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.old) z.now) (y.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, hi, lo, o)) = small_fused_four(x, y, z, negate, prec, rm) {
+        return y.set_rounded_words(s, e, hi, lo, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *y = r;
+    o
+}
+
+/// `add_or_sub_mul` in place of `z`, in its limbs where the result is found in registers. Only the choice by size, and no more.
+#[inline(never)]
+pub(crate) fn add_or_sub_mul_assign_z<level l>(x: &Float, y: &Float, z: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.old) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.old rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.old) (z.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec <= 64 {
+        return add_or_sub_mul_assign_z_one(x, y, z, negate, prec, rm);
+    }
+    if prec <= 128 {
+        return add_or_sub_mul_assign_z_two(x, y, z, negate, prec, rm);
+    }
+    if prec <= 256 {
+        return add_or_sub_mul_assign_z_four(x, y, z, negate, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *z = r;
+    o
+}
+
+/// `add_or_sub_mul_assign_z` for a precision of at most 64 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_z_one<level l>(x: &Float, y: &Float, z: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires one_word { prec ≤ 64 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.old) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.old rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.old) (z.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_one(x, y, z, negate, prec, rm) {
+        return z.set_rounded_word(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *z = r;
+    o
+}
+
+/// `add_or_sub_mul_assign_z` for a precision of 65 to 128 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_z_two<level l>(x: &Float, y: &Float, z: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 65 ≤ prec }
+    requires two_words { prec ≤ 128 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.old) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.old rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.old) (z.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, m, o)) = small_fused_two(x, y, z, negate, prec, rm) {
+        return z.set_rounded_pair(s, e, m, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *z = r;
+    o
+}
+
+/// `add_or_sub_mul_assign_z` for a precision of 129 to 256 bits.
+#[inline(never)]
+fn add_or_sub_mul_assign_z_four<level l>(x: &Float, y: &Float, z: &mut Float, negate: bool, prec: u64, rm: RoundingMode) -> Ordering
+    where l >= 1, logic l
+    requires more { 129 ≤ prec }
+    requires four_words { prec ≤ 256 }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.old) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.AddMul.add_mul_zero_sign x.now (specs.Add.flipped negate y.now) z.old rm)
+            (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.old) (z.new, result)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some((s, e, hi, lo, o)) = small_fused_four(x, y, z, negate, prec, rm) {
+        return z.set_rounded_words(s, e, hi, lo, o, prec, rm);
+    }
+    let (r, o) = add_mul_general(x, y, z, negate, prec, rm);
+    *z = r;
+    o
 }
 
 /// The largest of three floats' precisions.
@@ -284,7 +637,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_round_ref_ref_ref(&y, &z, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, &y, &z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by value and `z` by reference (Malachite's
@@ -300,7 +655,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_round_ref_ref_ref(&y, z, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, &y, z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by reference and `z` by value (Malachite's
@@ -316,7 +673,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_round_ref_ref_ref(y, &z, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, y, &z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by reference and `z` by reference (Malachite's
@@ -332,7 +691,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_round_ref_ref_ref(y, z, prec, rm)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, y, z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by reference, `y` by value and `z` by value (Malachite's
@@ -348,7 +709,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_round_ref_ref_ref(&y, &z, prec, rm)
+        let mut y = y;
+        let o = add_or_sub_mul_assign_y(self, &mut y, &z, false, prec, rm);
+        (y, o)
     }
 
     /// The same, taking `self` by reference, `y` by value and `z` by reference (Malachite's
@@ -364,7 +727,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_round_ref_ref_ref(&y, z, prec, rm)
+        let mut y = y;
+        let o = add_or_sub_mul_assign_y(self, &mut y, z, false, prec, rm);
+        (y, o)
     }
 
     /// The same, taking `self` by reference, `y` by reference and `z` by value (Malachite's
@@ -380,7 +745,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_round_ref_ref_ref(y, &z, prec, rm)
+        let mut z = z;
+        let o = add_or_sub_mul_assign_z(self, y, &mut z, false, prec, rm);
+        (z, o)
     }
 
     /// The same in place, taking `y` by value and `z` by value; how the result compares with the exact value
@@ -396,9 +763,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_round_ref_ref_ref(&y, &z, prec, rm);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, &y, &z, false, prec, rm)
     }
 
     /// The same in place, taking `y` by value and `z` by reference; how the result compares with the exact value
@@ -414,9 +779,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_round_ref_ref_ref(&y, z, prec, rm);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, &y, z, false, prec, rm)
     }
 
     /// The same in place, taking `y` by reference and `z` by value; how the result compares with the exact value
@@ -432,9 +795,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_round_ref_ref_ref(y, &z, prec, rm);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, y, &z, false, prec, rm)
     }
 
     /// The same in place, taking `y` by reference and `z` by reference; how the result compares with the exact value
@@ -450,9 +811,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_round_ref_ref_ref(y, z, prec, rm);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, y, z, false, prec, rm)
     }
 
     /// `self + y·z`, to the nearest float of precision `prec`, and how the
@@ -467,7 +826,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_round_ref_ref_ref(y, z, prec, RoundingMode::Nearest)
+        add_or_sub_mul(self, y, z, false, prec, RoundingMode::Nearest)
     }
 
     /// The same, taking `self` by value, `y` by value and `z` by value (Malachite's
@@ -482,7 +841,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_ref_ref_ref(&y, &z, prec)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, &y, &z, false, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by value and `z` by reference (Malachite's
@@ -497,7 +858,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_ref_ref_ref(&y, z, prec)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, &y, z, false, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by reference and `z` by value (Malachite's
@@ -512,7 +875,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_ref_ref_ref(y, &z, prec)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, y, &z, false, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by reference and `z` by reference (Malachite's
@@ -527,7 +892,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_prec_ref_ref_ref(y, z, prec)
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, y, z, false, prec, RoundingMode::Nearest);
+        (x, o)
     }
 
     /// The same, taking `self` by reference, `y` by value and `z` by value (Malachite's
@@ -542,7 +909,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_ref_ref_ref(&y, &z, prec)
+        let mut y = y;
+        let o = add_or_sub_mul_assign_y(self, &mut y, &z, false, prec, RoundingMode::Nearest);
+        (y, o)
     }
 
     /// The same, taking `self` by reference, `y` by value and `z` by reference (Malachite's
@@ -557,7 +926,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_ref_ref_ref(&y, z, prec)
+        let mut y = y;
+        let o = add_or_sub_mul_assign_y(self, &mut y, z, false, prec, RoundingMode::Nearest);
+        (y, o)
     }
 
     /// The same, taking `self` by reference, `y` by reference and `z` by value (Malachite's
@@ -572,7 +943,9 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_ref_ref_ref(y, &z, prec)
+        let mut z = z;
+        let o = add_or_sub_mul_assign_z(self, y, &mut z, false, prec, RoundingMode::Nearest);
+        (z, o)
     }
 
     /// The same in place, taking `y` by value and `z` by value; how the result compares with the exact value
@@ -587,9 +960,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_ref_ref_ref(&y, &z, prec);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, &y, &z, false, prec, RoundingMode::Nearest)
     }
 
     /// The same in place, taking `y` by value and `z` by reference; how the result compares with the exact value
@@ -604,9 +975,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_ref_ref_ref(&y, z, prec);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, &y, z, false, prec, RoundingMode::Nearest)
     }
 
     /// The same in place, taking `y` by reference and `z` by value; how the result compares with the exact value
@@ -621,9 +990,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_ref_ref_ref(y, &z, prec);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, y, &z, false, prec, RoundingMode::Nearest)
     }
 
     /// The same in place, taking `y` by reference and `z` by reference; how the result compares with the exact value
@@ -638,9 +1005,7 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_prec_ref_ref_ref(y, z, prec);
-        *self = r;
-        o
+        add_or_sub_mul_assign(self, y, z, false, prec, RoundingMode::Nearest)
     }
 
     /// `self + y·z`, rounded once by `rm` to the largest of the operands' precisions, and how the
@@ -655,7 +1020,8 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_prec_round_ref_ref_ref(y, z, max_prec_3(self, y, z), rm)
+        let prec = max_prec_3(self, y, z);
+        add_or_sub_mul(self, y, z, false, prec, rm)
     }
 
     /// The same, taking `self` by value, `y` by value and `z` by value (Malachite's
@@ -670,7 +1036,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_round_ref_ref_ref(&y, &z, rm)
+        let prec = max_prec_3(&self, &y, &z);
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, &y, &z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by value and `z` by reference (Malachite's
@@ -685,7 +1054,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_round_ref_ref_ref(&y, z, rm)
+        let prec = max_prec_3(&self, &y, z);
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, &y, z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by reference and `z` by value (Malachite's
@@ -700,7 +1072,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_round_ref_ref_ref(y, &z, rm)
+        let prec = max_prec_3(&self, y, &z);
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, y, &z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by value, `y` by reference and `z` by reference (Malachite's
@@ -715,7 +1090,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        (&self).add_mul_round_ref_ref_ref(y, z, rm)
+        let prec = max_prec_3(&self, y, z);
+        let mut x = self;
+        let o = add_or_sub_mul_assign(&mut x, y, z, false, prec, rm);
+        (x, o)
     }
 
     /// The same, taking `self` by reference, `y` by value and `z` by value (Malachite's
@@ -730,7 +1108,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_round_ref_ref_ref(&y, &z, rm)
+        let prec = max_prec_3(self, &y, &z);
+        let mut y = y;
+        let o = add_or_sub_mul_assign_y(self, &mut y, &z, false, prec, rm);
+        (y, o)
     }
 
     /// The same, taking `self` by reference, `y` by value and `z` by reference (Malachite's
@@ -745,7 +1126,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_round_ref_ref_ref(&y, z, rm)
+        let prec = max_prec_3(self, &y, z);
+        let mut y = y;
+        let o = add_or_sub_mul_assign_y(self, &mut y, z, false, prec, rm);
+        (y, o)
     }
 
     /// The same, taking `self` by reference, `y` by reference and `z` by value (Malachite's
@@ -760,7 +1144,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        self.add_mul_round_ref_ref_ref(y, &z, rm)
+        let prec = max_prec_3(self, y, &z);
+        let mut z = z;
+        let o = add_or_sub_mul_assign_z(self, y, &mut z, false, prec, rm);
+        (z, o)
     }
 
     /// The same in place, taking `y` by value and `z` by value; how the result compares with the exact value
@@ -775,9 +1162,8 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_round_ref_ref_ref(&y, &z, rm);
-        *self = r;
-        o
+        let prec = max_prec_3(self, &y, &z);
+        add_or_sub_mul_assign(self, &y, &z, false, prec, rm)
     }
 
     /// The same in place, taking `y` by value and `z` by reference; how the result compares with the exact value
@@ -792,9 +1178,8 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_round_ref_ref_ref(&y, z, rm);
-        *self = r;
-        o
+        let prec = max_prec_3(self, &y, z);
+        add_or_sub_mul_assign(self, &y, z, false, prec, rm)
     }
 
     /// The same in place, taking `y` by reference and `z` by value; how the result compares with the exact value
@@ -809,9 +1194,8 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_round_ref_ref_ref(y, &z, rm);
-        *self = r;
-        o
+        let prec = max_prec_3(self, y, &z);
+        add_or_sub_mul_assign(self, y, &z, false, prec, rm)
     }
 
     /// The same in place, taking `y` by reference and `z` by reference; how the result compares with the exact value
@@ -826,9 +1210,8 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (r, o) = self.add_mul_round_ref_ref_ref(y, z, rm);
-        *self = r;
-        o
+        let prec = max_prec_3(self, y, z);
+        add_or_sub_mul_assign(self, y, z, false, prec, rm)
     }
 }
 
@@ -842,7 +1225,7 @@ impl<level l> AddMul<Float, Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).add_mul_round_ref_ref_ref(&y, &z, RoundingMode::Nearest);
+        let (result, _) = self.add_mul_round(y, z, RoundingMode::Nearest);
         result
     }
 }
@@ -857,7 +1240,7 @@ impl<'c, level l> AddMul<Float, &'c Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).add_mul_round_ref_ref_ref(&y, z, RoundingMode::Nearest);
+        let (result, _) = self.add_mul_round_val_val_ref(y, z, RoundingMode::Nearest);
         result
     }
 }
@@ -872,7 +1255,7 @@ impl<'b, level l> AddMul<&'b Float, Float> for Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).add_mul_round_ref_ref_ref(y, &z, RoundingMode::Nearest);
+        let (result, _) = self.add_mul_round_val_ref_val(y, z, RoundingMode::Nearest);
         result
     }
 }
@@ -887,7 +1270,7 @@ impl<'b, 'c, level l> AddMul<&'b Float, &'c Float> for Float where l >= 1, logic
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = (&self).add_mul_round_ref_ref_ref(y, z, RoundingMode::Nearest);
+        let (result, _) = self.add_mul_round_val_ref_ref(y, z, RoundingMode::Nearest);
         result
     }
 }
@@ -902,7 +1285,7 @@ impl<'a, level l> AddMul<Float, Float> for &'a Float where l >= 1, logic l {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = self.add_mul_round_ref_ref_ref(&y, &z, RoundingMode::Nearest);
+        let (result, _) = self.add_mul_round_ref_val_val(y, z, RoundingMode::Nearest);
         result
     }
 }
@@ -917,7 +1300,7 @@ impl<'a, 'c, level l> AddMul<Float, &'c Float> for &'a Float where l >= 1, logic
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = self.add_mul_round_ref_ref_ref(&y, z, RoundingMode::Nearest);
+        let (result, _) = self.add_mul_round_ref_val_ref(y, z, RoundingMode::Nearest);
         result
     }
 }
@@ -932,7 +1315,7 @@ impl<'a, 'b, level l> AddMul<&'b Float, Float> for &'a Float where l >= 1, logic
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let (result, _) = self.add_mul_round_ref_ref_ref(y, &z, RoundingMode::Nearest);
+        let (result, _) = self.add_mul_round_ref_ref_val(y, z, RoundingMode::Nearest);
         result
     }
 }
