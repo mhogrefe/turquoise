@@ -325,7 +325,46 @@ impl BigExponentFloat {
 
     /// `integer_parts_sticky` in registers, for a precision of 65 to 128 bits and `s = top·2^64 + guard`
     /// below `2^192`: the significand is a `u128`, and nothing is allocated. `s` is `q = ⌊N / D⌋`, with its
-    /// lowest bit set if the remainder is nonzero, and the result is `±(N / D) · 2^w` rounded.
+    /// lowest bit set if the remainder is nonzero, and the result is `±(N / D) · 2^w` rounded: how far `s` is below 192 bits,
+    /// the significand, the carry and the ordering. The caller may know that `s` has 192 bits, and says so by `normal`.
+    #[inline(always)]
+    pub fn integer_words_two<level l>(sign: bool, top: u128, guard: u64, prec: u64, rm: RoundingMode, normal: bool) -> (u64, u128, bool, Ordering)
+        where l >= 1, logic l
+        requires more { 65 ≤ prec }
+        requires two_words { prec ≤ 128 }
+        requires top { 2 ^ 64 ≤ top }
+        requires normal { normal ≡ true → 2 ^ 127 ≤ top }
+        requires above { 2 ^ (prec + 1) ≤ top * 2 ^ 64 + guard }
+        requires exact {
+            rm ≡ Exact → (N : ℕ) × (D : ℕ) × (q : ℕ) × (w : ℤ) × (0 < D) × (q * D ≤ N) × (N < (q + 1) * D)
+                × (top * 2 ^ 64 + guard ≡ q + cond (not (eqb (N - q * D) 0) && eqb (q % 2) 0) 1 0)
+                × is_float {R = ℝ} prec (fin (rat (specs.Convert.scaled_value sign N D w)))
+        }
+        ensures ratio {
+            (N D q : ℕ) (w : ℤ) → 0 < D → q * D ≤ N → N < (q + 1) * D
+                → top * 2 ^ 64 + guard ≡ q + cond (not (eqb (N - q * D) 0) && eqb (q % 2) 0) 1 0
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D w))
+                    (specs.Value.finite sign (cond result.2 ((w +ℤ pos (192 - result.0)) +ℤ pos 1) (w +ℤ pos (192 - result.0))) prec result.1) result.3
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        ensures shift { result.0 ≤ 63 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
+        let (s, significand, carry, exact, up) = limbs_float::round_two_words(top, guard, prec, y_rm, normal);
+        prove! { rm ≡ Exact → (top * 2 ^ 64 + guard) % 2 ^ (192 - s - prec) ≡ 0 };
+        let o = if exact {
+            Ordering::Equal
+        } else if up == sign {
+            Ordering::Greater
+        } else {
+            Ordering::Less
+        };
+        (s, significand, carry, o)
+    }
+
+    /// `integer_words_two` with the number of bits of `s`.
     pub fn integer_parts_two_words<level l>(sign: bool, top: u128, guard: u64, prec: u64, rm: RoundingMode) -> (u128, u128, bool, Ordering)
         where l >= 1, logic l
         requires more { 65 ≤ prec }
@@ -348,11 +387,8 @@ impl BigExponentFloat {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
-        let (b, significand, carry, o) = limbs_float::round_two_words(top, guard, prec, y_rm);
-        prove! { rm ≡ Exact → (top * 2 ^ 64 + guard) % 2 ^ (b - prec) ≡ 0 };
-        let o = if sign { o } else { o.reverse() };
-        (b, significand, carry, o)
+        let (s, significand, carry, o) = BigExponentFloat::integer_words_two(sign, top, guard, prec, rm, false);
+        (192 - s as u128, significand, carry, o)
     }
 
     /// `integer_parts_sticky` in registers, for a precision of 129 to 256 bits and
