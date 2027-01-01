@@ -867,333 +867,388 @@ fn run_176(o: Plan<'_>, p: &Pool) {
 
 fn run_177(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_10_of_float", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_10_of_big_exponent_float_prec_round_ref(&p.e[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_prec_round_ref_ref(&p.ey[i], s, RoundingMode::Nearest) });
 }
 
 fn run_178(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_10_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_10_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_integer", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_integer_prec_round_ref_ref(&p.l[i], s, RoundingMode::Nearest) });
 }
 
 fn run_179(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_10_x_minus_1", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].power_of_10_x_minus_1_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.unsigned_pow_unsigned", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_unsigned_prec_round(7, 1000, s, RoundingMode::Nearest) });
 }
 
 fn run_180(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_10_x_minus_1_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_10_x_minus_1_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.unsigned_pow", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_prec_round_ref(7, &p.e[i], s, RoundingMode::Nearest) });
 }
 
 fn run_181(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_2", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_prec(Integer::from(-5i64), s) });
+    time(o, "BigExponentFloat.unsigned_pow_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_rational_prec_round_ref(7, &p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_182(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.two", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::two_prec(s) });
+    time(o, "BigExponentFloat.rational_pow_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_rational_prec_round_ref(&p.p[i], &p.q[i], s, RoundingMode::Nearest) });
 }
 
 fn run_183(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.one_half", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::one_half_prec(s) });
+    time(o, "BigExponentFloat.rational_pow", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec_round_ref_ref(&p.p[i], &p.e[i], s, RoundingMode::Nearest) });
 }
 
 fn run_184(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.negative_one", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::negative_one_prec(s) });
+    time(o, "BigExponentFloat.pow_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_rational_prec_round_ref_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_185(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.get_min_prec", p, |i: usize| { p.e[i].get_min_prec() });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_u", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_u_prec_round_ref(1000, s, RoundingMode::Nearest) });
 }
 
 fn run_186(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.significand", p, |i: usize| { p.e[i].significand_ref().is_some() });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_s", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_s_prec_round_ref(-1000i64, s, RoundingMode::Nearest) });
 }
 
 fn run_187(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.to_significand", p, |i: usize| { p.e[i].to_significand() });
+    let s = p.s;
+    time(o, "BigExponentFloat.power_of_10_of_float", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_10_of_big_exponent_float_prec_round_ref(&p.e[i], s, RoundingMode::Nearest) });
 }
 
 fn run_188(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.into_significand", p, |i: usize| { p.e[i].clone().into_significand() });
+    let s = p.s;
+    time(o, "BigExponentFloat.power_of_10_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_10_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_189(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.is_power_of_2", p, |i: usize| { p.e[i].is_power_of_2() });
+    let s = p.s;
+    time(o, "BigExponentFloat.power_of_10_x_minus_1", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].power_of_10_x_minus_1_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_190(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.power_of_2", p, |i: usize| { BigExponentFloat::power_of_2(-5i64) });
+    let s = p.s;
+    time(o, "BigExponentFloat.power_of_10_x_minus_1_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_10_x_minus_1_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_191(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_2_of_float", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_of_big_exponent_float_prec_round_ref(&p.e[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.power_of_2", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_prec(Integer::from(-5i64), s) });
 }
 
 fn run_192(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_2_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.two", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::two_prec(s) });
 }
 
 fn run_193(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_2_x_minus_1", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].power_of_2_x_minus_1_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.one_half", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::one_half_prec(s) });
 }
 
 fn run_194(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.power_of_2_x_minus_1_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_x_minus_1_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.negative_one", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::negative_one_prec(s) });
 }
 
 fn run_195(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.reciprocal", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].reciprocal_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.get_min_prec", p, |i: usize| { p.e[i].get_min_prec() });
 }
 
 fn run_196(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.reciprocal_sqrt", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].reciprocal_sqrt_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.significand", p, |i: usize| { p.e[i].significand_ref().is_some() });
 }
 
 fn run_197(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.sec", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sec_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.to_significand", p, |i: usize| { p.e[i].to_significand() });
 }
 
 fn run_198(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.sec_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sec_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.into_significand", p, |i: usize| { p.e[i].clone().into_significand() });
 }
 
 fn run_199(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.sec_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sec_pi_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.is_power_of_2", p, |i: usize| { p.e[i].is_power_of_2() });
 }
 
 fn run_200(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.sec_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sec_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.power_of_2", p, |i: usize| { BigExponentFloat::power_of_2(-5i64) });
 }
 
 fn run_201(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sec_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sec_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.power_of_2_of_float", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_of_big_exponent_float_prec_round_ref(&p.e[i], s, RoundingMode::Nearest) });
 }
 
 fn run_202(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sec_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sec_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.power_of_2_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_203(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sech", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sech_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.power_of_2_x_minus_1", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].power_of_2_x_minus_1_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_204(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sech_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sech_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.power_of_2_x_minus_1_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::power_of_2_x_minus_1_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_205(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.powr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].powr_prec_round_ref_ref(&p.ey[i], s, RoundingMode::Nearest) });
 }
 
 fn run_206(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.reciprocal", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].reciprocal_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_207(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_cos", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_cos_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.reciprocal_sqrt", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].reciprocal_sqrt_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_208(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_cos_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_cos_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sec", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sec_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_209(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_cos_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_cos_pi_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sec_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sec_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_210(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_cos_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_cos_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sec_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sec_pi_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_211(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_cos_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_cos_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sec_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sec_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_212(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_cos_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_cos_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sec_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sec_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
 }
 
 fn run_213(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_pi_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sec_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sec_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
 }
 
 fn run_214(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sech", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sech_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_215(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sech_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sech_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_216(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sin_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_217(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sinh", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sinh_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_218(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sinh_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sinh_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_cos", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_cos_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_219(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sinh_cosh", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sinh_cosh_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_cos_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_cos_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_220(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sinh_cosh_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sinh_cosh_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_cos_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_cos_pi_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_221(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sqrt", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sqrt_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_cos_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_cos_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_222(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sqrt_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sqrt_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_cos_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_cos_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
 }
 
 fn run_223(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.reciprocal_sqrt_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::reciprocal_sqrt_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_cos_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_cos_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
 }
 
 fn run_224(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.square", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].square_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_pi_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_225(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sub_mul", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sub_mul_prec_round_ref_ref_ref(&p.ey[i], &p.ez[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_226(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.sub_mul_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sub_mul_rational_prec_round_ref_ref_ref(&p.ey[i], &p.q[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sin_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
 }
 
 fn run_227(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tan", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tan_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sin_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sin_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
 }
 
 fn run_228(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tan_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tan_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sinh", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sinh_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_229(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tan_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tan_pi_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sinh_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sinh_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_230(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tan_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tan_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sinh_cosh", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sinh_cosh_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_231(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tan_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tan_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sinh_cosh_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sinh_cosh_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_232(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tan_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tan_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sqrt", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sqrt_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_233(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tanh", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tanh_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sqrt_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::sqrt_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_234(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.tanh_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tanh_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.reciprocal_sqrt_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::reciprocal_sqrt_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_235(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.to_integer", p, |i: usize| { guards::big_to_integer(&p.et[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.square", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].square_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_236(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.to_natural", p, |i: usize| { guards::big_to_natural(&p.et[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.sub_mul", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sub_mul_prec_round_ref_ref_ref(&p.ey[i], &p.ez[i], s, RoundingMode::Nearest) });
 }
 
 fn run_237(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.round_to_integer_then", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_then_prec_round_ref(RoundingMode::Nearest, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.sub_mul_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].sub_mul_rational_prec_round_ref_ref_ref(&p.ey[i], &p.q[i], s, RoundingMode::Nearest) });
 }
 
 fn run_238(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.round_to_integer_ties_away_then", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_ties_away_then_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.tan", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tan_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_239(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.is_integer", p, |i: usize| { p.et[i].is_integer() });
+    let s = p.s;
+    time(o, "BigExponentFloat.tan_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tan_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_240(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.round_to_integer", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_prec_round_ref(s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.tan_pi", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tan_pi_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_241(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.round_to_integer_ties_away", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_ties_away_prec_ref(s) });
+    time(o, "BigExponentFloat.tan_pi_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tan_pi_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_242(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.shl", p, |i: usize| { p.e[i].clone() << 37u64 });
+    let s = p.s;
+    time(o, "BigExponentFloat.tan_with_period", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tan_with_period_prec_round_ref(360, s, RoundingMode::Nearest) });
 }
 
 fn run_243(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.shr", p, |i: usize| { p.e[i].clone() >> 37u64 });
+    let s = p.s;
+    time(o, "BigExponentFloat.tan_with_period_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tan_with_period_rational_prec_round_ref(&p.p[i], 360, s, RoundingMode::Nearest) });
 }
 
 fn run_244(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.shl_i64", p, |i: usize| { p.e[i].clone() << -37i64 });
+    let s = p.s;
+    time(o, "BigExponentFloat.tanh", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].tanh_prec_round_ref(s, RoundingMode::Nearest) });
 }
 
 fn run_245(o: Plan<'_>, p: &Pool) {
+    let s = p.s;
+    time(o, "BigExponentFloat.tanh_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::tanh_rational_prec_round_ref(&p.p[i], s, RoundingMode::Nearest) });
+}
+
+fn run_246(o: Plan<'_>, p: &Pool) {
+    time(o, "BigExponentFloat.to_integer", p, |i: usize| { guards::big_to_integer(&p.et[i]) });
+}
+
+fn run_247(o: Plan<'_>, p: &Pool) {
+    time(o, "BigExponentFloat.to_natural", p, |i: usize| { guards::big_to_natural(&p.et[i]) });
+}
+
+fn run_248(o: Plan<'_>, p: &Pool) {
+    let s = p.s;
+    time(o, "BigExponentFloat.round_to_integer_then", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_then_prec_round_ref(RoundingMode::Nearest, s, RoundingMode::Nearest) });
+}
+
+fn run_249(o: Plan<'_>, p: &Pool) {
+    let s = p.s;
+    time(o, "BigExponentFloat.round_to_integer_ties_away_then", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_ties_away_then_prec_round_ref(s, RoundingMode::Nearest) });
+}
+
+fn run_250(o: Plan<'_>, p: &Pool) {
+    time(o, "BigExponentFloat.is_integer", p, |i: usize| { p.et[i].is_integer() });
+}
+
+fn run_251(o: Plan<'_>, p: &Pool) {
+    let s = p.s;
+    time(o, "BigExponentFloat.round_to_integer", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_prec_round_ref(s, RoundingMode::Nearest) });
+}
+
+fn run_252(o: Plan<'_>, p: &Pool) {
+    let s = p.s;
+    time(o, "BigExponentFloat.round_to_integer_ties_away", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.et[i].round_to_integer_ties_away_prec_ref(s) });
+}
+
+fn run_253(o: Plan<'_>, p: &Pool) {
+    time(o, "BigExponentFloat.shl", p, |i: usize| { p.e[i].clone() << 37u64 });
+}
+
+fn run_254(o: Plan<'_>, p: &Pool) {
+    time(o, "BigExponentFloat.shr", p, |i: usize| { p.e[i].clone() >> 37u64 });
+}
+
+fn run_255(o: Plan<'_>, p: &Pool) {
+    time(o, "BigExponentFloat.shl_i64", p, |i: usize| { p.e[i].clone() << -37i64 });
+}
+
+fn run_256(o: Plan<'_>, p: &Pool) {
     time(o, "BigExponentFloat.shr_i64", p, |i: usize| { p.e[i].clone() >> -37i64 });
 }
 
@@ -1444,6 +1499,17 @@ fn run(o: Plan<'_>, p: &Pool) {
     run_243(o, p);
     run_244(o, p);
     run_245(o, p);
+    run_246(o, p);
+    run_247(o, p);
+    run_248(o, p);
+    run_249(o, p);
+    run_250(o, p);
+    run_251(o, p);
+    run_252(o, p);
+    run_253(o, p);
+    run_254(o, p);
+    run_255(o, p);
+    run_256(o, p);
 }
 
 fn main() {

@@ -72,7 +72,7 @@ def functions():
                     m = re.match(r"(    )fn (\w+)(.*)", line)
                 if m and (m[1] == "" or owner):
                     params, result = signature(m[3])
-                    if re.search(r"\b(CoreFloat|Found)\b", " ".join([result] + [t for _, t in params])) and crate == "float" and m[2] != "from_core":
+                    if re.search(r"\b(CoreFloat|Found|Raising)\b", " ".join([result] + [t for _, t in params])) and crate == "float" and m[2] != "from_core":
                         continue
                     out.append(dict(crate=crate, module=module, owner=owner if m[1] else None, trait=trait if m[1] else None, name=m[2], params=params, result=result))
     return out

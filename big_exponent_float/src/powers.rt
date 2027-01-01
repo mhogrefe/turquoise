@@ -1,0 +1,407 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `x^y` and `powr(x, y)` for operands of every type and size (`specs/Pow.antt`). Most results come from `Float`'s functions. Otherwise the
+//! operands are taken apart (`operand.rt`), the special cases are seen to here, and `number_power.rt` finds the powers of numbers.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use float::Float;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+use crate::near::{near_mode, settled};
+use crate::number_power::{is_above_one, number_power};
+use crate::operand::Operand;
+
+ghost { from Rattle.big_exponent_float.specs.Pow use Good, Simple, big_pow, big_powr, of_big, of_integer, of_natural, of_rational, operand_of };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float_core.specs.Convert use allows_float };
+ghost { from Rattle.float_core.specs.Lift use RoundsVal };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_field };
+ghost { from std.Bool use Bool, cond };
+
+/// Whether `(n / d) 2^e` is 1.
+#[total]
+fn is_one(n: &Natural, d: &Natural, e: &Integer) -> bool
+    requires { Simple n.now d.now }
+    ensures yes { result ≡ true → value n.now d.now e.now ≡ 1 // 1 }
+    ensures no { result ≡ false → value n.now d.now e.now ≢ 1 // 1 }
+{
+    n.significant_bits() == 1 && d.significant_bits() == 1 && e.unsigned_abs_ref().significant_bits() == 0
+}
+
+/// Whether `±(n / d) 2^e` is whole.
+#[total]
+fn is_whole(n: &Natural, d: &Natural, e: &Integer) -> bool
+    requires { Simple n.now d.now }
+    ensures { (s : Bool) → result ≡ specs.Pow.is_whole (Big.signed s (value n.now d.now e.now)) }
+{
+    d.significant_bits() == 1 && e.sign()
+}
+
+/// Whether `±(n / d) 2^e` is whole and odd.
+#[total]
+fn is_odd(n: &Natural, d: &Natural, e: &Integer) -> bool
+    requires { Simple n.now d.now }
+    ensures { (s : Bool) → result ≡ specs.Pow.is_odd_number (Big.signed s (value n.now d.now e.now)) }
+{
+    d.significant_bits() == 1 && e.unsigned_abs_ref().significant_bits() == 0
+}
+
+/// `±∞` if `out`, else 0.
+#[total]
+fn end(out: bool, sign: bool) -> (BigExponentFloat, Ordering)
+    ensures { result ≡ specs.Pow.end_is out sign }
+{
+    if out {
+        if sign {
+            return (BigExponentFloat::infinity(), Ordering::Equal);
+        }
+        return (BigExponentFloat::negative_infinity(), Ordering::Equal);
+    }
+    (BigExponentFloat::zero(), Ordering::Equal)
+}
+
+/// `x^y` by the operands' parts.
+fn operand_pow<level l>(x: Operand, y: Operand, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires base { Good x }
+    requires exponent { Good y }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (operand_of x) (operand_of y)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (operand_of x) (operand_of y)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match y {
+        Operand::Nothing => return (BigExponentFloat::one_prec(prec), Ordering::Equal),
+        Operand::NoNumber => match x {
+            Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Infinite(_) => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Nothing => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Number { sign: s, n, d, e } => {
+                if s && is_one(&n, &d, &e) {
+                    return (BigExponentFloat::one_prec(prec), Ordering::Equal);
+                }
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+        },
+        Operand::Infinite(t) => match x {
+            Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Infinite(_) => return end(t, true),
+            Operand::Nothing => return end(!t, true),
+            Operand::Number { n, d, e, .. } => {
+                if is_one(&n, &d, &e) {
+                    return (BigExponentFloat::one_prec(prec), Ordering::Equal);
+                }
+                return end(is_above_one(&n, &d, &e) == t, true);
+            }
+        },
+        Operand::Number { sign: up, n: yn, d: yd, e: ye } => match x {
+            Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Infinite(s) => return end(up, s || !is_odd(&yn, &yd, &ye)),
+            Operand::Nothing => {
+                if !up && is_odd(&yn, &yd, &ye) {
+                    return (BigExponentFloat::nan(), Ordering::Equal);
+                }
+                return end(!up, true);
+            }
+            Operand::Number { sign: s, n, d, e } => {
+                if !s && !is_whole(&yn, &yd, &ye) {
+                    return (BigExponentFloat::nan(), Ordering::Equal);
+                }
+                let sign = s || !is_odd(&yn, &yd, &ye);
+                return number_power(sign, n, d, e, up, yn, yd, ye, prec, rm);
+            }
+        },
+    }
+}
+
+/// `powr(x, y)` by the operands' parts.
+fn operand_powr<level l>(x: Operand, y: Operand, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires base { Good x }
+    requires exponent { Good y }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_powr (operand_of x) (operand_of y)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_powr (operand_of x) (operand_of y)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x {
+        Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+        Operand::Infinite(s) => {
+            if !s {
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            match y {
+                Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+                Operand::Nothing => return (BigExponentFloat::nan(), Ordering::Equal),
+                Operand::Infinite(t) => return end(t, true),
+                Operand::Number { sign: t, .. } => return end(t, true),
+            }
+        }
+        Operand::Nothing => match y {
+            Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Nothing => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Infinite(t) => return end(!t, true),
+            Operand::Number { sign: t, .. } => return end(!t, true),
+        },
+        Operand::Number { sign: s, n, d, e } => {
+            if !s {
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            match y {
+                Operand::NoNumber => {
+                    if is_one(&n, &d, &e) {
+                        return (BigExponentFloat::one_prec(prec), Ordering::Equal);
+                    }
+                    return (BigExponentFloat::nan(), Ordering::Equal);
+                }
+                Operand::Nothing => return (BigExponentFloat::one_prec(prec), Ordering::Equal),
+                Operand::Infinite(t) => {
+                    if is_one(&n, &d, &e) {
+                        return (BigExponentFloat::nan(), Ordering::Equal);
+                    }
+                    return end(is_above_one(&n, &d, &e) == t, true);
+                }
+                Operand::Number { sign: up, n: yn, d: yd, e: ye } => return number_power(true, n, d, e, up, yn, yd, ye, prec, rm),
+            }
+        }
+    }
+}
+
+/// Whether a `Float` is `±0`.
+#[total]
+#[inline(always)]
+fn is_zero(x: &Float) -> bool
+    ensures { result ≡ false → (s : Bool) → x.now ≡ specs.Pow.float_zero s → ⊥ }
+{
+    match x {
+        Float::Zero(_) => return true,
+        _ => return false,
+    }
+}
+
+/// `x^y` for a float `x` and a float `y`.
+pub(crate) fn pow_of_floats<level l>(x: &BigExponentFloat, y: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_big x.now) (of_big y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_big x.now) (of_big y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if let BigExponentFloat::Small { float: c, .. } = y {
+            if !is_zero(a) {
+                let (z, o) = a.pow_prec_round_ref_ref(c, prec, near_mode(rm));
+                if settled(&z, o) {
+                    return (BigExponentFloat::from_float(z), o);
+                }
+            }
+        }
+    }
+    operand_pow(Operand::of_float(x), Operand::of_float(y), prec, rm)
+}
+
+/// `x^y` for a float `x` and an integer `y`.
+pub(crate) fn pow_of_integer<level l>(x: &BigExponentFloat, y: &Integer, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_big x.now) (of_integer y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_big x.now) (of_integer y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if !is_zero(a) {
+            let (z, o) = a.pow_integer_prec_round_ref_ref(y, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_pow(Operand::of_float(x), Operand::of_integer(y), prec, rm)
+}
+
+/// `x^y` for a float `x` and a rational number `y`.
+pub(crate) fn pow_of_rational<level l>(x: &BigExponentFloat, y: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_big x.now) (of_rational y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_big x.now) (of_rational y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if !is_zero(a) {
+            let (z, o) = a.pow_rational_prec_round_ref_ref(y, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_pow(Operand::of_float(x), Operand::of_rational(y), prec, rm)
+}
+
+/// `x^y` for a float `x` and a `u64` `y`.
+pub(crate) fn pow_of_unsigned<level l>(x: &BigExponentFloat, y: u64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_big x.now) (of_natural y)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_big x.now) (of_natural y)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if !is_zero(a) {
+            let (z, o) = a.pow_u_prec_round_ref(y, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_pow(Operand::of_float(x), Operand::of_unsigned(y), prec, rm)
+}
+
+/// `x^y` for a float `x` and an `i64` `y`.
+pub(crate) fn pow_of_signed<level l>(x: &BigExponentFloat, y: i64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_big x.now) (of_integer y)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_big x.now) (of_integer y)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if !is_zero(a) {
+            let (z, o) = a.pow_s_prec_round_ref(y, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_pow(Operand::of_float(x), Operand::of_signed(y), prec, rm)
+}
+
+/// `x^y` for a `u64` `x` and a `u64` `y`.
+pub(crate) fn unsigned_pow_of_unsigned<level l>(x: u64, y: u64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_natural x) (of_natural y)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_natural x) (of_natural y)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if x != 0 {
+        let (z, o) = Float::unsigned_pow_unsigned_prec_round(x, y, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    }
+    operand_pow(Operand::of_unsigned(x), Operand::of_unsigned(y), prec, rm)
+}
+
+/// `x^y` for a `u64` `x` and a float `y`.
+pub(crate) fn unsigned_pow_of_float<level l>(x: u64, y: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_natural x) (of_big y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_natural x) (of_big y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: c, .. } = y {
+        if x != 0 {
+            let (z, o) = Float::unsigned_pow_prec_round_ref(x, c, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_pow(Operand::of_unsigned(x), Operand::of_float(y), prec, rm)
+}
+
+/// `x^y` for a `u64` `x` and a rational number `y`.
+pub(crate) fn unsigned_pow_of_rational<level l>(x: u64, y: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_natural x) (of_rational y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_natural x) (of_rational y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if x != 0 {
+        let (z, o) = Float::unsigned_pow_rational_prec_round_ref(x, y, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    }
+    operand_pow(Operand::of_unsigned(x), Operand::of_rational(y), prec, rm)
+}
+
+/// `x^y` for a rational number `x` and a rational number `y`.
+pub(crate) fn rational_pow_of_rational<level l>(x: &Rational, y: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_rational x.now) (of_rational y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_rational x.now) (of_rational y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if x.sign_and_parts_ref().1.significant_bits() != 0 {
+        let (z, o) = Float::rational_pow_rational_prec_round_ref(x, y, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    }
+    operand_pow(Operand::of_rational(x), Operand::of_rational(y), prec, rm)
+}
+
+/// `x^y` for a rational number `x` and a float `y`.
+pub(crate) fn rational_pow_of_float<level l>(x: &Rational, y: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_pow (of_rational x.now) (of_big y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_pow (of_rational x.now) (of_big y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: c, .. } = y {
+        if x.sign_and_parts_ref().1.significant_bits() != 0 {
+            let (z, o) = Float::rational_pow_prec_round_ref_ref(x, c, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_pow(Operand::of_rational(x), Operand::of_float(y), prec, rm)
+}
+
+/// `powr(x, y)` for a float `x` and a float `y`.
+pub(crate) fn powr_of_floats<level l>(x: &BigExponentFloat, y: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (big_powr (of_big x.now) (of_big y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (big_powr (of_big x.now) (of_big y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if let BigExponentFloat::Small { float: c, .. } = y {
+            let (z, o) = a.powr_prec_round_ref_ref(c, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_powr(Operand::of_float(x), Operand::of_float(y), prec, rm)
+}

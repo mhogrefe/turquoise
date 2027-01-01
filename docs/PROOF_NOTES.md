@@ -3016,3 +3016,11 @@ the Toom-3 notes:
   apart from every rational number.
 - **`_` in `RoundsVal` is not inferred.** It unfolds to a match on the value. A helper whose implicits come from two equations
   (`through p rm (v ≡ w) (x ≡ y)`) moves a result along both without writing the types.
+
+- **Bounds from lengths: state them once for `a 2^x < c 2^y`.** `x^y` of a `BigExponentFloat` has to know on which side of 1 a number
+  `(n / d) 2^e` is, and that `y ln x` is tiny, from counts of bits. Every such fact is one lemma, `a < 2^i`, `2^j ≤ c`, `i + x ≤ j + y → a 2^x < c 2^y`
+  (`bits-less` in `big_exponent_float/lemmas/NumberPower.antt`), and `grind only` for the exponents. The logarithm's bound comes from that of its
+  number by `exp-reflects`, without a series.
+- **Take operands apart into one type, and prove the special cases on it.** The eleven functions behind `pow` and `powr` are one match on two
+  `Operand`s, with a `return` in each arm. Each arm's goal is then an equation between two values of the specification, which is a chain of
+  `ap₂` over the two patterns and one lemma; the rounding is one of four lemmas (`gives-one`, `gives-nan`, `gives-end`, `near-by`).

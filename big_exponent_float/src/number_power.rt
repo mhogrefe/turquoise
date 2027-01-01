@@ -1,0 +1,255 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Powers of numbers, whose bases, exponents and results may all be far outside `Float`'s range.
+//!
+//! A base is `(n / d) 2^e`. With `u` such that `(n / d) 2^u` is between 1/2 and 2, the power `a / D` of the base is that of `(n / d) 2^u` times
+//! `2^((e − u) a / D)`. If `a / D` is whole and not large, both are found apart, the first by repeated squaring. Otherwise
+//! `float/src/raise_far.rt` takes out the power of 2 and finds the rest by the exponential. Two kinds of powers go other ways: those of `±2^e`,
+//! and those so near to 1 that nothing is computed.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::DivRem;
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use float::Float;
+use float::exp_far::Base;
+use float::exp_shape::Shape;
+use float::pow_core::Raising;
+use float::raise_far::{exact_far, is_above_one as at_one};
+use float::ziv::{TOO_MANY_BITS, out_of_memory};
+use integer::Integer;
+use natural::Natural;
+
+use crate::BigExponentFloat;
+use crate::cells::round_found;
+use crate::near::{join, near_mode, settled};
+use crate::power_parts::{power_by_parts, ratio_size};
+use crate::sum::round_ratio;
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Pow use Simple };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.Ln use ln, signed };
+ghost { from Rattle.float.specs.Pow use power };
+ghost { from Rattle.float.specs.PowParts use GoodExponent };
+ghost { from Rattle.float_core.specs.Convert use allows_float };
+ghost { from Rattle.float_core.specs.Lift use RoundsVal };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from RattleIntegers.Integer use magnitude };
+ghost { from native.Rat use ◌//◌, ◌<◌ as ◌<ℚ◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Bool use Bool };
+ghost { from std.Option use some };
+
+/// Whether `(n / d) 2^e`, which isn't 1, is above 1.
+#[total]
+pub(crate) fn is_above_one(n: &Natural, d: &Natural, e: &Integer) -> bool
+    requires base { Simple n.now d.now }
+    requires other { value n.now d.now e.now ≢ 1 // 1 }
+    ensures yes { result ≡ true → (1 // 1) <ℚ value n.now d.now e.now }
+    ensures no { result ≡ false → value n.now d.now e.now <ℚ (1 // 1) }
+{
+    let bn = n.significant_bits();
+    let bd = d.significant_bits();
+    if bn >= TOO_MANY_BITS || bd >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    let u = bd as i128 - bn as i128;
+    match e.cmp(&Integer::from(u)) {
+        Ordering::Greater => return true,
+        Ordering::Less => return false,
+        Ordering::Equal => return at_one(n, d, u),
+    }
+}
+
+/// Whether `(yn / yd) 2^ye`, times the logarithm of `(n / d) 2^e`, is so small that the power is next to 1.
+#[total]
+fn is_beside_one(n: &Natural, d: &Natural, e: &Integer, yn: &Natural, yd: &Natural, ye: &Integer, prec: u64) -> bool
+    requires base { Simple n.now d.now }
+    requires exponent { Simple yn.now yd.now }
+    ensures {
+        result ≡ true
+        → (Reals.◌<◌ (Reals.◌*◌ (rat (value yn.now yd.now ye.now)) (ln (value n.now d.now e.now))) (rat (1 // 2 ^ (prec + 1))))
+          × (Reals.◌<◌ (Reals.◌*◌ (rat (value yn.now yd.now ye.now)) (Reals.neg (ln (value n.now d.now e.now)))) (rat (1 // 2 ^ (prec + 1))))
+    }
+{
+    let bn = n.significant_bits();
+    let bd = d.significant_bits();
+    let yb = yn.significant_bits();
+    let yc = yd.significant_bits();
+    if bn >= TOO_MANY_BITS || bd >= TOO_MANY_BITS || yb >= TOO_MANY_BITS || yc >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    // `|log2 x| < 2^h`
+    let most = (e + &Integer::from(bn as i128 - bd as i128)).unsigned_abs() + Natural::Small(1);
+    let h = most.significant_bits();
+    if h >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    // `|y log2 x| < 2^size`
+    let size = ye + &Integer::from(yb as i128 - (yc as i128 - 1) + h as i128);
+    match size.cmp(&Integer::from(-(prec as i128) - 2)) {
+        Ordering::Greater => return false,
+        _ => return true,
+    }
+}
+
+/// An exponent as a fraction `a / D` in lowest terms, where `D` is `2^f` or `b`.
+#[derive(Drop)]
+struct Fraction {
+    a: Natural,
+    b: Natural,
+    f: u64,
+    dyadic: bool,
+}
+
+/// `(n / d) 2^e` as such a fraction. One that takes about `2^50` bits or more before or after the point makes the function abort as a failed
+/// allocation does.
+#[total]
+fn exponent_parts(n: Natural, d: Natural, e: &Integer) -> Fraction
+    requires { Simple n d }
+    ensures value { result.a // bottom result.dyadic result.f result.b ≡ value n d e.now }
+    ensures good { GoodExponent result.a result.b result.f result.dyadic }
+{
+    let e = match i64::checked_from(e) {
+        Some(e) => e,
+        None => out_of_memory(),
+    };
+    if e >= 1 << 50 || e <= -(1 << 50) {
+        out_of_memory();
+    }
+    let plain = d.significant_bits() == 1;
+    if e >= 0 {
+        return Fraction { a: n << (e as u64), b: d, f: 0, dyadic: plain };
+    }
+    let f = (-e) as u64;
+    if plain {
+        return Fraction { a: n, b: d, f, dyadic: true };
+    }
+    Fraction { a: n, b: d << f, f: 0, dyadic: false }
+}
+
+/// `±2^(±m / D)`, for `D = 2^f` (`dyadic`) or `b`.
+fn power_of_two<level l>(sign: bool, positive: bool, m: &Natural, p: &Fraction, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires some { 1 ≤ m.now }
+    requires den_pos { 1 ≤ p.now.b }
+    requires places { p.now.f < 2 ^ 62 }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (signed sign (power (2 // 1) (Big.signed positive (m.now // bottom p.now.dyadic p.now.f p.now.b)))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (signed sign (power (2 // 1) (Big.signed positive (m.now // bottom p.now.dyadic p.now.f p.now.b)))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let one = Natural::Small(1);
+    if p.dyadic {
+        if let Some(zeros) = m.trailing_zeros() {
+            if zeros >= p.f as u128 {
+                let place = Integer::from(m >> p.f);
+                return round_ratio(sign, &one, &one, if positive { place } else { -place }, prec, rm);
+            }
+        }
+        let bits = m.significant_bits();
+        let size = if bits <= p.f as u128 { 0 } else { bits - p.f as u128 };
+        if size >= 1 << 52 {
+            out_of_memory();
+        }
+        return power_by_parts(sign, Shape::Plain, positive, Base::Two, m, &p.b, p.f, true, size as u64, prec, rm);
+    }
+    let (q, r) = m.div_rem(&p.b);
+    if r.significant_bits() == 0 {
+        let place = Integer::from(q);
+        return round_ratio(sign, &one, &one, if positive { place } else { -place }, prec, rm);
+    }
+    power_by_parts(sign, Shape::Plain, positive, Base::Two, m, &p.b, p.f, false, ratio_size(m, &p.b), prec, rm)
+}
+
+/// `((n / d) 2^e)^(a / D)`, or its negative, for an `n / d` that isn't 1.
+fn power_of_fraction<level l>(sign: bool, n: Natural, d: Natural, e: Integer, y: Fraction, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires base { Simple n d }
+    requires other { n ≡ 1 → d ≡ 1 → ⊥ }
+    requires exponent { GoodExponent y.a y.b y.f y.dyadic }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (signed sign (power (value n d e) (y.a // bottom y.dyadic y.f y.b))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (signed sign (power (value n d e) (y.a // bottom y.dyadic y.f y.b))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let bn = n.significant_bits();
+    let bd = d.significant_bits();
+    if bn >= TOO_MANY_BITS || bd >= TOO_MANY_BITS || prec as u128 >= 1 << 52 {
+        out_of_memory();
+    }
+    let u = bd as i128 - bn as i128;
+    let rest = e - Integer::from(u);
+    let p = Raising { n, d, u, a: y.a, b: y.b, f: y.f, dyadic: y.dyadic };
+    if p.dyadic && p.f == 0 && p.a.significant_bits() <= 28 {
+        let (z, o) = Float::raised(sign, &p, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (join(z, rest * Integer::from(p.a.clone())), o);
+        }
+    }
+    match exact_far(&p, &rest, prec) {
+        Some((m, t)) => return round_ratio(sign, &m, &Natural::Small(1), t, prec, rm),
+        None => {
+            let (found, shift) = Float::raise_far(sign, &p, &rest, prec);
+            return round_found(found, shift, prec, rm);
+        }
+    }
+}
+
+/// `((n / d) 2^e)^(±(yn / yd) 2^ye)`, or its negative.
+#[inline(never)]
+pub(crate) fn number_power<level l>(
+    sign: bool,
+    n: Natural,
+    d: Natural,
+    e: Integer,
+    up: bool,
+    yn: Natural,
+    yd: Natural,
+    ye: Integer,
+    prec: u64,
+    rm: RoundingMode,
+) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires base { Simple n d }
+    requires exponent { Simple yn yd }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (signed sign (power (value n d e) (Big.signed up (value yn yd ye)))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (signed sign (power (value n d e) (Big.signed up (value yn yd ye)))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec as u128 >= 1 << 52 {
+        out_of_memory();
+    }
+    let single = n.significant_bits() == 1 && d.significant_bits() == 1;
+    if single && e.unsigned_abs_ref().significant_bits() == 0 {
+        let one = Natural::Small(1);
+        return round_ratio(sign, &one, &one, Integer::from(0u64), prec, rm);
+    }
+    if is_beside_one(&n, &d, &e, &yn, &yd, &ye, prec) {
+        let above = is_above_one(&n, &d, &e) == up;
+        let (z, o) = Float::raised_to_one(sign, above, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    }
+    let y = exponent_parts(yn, yd, &ye);
+    if single {
+        let m = e.unsigned_abs_ref() * &y.a;
+        return power_of_two(sign, e.sign() == up, &m, &y, prec, rm);
+    }
+    if up {
+        return power_of_fraction(sign, n, d, e, y, prec, rm);
+    }
+    power_of_fraction(sign, d, n, -e, y, prec, rm)
+}
