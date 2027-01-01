@@ -679,8 +679,9 @@ order:
   bits, but for 1.1× at 257 to 512, since the division leaves out what can't reach the quotient
   (`limbs_div::div_short_in_place`, 2027-01-01; to 900 limbs). Behind it again above: 1.2× at 32768
   bits and 1.4× at 65536, where a divide-and-conquer division of that kind is missing.
-- **A square root** is ahead of MPFR from 1024 bits (2027-01-01: 0.94× there, 0.85× from 8192), since
-  its last step no longer forms the remainder (`limbs_sqrt::root_split`), and behind from 257 to 512.
+- **A square root** above 256 bits is level with MPFR at 257 and ahead from 320 (2027-01-01: 0.83× to
+  0.94×), since its last step no longer forms the remainder (`limbs_sqrt::root_split`) and a root of two
+  limbs in registers ends the recursion.
 - **A reciprocal square root** is faster than MPFR's to 64 limbs at all three precisions (2.8× at
   one limb, 1.03× to 1.18× from 16), level at 256 and ahead at 4096. It is behind to twice 256 limbs
   (1.18×), whose last step is past the short products, and at 1024 (1.12×, to half 1.19×; to twice it
