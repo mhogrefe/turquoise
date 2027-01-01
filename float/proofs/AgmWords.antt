@@ -1,0 +1,384 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The end of the AGM in registers (`src/agm_words.rt`): the code computes the spec.
+
+from RattleGenerated.Prelude use ThisTarget
+mod AgmWords ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.float.crate.needs use
+    agm_words-shifted_product-overflow_add-result-goal,
+    agm_words-shifted_product-returns-goal,
+    agm_words-window-returns-goal,
+    agm_words-share-returns-goal,
+    agm_words-horner_words-returns-then-k-eq0-goal,
+    agm_words-horner_words-loop-j-init-goal,
+    agm_words-horner_words-overflow_add-h-2-goal,
+    agm_words-horner_words-loop-j-preserved-goal,
+    agm_words-horner_words-returns-goal,
+    agm_words-horner_words-returns-clause-below-goal,
+    agm_words-divided-div_4_by_2-requires-clause-below-goal,
+    agm_words-divided-div_4_by_2-requires-clause-above-goal,
+    agm_words-series_words-divided-x-requires-clause-top-goal,
+    agm_words-series_words-divided-x-requires-clause-fits-goal,
+    agm_words-series_words-horner_words-h-requires-clause-small-goal,
+    agm_words-series_words-returns-goal
+from Rattle.float.crate.proofs.AgmFixed use horner-step
+from Rattle.float.specs.AgmFixed use coefficient, horner, horner_from, width_at
+from Rattle.float.specs.Lemmas.AgmEnd use coefficient-small
+from Rattle.limbs_value.specs.Value use value
+from native.Bits use bit_and-two-pow-sub-one, log2_self-le, lt-log2_self, two-pow-le-two-pow, two-pow-pos
+from native.Nat use add-mul, div-add-mod, div-div-eq-div-mul, div-eq_of_lt, div-le_of_le-mul, div-lt_iff_lt-mul, mod-eq_of_lt, mul-add-div_right,
+    mul-div-mul_right, mul-div_cancel, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, pow-add
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Powers of 2
+
+powers : (a b c : ℕ) → a + b ≡ c → 2 ^ c ≡ 2 ^ a * 2 ^ b
+powers a b c e = ap (λ i. 2 ^ i) (sym e) ∙ pow-add 2 a b
+
+-- A shift up that is part of one down, and the reverse.
+up-down : (y v w : ℕ) → w ≤ v → y * 2 ^ v / 2 ^ w ≡ y * 2 ^ (v - w)
+up-down y v w h =
+    ap (λ p. y * p / 2 ^ w) (powers (v - w) w v omega) ∙ ap (λ n. n / 2 ^ w) (sym (mul_assoc y (2 ^ (v - w)) (2 ^ w)))
+      ∙ mul-div_cancel (y * 2 ^ (v - w)) (two-pow-pos w)
+
+down-up : (y v w : ℕ) → v ≤ w → y * 2 ^ v / 2 ^ w ≡ y / 2 ^ (w - v)
+down-up y v w h = ap (λ p. y * 2 ^ v / p) (powers (w - v) v w omega) ∙ mul-div-mul_right y (2 ^ (w - v)) (two-pow-pos v)
+
+same-some : {a b : ℕ} → some a ≡ some b → a ≡ b
+same-some e = cc e
+
+-- ---- shifted_product
+
+-- Two halves shifted down by `s`: the high one leaves nothing above.
+halves : (h l s : ℕ) → s ≤ 127 → h < 2 ^ s → l < 2 ^ 128
+    → (h * 2 ^ 1 % 2 ^ 128 * 2 ^ (127 - s) % 2 ^ 128 ≡ h * 2 ^ (128 - s)) × (l / 2 ^ s + h * 2 ^ (128 - s) < 2 ^ 128)
+      × (l / 2 ^ s + h * 2 ^ (128 - s) ≡ (h * 2 ^ 128 + l) / 2 ^ s)
+halves h l s sh hl ll =
+    let D = 2 ^ s in
+    let E = 2 ^ (128 - s) in
+    let F = 2 ^ (127 - s) in
+    let D₁ : 0 < D = two-pow-pos s in
+    let ed : 2 ^ 128 ≡ E * D = powers (128 - s) s 128 omega in
+    let ef : E ≡ 2 ^ 1 * F = powers 1 (127 - s) (128 - s) omega in
+    let small : 2 * h < 2 ^ 128 = omega (hl, two-pow-le-two-pow s 127 sh) in
+    let hE : h * E + E ≤ 2 ^ 128 =
+        let a : (h + 1) * E ≤ D * E = mul-le-mul_right E (let y : h + 1 ≤ D = omega hl in y) in
+        omega (a, add-mul h 1 E, mul_comm D E, ed) in
+    let q : l / D < E = (div-lt_iff_lt-mul D₁).1 (omega (ll, ed)) in
+    let m1 : h * 2 ^ 1 % 2 ^ 128 ≡ h * 2 ^ 1 = mod-eq_of_lt (omega small) in
+    let m2 : h * 2 ^ 1 * F ≡ h * E = mul_assoc h (2 ^ 1) F ∙ ap (λ t. h * t) (sym ef) in
+    let m3 : h * E % 2 ^ 128 ≡ h * E = mod-eq_of_lt (omega (hE, q)) in
+    let n : h * 2 ^ 128 ≡ h * E * D = ap (λ t. h * t) ed ∙ sym (mul_assoc h E D) in
+    ( ap (λ t. t * F % 2 ^ 128) m1 ∙ ap (λ t. t % 2 ^ 128) m2 ∙ m3
+    , omega (hE, q)
+    , omega (mul-add-div_right D₁ (h * E) l) ∙ ap (λ t. (t + l) / D) (sym n) )
+
+high-small : (h l n s : ℕ) → h * 2 ^ 128 + l ≡ n → n < 2 ^ (128 + s) → h < 2 ^ s
+high-small h l n s e lt = omega (e, lt, powers 128 s (128 + s) refl)
+
+pub agm_words-shifted_product-overflow_add-result {𝓁} : agm_words-shifted_product-overflow_add-result-goal {𝓁}
+agm_words-shifted_product-overflow_add-result known =
+    let M = known.mul_halves-high in
+    let H = halves M.result.0 M.result.1 known.args.s known.requires.short (high-small _ _ _ _ M.ensures.value known.requires.fits) M.range-field-1 in
+    subst (λ t. M.result.1 / 2 ^ known.args.s + t < 2 ^ 128) (sym H.0) H.1
+
+pub agm_words-shifted_product-returns {𝓁} : agm_words-shifted_product-returns-goal {𝓁}
+agm_words-shifted_product-returns known =
+    let M = known.mul_halves-high in
+    let H = halves M.result.0 M.result.1 known.args.s known.requires.short (high-small _ _ _ _ M.ensures.value known.requires.fits) M.range-field-1 in
+    ap (λ t. M.result.1 / 2 ^ known.args.s + t) H.0 ∙ H.2 ∙ ap (λ t. t / 2 ^ known.args.s) M.ensures.value
+
+-- ---- window
+
+two-words : (n c b low high : ℕ) → n < 2 ^ b → b ≤ c + 128 → low ≡ n / 2 ^ c % 2 ^ 64 → high ≡ n / 2 ^ (c + 64) % 2 ^ 64
+    → low + high * 2 ^ 64 % 2 ^ 128 ≡ n / 2 ^ c
+two-words n c b low high nb bc l h =
+    let q = n / 2 ^ c in
+    let lt : q < 2 ^ 128 = (div-lt_iff_lt-mul (two-pow-pos c)).1 (omega (nb, two-pow-le-two-pow b (c + 128) bc, powers 128 c (c + 128) omega)) in
+    let e : n / 2 ^ (c + 64) ≡ q / 2 ^ 64 = ap (λ p. n / p) (pow-add 2 c 64) ∙ sym (div-div-eq-div-mul n (2 ^ c) (2 ^ 64)) in
+    let h' : high ≡ q / 2 ^ 64 = h ∙ ap (λ t. t % 2 ^ 64) e ∙ mod-eq_of_lt (omega lt) in
+    omega (l, h', lt)
+
+pub agm_words-window-returns {𝓁} : agm_words-window-returns-goal {𝓁}
+agm_words-window-returns known x e =
+    let n = known.args.n.now in
+    let c = known.args.c in
+    elim known.match-n.branch [
+      inl way ↦
+        let ne : n ≡ way.in-Small.field-0 = way.in-Small.is in
+        elim way.if-c-lt64.branch [
+          inl w ↦ same-some (sym e ∙ way.value-is ∙ w.value-is) ∙ ap (λ t. t / 2 ^ c) (sym ne)
+        | inr w ↦
+            let lt : n < 2 ^ c = omega (ne, way.ranges-x.x, two-pow-le-two-pow 64 c w.if-c-lt64.is) in
+            same-some (sym e ∙ way.value-is ∙ w.value-is) ∙ sym (div-eq_of_lt lt)
+        ]
+    | inr way ↦
+        let ne : n ≡ value way.in-Large.limbs = way.in-Large.is in
+        let d1 : way.deref.result.now ≡ way.in-Large.limbs = grind_qf (way.deref.ensures.value) in
+        let d2 : way.deref-in-Large.result.now ≡ way.in-Large.limbs = grind_qf (way.deref-in-Large.ensures.value) in
+        let l : way.low_word-low.result ≡ n / 2 ^ c % 2 ^ 64 =
+            way.low_word-low.ensures.value ∙ ap (λ t. t / 2 ^ c % 2 ^ 64) (ap value d1 ∙ sym ne) in
+        let h : way.low_word-high.result ≡ n / 2 ^ (c + 64) % 2 ^ 64 =
+            way.low_word-high.ensures.value ∙ ap (λ t. t / 2 ^ (c + 64) % 2 ^ 64) (ap value d2 ∙ sym ne) in
+        same-some (sym e ∙ way.value-is) ∙ two-words n c known.significant_bits.result _ _ known.significant_bits.ensures.below known.if-significant_bits-c.is l h
+    ]
+
+-- ---- share
+
+pub agm_words-share-returns {𝓁} : agm_words-share-returns-goal {𝓁}
+agm_words-share-returns known =
+    let v = known.args.v in
+    let c = coefficient known.args.j in
+    let ce : known.c.result ≡ c = known.c.is ∙ known.coefficient.ensures.value in
+    elim known.if-v-ge22.branch [
+      inl way ↦
+        let P = 2 ^ (v - 22) in
+        let big : c * P ≤ 1048576 * 2 ^ 105 =
+            mul-le-mul (coefficient-small known.args.j) (two-pow-le-two-pow (v - 22) 105 (omega known.requires)) in
+        way.value-is ∙ ap (λ t. t * P % 2 ^ 128) ce ∙ mod-eq_of_lt (omega big) ∙ sym (up-down c v 22 way.if-v-ge22.is)
+    | inr way ↦ way.value-is ∙ ap (λ t. t / 2 ^ (22 - v)) ce ∙ sym (down-up c v 22 (omega way.if-v-ge22.is))
+    ]
+
+-- A coefficient is at most a quarter of the width.
+quarter : (j v : ℕ) → 4 * (coefficient j * 2 ^ v / 4194304) ≤ 2 ^ v
+quarter j v = omega (mul-le-mul_right (2 ^ v) (coefficient-small j))
+
+-- ---- horner_words
+
+pub agm_words-horner_words-returns-then-k-eq0 {𝓁} : agm_words-horner_words-returns-then-k-eq0-goal {𝓁}
+unfolding horner horner_from coefficient
+agm_words-horner_words-returns-then-k-eq0 known =
+    let a = known.args in
+    let zero-sum : horner a.y a.r a.w 0 ≡ 0 = (let e : 0 * 2 ^ width_at a.r a.w 0 / 4194304 ≡ 0 = omega in e) in
+    sym (ap (horner a.y a.r a.w) known.if-k-eq0.is ∙ zero-sum)
+
+pub agm_words-horner_words-loop-j-init {𝓁} : agm_words-horner_words-loop-j-init-goal {𝓁}
+unfolding horner
+agm_words-horner_words-loop-j-init known =
+    let a = known.args in
+    let s = known.share-h.ensures.value in
+    ( omega (known.if-k-eq0.is), omega
+    , omega (s, quarter a.k (a.w + 8 - a.k * a.r))
+    , ap (horner_from a.y a.r a.w a.k) (sym s) )
+
+-- One step: the widths, the power of `x` on the new scale, and the bound of the new sum.
+step-facts : (y r w k J i : ℕ) → J ≡ suc i → J ≤ k → k * r < w + 8 → 1 ≤ r → r ≤ w → y ≤ 2 ^ (w - r)
+    → (w + 8 - i * r ≡ w + 8 - J * r + r) × (w + 8 - i * r - r ≡ w + 8 - J * r) × (y * 2 ^ (w + 8 - i * r) / 2 ^ w ≤ 2 ^ (w + 8 - J * r))
+step-facts y r w k J i ji jk kr r₁ rw small =
+    let e = w + 8 - J * r in
+    let v = w + 8 - i * r in
+    let Jr : J * r ≡ i * r + r = ap (λ t. t * r) ji ∙ (let q : suc i * r ≡ i * r + r = omega in q) in
+    let le : J * r ≤ k * r = mul-le-mul_right r jk in
+    let ve : v ≡ e + r = omega (Jr, le, kr) in
+    let p : y * 2 ^ v ≤ 2 ^ (w - r) * 2 ^ v = mul-le-mul_right (2 ^ v) small in
+    let q : 2 ^ (w - r) * 2 ^ v ≡ 2 ^ w * 2 ^ e = sym (pow-add 2 (w - r) v) ∙ powers w e (w - r + v) (omega (ve, rw)) in
+    (ve, omega (ve), div-le_of_le-mul (2 ^ w) (omega (p, q)))
+
+-- The product on the new scale is at most the old sum.
+product-small : (h z e : ℕ) → z ≤ 2 ^ e → h * z / 2 ^ e ≤ h
+product-small h z e le = div-le_of_le-mul (2 ^ e) (omega (mul-le-mul_left h le, mul_comm h (2 ^ e)))
+
+pub sum-small : (j v e r h P : ℕ) → v ≡ e + r → 1 ≤ r → 2 * h ≤ 2 ^ e → P ≤ h → 2 * (coefficient j * 2 ^ v / 4194304 + P) ≤ 2 ^ v
+sum-small j v e r h P ve r₁ hh ph =
+    let two : 2 ^ (e + 1) ≤ 2 ^ v = two-pow-le-two-pow (e + 1) v (omega (ve, r₁)) in
+    omega (quarter j v, two, pow-add 2 e 1, hh, ph)
+
+shifted-is : (y v w z : ℕ) → y * 2 ^ v / 2 ^ w < 2 ^ 128
+    → ((w ≤ v) × (z ≡ y * 2 ^ (v - w) % 2 ^ 128)) ⊎ ((v < w) × (z ≡ y / 2 ^ (w - v))) → z ≡ y * 2 ^ v / 2 ^ w
+shifted-is y v w z lt (inl h) =
+    let u = up-down y v w h.0 in
+    h.1 ∙ mod-eq_of_lt (subst (λ t. t < 2 ^ 128) u lt) ∙ sym u
+shifted-is y v w z lt (inr h) = h.1 ∙ sym (down-up y v w (omega h.0))
+
+-- The new partial sum: below half its width, and the one of the spec.
+new-sum : (y r w k J h i v z P c : ℕ) → J ≡ suc i → 1 ≤ i → J ≤ k → k * r < w + 8 → 1 ≤ r → r ≤ w → w + 8 ≤ r + 127 → y ≤ 2 ^ (w - r)
+    → 2 * h ≤ 2 ^ (w + 8 - J * r) → v ≡ w + 8 - i * r → ((w ≤ v) × (z ≡ y * 2 ^ (v - w) % 2 ^ 128)) ⊎ ((v < w) × (z ≡ y / 2 ^ (w - v)))
+    → P ≡ h * z / 2 ^ (v - r) → c ≡ coefficient i * 2 ^ v / 4194304
+    → (v ≤ 127) × (2 * (c + P) ≤ 2 ^ v)
+      × (c + P ≡ coefficient i * 2 ^ (w + 8 - i * r) / 4194304 + h * (y * 2 ^ (w + 8 - i * r) / 2 ^ w) / 2 ^ (w + 8 - i * r - r))
+new-sum y r w k J h i v z P c ji i₁ jk kr r₁ rw two small hh ve zs pe ce =
+    let e = w + 8 - J * r in
+    let F = step-facts y r w k J i ji jk kr r₁ rw small in
+    let ir : 1 * r ≤ i * r = mul-le-mul_right r i₁ in
+    let v₁ : v ≤ 127 = omega (ve, ir, two) in
+    let er : v ≡ e + r = ve ∙ F.0 in
+    let le : y * 2 ^ v / 2 ^ w ≤ 2 ^ e = subst (λ t. y * 2 ^ t / 2 ^ w ≤ 2 ^ e) (sym ve) F.2 in
+    let top : 2 ^ e ≤ 2 ^ 127 = two-pow-le-two-pow e 127 (omega (er, v₁)) in
+    let ze : z ≡ y * 2 ^ v / 2 ^ w = shifted-is y v w z (omega (le, top)) zs in
+    let ee : v - r ≡ e = omega er in
+    let p : P ≤ h = subst (λ t. t ≤ h) (sym (pe ∙ ap (λ u. h * z / 2 ^ u) ee)) (product-small h z e (subst (λ t. t ≤ 2 ^ e) (sym ze) le)) in
+    ( v₁
+    , subst (λ t. 2 * (t + P) ≤ 2 ^ v) (sym ce) (sum-small i v e r h P er r₁ hh p)
+    , ap (λ t. t + P) ce ∙ ap (λ t. coefficient i * 2 ^ v / 4194304 + t) (pe ∙ ap (λ t. h * t / 2 ^ (v - r)) ze)
+        ∙ ap (λ t. coefficient i * 2 ^ t / 4194304 + h * (y * 2 ^ t / 2 ^ w) / 2 ^ (t - r)) ve )
+
+pub agm_words-horner_words-overflow_add-h-2 {𝓁} : agm_words-horner_words-overflow_add-h-2-goal {𝓁}
+agm_words-horner_words-overflow_add-h-2 known =
+    let a = known.args in
+    let q = known.requires in
+    let l = known.loop-j in
+    let N = new-sum a.y a.r a.w a.k l.j l.h known.j.result known.v.result known.if-v-w.z known.shifted_product.result known.share.result
+        (omega (known.j.is, known.loop-j-test.is)) (omega (known.j.is, known.loop-j-test.is)) l.invariant.1 q.widths q.positive (omega q.inside)
+        q.two_words q.small l.invariant.2 known.v.is
+        (elim known.if-v-w.branch [ inl way ↦ inl (way.if-v-w.is, way.z-is ∙ way.z.is) | inr way ↦ inr (way.if-v-w.is, way.z-is ∙ way.z.is) ])
+        known.shifted_product.ensures.value known.share.ensures.value in
+    omega (N.1, two-pow-le-two-pow known.v.result 127 N.0)
+
+pub agm_words-horner_words-loop-j-preserved {𝓁} : agm_words-horner_words-loop-j-preserved-goal {𝓁}
+agm_words-horner_words-loop-j-preserved known =
+    let a = known.args in
+    let q = known.requires in
+    let l = known.loop-j in
+    let i = known.j.result in
+    let ji : l.j ≡ suc i = omega (known.j.is, known.loop-j-test.is) in
+    let i₁ : 1 ≤ i = omega (known.j.is, known.loop-j-test.is) in
+    let N = new-sum a.y a.r a.w a.k l.j l.h i known.v.result known.if-v-w.z known.shifted_product.result known.share.result
+        ji i₁ l.invariant.1 q.widths q.positive (omega q.inside) q.two_words q.small l.invariant.2 known.v.is
+        (elim known.if-v-w.branch [ inl way ↦ inl (way.if-v-w.is, way.z-is ∙ way.z.is) | inr way ↦ inr (way.if-v-w.is, way.z-is ∙ way.z.is) ])
+        known.shifted_product.ensures.value known.share.ensures.value in
+    ( i₁
+    , omega (ji, l.invariant.1)
+    , subst (λ t. 2 * t ≤ 2 ^ (a.w + 8 - i * a.r)) (sym known.h.is)
+        (subst (λ t. 2 * (known.share.result + known.shifted_product.result) ≤ 2 ^ t) known.v.is N.1)
+    , l.invariant.3 ∙ horner-step a.y a.r a.w l.j i l.h ji ∙ ap (horner_from a.y a.r a.w i) (sym (known.h.is ∙ N.2)) )
+
+-- The last step has no coefficient.
+last-step : (y r w h : ℕ) → horner_from y r w 1 h ≡ h * (y * 2 ^ 8) / 2 ^ (w + 8 - r)
+unfolding horner_from coefficient
+last-step y r w h =
+    let v : w + 8 - 0 * r ≡ w + 8 = omega in
+    let u : y * 2 ^ (w + 8) / 2 ^ w ≡ y * 2 ^ 8 = up-down y (w + 8) w omega ∙ ap (λ i. y * 2 ^ i) {y = 8} omega in
+    horner-step y r w 1 0 h refl ∙ (let e : 0 * 2 ^ width_at r w 0 / 4194304 + h * (y * 2 ^ width_at r w 0 / 2 ^ w) / 2 ^ (width_at r w 0 - r)
+        ≡ h * (y * 2 ^ width_at r w 0 / 2 ^ w) / 2 ^ (width_at r w 0 - r) = omega in e)
+      ∙ ap (λ i. h * (y * 2 ^ i / 2 ^ w) / 2 ^ (i - r)) v ∙ ap (λ z. h * z / 2 ^ (w + 8 - r)) u
+
+-- `y` eight bits up has two words.
+eight-up : (y r w : ℕ) → r < w → w + 8 ≤ r + 127 → y ≤ 2 ^ (w - r) → (y * 2 ^ 8 % 2 ^ 128 ≡ y * 2 ^ 8) × (y * 2 ^ 8 ≤ 2 ^ (w + 8 - r))
+eight-up y r w rw two small =
+    let p = powers (w - r) 8 (w + 8 - r) (omega rw) in
+    let top = two-pow-le-two-pow (w + 8 - r) 127 (omega two) in
+    (mod-eq_of_lt (omega (p, top, small)), omega (p, small))
+
+pub agm_words-horner_words-returns {𝓁} : agm_words-horner_words-returns-goal {𝓁}
+agm_words-horner_words-returns known =
+    let a = known.args in
+    let q = known.requires in
+    let l = known.loop-j in
+    let one : l.j ≡ 1 = omega (l.invariant.0, known.loop-j-test.is) in
+    known.shifted_product-2.ensures.value ∙ ap (λ z. l.h * z / 2 ^ (a.w + 8 - a.r)) (eight-up a.y a.r a.w q.inside q.two_words q.small).0
+      ∙ sym (l.invariant.3 ∙ ap (λ j. horner_from a.y a.r a.w j l.h) one ∙ last-step a.y a.r a.w l.h)
+
+pub agm_words-horner_words-returns-clause-below {𝓁} : agm_words-horner_words-returns-clause-below-goal {𝓁}
+agm_words-horner_words-returns-clause-below known =
+    let a = known.args in
+    let q = known.requires in
+    let l = known.loop-j in
+    let one : l.j ≡ 1 = omega (l.invariant.0, known.loop-j-test.is) in
+    let e = a.w + 8 - a.r in
+    let u = eight-up a.y a.r a.w q.inside q.two_words q.small in
+    let h : 2 * l.h ≤ 2 ^ e = subst (λ t. 2 * l.h ≤ 2 ^ t) (let i : a.w + 8 - l.j * a.r ≡ e = ap (λ j. a.w + 8 - j * a.r) one ∙ omega in i) l.invariant.2 in
+    let p = product-small l.h (a.y * 2 ^ 8) e u.1 in
+    let r : known.shifted_product-2.result ≡ l.h * (a.y * 2 ^ 8) / 2 ^ e = known.shifted_product-2.ensures.value ∙ ap (λ z. l.h * z / 2 ^ e) u.0 in
+    omega (r, p, h, powers 1 (a.w + 7 - a.r) e (omega q.inside))
+
+-- ---- divided
+
+pub agm_words-divided-div_4_by_2-requires-clause-below {𝓁} : agm_words-divided-div_4_by_2-requires-clause-below-goal {𝓁}
+agm_words-divided-div_4_by_2-requires-clause-below known =
+    let e : known.d1.result * 2 ^ 64 + known.d0.result ≡ known.args.d = omega (known.d1.is, known.d0.is ∙ bit_and-two-pow-sub-one 64 known.args.d) in
+    subst (λ t. (2 ^ 64 + known.reciprocal_3_by_2-v.result) * t < 2 ^ 192) e known.reciprocal_3_by_2-v.ensures.below
+
+pub agm_words-divided-div_4_by_2-requires-clause-above {𝓁} : agm_words-divided-div_4_by_2-requires-clause-above-goal {𝓁}
+agm_words-divided-div_4_by_2-requires-clause-above known =
+    let e : known.d1.result * 2 ^ 64 + known.d0.result ≡ known.args.d = omega (known.d1.is, known.d0.is ∙ bit_and-two-pow-sub-one 64 known.args.d) in
+    subst (λ t. 2 ^ 192 ≤ (2 ^ 64 + known.reciprocal_3_by_2-v.result + 1) * t) e known.reciprocal_3_by_2-v.ensures.above
+
+-- ---- series_words
+
+-- A nonzero number shifted up until its top bit is the word's.
+filled : (d z : ℕ) → 0 < d → LeadingZeros 128 d z → (d * 2 ^ z < 2 ^ 128) × (2 ^ 127 ≤ d * 2 ^ z)
+filled d z d₁ zeros =
+    let L = log2 d in
+    let lz : L + 1 + z ≡ 128 = zeros.above_one d₁ in
+    let Z₁ = two-pow-pos z in
+    let up : (d + 1) * 2 ^ z ≤ 2 ^ (L + 1) * 2 ^ z =
+        mul-le-mul_right (2 ^ z) (let y : d + 1 ≤ 2 ^ (L + 1) = omega (lt-log2_self d, ap (λ i. 2 ^ i) {x = suc L} {y = L + 1} omega) in y) in
+    let lo : 2 ^ L * 2 ^ z ≤ d * 2 ^ z = mul-le-mul_right (2 ^ z) (log2_self-le d d₁) in
+    ( omega (up, add-mul d 1 (2 ^ z), powers (L + 1) z 128 lz, Z₁)
+    , omega (lo, powers L z 127 (omega lz)) )
+
+-- The numerator in two halves, and the quotient without the shift.
+numerator : (g d z e : ℕ) → g < d → d * 2 ^ z < 2 ^ 128 → e ≤ 128
+    → (g * 2 ^ z % 2 ^ 128 ≡ g * 2 ^ z) × (g * 2 ^ z % 2 ^ 128 / 2 ^ (128 - e) < d * 2 ^ z % 2 ^ 128)
+      × ((g * 2 ^ z % 2 ^ 128 / 2 ^ (128 - e) * 2 ^ 128 + g * 2 ^ z % 2 ^ 128 * 2 ^ e % 2 ^ 128) / (d * 2 ^ z % 2 ^ 128) ≡ g * 2 ^ e / d)
+numerator g d z e gd fit e₁ =
+    let Z = 2 ^ z in
+    let E = 2 ^ e in
+    let n = g * Z in
+    let Z₁ : 0 < Z = two-pow-pos z in
+    let a : (g + 1) * Z ≤ d * Z = mul-le-mul_right Z (let y : g + 1 ≤ d = omega gd in y) in
+    let nd : n < d * Z = omega (a, add-mul g 1 Z, Z₁) in
+    let mn : n % 2 ^ 128 ≡ n = mod-eq_of_lt (omega (nd, fit)) in
+    let md : d * Z % 2 ^ 128 ≡ d * Z = mod-eq_of_lt fit in
+    let low : n / 2 ^ (128 - e) ≤ n = native.Nat.div-le_self n (2 ^ (128 - e)) in
+    let q : n * E / 2 ^ 128 ≡ n / 2 ^ (128 - e) = down-up n e 128 e₁ in
+    let whole : n / 2 ^ (128 - e) * 2 ^ 128 + n * E % 2 ^ 128 ≡ g * E * Z =
+        omega (q, div-add-mod (n * E) (2 ^ 128)) ∙ mul_assoc g Z E ∙ ap (λ t. g * t) (mul_comm Z E) ∙ sym (mul_assoc g E Z) in
+    ( mn
+    , subst (λ t. t / 2 ^ (128 - e) < d * Z % 2 ^ 128) (sym mn) (omega (low, nd, md))
+    , ap (λ t. (t / 2 ^ (128 - e) * 2 ^ 128 + t * E % 2 ^ 128) / (d * Z % 2 ^ 128)) mn ∙ ap (λ t. (n / 2 ^ (128 - e) * 2 ^ 128 + n * E % 2 ^ 128) / t) md
+        ∙ ap (λ t. t / (d * Z)) whole ∙ mul-div-mul_right (g * E) d Z₁ )
+
+pub agm_words-series_words-divided-x-requires-clause-top {𝓁} : agm_words-series_words-divided-x-requires-clause-top-goal {𝓁}
+agm_words-series_words-divided-x-requires-clause-top known =
+    let f = filled known.in-Some.field-0 known.leading_zeros-z.result (omega known.if-g-d.is) known.leading_zeros-z.ensures.value in
+    subst (λ t. 2 ^ 127 ≤ t) (sym (mod-eq_of_lt f.0)) f.1
+
+pub agm_words-series_words-divided-x-requires-clause-fits {𝓁} : agm_words-series_words-divided-x-requires-clause-fits-goal {𝓁}
+agm_words-series_words-divided-x-requires-clause-fits known =
+    let d = known.in-Some.field-0 in
+    let g = known.in-Some-window.field-0 in
+    let z = known.leading_zeros-z.result in
+    let f = filled d z (omega known.if-g-d.is) known.leading_zeros-z.ensures.value in
+    let N = numerator g d z known.e.result known.if-g-d.is f.0 (omega (known.e.is, known.if-w-r.is)) in
+    subst (λ t. t / 2 ^ (128 - known.e.result) < d * 2 ^ z % 2 ^ 128) (sym known.n.is) N.1
+
+pub agm_words-series_words-horner_words-h-requires-clause-small {𝓁} : agm_words-series_words-horner_words-h-requires-clause-small-goal {𝓁}
+agm_words-series_words-horner_words-h-requires-clause-small known =
+    let d = known.in-Some.field-0 in
+    let g = known.in-Some-window.field-0 in
+    let z = known.leading_zeros-z.result in
+    let e = known.e.result in
+    let f = filled d z (omega known.if-g-d.is) known.leading_zeros-z.ensures.value in
+    let N = numerator g d z e known.if-g-d.is f.0 (omega (known.e.is, known.if-w-r.is)) in
+    let x : known.divided-x.result ≡ g * 2 ^ e / d =
+        known.divided-x.ensures.value ∙ ap (λ t. (t / 2 ^ (128 - e) * 2 ^ 128 + t * 2 ^ e % 2 ^ 128) / (d * 2 ^ z % 2 ^ 128)) known.n.is ∙ N.2 in
+    let le : g * 2 ^ e / d ≤ 2 ^ e = div-le_of_le-mul d (mul-le-mul_right (2 ^ e) (let y : g ≤ d = omega known.if-g-d.is in y)) in
+    subst (λ t. t ≤ 2 ^ (known.args.w - known.args.r)) (sym x) (subst (λ i. g * 2 ^ e / d ≤ 2 ^ i) known.e.is le)
+
+pub agm_words-series_words-returns {𝓁} : agm_words-series_words-returns-goal {𝓁}
+agm_words-series_words-returns known t eq =
+    let a = known.args in
+    let d = known.in-Some.field-0 in
+    let g = known.in-Some-window.field-0 in
+    let z = known.leading_zeros-z.result in
+    let e = known.e.result in
+    let f = filled d z (omega known.if-g-d.is) known.leading_zeros-z.ensures.value in
+    let N = numerator g d z e known.if-g-d.is f.0 (omega (known.e.is, known.if-w-r.is)) in
+    let x : known.divided-x.result ≡ g * 2 ^ e / d =
+        known.divided-x.ensures.value ∙ ap (λ t. (t / 2 ^ (128 - e) * 2 ^ 128 + t * 2 ^ e % 2 ^ 128) / (d * 2 ^ z % 2 ^ 128)) known.n.is ∙ N.2 in
+    let de : d ≡ a.sq.now / 2 ^ a.c = known.window.ensures.value d known.in-Some.is in
+    let ge : g ≡ a.gap.now / 2 ^ (a.c - a.r) =
+        known.window-2.ensures.value g known.in-Some-window.is ∙ ap (λ i. a.gap.now / 2 ^ i) known.saturating_sub.ensures.value in
+    let te : known.in-Some-window-2.field-0 ≡ a.m.now / 2 ^ a.r = known.window-3.ensures.value _ known.in-Some-window-2.is in
+    let X : known.divided-x.result ≡ a.gap.now / 2 ^ (a.c - a.r) * 2 ^ (a.w - a.r) / (a.sq.now / 2 ^ a.c) =
+        x ∙ ap (λ i. g * 2 ^ i / d) known.e.is ∙ ap (λ u. u * 2 ^ (a.w - a.r) / d) ge ∙ ap (λ u. a.gap.now / 2 ^ (a.c - a.r) * 2 ^ (a.w - a.r) / u) de in
+    let H = known.horner_words-h.ensures.value ∙ ap (λ u. horner u a.r a.w a.k) X in
+    sym (same-some eq) ∙ known.shifted_product.ensures.value ∙ ap (λ u. u * known.horner_words-h.result / 2 ^ (a.w + 8 - a.r)) te
+      ∙ ap (λ u. a.m.now / 2 ^ a.r * u / 2 ^ (a.w + 8 - a.r)) H

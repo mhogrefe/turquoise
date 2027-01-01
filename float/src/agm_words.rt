@@ -1,0 +1,125 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The end of the AGM (`series_end` in `agm_fixed.rt`) in registers, when its numbers have two words. Past the first `r`
+//! bits, which `x < 2^(−r)` leaves out, that is so for working precisions up to about 135 bits.
+
+ghost { use Rattle.float.specs.AgmFixed as AgmFixed };
+
+use natural::Natural;
+
+use crate::agm_fixed::coefficient;
+use crate::product_four_words::mul_halves;
+
+/// `⌊x y / 2^s⌋`, if that fits in two words.
+#[total]
+#[inline(always)]
+fn shifted_product(x: u128, y: u128, s: u64) -> u128
+    requires short { s ≤ 127 }
+    requires fits { x * y < 2 ^ (128 + s) }
+    ensures { result ≡ x * y / 2 ^ s }
+{
+    let (high, low) = mul_halves(x, y);
+    (low >> s) + ((high << 1) << (127 - s))
+}
+
+/// `⌊n / 2^c⌋`, if it fits in two words.
+#[total]
+fn window(n: &Natural, c: u64) -> Option<u128>
+    ensures { (x : ℕ) → result ≡ Some x → x ≡ n.now / 2 ^ c }
+{
+    if n.significant_bits() > c as u128 + 128 {
+        return None;
+    }
+    match n {
+        Natural::Small(x) => if c < 64 { Some((*x >> c) as u128) } else { Some(0) },
+        Natural::Large { limbs, .. } => {
+            let low = limbs_float::low_word(limbs, c as u128);
+            let high = limbs_float::low_word(limbs, c as u128 + 64);
+            Some(low as u128 + ((high as u128) << 64))
+        }
+    }
+}
+
+/// A coefficient on the scale of a partial sum of `v` bits.
+#[total]
+#[inline(always)]
+fn share(j: u64, v: u64) -> u128
+    requires { v ≤ 127 }
+    ensures { result ≡ AgmFixed.coefficient j * 2 ^ v / 4194304 }
+{
+    let c = coefficient(j) as u128;
+    if v >= 22 { c << (v - 22) } else { c >> (22 - v) }
+}
+
+/// `horner` in registers.
+#[total]
+fn horner_words(y: u128, r: u64, w: u64, k: u64) -> u128
+    requires terms { k ≤ 7 }
+    requires positive { 1 ≤ r }
+    requires inside { r < w }
+    requires widths { k * r < w + 8 }
+    requires two_words { w + 8 ≤ r + 127 }
+    requires bounded { w < 2 ^ 59 }
+    requires small { y ≤ 2 ^ (w - r) }
+    ensures value { result ≡ AgmFixed.horner y r w k }
+    ensures below { result ≤ 2 ^ (w + 7 - r) }
+{
+    if k == 0 {
+        return 0;
+    }
+    let mut h = share(k, w + 8 - k * r);
+    let mut j = k;
+    while j > 1 {
+        j -= 1;
+        let v = w + 8 - j * r;
+        let z = if v >= w { y << (v - w) } else { y >> (w - v) };
+        h = share(j, v) + shifted_product(h, z, v - r);
+    }
+    shifted_product(h, y << 8, w + 8 - r)
+}
+
+/// What `series_end` takes off `m`, if its numbers fit.
+#[total]
+pub(crate) fn series_words(m: &Natural, sq: &Natural, gap: &Natural, r: u64, c: u64, w: u64, k: u64) -> Option<u128>
+    requires terms { k ≤ 7 }
+    requires positive { 1 ≤ r }
+    requires inside { r < w }
+    requires widths { k * r < w + 8 }
+    requires bounded { w < 2 ^ 59 }
+    ensures value {
+        (t : ℕ) → result ≡ Some t
+            → t ≡ m.now / 2 ^ r * AgmFixed.horner (gap.now / 2 ^ (c - r) * 2 ^ (w - r) / (sq.now / 2 ^ c)) r w k / 2 ^ (w + 8 - r)
+    }
+    ensures divisor { (t : ℕ) → result ≡ Some t → 0 < sq.now / 2 ^ c }
+{
+    if w + 8 > r + 127 {
+        return None;
+    }
+    let d = match window(sq, c) { Some(d) => d, None => return None };
+    let g = match window(gap, c.saturating_sub(r)) { Some(g) => g, None => return None };
+    let t = match window(m, r) { Some(t) => t, None => return None };
+    if g >= d {
+        return None;
+    }
+    let e = w - r;
+    let z = d.leading_zeros();
+    let n = g << z;
+    let x = divided(n >> (128 - e), n << e, d << z);
+    let h = horner_words(x, r, w, k);
+    Some(shifted_product(t, h, w + 8 - r))
+}
+
+/// The quotient of four words by two.
+#[total]
+#[inline(always)]
+fn divided(high: u128, low: u128, d: u128) -> u128
+    requires top { 2 ^ 127 ≤ d }
+    requires fits { high < d }
+    ensures { result ≡ (high * 2 ^ 128 + low) / d }
+{
+    let d1 = (d >> 64) as u64;
+    let d0 = (d & (u64::MAX as u128)) as u64;
+    let v = limbs_div::reciprocal_3_by_2(d1, d0);
+    limbs_div::div_4_by_2(high, low, d, v).0
+}

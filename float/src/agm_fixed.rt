@@ -19,11 +19,12 @@
 use base::arithmetic::{FloorSqrt, SaturatingSub, Square};
 use natural::Natural;
 
+use crate::agm_words::series_words;
 use crate::exp_fixed::scaled;
 
 /// `2^22` times the coefficients of `1 − P(x)` (`lemmas/AgmSeries.antt`): `x / 4 + 5 x² / 64 + …`.
 #[total]
-fn coefficient(j: u64) -> u64
+pub(crate) fn coefficient(j: u64) -> u64
     ensures { result ≡ specs.AgmFixed.coefficient j }
 {
     if j == 1 {
@@ -45,6 +46,15 @@ fn coefficient(j: u64) -> u64
     }
 }
 
+/// A coefficient on the scale of a partial sum of `v` bits.
+#[total]
+fn share(j: u64, v: u64) -> Natural
+    requires { v < 2 ^ 61 }
+    ensures { result ≡ specs.AgmFixed.coefficient j * 2 ^ v / 4194304 }
+{
+    (Natural::Small(coefficient(j)) << v) >> 22u64
+}
+
 /// `2^(w + 8)` times the sum of the terms from `j = 0` to `k` of `1 − P(x)`, for `x = y / 2^w`, by Horner's rule: the partial
 /// sum from `x^j` up is kept to `w + 8 − j r` bits, as it is multiplied by `x^j < 2^(−j r)` in the end.
 #[total]
@@ -56,12 +66,12 @@ fn horner(y: &Natural, r: u64, w: u64, k: u64) -> Natural
     requires { w < 2 ^ 60 }
     ensures { result ≡ specs.AgmFixed.horner y.now r w k }
 {
-    let mut h = Natural::Small(coefficient(k)) << (w + 8 - k * r);
+    let mut h = share(k, w + 8 - k * r);
     let mut j = k;
     while j > 0 {
         j -= 1;
         let v = w + 8 - j * r;
-        h = (Natural::Small(coefficient(j)) << v) + ((&h * &scaled(y, w, v)) >> (v - r));
+        h = share(j, v) + ((&h * &scaled(y, w, v)) >> (v - r));
     }
     h
 }
@@ -80,13 +90,16 @@ fn series_end(m: &Natural, sq: &Natural, gap: &Natural, r: u128, w: u64) -> Natu
     let r = r as u64;
     let k = ((w + 4) / r).min(7);
     let c = (length as u64).saturating_sub(1).saturating_sub(w - r);
+    if let Some(t) = series_words(m, sq, gap, r, c, w, k) {
+        return m.saturating_sub(&Natural::from_u128(t));
+    }
     let d = sq >> c;
     if d == Natural::Small(0) {
         return m.clone();
     }
     let x = ((gap >> c.saturating_sub(r)) << (w - r)) / d;
     let h = horner(&x, r, w, k);
-    m.saturating_sub(&((&(m >> r) * &h) >> (w + 30 - r)))
+    m.saturating_sub(&((&(m >> r) * &h) >> (w + 8 - r)))
 }
 
 /// About the AGM of `a` and `b`, for `a < 2^w` and `b` at least `a / 16`.
