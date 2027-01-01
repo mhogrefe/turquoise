@@ -26,6 +26,7 @@ use crate::add_five_words::sum_four_limbs;
 use crate::add_one_limb::sum_one_limb;
 use crate::add_three_words::sum_two_limbs;
 use crate::cmp::cmp_significands;
+use crate::long_sum::{add_magnitudes_in_place, sum_long, sum_long_into, ONE_BUFFER};
 use crate::{Float, MAX_EXPONENT};
 
 ghost { from reals.Dedekind use ℝ };
@@ -380,6 +381,12 @@ fn add_magnitudes<level l>(
     let wc = pc + (64 - pc % 64) % 64;
     let p = prec as u128;
     let d = (eb - ec) as u128;
+    if pc > 64 && wb == p + (64 - p % 64) % 64 && wc <= wb && wb <= d + wc && p <= ONE_BUFFER {
+        // As long as the result, and no shorter than `c`: in a copy of `b`'s limbs.
+        let mut m = mb.clone();
+        let (e, o) = add_magnitudes_in_place(sign, add, eb, pb, &mut m, ec, pc, mc, d, prec, rm);
+        return (e, m, o);
+    }
     let t = if wb > p { wb } else { p };
     if d >= t + 2 {
         // Far: `c` is below half an ulp of `b` at `t` bits.
@@ -643,6 +650,28 @@ pub(crate) fn add_or_sub<level l>(x: &Float, y: &Float, negate: bool, prec: u64,
     if prec <= 256 {
         return add_or_sub_four(x, y, negate, prec, rm);
     }
+    add_or_sub_long(x, y, negate, prec, rm)
+}
+
+/// `add_or_sub` for a precision of more than 256 bits.
+#[inline(never)]
+fn add_or_sub_long<level l>(x: &Float, y: &Float, negate: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} x.now (specs.Add.flipped negate y.now)) }
+    ensures {
+        specs.Range.FitsVal {R = ℝ} prec rm (specs.Add.add_zero_sign x.now (specs.Add.flipped negate y.now) rm)
+            (specs.Add.sum x.now (specs.Add.flipped negate y.now)) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some(r) = sum_long(x, false, y, negate, prec, rm) {
+        return r;
+    }
+    if let Some(r) = sum_long(y, negate, x, false, prec, rm) {
+        return r;
+    }
     add_or_sub_general(x, y, negate, prec, rm)
 }
 
@@ -767,6 +796,9 @@ pub(crate) fn add_or_sub_assign<level l>(x: &mut Float, y: &Float, negate: bool,
     if prec <= 256 {
         return add_or_sub_assign_four(x, y, negate, prec, rm);
     }
+    if let Some(o) = sum_long_into(x, false, y, negate, prec, rm) {
+        return o;
+    }
     let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
     *x = r;
     o
@@ -860,6 +892,9 @@ pub(crate) fn add_or_sub_assign_right<level l>(x: &Float, y: &mut Float, negate:
     }
     if prec <= 256 {
         return add_or_sub_assign_right_four(x, y, negate, prec, rm);
+    }
+    if let Some(o) = sum_long_into(y, negate, x, false, prec, rm) {
+        return o;
     }
     let (r, o) = add_or_sub_general(x, y, negate, prec, rm);
     *y = r;

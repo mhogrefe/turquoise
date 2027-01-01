@@ -666,7 +666,9 @@ order:
   18.7 and 19.1, at 256 bits 40, 31 and 29; squares 11.2, 6.7 and 13.5, then 20.9, 16.5 and 23.7, then 34, 28 and 28.
   The fused operations followed (`src/small_fused.rt`), the same way: `x ± y·z` at 53 bits 23, 15 and 26, at 128 bits 32, 25 and 44,
   at 256 bits 53, 45 and 50; `x·y ± z·w` 30, 18 and 43, then 41, 30 and 75, then 75, 64 and 81.
-  Above 256 bits these operations still take the general way.
+  Above 256 bits, addition and subtraction work in one buffer (`src/long_sum.rt`), the larger
+  operand's own where it is owned: at 257 bits 51, 38 and 15 (about 17 without the copy), at 1024
+  59, 52 and 25. The other operations still take the general way there.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
   and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
 - **A square root** is level with MPFR to 8 limbs with its allocation counted, and 1.2× to 1.8×

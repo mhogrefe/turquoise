@@ -1,0 +1,790 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A sum in the larger operand's limbs (`src/in_place.rt`): the parts of `⌊y / 2^h⌋` (`gap_parts`), the
+-- sum with the limb below (`sum_in_place`, `add_gap_in_place`), its shift to the top of the limbs
+-- (`normalize_in_place`), and the rounding there (`round_normal_in_place`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod InPlace ⦃this_target : ThisTarget⦄ where
+
+from Rattle.limbs_float.crate.needs use in_place-gap_parts-prove-goal, in_place-gap_parts-overflow_sub-s-goal, in_place-gap_parts-prove-2-goal,
+    in_place-gap_parts-prove-3-goal, in_place-sum_in_place-returns-goal, in_place-add_gap_in_place-prove-goal,
+    in_place-add_gap_in_place-prove-else-k-lt64-goal, in_place-normalize_in_place-overflow_add-xs-goal,
+    in_place-normalize_in_place-shl_bits_in_place-requires-goal, in_place-normalize_in_place-overflow_add-xs-then-z-ne0-goal,
+    in_place-normalize_in_place-overflow_shl-g-then-z-ne0-goal, in_place-normalize_in_place-returns-clause-top-goal,
+    in_place-normalize_in_place-returns-clause-short-goal, in_place-normalize_in_place-returns-clause-carried-goal,
+    in_place-normalize_in_place-returns-clause-shifted-goal, in_place-round_normal_in_place-overflow_sub-r-goal,
+    in_place-round_normal_in_place-prove-goal, in_place-round_normal_in_place-returns-clause-carry-goal,
+    in_place-round_normal_in_place-returns-goal, in_place-kept_in_place-set_top-requires-clause-zero-goal,
+    in_place-kept_in_place-returns-then-add_limb_in_place-clause-carry-goal, in_place-kept_in_place-returns-clause-carry-goal,
+    in_place-kept_in_place-returns-goal
+from Rattle.limbs_float.crate.proofs.Gap use bool-split, mod-step, split-limbs, value-mod-low
+from Rattle.limbs_float.crate.proofs use round-step, small-pow, width-pad
+from Rattle.limbs_float.crate.proofs.TwoWords use shift-facts
+from Rattle.limbs_float.crate.proofs.Top use divided
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.limbs_value.specs.Value use value, AreLimbs
+from Rattle.limbs_value.specs.Lemmas.Value use value-append, limbs-of-items, value-set, value-drop-suc, value-lt, value-take-drop, value-take-lt,
+    limb-lt, value-take-suc, weight-suc
+from Rattle.base.specs.Rounding use round_div
+from native.Bits use test_bit, bit_and-two-pow-sub-one, two-pow-pos, two-pow-le-two-pow, two-pow-lt-two-pow
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, leb, ltb
+from native.List use drop-drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-eq_default, length, set, length-set, drop, take, length-drop, drop_of_length-le,
+    take_of_length-le, get_or-set-ne
+from native.Nat use add-mul-div_left, div-eq_of_lt, mod-lt, mod-eq_of_lt, pow-add, mul-add, add-mul, mul_assoc, mul_comm,
+    div-div-eq-div-mul, mod-add-div, add-mul-mod_self_left, add-mul-mod_self_right, mul-le-mul_left, mul-lt-mul_of_pos_right,
+    div-one, mul-add-div_right, div-lt_iff_lt-mul, div-add-mod, div-add-mod', div-eq_of_lt-le, mul-le-mul_right, mul-mod_left, mul-div_cancel
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌, subst
+
+-- ---- `gap_parts`
+
+pub in_place-gap_parts-prove {𝓁} : in_place-gap_parts-prove-goal {𝓁}
+in_place-gap_parts-prove known =
+    let ys = known.args.ys.now in
+    let h = known.args.h in
+    let s = known.s.result in
+    let q = h / 64 in
+    let k = known.if-h-n.k in
+    let al = limbs-of-items ys known.ranges.ys-items in
+    let n-is : known.len-n.result ≡ length ys = known.len-n.ensures.value in
+    let c : (k ≡ q) ⊎ ((k ≡ length ys) × (length ys ≤ q)) = elim known.if-h-n.branch [
+        inl w ↦ inl (w.k-is ∙ w.k.is)
+      | inr w ↦ inr (w.k-is ∙ n-is, omega (w.if-h-n.is, n-is))
+      ] in
+    let sp = split-limbs ys q k al c in
+    let hi = known.index-hi.result.now in
+    let lo = known.index-lo.result.now in
+    let hi-is : value hi ≡ value (drop k ys) = ap value known.index-hi.ensures.value in
+    let lo-is : value lo ≡ value (take k ys) = ap value known.index-lo.ensures.value in
+    let h-is : h ≡ 64 * q + s = omega (div-add-mod h 64, known.s.is) in
+    let Q = 2 ^ (64 * q) in
+    let S = 2 ^ s in
+    let pw : 2 ^ h ≡ Q * S = ap (λ e. 2 ^ e) h-is ∙ pow-add 2 (64 * q) s in
+    let Y = value ys in
+    let quot : value hi / S ≡ Y / 2 ^ h =
+        ap (λ v. v / S) (hi-is ∙ sym sp.0) ∙ div-div-eq-div-mul Y Q S ∙ ap (λ d. Y / d) (sym pw) in
+    let rem0 : Y % 2 ^ h ≡ Y % Q + Q * (Y / Q % S) = ap (λ d. Y % d) pw ∙ mod-step Y Q S (two-pow-pos (64 * q)) (two-pow-pos s) in
+    let r1 : Y % Q ≡ value lo = sp.1 ∙ sym lo-is in
+    let rem : Y % 2 ^ h ≡ value lo + 2 ^ (64 * k) * (value hi % S) = elim c [
+        inl e ↦
+          let r2 : Y / Q ≡ value hi = sp.0 ∙ sym hi-is in
+          let r3 : Q ≡ 2 ^ (64 * k) = ap (λ t. 2 ^ (64 * t)) (sym e) in
+          rem0 ∙ ap (λ v. v + Q * (Y / Q % S)) r1 ∙ ap (λ v. value lo + Q * (v % S)) r2 ∙ ap (λ d. value lo + d * (value hi % S)) r3
+      | inr e ↦
+          let dr : drop k ys ≡ [] = ap (λ t. drop t ys) e.0 ∙ drop_of_length-le ys {i = length ys} (omega) in
+          let hz : value hi ≡ 0 = hi-is ∙ ap value dr in
+          let qz : Y / Q ≡ 0 = sp.0 ∙ ap value dr in
+          let z0 : 0 % S ≡ 0 = mod-eq_of_lt (two-pow-pos s) in
+          let p1 : Q * (Y / Q % S) ≡ 0 = ap (λ v. Q * (v % S)) qz ∙ ap (λ v. Q * v) z0 ∙ omega in
+          let p2 : 2 ^ (64 * k) * (value hi % S) ≡ 0 = ap (λ v. 2 ^ (64 * k) * (v % S)) hz ∙ ap (λ v. 2 ^ (64 * k) * v) z0 ∙ omega in
+          omega (rem0, r1, p1, p2)
+      ] in
+    (quot, rem)
+
+pub in_place-gap_parts-overflow_sub-s {𝓁} : in_place-gap_parts-overflow_sub-s-goal {𝓁}
+in_place-gap_parts-overflow_sub-s known =
+    let s = known.s.result in
+    let small : s < 64 = omega (known.s.is, mod-lt known.args.h {m = 64} omega) in
+    let lt : 1 * 2 ^ s < 2 ^ 64 = omega (two-pow-lt-two-pow s 64 small) in
+    omega (mod-eq_of_lt lt, two-pow-pos s)
+
+pub in_place-gap_parts-prove-2 {𝓁} : in_place-gap_parts-prove-2-goal {𝓁}
+in_place-gap_parts-prove-2 known =
+    let ys = known.args.ys.now in
+    let h = known.args.h in
+    let s = known.s.result in
+    let k = known.if-h-n.k in
+    let hi = known.index-hi.result.now in
+    let lo = known.index-lo.result.now in
+    let S = 2 ^ s in
+    let W = 2 ^ (64 * k) in
+    let small : s < 64 = omega (known.s.is, mod-lt known.args.h {m = 64} omega) in
+    let n-is : known.len-n.result ≡ length ys = known.len-n.ensures.value in
+    let hl : length hi ≡ length ys - k = ap length known.index-hi.ensures.value ∙ length-drop k ys in
+    let rem = known.prove.1 in
+    let lz : known.all_zero.result ≡ eqb (value lo) 0 = known.all_zero.ensures.value in
+    let wr : value hi % S ≤ W * (value hi % S) = omega (mul-le-mul_right (value hi % S) (two-pow-pos (64 * k))) in
+    let vm : value hi % S ≡ get_or hi 0 0 % S = value-mod-low hi s (omega small) in
+    let pm : 1 * 2 ^ s % 2 ^ 64 ≡ S =
+        let e : 1 * 2 ^ s ≡ 2 ^ s = omega in ap (λ c. c % 2 ^ 64) e ∙ mod-eq_of_lt {n = 2 ^ s} {m = 2 ^ 64} (two-pow-lt-two-pow s 64 small) in
+    let mask : 1 * 2 ^ s % 2 ^ 64 - 1 ≡ S - 1 = ap (λ c. c - 1) pm in
+    let quiet : value hi % S ≡ 0 → known.after-if-k-n.sticky ≡ known.sticky.result
+        → known.after-if-k-n.sticky ≡ not (eqb (value ys % 2 ^ h) 0) =
+        λ z st. let low : value ys % 2 ^ h ≡ value lo = omega (rem, z, ap (λ v. W * v) z) in
+          st ∙ known.sticky.is ∙ ap not (lz ∙ ap (λ v. eqb v 0) (sym low)) in
+    elim known.after-if-k-n.branch [
+      inl w ↦
+        let el-at : get_or hi 0 0 ≡ w.element-hi.value =
+            cc (get_elem?-eq-get_or hi 0 {n = 0} (omega (hl, w.if-k-n.is, n-is)), w.element-hi.is) in
+        let em : bit_and w.element-hi.value (S - 1) ≡ w.element-hi.value % S = bit_and-two-pow-sub-one s w.element-hi.value in
+        let nz : value hi % S ≢ 0 = λ z. w.if-hi-ne0.is (ap (λ m. bit_and w.element-hi.value m) mask ∙ em ∙ ap (λ v. v % S) (sym el-at) ∙ sym vm ∙ z) in
+        let ne : value ys % 2 ^ h ≢ 0 = λ z. nz (omega (rem, z, wr)) in
+        grind (w.sticky-is, ne)
+    | inr w ↦ elim w.not-then-k-n.branch [
+        inl v ↦
+          let dr : hi ≡ [] = known.index-hi.ensures.value ∙ drop_of_length-le ys {i = k} (omega (v.if-k-n.is, n-is)) in
+          let z : value hi % S ≡ 0 = ap (λ l. value l % S) dr ∙ mod-eq_of_lt (two-pow-pos s) in
+          quiet z w.sticky-is
+      | inr v ↦
+          let el-at : get_or hi 0 0 ≡ v.element-hi.value =
+              cc (get_elem?-eq-get_or hi 0 {n = 0} (omega (hl, v.if-k-n.is, n-is)), v.element-hi.is) in
+          let em : bit_and v.element-hi.value (S - 1) ≡ v.element-hi.value % S = bit_and-two-pow-sub-one s v.element-hi.value in
+          let z : value hi % S ≡ 0 = vm ∙ ap (λ v2. v2 % S) el-at ∙ sym em ∙ ap (λ m. bit_and v.element-hi.value m) (sym mask) ∙ v.if-hi-ne0.is in
+          quiet z w.sticky-is
+      ]
+    ]
+
+-- The word above the lowest: `⌊V / 2^s⌋`, `V = x + 2^64·R`, is its low word and `⌊R / 2^s⌋`.
+word-above : (V x R s : ℕ) → V ≡ x + 2 ^ 64 * R → x < 2 ^ 64 → V / 2 ^ s ≡ V / 2 ^ s % 2 ^ 64 + 2 ^ 64 * (R / 2 ^ s)
+word-above V x R s e lt =
+    let S = 2 ^ s in
+    let q : V / 2 ^ 64 ≡ R = ap (λ t. t / 2 ^ 64) e ∙ add-mul-div_left x R {y = 2 ^ 64} (two-pow-pos 64) ∙ ap (λ t. t + R) (div-eq_of_lt lt) ∙ omega in
+    let c : V / S / 2 ^ 64 ≡ R / S =
+        div-div-eq-div-mul V S (2 ^ 64) ∙ ap (λ t. V / t) (mul_comm S (2 ^ 64)) ∙ sym (div-div-eq-div-mul V (2 ^ 64) S) ∙ ap (λ t. t / S) q in
+    sym (mod-add-div (V / S) (2 ^ 64)) ∙ ap (λ t. V / S % 2 ^ 64 + 2 ^ 64 * t) c
+
+pub in_place-gap_parts-prove-3 {𝓁} : in_place-gap_parts-prove-3-goal {𝓁}
+in_place-gap_parts-prove-3 known =
+    let ys = known.args.ys.now in
+    let s = known.s.result in
+    let k = known.if-h-n.k in
+    let hi = known.index-hi.result.now in
+    let one = known.if-k-n-2.one in
+    let he : hi ≡ drop k ys = known.index-hi.ensures.value in
+    let hal : AreLimbs hi = limbs-of-items hi known.index-hi.range-items in
+    let w = word-above (value hi) (get_or hi 0 0) (value (drop 1 hi)) s (value-drop-suc 0 hi) (limb-lt hi 0 hal) in
+    let low : known.low_word_shifted-low.result ≡ value hi / 2 ^ s % 2 ^ 64 = known.low_word_shifted-low.ensures.value in
+    let d1 : drop 1 hi ≡ drop (k + 1) ys = ap (λ l. drop 1 l) he ∙ drop-drop 1 k ys in
+    let same : value (drop 1 hi) ≡ value (drop (k + one) ys) = elim known.if-k-n-2.branch [
+        inl v ↦ ap value (d1 ∙ ap (λ t. drop (k + t) ys) (sym v.one-is))
+      | inr v ↦
+          let L : length ys ≤ k = omega (v.if-k-n-2.is, known.len-n.ensures.value) in
+          ap value (d1 ∙ drop_of_length-le ys {i = k + 1} (omega L) ∙ sym (drop_of_length-le ys {i = k + one} (omega L)))
+      ] in
+    w ∙ ap (λ t. t + 2 ^ 64 * (value (drop 1 hi) / 2 ^ s)) (sym low) ∙ ap (λ t. known.low_word_shifted-low.result + 2 ^ 64 * (t / 2 ^ s)) same
+
+-- ---- `sum_in_place`
+
+pub in_place-sum_in_place-returns {𝓁} : in_place-sum_in_place-returns-goal {𝓁}
+in_place-sum_in_place-returns known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let V = value known.args.ys.now / 2 ^ known.args.s in
+    let low = known.args.low in
+    let st = known.args.sticky in
+    let W = 2 ^ (64 * length xs) in
+    let A = X * 2 ^ 64 + (low + 2 ^ 64 * V) in
+    let B = X * 2 ^ 64 - (low + 2 ^ 64 * V) - cond st 1 0 in
+    elim known.if-add.branch [
+      inl w ↦
+        let c = w.add_shifted_in_place-c.result in
+        let e : value w.borrow-add_shifted_in_place.new + cond c W 0 ≡ X + V = w.add_shifted_in_place-c.ensures.value in
+        let xn : value known.args.xs.new ≡ value w.borrow-add_shifted_in_place.new = ap value (grind_qf only (known.end-xs, w.xs-is)) in
+        rw (w.value-is, w.if-add.is, xn) (omega (e))
+    | inr w ↦
+        let b = w.borrowing_sub-g.result.1 in
+        let g = w.borrowing_sub-g.result.0 in
+        let N = value w.borrow-sub_shifted_in_place.new in
+        let r = w.sub_shifted_in_place.result in
+        let e : N + V + cond b 1 0 ≡ X + cond r W 0 = w.sub_shifted_in_place.ensures.value in
+        let bs : g + low + cond st 1 0 ≡ 0 + cond b (2 ^ 64) 0 = w.borrowing_sub-g.ensures.value in
+        let nl : N < W = subst (λ k. N < 2 ^ (64 * k)) w.borrow-sub_shifted_in_place.length
+            (value-lt w.borrow-sub_shifted_in_place.new (limbs-of-items w.borrow-sub_shifted_in_place.new w.ranges-returned-xs.xs-items)) in
+        let below : V < X = known.requires.smaller w.if-add.is in
+        let b1 : cond b 1 0 ≤ 1 = elim (bool-split b) [ inl t ↦ omega (ap {B = ℕ} (λ c. cond c 1 0) t) | inr f ↦ omega (ap {B = ℕ} (λ c. cond c 1 0) f) ] in
+        let rf : cond r W 0 ≡ 0 = elim (bool-split r) [
+            inl t ↦ absurd (omega (e, ap (λ c. cond c W 0) t, nl, below, b1))
+          | inr f ↦ ap (λ c. cond c W 0) f
+          ] in
+        let bw : cond b (2 ^ 64) 0 ≡ 2 ^ 64 * cond b 1 0 = elim (bool-split b) [
+            inl t ↦ ap (λ c. cond c (2 ^ 64) 0) t ∙ omega ∙ ap (λ c. 2 ^ 64 * cond c 1 0) (sym t)
+          | inr f ↦ ap (λ c. cond c (2 ^ 64) 0) f ∙ omega ∙ ap (λ c. 2 ^ 64 * cond c 1 0) (sym f)
+          ] in
+        let xn : value known.args.xs.new ≡ N = ap value (grind_qf only (known.end-xs, w.xs-is)) in
+        rw (w.value-is, w.if-add.is, xn) (omega (e, rf, bs, bw))
+    ]
+
+-- ---- `add_gap_in_place`
+
+-- `Y·2^64 / 2^k` for `k < 64`: the bits of `Y`'s lowest limb `y` that fall below the units, at the top of a word.
+low-part : (Y y R s low : ℕ) → s < 64 → Y ≡ y + 2 ^ 64 * R → ((s ≡ 0) × (low ≡ 0)) ⊎ ((s ≢ 0) × (low ≡ y * 2 ^ (64 - s) % 2 ^ 64))
+    → (low + 2 ^ 64 * (Y / 2 ^ s) ≡ Y * 2 ^ 64 / 2 ^ s) × (Y * 2 ^ 64 % 2 ^ s ≡ 0)
+low-part Y y R s low lt e c =
+    let S = 2 ^ s in
+    let G = 2 ^ (64 - s) in
+    let sp = two-pow-pos s in
+    let full : G * S ≡ 2 ^ 64 = sym (pow-add 2 (64 - s) s) ∙ ap (λ t. 2 ^ t) {y = 64} (omega lt) in
+    let N : Y * 2 ^ 64 ≡ Y * G * S = ap (λ t. Y * t) (sym full) ∙ sym (mul_assoc Y G S) in
+    let q : Y * 2 ^ 64 / S ≡ Y * G = ap (λ t. t / S) N ∙ mul-div_cancel (Y * G) sp in
+    let r : Y * 2 ^ 64 % S ≡ 0 = ap (λ t. t % S) N ∙ mul-mod_left (Y * G) S in
+    let dm : Y / S * S + Y % S ≡ Y = div-add-mod' Y S in
+    let ml : Y % S < S = mod-lt Y sp in
+    let up : Y * G ≡ Y / S * 2 ^ 64 + Y % S * G =
+        omega (ap (λ t. t * G) dm, mul_assoc (Y / S) S G, ap (λ t. Y / S * t) (mul_comm S G ∙ full)) in
+    let small : Y % S * G < 2 ^ 64 = omega (mul-lt-mul_of_pos_right ml (two-pow-pos (64 - s)), mul_comm S G, full) in
+    let word : Y * G % 2 ^ 64 ≡ Y % S * G = omega (up, small) in
+    let mine : low ≡ Y % S * G = elim c [
+        inl z ↦
+          let one : Y % S ≡ 0 = omega (ml, ap (λ t. 2 ^ t) z.0) in
+          z.1 ∙ sym (ap (λ t. t * G) one ∙ omega)
+      | inr z ↦
+          let f : Y * G ≡ y * G + 2 ^ 64 * (R * G) = omega (ap (λ t. t * G) e, mul_assoc (2 ^ 64) R G) in
+          z.1 ∙ sym (add-mul-mod_self_left (y * G) (2 ^ 64) (R * G)) ∙ ap (λ t. t % 2 ^ 64) (sym f) ∙ word
+      ] in
+    (omega (mine, up, q), r)
+
+pub in_place-add_gap_in_place-prove {𝓁} : in_place-add_gap_in_place-prove-goal {𝓁}
+in_place-add_gap_in_place-prove known =
+    let ys = known.args.ys.now in
+    let sk : known.s.result ≡ known.args.k = known.s.is in
+    let r = low-part (value ys) (get_or ys 0 0) (value (drop 1 ys)) known.s.result known.if-s-eq0.low (omega (sk, known.if-k-lt64.is))
+        (value-drop-suc 0 ys) (elim known.if-s-eq0.branch [
+          inl w ↦ inl (w.if-s-eq0.is, w.low-is)
+        | inr w ↦
+            let at : get_or ys 0 0 ≡ w.element-ys.value = cc (get_elem?-eq-get_or ys 0 {n = 0} known.requires.nonempty, w.element-ys.is) in
+            inr (w.if-s-eq0.is, w.low-is ∙ w.low.is ∙ ap (λ t. t * 2 ^ (64 - known.s.result) % 2 ^ 64) (sym at))
+        ]) in
+    (r.0 ∙ ap (λ t. value ys * 2 ^ 64 / 2 ^ t) sk, ap (λ t. value ys * 2 ^ 64 % 2 ^ t) (sym sk) ∙ r.1)
+
+pub in_place-add_gap_in_place-prove-else-k-lt64 {𝓁} : in_place-add_gap_in_place-prove-else-k-lt64-goal {𝓁}
+in_place-add_gap_in_place-prove-else-k-lt64 known =
+    let ys = known.args.ys.now in
+    let Y = value ys in
+    let h = known.h.result in
+    let D = 2 ^ h in
+    let g = known.gap_parts-j in
+    let pw : 2 ^ known.args.k ≡ 2 ^ 64 * D = ap (λ t. 2 ^ t) {y = 64 + h} (omega (known.h.is, known.if-k-lt64.is)) ∙ pow-add 2 64 h in
+    let q : Y * 2 ^ 64 / 2 ^ known.args.k ≡ Y / D =
+        ap (λ t. Y * 2 ^ 64 / t) pw ∙ sym (div-div-eq-div-mul (Y * 2 ^ 64) (2 ^ 64) D) ∙ ap (λ t. t / D) (mul-div_cancel Y (two-pow-pos 64)) in
+    let r : Y * 2 ^ 64 % 2 ^ known.args.k ≡ Y % D * 2 ^ 64 =
+        ap (λ t. Y * 2 ^ 64 % t) (pw ∙ mul_comm (2 ^ 64) D) ∙ scale Y (2 ^ 64) D (two-pow-pos h) (two-pow-pos 64) in
+    let dr : value (drop g.result.0 ys) ≡ value known.index-rest.result.now = ap value (sym known.index-rest.ensures.value) in
+    let z : eqb (Y % D) 0 ≡ eqb (Y * 2 ^ 64 % 2 ^ known.args.k) 0 = grind only (r) in
+    ( ap (λ t. g.result.2 + 2 ^ 64 * (t / 2 ^ g.result.1)) (sym dr) ∙ sym g.ensures.value ∙ sym q
+    , g.ensures.sticky ∙ ap not z )
+  where
+    scale : (V D B : ℕ) → 0 < B → 0 < D → V * D % (B * D) ≡ V % B * D
+    scale V D B bp dp =
+        let dm : V / B * B + V % B ≡ V = div-add-mod' V B in
+        let ml : V % B + 1 ≤ B = omega (mod-lt V bp) in
+        let e : V * D ≡ V % B * D + B * D * (V / B) = omega (ap (λ t. t * D) dm, mul_comm (V / B) B, mul_assoc B (V / B) D, mul_comm (V / B) D, mul_assoc B D (V / B)) in
+        ap (λ t. t % (B * D)) e ∙ add-mul-mod_self_left (V % B * D) (B * D) (V / B) ∙ mod-eq_of_lt (mul-lt-mul_of_pos_right (mod-lt V bp) dp)
+
+-- ---- `normalize_in_place`
+
+-- A number of `i + 1` limbs, its top limb apart.
+top-apart : (xs : List ℕ) (i : ℕ) → AreLimbs xs → length xs ≡ suc i
+    → (value xs ≡ value (take i xs) + 2 ^ (64 * i) * get_or xs i 0) × (value (take i xs) < 2 ^ (64 * i))
+top-apart xs i al n =
+    (ap value (sym (take_of_length-le xs {i = suc i} (omega n))) ∙ value-take-suc i xs, value-take-lt i xs al)
+
+two-halves : (i : ℕ) → (2 ^ (64 * suc i - 1) ≡ 2 ^ (64 * i) * 2 ^ 63) × (2 ^ (64 * suc i) ≡ 2 ^ (64 * i) * 2 ^ 64)
+two-halves i =
+    ( ap (λ t. 2 ^ t) {x = 64 * suc i - 1} {y = 64 * i + 63} omega ∙ pow-add 2 (64 * i) 63
+    , ap (λ t. 2 ^ t) {x = 64 * suc i} {y = 64 * i + 64} omega ∙ pow-add 2 (64 * i) 64 )
+
+-- The halved number's top limb has room for the bit that carried.
+raised-top : (xs : List ℕ) (i X : ℕ) → AreLimbs xs → length xs ≡ suc i → value xs ≡ X / 2 → X < 2 ^ (64 * suc i)
+    → (get_or xs i 0 < 2 ^ 63) × (value (set xs i (get_or xs i 0 + 2 ^ 63)) ≡ X / 2 + 2 ^ (64 * suc i - 1))
+raised-top xs i X al n v lt =
+    let K = 2 ^ (64 * i) in
+    let t = get_or xs i 0 in
+    let a = top-apart xs i al n in
+    let w = two-halves i in
+    let c : (t < 2 ^ 63) ⊎ (2 ^ 63 ≤ t) = omega in
+    let small : t < 2 ^ 63 = elim c [
+        inl ok ↦ ok
+      | inr big ↦ absurd (omega (mul-le-mul_left K big, a.0, v, lt, w.1))
+      ] in
+    (small, omega (value-set xs i (t + 2 ^ 63) (omega n), mul-add K t (2 ^ 63), v, w.0))
+
+-- Shifted up by its leading zeros, the number fills its limbs.
+fills : (xs : List ℕ) (i z : ℕ) → AreLimbs xs → length xs ≡ suc i → get_or xs i 0 ≢ 0 → LeadingZeros 64 (get_or xs i 0) z
+    → (z ≤ 63) × (2 ^ (64 * suc i - 1) ≤ value xs * 2 ^ z) × (value xs * 2 ^ z < 2 ^ (64 * suc i))
+fills xs i z al n nz lz =
+    let K = 2 ^ (64 * i) in
+    let t = get_or xs i 0 in
+    let Z = 2 ^ z in
+    let a = top-apart xs i al n in
+    let L = value (take i xs) in
+    let w = two-halves i in
+    let f = shift-facts t z (omega nz) lz in
+    let e : value xs * Z ≡ L * Z + K * (t * Z) = ap (λ v. v * Z) a.0 ∙ add-mul L (K * t) Z ∙ ap (λ v. L * Z + v) (mul_assoc K t Z) in
+    let lo : K * 2 ^ 63 ≤ K * (t * Z) = mul-le-mul_left K f.1 in
+    let hi : K * (t * Z + Z) ≤ K * 2 ^ 64 = mul-le-mul_left K f.2 in
+    let l1 : L * Z < K * Z = mul-lt-mul_of_pos_right a.1 (two-pow-pos z) in
+    (f.0, omega (e, lo, w.0), omega (e, hi, mul-add K (t * Z) Z, l1, w.1))
+
+-- What moves out of the limb below `X` moves into the room that `X`'s own shift left.
+filled : (ys : List ℕ) (X n z g r : ℕ) → AreLimbs ys → 1 ≤ length ys → z ≤ 63 → value ys + 2 ^ (64 * n) * r ≡ X * 2 ^ z
+    → X * 2 ^ z < 2 ^ (64 * n)
+    → (get_or ys 0 0 + g / 2 ^ (64 - z) < 2 ^ 64 ⊎ (2 ^ 64 ≤ g))
+      × (value (set ys 0 (get_or ys 0 0 + g / 2 ^ (64 - z))) ≡ X * 2 ^ z + g / 2 ^ (64 - z))
+      × ((X * 2 ^ z + g / 2 ^ (64 - z)) * 2 ^ 64 + g * 2 ^ z % 2 ^ 64 ≡ (X * 2 ^ 64 + g) * 2 ^ z)
+filled ys X n z g r al long le e lt =
+    let Z = 2 ^ z in
+    let G = 2 ^ (64 - z) in
+    let zp = two-pow-pos z in
+    let gp = two-pow-pos (64 - z) in
+    let full : G * Z ≡ 2 ^ 64 = sym (pow-add 2 (64 - z) z) ∙ ap (λ t. 2 ^ t) {y = 64} (omega le) in
+    let y = get_or ys 0 0 in
+    let q = g / G in
+    let c0 : (r ≡ 0) ⊎ (1 ≤ r) = omega in
+    let r0 : r ≡ 0 = elim c0 [ inl z ↦ z | inr p ↦ absurd (omega (mul-le-mul_left (2 ^ (64 * n)) p, e, lt)) ] in
+    let v : value ys ≡ X * Z = omega (e, ap (λ t. 2 ^ (64 * n) * t) r0) in
+    let ym : y % Z ≡ 0 = sym (value-mod-low ys z (omega le)) ∙ ap (λ t. t % Z) v ∙ mul-mod_left X Z in
+    let yq : y / Z * Z ≡ y = omega (div-add-mod' y Z, ym) in
+    let yl : y < 2 ^ 64 = limb-lt ys 0 al in
+    let c1 : (y / Z + 1 ≤ G) ⊎ (G ≤ y / Z) = omega in
+    let room : y + Z ≤ 2 ^ 64 = elim c1 [
+        inl ok ↦ omega (mul-le-mul_right Z ok, add-mul (y / Z) 1 Z, yq, full)
+      | inr big ↦ absurd (omega (mul-le-mul_right Z big, yq, full, yl))
+      ] in
+    let c2 : (q < Z) ⊎ (Z ≤ q) = omega in
+    let dm : q * G + g % G ≡ g = div-add-mod' g G in
+    let ml : g % G < G = mod-lt g gp in
+    let part : (y + q < 2 ^ 64) ⊎ (2 ^ 64 ≤ g) = elim c2 [
+        inl ok ↦ inl (omega (ok, room))
+      | inr big ↦ inr (omega (mul-le-mul_right G big, mul_comm Z G, full, dm))
+      ] in
+    let m : value (set ys 0 (y + q)) ≡ X * Z + q = omega (value-set ys 0 (y + q) long, v) in
+    let gz : g * Z ≡ q * 2 ^ 64 + g % G * Z = omega (ap (λ t. t * Z) dm, add-mul (q * G) (g % G) Z, mul_assoc q G Z, ap (λ t. q * t) full) in
+    let sm : g % G * Z < 2 ^ 64 = omega (mul-lt-mul_of_pos_right ml zp, full) in
+    let lowpart : g * Z % 2 ^ 64 ≡ g % G * Z = omega (gz, sm) in
+    let xz : X * 2 ^ 64 * Z ≡ X * Z * 2 ^ 64 = omega in
+    (part, m, omega (gz, lowpart, xz, add-mul (X * 2 ^ 64) g Z))
+
+pub in_place-normalize_in_place-overflow_add-xs {𝓁} : in_place-normalize_in_place-overflow_add-xs-goal {𝓁}
+in_place-normalize_in_place-overflow_add-xs known =
+    let xs = known.args.xs.old in
+    let ys = known.borrow-shr_bits_in_place.new in
+    let i = length xs - 1 in
+    let n : length xs ≡ suc i = omega known.requires.nonempty in
+    let yn : length ys ≡ suc i = known.borrow-shr_bits_in_place.length ∙ n in
+    let li : known.len-n.result - 1 ≡ i = ap (λ t. t - 1) known.len-n.ensures.value in
+    let xl : value xs < 2 ^ (64 * suc i) = subst (λ t. value xs < 2 ^ (64 * t)) n (value-lt xs (limbs-of-items xs known.ranges.xs-items)) in
+    let r = raised-top ys i (value xs) (limbs-of-items ys known.ranges-returned-xs.xs-items) yn known.shr_bits_in_place.ensures.value xl in
+    let at : get_or ys i 0 ≡ known.element-xs-2.value =
+        cc (get_elem?-eq-get_or ys 0 {n = i} (omega yn), known.element-xs-2.is, ap (λ t. get_elem? ys t) li) in
+    omega (r.0, at)
+
+pub in_place-normalize_in_place-shl_bits_in_place-requires {𝓁} : in_place-normalize_in_place-shl_bits_in_place-requires-goal {𝓁}
+in_place-normalize_in_place-shl_bits_in_place-requires known =
+    let xs = known.args.xs.old in
+    let li : known.len-n.result - 1 ≡ length xs - 1 = ap (λ t. t - 1) known.len-n.ensures.value in
+    let at : get_or xs (length xs - 1) 0 ≡ known.element-xs.value =
+        cc (get_elem?-eq-get_or xs 0 {n = length xs - 1} (omega known.requires.nonempty), known.element-xs.is, ap (λ t. get_elem? xs t) li) in
+    let nz : known.element-xs.value ≢ 0 = λ e. known.requires.top known.if-carry.is (at ∙ e) in
+    omega (shift-facts known.element-xs.value known.leading_zeros.result (omega nz) known.leading_zeros.ensures.value).0
+
+pub in_place-normalize_in_place-overflow_shl-g-then-z-ne0 {𝓁} : in_place-normalize_in_place-overflow_shl-g-then-z-ne0-goal {𝓁}
+in_place-normalize_in_place-overflow_shl-g-then-z-ne0 known =
+    let xs = known.args.xs.old in
+    let li : known.len-n.result - 1 ≡ length xs - 1 = ap (λ t. t - 1) known.len-n.ensures.value in
+    let at : get_or xs (length xs - 1) 0 ≡ known.element-xs.value =
+        cc (get_elem?-eq-get_or xs 0 {n = length xs - 1} (omega known.requires.nonempty), known.element-xs.is, ap (λ t. get_elem? xs t) li) in
+    let nz : known.element-xs.value ≢ 0 = λ e. known.requires.top known.if-carry.is (at ∙ e) in
+    omega (shift-facts known.element-xs.value known.leading_zeros.result (omega nz) known.leading_zeros.ensures.value).0
+
+pub in_place-normalize_in_place-overflow_add-xs-then-z-ne0 {𝓁} : in_place-normalize_in_place-overflow_add-xs-then-z-ne0-goal {𝓁}
+in_place-normalize_in_place-overflow_add-xs-then-z-ne0 known =
+    let xs = known.args.xs.old in
+    let ys = known.borrow-shl_bits_in_place.new in
+    let z = known.leading_zeros.result in
+    let i = length xs - 1 in
+    let n : length xs ≡ suc i = omega known.requires.nonempty in
+    let li : known.len-n.result - 1 ≡ i = ap (λ t. t - 1) known.len-n.ensures.value in
+    let at : get_or xs i 0 ≡ known.element-xs.value =
+        cc (get_elem?-eq-get_or xs 0 {n = i} (omega n), known.element-xs.is, ap (λ t. get_elem? xs t) li) in
+    let f = fills xs i z (limbs-of-items xs known.ranges.xs-items) n (known.requires.top known.if-carry.is)
+        (subst (λ t. LeadingZeros 64 t z) (sym at) known.leading_zeros.ensures.value) in
+    let long : 1 ≤ length ys = omega (known.borrow-shl_bits_in_place.length, n) in
+    let e = subst (λ t. value ys + 2 ^ (64 * t) * known.shl_bits_in_place.result ≡ value xs * 2 ^ z) n known.shl_bits_in_place.ensures.value in
+    let r = filled ys (value xs) (suc i) z known.args.guard known.shl_bits_in_place.result (limbs-of-items ys known.ranges-returned-xs.xs-items) long f.0 e f.2 in
+    let y0 : get_or ys 0 0 ≡ known.element-xs-2.value = cc (get_elem?-eq-get_or ys 0 {n = 0} long, known.element-xs-2.is) in
+    elim r.0 [ inl ok ↦ omega (ok, y0) | inr big ↦ absurd (omega (big, known.ranges.guard)) ]
+
+-- The lowest bit set at the end, if anything was lost and it wasn't set.
+even-and : (g : ℕ) → bit_and g 1 ≡ g % 2
+even-and g = bit_and-two-pow-sub-one 1 g
+
+pub in_place-normalize_in_place-returns-clause-short {𝓁} : in_place-normalize_in_place-returns-clause-short-goal {𝓁}
+in_place-normalize_in_place-returns-clause-short known = elim known.if-carry.branch [
+      inl w ↦ omega (w.z-is)
+    | inr w ↦
+        let xs = known.args.xs.old in
+        let li : known.len-n.result - 1 ≡ length xs - 1 = ap (λ t. t - 1) known.len-n.ensures.value in
+        let at : get_or xs (length xs - 1) 0 ≡ w.element-xs.value =
+            cc (get_elem?-eq-get_or xs 0 {n = length xs - 1} (omega known.requires.nonempty), w.element-xs.is, ap (λ t. get_elem? xs t) li) in
+        let nz : w.element-xs.value ≢ 0 = λ e. known.requires.top w.if-carry.is (at ∙ e) in
+        omega ((shift-facts w.element-xs.value w.leading_zeros.result (omega nz) w.leading_zeros.ensures.value).0, w.z-is)
+    ]
+
+pub in_place-normalize_in_place-returns-clause-carried {𝓁} : in_place-normalize_in_place-returns-clause-carried-goal {𝓁}
+in_place-normalize_in_place-returns-clause-carried known on =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let i = length xs - 1 in
+    let n : length xs ≡ suc i = omega known.requires.nonempty in
+    let li : known.len-n.result - 1 ≡ i = ap (λ t. t - 1) known.len-n.ensures.value in
+    let al = limbs-of-items xs known.ranges.xs-items in
+    let g0 = known.if-carry.g in
+    let lost = known.if-carry.lost in
+    let jam : known.after-if-lost.g ≡ g0 + cond (lost && eqb (g0 % 2) 0) 1 0 = elim known.after-if-lost.branch [
+        inl w ↦
+          let even : g0 % 2 ≡ 0 = sym (even-and g0) ∙ w.if-g-eq0.is in
+          let flag : (lost && eqb (g0 % 2) 0) ≡ true = grind (w.if-lost.is, even) in
+          omega (w.g-is, w.g.is, ap {B = ℕ} (λ c. cond c 1 0) flag)
+      | inr w ↦
+          let flag : (lost && eqb (g0 % 2) 0) ≡ false = elim w.not-then-lost.branch [
+              inl v ↦ grind (v.if-lost.is)
+            | inr v ↦
+                let odd : g0 % 2 ≢ 0 = λ e. v.if-g-eq0.is (even-and g0 ∙ e) in
+                grind (odd)
+            ] in
+          omega (w.g-is, ap {B = ℕ} (λ c. cond c 1 0) flag)
+      ] in
+    let V = value known.args.xs.new in
+    let par : (V * 2 ^ 64 + g0) % 2 ≡ g0 % 2 = omega in
+    let done : (T : ℕ) (l : Bool) → V * 2 ^ 64 + g0 ≡ T → lost ≡ l → V * 2 ^ 64 + known.after-if-lost.g ≡ T + cond (l && eqb (T % 2) 0) 1 0 =
+        λ T l e le. omega (jam, e, ap {B = ℕ} (λ c. cond c 1 0) (ap (λ b. b && eqb (g0 % 2) 0) le ∙ ap (λ t. l && eqb t 0) (sym par ∙ ap (λ t. t % 2) e))) in
+    elim known.if-carry.branch [
+      inl w ↦
+        let ys = w.borrow-shr_bits_in_place.new in
+        let yn : length ys ≡ suc i = w.borrow-shr_bits_in_place.length ∙ n in
+        let xl : X < 2 ^ (64 * suc i) = subst (λ t. X < 2 ^ (64 * t)) n (value-lt xs al) in
+        let r = raised-top ys i X (limbs-of-items ys w.ranges-returned-xs.xs-items) yn w.shr_bits_in_place.ensures.value xl in
+        let at : get_or ys i 0 ≡ w.element-xs-2.value =
+            cc (get_elem?-eq-get_or ys 0 {n = i} (omega yn), w.element-xs-2.is, ap (λ t. get_elem? ys t) li) in
+        let vn : value known.args.xs.new ≡ X / 2 + 2 ^ (64 * suc i - 1) =
+            ap value (known.end-xs ∙ w.xs-is) ∙ ap (λ j. value (set ys j (w.element-xs-2.value + 1 * 2 ^ 63 % 2 ^ 64))) li
+              ∙ ap (λ t. value (set ys i (t + 2 ^ 63))) (sym at) ∙ r.1 in
+        let x = w.element-xs.value in
+        let x0 : get_or xs 0 0 ≡ x = cc (get_elem?-eq-get_or xs 0 {n = 0} known.requires.nonempty, w.element-xs.is) in
+        let bit : w.odd.result ≡ X % 2 = w.odd.is ∙ even-and x ∙ ap (λ t. t % 2) (sym x0) ∙ sym (value-mod-low xs 1 omega) in
+        let half : 2 ^ (64 * suc i) ≡ 2 ^ (64 * suc i - 1) * 2 = omega (two-halves i) in
+        let W = 2 ^ (64 * length xs) in
+        let wn : W ≡ 2 ^ (64 * suc i) = ap (λ t. 2 ^ (64 * t)) n in
+        let S = (X + W) * 2 ^ 64 + known.args.guard in
+        let ge : g0 ≡ known.args.guard / 2 + X % 2 * 2 ^ 63 = omega (w.g-is, w.g.is, bit) in
+        let t : V * 2 ^ 64 + g0 ≡ S / 2 = omega (vn, ge, half, wn) in
+        let gp : bit_and known.args.guard 1 ≡ known.args.guard % 2 = even-and known.args.guard in
+        let l : lost ≡ (known.args.sticky || not (eqb (known.args.guard % 2) 0)) = w.lost-is ∙ elim w.after-if-sticky.branch [
+            inl v ↦ elim v.after-if-sticky-then-carry.branch [
+                inl u ↦ grind (v.value-is, u.if-sticky.is)
+              | inr u ↦
+                  let nz : known.args.guard % 2 ≢ 0 = λ e. u.if-guard-ne0.is (gp ∙ e) in
+                  grind (v.value-is, u.if-sticky.is, nz)
+              ]
+          | inr v ↦
+              let z : known.args.guard % 2 ≡ 0 = sym gp ∙ v.if-guard-ne0.is in
+              grind (v.value-is, v.if-sticky.is, z)
+          ] in
+        (w.z-is, done (S / 2) (known.args.sticky || not (eqb (known.args.guard % 2) 0)) t l)
+    | inr w ↦ absurd (cc (on, w.if-carry.is))
+    ]
+
+pub in_place-normalize_in_place-returns-clause-shifted {𝓁} : in_place-normalize_in_place-returns-clause-shifted-goal {𝓁}
+in_place-normalize_in_place-returns-clause-shifted known off =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let i = length xs - 1 in
+    let n : length xs ≡ suc i = omega known.requires.nonempty in
+    let li : known.len-n.result - 1 ≡ i = ap (λ t. t - 1) known.len-n.ensures.value in
+    let al = limbs-of-items xs known.ranges.xs-items in
+    let g0 = known.if-carry.g in
+    let lost = known.if-carry.lost in
+    let jam : known.after-if-lost.g ≡ g0 + cond (lost && eqb (g0 % 2) 0) 1 0 = elim known.after-if-lost.branch [
+        inl w ↦
+          let even : g0 % 2 ≡ 0 = sym (even-and g0) ∙ w.if-g-eq0.is in
+          let flag : (lost && eqb (g0 % 2) 0) ≡ true = grind (w.if-lost.is, even) in
+          omega (w.g-is, w.g.is, ap {B = ℕ} (λ c. cond c 1 0) flag)
+      | inr w ↦
+          let flag : (lost && eqb (g0 % 2) 0) ≡ false = elim w.not-then-lost.branch [
+              inl v ↦ grind (v.if-lost.is)
+            | inr v ↦
+                let odd : g0 % 2 ≢ 0 = λ e. v.if-g-eq0.is (even-and g0 ∙ e) in
+                grind (odd)
+            ] in
+          omega (w.g-is, ap {B = ℕ} (λ c. cond c 1 0) flag)
+      ] in
+    let V = value known.args.xs.new in
+    let par : (V * 2 ^ 64 + g0) % 2 ≡ g0 % 2 = omega in
+    let done : (T : ℕ) (l : Bool) → V * 2 ^ 64 + g0 ≡ T → lost ≡ l → V * 2 ^ 64 + known.after-if-lost.g ≡ T + cond (l && eqb (T % 2) 0) 1 0 =
+        λ T l e le. omega (jam, e, ap {B = ℕ} (λ c. cond c 1 0) (ap (λ b. b && eqb (g0 % 2) 0) le ∙ ap (λ t. l && eqb t 0) (sym par ∙ ap (λ t. t % 2) e))) in
+    elim known.if-carry.branch [
+      inl w ↦ absurd (cc (off, w.if-carry.is))
+    | inr w ↦
+        let z = w.leading_zeros.result in
+        let at : get_or xs i 0 ≡ w.element-xs.value =
+            cc (get_elem?-eq-get_or xs 0 {n = i} (omega n), w.element-xs.is, ap (λ t. get_elem? xs t) li) in
+        let f = fills xs i z al n (known.requires.top w.if-carry.is) (subst (λ t. LeadingZeros 64 t z) (sym at) w.leading_zeros.ensures.value) in
+        let G = 2 ^ (64 - z) in
+        let vn : (value known.args.xs.new ≡ X * 2 ^ z + known.args.guard / G)
+              × ((X * 2 ^ z + known.args.guard / G) * 2 ^ 64 + known.if-carry.g ≡ (X * 2 ^ 64 + known.args.guard) * 2 ^ z) = elim w.if-z-ne0.branch [
+            inl v ↦
+              let ys = v.borrow-shl_bits_in_place.new in
+              let long : 1 ≤ length ys = omega (v.borrow-shl_bits_in_place.length, n) in
+              let e = subst (λ t. value ys + 2 ^ (64 * t) * v.shl_bits_in_place.result ≡ X * 2 ^ z) n v.shl_bits_in_place.ensures.value in
+              let r = filled ys X (suc i) z known.args.guard v.shl_bits_in_place.result (limbs-of-items ys v.ranges-returned-xs.xs-items) long f.0 e f.2 in
+              let y0 : get_or ys 0 0 ≡ v.element-xs-2.value = cc (get_elem?-eq-get_or ys 0 {n = 0} long, v.element-xs-2.is) in
+              ( ap value (known.end-xs ∙ w.xs-is ∙ v.xs-is) ∙ ap (λ t. value (set ys 0 (t + known.args.guard / G))) (sym y0) ∙ r.1
+              , ap (λ t. (X * 2 ^ z + known.args.guard / G) * 2 ^ 64 + t) (w.g-is ∙ v.g-is ∙ v.g.is) ∙ r.2 )
+          | inr v ↦
+              let z0 : z ≡ 0 = v.if-z-ne0.is in
+              let one : 2 ^ z ≡ 1 = ap (λ t. 2 ^ t) z0 in
+              let top : known.args.guard / G ≡ 0 = div-eq_of_lt (subst (λ t. known.args.guard < 2 ^ (64 - t)) (sym z0) known.ranges.guard) in
+              let x1 : X * 2 ^ z ≡ X = ap (λ t. X * t) one ∙ omega in
+              ( ap value (known.end-xs ∙ w.xs-is ∙ v.xs-is) ∙ omega (x1, top)
+              , omega (x1, top, w.g-is, v.g-is, ap (λ t. (X * 2 ^ 64 + known.args.guard) * t) one) )
+          ] in
+        let wn : 2 ^ (64 * suc i) ≡ 2 ^ (64 * length xs) = ap (λ t. 2 ^ (64 * t)) (sym n) in
+        let T = (X * 2 ^ 64 + known.args.guard) * 2 ^ z in
+        let t : V * 2 ^ 64 + g0 ≡ T = ap (λ v. v * 2 ^ 64 + g0) vn.0 ∙ vn.1 in
+        rw (w.z-is) (done T known.args.sticky t w.lost-is, omega (f.2, wn))
+    ]
+
+pub in_place-normalize_in_place-returns-clause-top {𝓁} : in_place-normalize_in_place-returns-clause-top-goal {𝓁}
+in_place-normalize_in_place-returns-clause-top known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let i = length xs - 1 in
+    let n : length xs ≡ suc i = omega known.requires.nonempty in
+    let li : known.len-n.result - 1 ≡ i = ap (λ t. t - 1) known.len-n.ensures.value in
+    let al = limbs-of-items xs known.ranges.xs-items in
+    let wn : 2 ^ (64 * suc i - 1) ≡ 2 ^ (64 * length xs - 1) = ap (λ t. 2 ^ (64 * t - 1)) (sym n) in
+    elim known.if-carry.branch [
+      inl w ↦
+        let ys = w.borrow-shr_bits_in_place.new in
+        let yn : length ys ≡ suc i = w.borrow-shr_bits_in_place.length ∙ n in
+        let xl : X < 2 ^ (64 * suc i) = subst (λ t. X < 2 ^ (64 * t)) n (value-lt xs al) in
+        let r = raised-top ys i X (limbs-of-items ys w.ranges-returned-xs.xs-items) yn w.shr_bits_in_place.ensures.value xl in
+        let at : get_or ys i 0 ≡ w.element-xs-2.value =
+            cc (get_elem?-eq-get_or ys 0 {n = i} (omega yn), w.element-xs-2.is, ap (λ t. get_elem? ys t) li) in
+        let vn : value known.args.xs.new ≡ X / 2 + 2 ^ (64 * suc i - 1) =
+            ap value (known.end-xs ∙ w.xs-is) ∙ ap (λ j. value (set ys j (w.element-xs-2.value + 1 * 2 ^ 63 % 2 ^ 64))) li
+              ∙ ap (λ t. value (set ys i (t + 2 ^ 63))) (sym at) ∙ r.1 in
+        omega (vn, wn)
+    | inr w ↦
+        let z = w.leading_zeros.result in
+        let at : get_or xs i 0 ≡ w.element-xs.value =
+            cc (get_elem?-eq-get_or xs 0 {n = i} (omega n), w.element-xs.is, ap (λ t. get_elem? xs t) li) in
+        let f = fills xs i z al n (known.requires.top w.if-carry.is) (subst (λ t. LeadingZeros 64 t z) (sym at) w.leading_zeros.ensures.value) in
+        let G = 2 ^ (64 - z) in
+        let vn : (value known.args.xs.new ≡ X * 2 ^ z + known.args.guard / G)
+              × ((X * 2 ^ z + known.args.guard / G) * 2 ^ 64 + known.if-carry.g ≡ (X * 2 ^ 64 + known.args.guard) * 2 ^ z) = elim w.if-z-ne0.branch [
+            inl v ↦
+              let ys = v.borrow-shl_bits_in_place.new in
+              let long : 1 ≤ length ys = omega (v.borrow-shl_bits_in_place.length, n) in
+              let e = subst (λ t. value ys + 2 ^ (64 * t) * v.shl_bits_in_place.result ≡ X * 2 ^ z) n v.shl_bits_in_place.ensures.value in
+              let r = filled ys X (suc i) z known.args.guard v.shl_bits_in_place.result (limbs-of-items ys v.ranges-returned-xs.xs-items) long f.0 e f.2 in
+              let y0 : get_or ys 0 0 ≡ v.element-xs-2.value = cc (get_elem?-eq-get_or ys 0 {n = 0} long, v.element-xs-2.is) in
+              ( ap value (known.end-xs ∙ w.xs-is ∙ v.xs-is) ∙ ap (λ t. value (set ys 0 (t + known.args.guard / G))) (sym y0) ∙ r.1
+              , ap (λ t. (X * 2 ^ z + known.args.guard / G) * 2 ^ 64 + t) (w.g-is ∙ v.g-is ∙ v.g.is) ∙ r.2 )
+          | inr v ↦
+              let z0 : z ≡ 0 = v.if-z-ne0.is in
+              let one : 2 ^ z ≡ 1 = ap (λ t. 2 ^ t) z0 in
+              let top : known.args.guard / G ≡ 0 = div-eq_of_lt (subst (λ t. known.args.guard < 2 ^ (64 - t)) (sym z0) known.ranges.guard) in
+              let x1 : X * 2 ^ z ≡ X = ap (λ t. X * t) one ∙ omega in
+              ( ap value (known.end-xs ∙ w.xs-is ∙ v.xs-is) ∙ omega (x1, top)
+              , omega (x1, top, w.g-is, v.g-is, ap (λ t. (X * 2 ^ 64 + known.args.guard) * t) one) )
+          ] in
+        omega (vn.0, f.1, wn)
+    ]
+
+-- ---- `kept_in_place`
+
+pub in_place-kept_in_place-set_top-requires-clause-zero {𝓁} : in_place-kept_in_place-set_top-requires-clause-zero-goal {𝓁}
+in_place-kept_in_place-set_top-requires-clause-zero known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let p = known.args.p in
+    let pad = known.args.pad in
+    let P = 2 ^ pad in
+    let q = X / P in
+    let W = 2 ^ (64 * length xs) in
+    let W-is : W ≡ 2 ^ p * P = ap (λ t. 2 ^ t) known.requires.limbs ∙ pow-add 2 p pad in
+    let q-hi : q < 2 ^ p = (div-lt_iff_lt-mul {k = P} {x = X} {y = 2 ^ p} (two-pow-pos pad)).1 (omega (value-lt xs (limbs-of-items xs known.ranges.xs-items), W-is)) in
+    let c1 : value known.borrow-clear_low_bits.new ≡ q * P = known.clear_low_bits.ensures.value in
+    let l1 : length known.borrow-clear_low_bits.new ≡ length xs = known.borrow-clear_low_bits.length in
+    let zs = known.borrow-add_limb_in_place.new in
+    let c = known.add_limb_in_place.result in
+    let zl : length zs ≡ length xs = known.borrow-add_limb_in_place.length ∙ l1 in
+    let vl : value zs < W = subst (λ n. value zs < 2 ^ (64 * n)) zl (value-lt zs (limbs-of-items zs known.ranges-returned-xs-2.xs-items)) in
+    let ae : value zs + W * cond c 1 0 ≡ q * P + P =
+        ap (λ n. value zs + 2 ^ (64 * n) * cond c 1 0) (sym l1) ∙ known.add_limb_in_place.ensures.value ∙ ap (λ t. t + 1 * 2 ^ pad % 2 ^ 64) c1
+          ∙ ap (λ t. q * P + t) (small-pow pad known.requires.short) in
+    let st = round-step q p pad (value zs) W c q-hi W-is vl ae in
+    st.1 known.if-add_limb_in_place.is
+
+pub in_place-kept_in_place-returns-then-add_limb_in_place-clause-carry {𝓁} : in_place-kept_in_place-returns-then-add_limb_in_place-clause-carry-goal {𝓁}
+in_place-kept_in_place-returns-then-add_limb_in_place-clause-carry known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let p = known.args.p in
+    let pad = known.args.pad in
+    let P = 2 ^ pad in
+    let q = X / P in
+    let W = 2 ^ (64 * length xs) in
+    let W-is : W ≡ 2 ^ p * P = ap (λ t. 2 ^ t) known.requires.limbs ∙ pow-add 2 p pad in
+    let q-hi : q < 2 ^ p = (div-lt_iff_lt-mul {k = P} {x = X} {y = 2 ^ p} (two-pow-pos pad)).1 (omega (value-lt xs (limbs-of-items xs known.ranges.xs-items), W-is)) in
+    let c1 : value known.borrow-clear_low_bits.new ≡ q * P = known.clear_low_bits.ensures.value in
+    let l1 : length known.borrow-clear_low_bits.new ≡ length xs = known.borrow-clear_low_bits.length in
+    let zs = known.borrow-add_limb_in_place.new in
+    let c = known.add_limb_in_place.result in
+    let zl : length zs ≡ length xs = known.borrow-add_limb_in_place.length ∙ l1 in
+    let vl : value zs < W = subst (λ n. value zs < 2 ^ (64 * n)) zl (value-lt zs (limbs-of-items zs known.ranges-returned-xs-2.xs-items)) in
+    let ae : value zs + W * cond c 1 0 ≡ q * P + P =
+        ap (λ n. value zs + 2 ^ (64 * n) * cond c 1 0) (sym l1) ∙ known.add_limb_in_place.ensures.value ∙ ap (λ t. t + 1 * 2 ^ pad % 2 ^ 64) c1
+          ∙ ap (λ t. q * P + t) (small-pow pad known.requires.short) in
+    let st = round-step q p pad (value zs) W c q-hi W-is vl ae in
+    sym known.if-add_limb_in_place.is ∙ st.0 ∙ ap (λ b. eqb (q + cond b 1 0) (2 ^ p)) (sym known.if-up.is)
+
+pub in_place-kept_in_place-returns-clause-carry {𝓁} : in_place-kept_in_place-returns-clause-carry-goal {𝓁}
+in_place-kept_in_place-returns-clause-carry known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let p = known.args.p in
+    let pad = known.args.pad in
+    let P = 2 ^ pad in
+    let q = X / P in
+    let W = 2 ^ (64 * length xs) in
+    let W-is : W ≡ 2 ^ p * P = ap (λ t. 2 ^ t) known.requires.limbs ∙ pow-add 2 p pad in
+    let q-hi : q < 2 ^ p = (div-lt_iff_lt-mul {k = P} {x = X} {y = 2 ^ p} (two-pow-pos pad)).1 (omega (value-lt xs (limbs-of-items xs known.ranges.xs-items), W-is)) in
+    let c1 : value known.borrow-clear_low_bits.new ≡ q * P = known.clear_low_bits.ensures.value in
+    let l1 : length known.borrow-clear_low_bits.new ≡ length xs = known.borrow-clear_low_bits.length in
+    elim known.if-up.branch [
+      inl w ↦
+        let zs = w.borrow-add_limb_in_place.new in
+        let c = w.add_limb_in_place.result in
+        let zl : length zs ≡ length xs = w.borrow-add_limb_in_place.length ∙ l1 in
+        let vl : value zs < W = subst (λ n. value zs < 2 ^ (64 * n)) zl (value-lt zs (limbs-of-items zs w.ranges-returned-xs-2.xs-items)) in
+        let ae : value zs + W * cond c 1 0 ≡ q * P + P =
+            ap (λ n. value zs + 2 ^ (64 * n) * cond c 1 0) (sym l1) ∙ w.add_limb_in_place.ensures.value ∙ ap (λ t. t + 1 * 2 ^ pad % 2 ^ 64) c1
+              ∙ ap (λ t. q * P + t) (small-pow pad known.requires.short) in
+        let st = round-step q p pad (value zs) W c q-hi W-is vl ae in
+        sym w.if-add_limb_in_place.is ∙ st.0 ∙ ap (λ b. eqb (q + cond b 1 0) (2 ^ p)) (sym w.if-up.is)
+    | inr w ↦
+        let ne : q + 0 ≢ 2 ^ p = λ h. omega (h, q-hi) in
+        sym ((eqb-eq-false_iff (q + 0) (2 ^ p)).1 ne) ∙ ap (λ b. eqb (q + cond b 1 0) (2 ^ p)) (sym w.if-up.is)
+    ]
+
+pub in_place-kept_in_place-returns {𝓁} : in_place-kept_in_place-returns-goal {𝓁}
+in_place-kept_in_place-returns known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let p = known.args.p in
+    let pad = known.args.pad in
+    let P = 2 ^ pad in
+    let q = X / P in
+    let W = 2 ^ (64 * length xs) in
+    let W-is : W ≡ 2 ^ p * P = ap (λ t. 2 ^ t) known.requires.limbs ∙ pow-add 2 p pad in
+    let q-hi : q < 2 ^ p = (div-lt_iff_lt-mul {k = P} {x = X} {y = 2 ^ p} (two-pow-pos pad)).1 (omega (value-lt xs (limbs-of-items xs known.ranges.xs-items), W-is)) in
+    let c1 : value known.borrow-clear_low_bits.new ≡ q * P = known.clear_low_bits.ensures.value in
+    let l1 : length known.borrow-clear_low_bits.new ≡ length xs = known.borrow-clear_low_bits.length in
+    elim known.if-up.branch [
+      inl w ↦
+        let zs = w.borrow-add_limb_in_place.new in
+        let c = w.add_limb_in_place.result in
+        let zl : length zs ≡ length xs = w.borrow-add_limb_in_place.length ∙ l1 in
+        let vl : value zs < W = subst (λ n. value zs < 2 ^ (64 * n)) zl (value-lt zs (limbs-of-items zs w.ranges-returned-xs-2.xs-items)) in
+        let ae : value zs + W * cond c 1 0 ≡ q * P + P =
+            ap (λ n. value zs + 2 ^ (64 * n) * cond c 1 0) (sym l1) ∙ w.add_limb_in_place.ensures.value ∙ ap (λ t. t + 1 * 2 ^ pad % 2 ^ 64) c1
+              ∙ ap (λ t. q * P + t) (small-pow pad known.requires.short) in
+        let st = round-step q p pad (value zs) W c q-hi W-is vl ae in
+        ap value (known.end-xs ∙ w.xs-is) ∙ st.2 w.if-add_limb_in_place.is ∙ ap (λ b. (q + cond b 1 0) * P) (sym w.if-up.is)
+    | inr w ↦ ap value (known.end-xs ∙ w.xs-is) ∙ c1 ∙ ap (λ t. t * P) omega ∙ ap (λ b. (q + cond b 1 0) * P) (sym w.if-up.is)
+    ]
+
+-- ---- `round_normal_in_place`
+
+pub in_place-round_normal_in_place-overflow_sub-r {𝓁} : in_place-round_normal_in_place-overflow_sub-r-goal {𝓁}
+in_place-round_normal_in_place-overflow_sub-r known =
+    let pad-small : known.pad.result < 64 = omega known.pad.is in
+    omega (known.unit.is, small-pow known.pad.result pad-small, two-pow-pos known.pad.result)
+
+pub in_place-round_normal_in_place-prove {𝓁} : in_place-round_normal_in_place-prove-goal {𝓁}
+in_place-round_normal_in_place-prove known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let g = known.args.guard in
+    let N = X * 2 ^ 64 + g in
+    let pad = known.pad.result in
+    let P = 2 ^ pad in
+    let ps : pad < 64 = omega known.pad.is in
+    let u : known.unit.result ≡ P = known.unit.is ∙ small-pow pad ps in
+    let x = known.element-xs.value in
+    let x0 : get_or xs 0 0 ≡ x = cc (get_elem?-eq-get_or xs 0 {n = 0} (omega (known.requires.limbs, known.requires.prec_pos)), known.element-xs.is) in
+    let U : 2 ^ (64 + pad) ≡ P * 2 ^ 64 = pow-add 2 64 pad ∙ mul_comm (2 ^ 64) P in
+    let d = divided X pad (2 ^ 64) g known.ranges.guard in
+    let low : bit_and x (known.unit.result - 1) ≡ X % P =
+        ap (λ t. bit_and x (t - 1)) u ∙ bit_and-two-pow-sub-one pad x ∙ sym (value-mod-low xs pad (omega ps) ∙ ap (λ t. t % P) x0) in
+    let P64 : P ≤ 2 ^ 63 = two-pow-le-two-pow pad 63 (omega ps) in
+    let ml : X % P < P = mod-lt X (two-pow-pos pad) in
+    let r-is : known.r.result ≡ X % P * 2 ^ 64 + g = known.r.is ∙ ap (λ t. t * 2 ^ 64 % 2 ^ 128 + g) low ∙ omega (ml, P64) in
+    let half-is : known.half.result ≡ 2 ^ (63 + pad) =
+        let e : 1 * 2 ^ (63 + pad) ≡ 2 ^ (63 + pad) = omega in
+        known.half.is ∙ ap (λ t. t % 2 ^ 128) e ∙ mod-eq_of_lt (two-pow-lt-two-pow (63 + pad) 128 (omega ps)) in
+    let two : 2 ^ (63 + pad) * 2 ≡ 2 ^ (64 + pad) = sym (pow-add 2 (63 + pad) 1) ∙ ap (λ t. 2 ^ t) {y = 64 + pad} omega in
+    let T : 2 ^ (pad + 1) ≡ P * 2 = pow-add 2 pad 1 in
+    let same : X % (P * 2) ≡ x % (P * 2) =
+        ap (λ t. X % t) (sym T) ∙ value-mod-low xs (pad + 1) (omega ps) ∙ ap (λ t. t % 2 ^ (pad + 1)) x0 ∙ ap (λ t. x % t) T in
+    let bit : X / P % 2 ≡ x / P % 2 = sym (digit X P (two-pow-pos pad)) ∙ ap (λ t. t / P) same ∙ digit x P (two-pow-pos pad) in
+    ( r-is ∙ sym (ap (λ t. N % t) U ∙ d.1)
+    , ap (λ t. t * 2) half-is ∙ two
+    , known.odd.is ∙ ap (λ t. eqb t 1) (even-and (x / P) ∙ sym bit ∙ ap (λ t. t % 2) (sym (ap (λ t. N / t) U ∙ d.0))) )
+  where
+    digit : (a P : ℕ) → 0 < P → a % (P * 2) / P ≡ a / P % 2
+    digit a P pp =
+        let q = a / P in
+        let e : a ≡ P * 2 * (q / 2) + (q % 2 * P + a % P) =
+            omega (div-add-mod' a P, ap (λ t. t * P) (div-add-mod' q 2), add-mul (q / 2 * 2) (q % 2) P, mul_comm (q / 2 * 2) P, mul_assoc P (q / 2) 2, mul_assoc P 2 (q / 2)) in
+        let ml : a % P < P = mod-lt a pp in
+        let one : q % 2 ≤ 1 = omega in
+        let sm : q % 2 * P + a % P < P * 2 = omega (mul-le-mul_right P one, ml) in
+        let m : a % (P * 2) ≡ q % 2 * P + a % P = ap (λ t. t % (P * 2)) (e ∙ omega) ∙ add-mul-mod_self_left (q % 2 * P + a % P) (P * 2) (q / 2) ∙ mod-eq_of_lt sm in
+        ap (λ t. t / P) (m ∙ omega) ∙ add-mul-div_left (a % P) (q % 2) pp ∙ ap (λ t. t + q % 2) (div-eq_of_lt ml) ∙ omega
+
+pub in_place-round_normal_in_place-returns-clause-carry {𝓁} : in_place-round_normal_in_place-returns-clause-carry-goal {𝓁}
+in_place-round_normal_in_place-returns-clause-carry known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let N = X * 2 ^ 64 + known.args.guard in
+    let p = known.args.p in
+    let pad = known.pad.result in
+    let P = 2 ^ pad in
+    let up = known.match-rm.up in
+    let w : 64 * length xs ≡ p + pad = ap (λ m. 64 * m) known.requires.limbs ∙ width-pad p ∙ ap (λ c. p + c) (sym known.pad.is) in
+    let U : 2 ^ (64 + pad) ≡ P * 2 ^ 64 = pow-add 2 64 pad ∙ mul_comm (2 ^ 64) P in
+    let sh : 64 * length xs + 64 - p ≡ 64 + pad = omega w in
+    let rd : round_div known.args.rm N (2 ^ (64 * length xs + 64 - p)) ≡ X / P + cond up 1 0 =
+        ap (λ t. round_div known.args.rm N (2 ^ t)) sh ∙ known.prove-2 ∙ ap (λ t. N / t + cond up 1 0) U
+          ∙ ap (λ t. t + cond up 1 0) (divided X pad (2 ^ 64) known.args.guard known.ranges.guard).0 in
+    let k = known.kept_in_place-carry in
+    k.ensures.carry ∙ ap (λ t. eqb t (2 ^ p)) (sym rd)
+
+pub in_place-round_normal_in_place-returns {𝓁} : in_place-round_normal_in_place-returns-goal {𝓁}
+in_place-round_normal_in_place-returns known =
+    let xs = known.args.xs.old in
+    let X = value xs in
+    let N = X * 2 ^ 64 + known.args.guard in
+    let p = known.args.p in
+    let pad = known.pad.result in
+    let P = 2 ^ pad in
+    let up = known.match-rm.up in
+    let w : 64 * length xs ≡ p + pad = ap (λ m. 64 * m) known.requires.limbs ∙ width-pad p ∙ ap (λ c. p + c) (sym known.pad.is) in
+    let U : 2 ^ (64 + pad) ≡ P * 2 ^ 64 = pow-add 2 64 pad ∙ mul_comm (2 ^ 64) P in
+    let sh : 64 * length xs + 64 - p ≡ 64 + pad = omega w in
+    let rd : round_div known.args.rm N (2 ^ (64 * length xs + 64 - p)) ≡ X / P + cond up 1 0 =
+        ap (λ t. round_div known.args.rm N (2 ^ t)) sh ∙ known.prove-2 ∙ ap (λ t. N / t + cond up 1 0) U
+          ∙ ap (λ t. t + cond up 1 0) (divided X pad (2 ^ 64) known.args.guard known.ranges.guard).0 in
+    let k = known.kept_in_place-carry in
+    let pe : pad ≡ 64 * length xs - p = omega w in
+    ap value known.end-xs ∙ k.ensures.value
+      ∙ ap (λ t. cond k.result (2 ^ (64 * length xs - 1)) (t * P)) (sym rd)
+      ∙ ap (λ t. cond k.result (2 ^ (64 * length xs - 1)) (round_div known.args.rm N (2 ^ (64 * length xs + 64 - p)) * 2 ^ t)) pe

@@ -1,0 +1,1005 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Sums in the larger operand's limbs (`src/long_sum.rt`). On the scale `2^(e_b - L)`, `L = 64n + k + 64`,
+-- the exact sum is `T·2^k + lo`, for `T` the number that `add_gap_in_place` leaves and `lo < 2^k`, nonzero if
+-- it says so (`long-near`, `long-split`). Shifting `T` to the top of the limbs keeps that shape
+-- (`long-norm`), which is what `round_limbs_in_place` rounds.
+
+from RattleGenerated.Prelude use ThisTarget
+mod LongSum ⦃this_target : ThisTarget⦄ where
+
+from Rattle.float.crate.needs use long_sum-sum_limbs-add_gap_in_place-c-requires-clause-fits-goal,
+    long_sum-sum_limbs-add_gap_in_place-c-requires-clause-smaller-goal, long_sum-sum_limbs-returns-then-xs-eq0-clause-cancelled-goal,
+    long_sum-sum_limbs-normalize_in_place-z-requires-clause-top-goal, long_sum-sum_limbs-round_limbs_in_place-up-requires-clause-exact-goal,
+    long_sum-sum_limbs-returns-clause-rounds-goal
+from Rattle.float.crate.needs use long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-b_limbs-goal,
+    long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-c_limbs-goal, long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-limbs-goal,
+    long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-shorter-goal, long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-reach-goal,
+    long_sum-add_magnitudes_in_place-invariant_of-mb-goal, long_sum-add_magnitudes_in_place-integer_parts-bits-requires-clause-exact-goal,
+    long_sum-add_magnitudes_in_place-invariant_of-mb-in-Large-goal, long_sum-add_magnitudes_in_place-returns-in-Large-clause-rounds-goal,
+    long_sum-add_magnitudes_in_place-returns-clause-rounds-goal, long_sum-add_magnitudes_in_place-returns-clause-aligned-goal,
+    long_sum-add_magnitudes_in_place-returns-in-Small-clause-rounds-goal, long_sum-add_magnitudes_in_place-returns-in-Small-clause-aligned-goal
+from Rattle.float.crate.needs use long_sum-sum_long-add_magnitudes_in_place-e-requires-clause-exact-goal,
+    long_sum-sum_long-from_rounded_parts-requires-clause-exact-goal, long_sum-sum_long-returns-in-Finite-goal
+from Rattle.float.crate.needs use add-add_or_sub_long-sum_long-2-requires-clause-exact-goal, add-add_or_sub_long-returns-in-Some-2-goal
+from Rattle.float.crate.needs use long_sum-leads-returns-then-eb-ec-goal, long_sum-leads-returns-goal,
+    long_sum-sum_long_into-add_magnitudes_in_place-e-requires-clause-exact-goal, long_sum-sum_long_into-returns-then-e-clause-rounds-goal,
+    long_sum-sum_long_into-from_rounded_parts-r-requires-clause-exact-goal, long_sum-sum_long_into-returns-in-Finite-clause-rounds-goal,
+    add-add_or_sub_assign_right-sum_long_into-requires-clause-exact-goal, add-add_or_sub_assign_right-returns-in-Some-goal
+from Rattle.float.crate.proofs.Compare use large-count
+from Rattle.float.crate.proofs.Add use beq-false, beq-true, fits-finite, flip-fin, float-at, mag-order, move, range-finite, val-greater, val-same
+from Rattle.float.crate.proofs.MulAddMul use sum-comm
+from Rattle.float.specs.Lemmas.Compare use q-antisymm, q-less
+from Rattle.float.specs.Compare use q_cmp
+from Rattle.float.specs.Add use add_zero_sign, flipped, sum
+from Rattle.float.specs.Range use FitsVal, allows_exact, fit
+from Rattle.float.specs.Value use FloatModel
+use Rattle.float.specs.Value as F
+use Rattle.big_exponent_float.specs.Value as Big
+from Rattle.core.specs.Traits.Cmp use Greater, Ordering, nat_cmp, reversed
+from Rattle.base.types use rounding-RoundingMode
+from reals.Field.CompleteField use ◌+◌ as ◌+ᵣ◌
+from native.Rat use ℚ
+from std.Bool use beq
+from std.Option use some
+from Rattle.float.crate.proofs.Add use width-is, word-width
+from Rattle.big_exponent_float.specs.Value use limbs_of
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from native.List use elements, lengths, set
+from RattleGenerated.Prelude use List, [], ◌++◌, ◌∷◌
+from Rattle.float.crate.proofs.Add use exp-shift, near-core
+from Rattle.float.specs.Lemmas.Compare use rescale
+from Rattle.float.specs.Add use combine, magnitude
+from Rattle.big_exponent_float.specs.Value use Aligned, pow2, signed, width, finite
+from Rattle.big_exponent_float.specs.Lift use RoundsNum
+from Rattle.big_exponent_float.specs.Target use is-float
+from Rattle.base.specs.RoundingTarget use fin
+from Rattle.limbs_value.specs.Value use value, AreLimbs
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-lt, value-take-lt, value-take-suc
+from Rattle.big_exponent_float.specs.Lemmas.Unique use some-inj
+from RattleIntegers.Integer use neg_ℤ, negative_part, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+from native.Bits use two-pow-pos, two-pow-le-two-pow
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, take, take_of_length-le
+from native.Nat use add-mul, div-add-mod', div-le_self, div-lt_iff_lt-mul, mod-lt, mul_assoc, mul_comm, mul-le-mul_left, mul-le-mul_right, mul-mod_left, pow-add
+from native.Rat use nat, ◌*◌ as ◌*ℚ◌, ◌<◌ as ◌<ℚ◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+split : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+split true = inl refl
+split false = inr refl
+
+-- The exact sum on the scale `2^(e_b - (64n + k + 64))`.
+long-near : (sign add : Bool) (pb pc X Y n m d k : ℕ) (eb ec : ℤ) → width pb ≡ 64 * n → width pc ≡ 64 * m → ec ≤ℤ eb
+    → d ≡ positive_part (eb -ℤ ec) → 64 * n + k ≡ d + 64 * m → (add ≡ false → magnitude ec pc Y <ℚ magnitude eb pb X)
+    → (add ≡ false → Y * 2 ^ 64 < X * 2 ^ 64 * 2 ^ k)
+      × (signed sign (combine add (magnitude eb pb X) (magnitude ec pc Y))
+          ≡ signed sign (nat (cond add (X * 2 ^ 64 * 2 ^ k + Y * 2 ^ 64) (X * 2 ^ 64 * 2 ^ k - Y * 2 ^ 64)) *ℚ pow2 (eb -ℤ pos (64 * n + k + 64))))
+long-near sign add pb pc X Y n m d k eb ec wb wc le de ke larger =
+    let L = 64 * n + k + 64 in
+    let xe : X * 2 ^ 64 * 2 ^ k ≡ X * 2 ^ (L - 64 * n) =
+        mul_assoc X (2 ^ 64) (2 ^ k) ∙ ap (λ t. X * t) (sym (pow-add 2 64 k) ∙ ap (λ t. 2 ^ t) {x = 64 + k} {y = L - 64 * n} omega) in
+    let ye : Y * 2 ^ 64 ≡ Y * 2 ^ (L - (d + 64 * m)) = ap (λ t. Y * 2 ^ t) {x = 64} {y = L - (d + 64 * m)} (omega ke) in
+    near-core sign add pb pc (64 * n) (64 * m) X Y d L (X * 2 ^ 64 * 2 ^ k) (Y * 2 ^ 64) eb ec (sym wb) (sym wc) le de omega (omega ke) xe ye larger
+
+-- What `add_gap_in_place` leaves, and the part below.
+long-split : (add : Bool) (X M j T : ℕ) (st : Bool) → T ≡ cond add (X + M / 2 ^ j) (X - M / 2 ^ j - cond st 1 0) → st ≡ not (eqb (M % 2 ^ j) 0)
+    → (add ≡ false → M < X * 2 ^ j)
+    → (lo : ℕ) × (lo < 2 ^ j) × (st ≡ not (eqb lo 0)) × (T * 2 ^ j + lo ≡ cond add (X * 2 ^ j + M) (X * 2 ^ j - M))
+long-split true X M j T st te se lt =
+    let D = 2 ^ j in
+    let dm : M / D * D + M % D ≡ M = div-add-mod' M D in
+    (M % D, mod-lt M (two-pow-pos j), se, omega (ap (λ t. t * D) te, add-mul X (M / D) D, dm))
+long-split false X M j T st te se lt =
+    let D = 2 ^ j in
+    let Q = M / D in
+    let r = M % D in
+    let dm : Q * D + r ≡ M = div-add-mod' M D in
+    let rl : r < D = mod-lt M (two-pow-pos j) in
+    let below : Q < X = (div-lt_iff_lt-mul {k = D} {x = M} {y = X} (two-pow-pos j)).1 (lt refl) in
+    elim (split st) [
+      inl s ↦
+        let rn : r ≢ 0 = (eqb-eq-false_iff r 0).0 (grind only (s, se)) in
+        let e : T + (Q + 1) ≡ X = omega (te, ap {B = ℕ} (λ b. cond b 1 0) s, below) in
+        let dz : eqb (D - r) 0 ≡ false = grind only (rn, rl) in
+        (D - r, omega (rn, rl), s ∙ sym (ap not dz), omega (ap (λ t. t * D) e, add-mul T (Q + 1) D, add-mul Q 1 D, dm, rl))
+    | inr s ↦
+        let rz : r ≡ 0 = (eqb-eq-true_iff r 0).0 (grind only (s, se)) in
+        let e : T + Q ≡ X = omega (te, ap {B = ℕ} (λ b. cond b 1 0) s, below) in
+        (0, two-pow-pos j, s, omega (ap (λ t. t * D) e, add-mul T Q D, dm, rz))
+    ]
+
+-- If anything lies below the limb that the sum is cut at, the gap is over a word, and the sum keeps all
+-- but at most one of its bits.
+sticky-high : (add : Bool) (X Y n m d k T g : ℕ) (st c : Bool) → 1 ≤ n → m ≤ n → 64 * n + k ≡ d + 64 * m → 2 ^ (64 * n - 1) ≤ X → Y < 2 ^ (64 * m)
+    → g < 2 ^ 64 → (T + cond c (2 ^ (64 * n)) 0) * 2 ^ 64 + g ≡ cond add (X * 2 ^ 64 + Y * 2 ^ 64 / 2 ^ k) (X * 2 ^ 64 - Y * 2 ^ 64 / 2 ^ k - cond st 1 0)
+    → st ≡ not (eqb (Y * 2 ^ 64 % 2 ^ k) 0) → st ≡ true → c ≡ false → 2 ^ (64 * n - 2) ≤ T
+sticky-high add X Y n m d k T g st c n1 mn ke xl yl gl te se s cf =
+    let M = Y * 2 ^ 64 in
+    let Q = M / 2 ^ k in
+    let H = 2 ^ (64 * n - 2) in
+    let kc : (k ≤ 64) ⊎ (65 ≤ k) = omega in
+    let k65 : 65 ≤ k = elim kc [
+        inl small ↦
+          let f : M ≡ Y * 2 ^ (64 - k) * 2 ^ k =
+              ap (λ t. Y * t) (ap (λ t. 2 ^ t) {x = 64} {y = 64 - k + k} (omega small) ∙ pow-add 2 (64 - k) k) ∙ sym (mul_assoc Y (2 ^ (64 - k)) (2 ^ k)) in
+          let z : M % 2 ^ k ≡ 0 = ap (λ t. t % 2 ^ k) f ∙ mul-mod_left (Y * 2 ^ (64 - k)) (2 ^ k) in
+          absurd (grind only (z, se, s))
+      | inr big ↦ big
+      ] in
+    let h1 : 2 ^ (64 * n - 1) ≡ H * 2 = ap (λ t. 2 ^ t) {x = 64 * n - 1} {y = 64 * n - 2 + 1} (omega n1) ∙ pow-add 2 (64 * n - 2) 1 in
+    let c0 : (T + cond c (2 ^ (64 * n)) 0) * 2 ^ 64 + g ≡ T * 2 ^ 64 + g = ap (λ b. (T + cond b (2 ^ (64 * n)) 0) * 2 ^ 64 + g) cf ∙ omega in
+    let q0 : M < H * 2 ^ 64 * 2 ^ k =
+        let e : H * 2 ^ 64 * 2 ^ k ≡ 2 ^ (64 * n + 62 + k) =
+            ap (λ t. t * 2 ^ k) (sym (pow-add 2 (64 * n - 2) 64) ∙ ap (λ t. 2 ^ t) {y = 64 * n + 62} (omega n1)) ∙ sym (pow-add 2 (64 * n + 62) k) in
+        let f : 2 ^ (64 * m) * 2 ^ 64 ≡ 2 ^ (64 * m + 64) = sym (pow-add 2 (64 * m) 64) in
+        omega (e, f, yl, two-pow-le-two-pow (64 * m + 64) (64 * n + 62 + k) (omega (ke, mn, k65))) in
+    let ql : Q < H * 2 ^ 64 = (div-lt_iff_lt-mul {k = 2 ^ k} {x = M} {y = H * 2 ^ 64} (two-pow-pos k)).1 q0 in
+    let one : cond st 1 0 ≤ 1 = omega (ap {B = ℕ} (λ b. cond b 1 0) s) in
+    elim (split add) [
+      inl a ↦ omega (xl, h1, gl, c0, te, ap (λ b. cond b (X * 2 ^ 64 + Q) (X * 2 ^ 64 - Q - cond st 1 0)) a)
+    | inr a ↦ omega (xl, h1, gl, c0, ql, one, te, ap (λ b. cond b (X * 2 ^ 64 + Q) (X * 2 ^ 64 - Q - cond st 1 0)) a)
+    ]
+
+-- At most one bit was lost if `T` has all but one.
+one-lost : (T n z : ℕ) → 1 ≤ n → 2 ^ (64 * n - 2) ≤ T → T * 2 ^ z < 2 ^ (64 * n) → z ≤ 1
+one-lost T n z n1 lo hi =
+    let c : (z ≤ 1) ⊎ (2 ≤ z) = omega in
+    elim c [
+      inl ok ↦ ok
+    | inr big ↦
+        let e : 2 ^ (64 * n) ≡ 2 ^ (64 * n - 2) * 4 = ap (λ t. 2 ^ t) {x = 64 * n} {y = 64 * n - 2 + 2} (omega n1) ∙ pow-add 2 (64 * n - 2) 2 in
+        absurd (omega (mul-le-mul_left T (two-pow-le-two-pow 2 z big), hi, e, lo))
+    ]
+
+abbrev Shape : (sign : Bool) (V N B : ℕ) (w e : ℤ) → Type 0
+Shape sign V N B w e =
+    (n : ℕ) × (j : ℕ) × (lo : ℕ) × (v : ℤ) × (lo < 2 ^ j) × (N ≡ n + cond (not (eqb lo 0) && eqb (n % 2) 0) 1 0)
+      × (signed sign (nat V *ℚ pow2 w) ≡ signed sign (nat (n * 2 ^ j + lo) *ℚ pow2 v)) × (v +ℤ pos (j + B) ≡ e)
+
+-- Whole exponents.
+back-up : (a : ℤ) (L C : ℕ) → (a -ℤ pos L) +ℤ pos (L + C) ≡ a +ℤ pos C
+back-up a L C =
+    let t = a -ℤ pos L in
+    eq_of_parts _ _ (omega (positive_part-add a (neg_ℤ (pos L)), negative_part-add a (neg_ℤ (pos L)), positive_part-neg (pos L), negative_part-neg (pos L),
+        positive_part-add t (pos (L + C)), negative_part-add t (pos (L + C)), positive_part-add a (pos C), negative_part-add a (pos C)))
+
+back-down : (a : ℤ) (L z J : ℕ) → J + z ≡ L → (a -ℤ pos L) +ℤ pos J ≡ a -ℤ pos z
+back-down a L z J h =
+    let t = a -ℤ pos L in
+    eq_of_parts _ _ (omega (positive_part-add a (neg_ℤ (pos L)), negative_part-add a (neg_ℤ (pos L)), positive_part-neg (pos L), negative_part-neg (pos L),
+        positive_part-add t (pos J), negative_part-add t (pos J), positive_part-add a (neg_ℤ (pos z)), negative_part-add a (neg_ℤ (pos z)),
+        positive_part-neg (pos z), negative_part-neg (pos z), h))
+
+-- `z` less, `u` more, in either order.
+swap-parts : (a : ℤ) (z u : ℕ) → (a -ℤ pos z) +ℤ pos u ≡ (a +ℤ pos u) -ℤ pos z
+swap-parts a z u =
+    let t = a -ℤ pos z in
+    let r = a +ℤ pos u in
+    eq_of_parts _ _ (omega (positive_part-add a (neg_ℤ (pos z)), negative_part-add a (neg_ℤ (pos z)), positive_part-neg (pos z), negative_part-neg (pos z),
+        positive_part-add t (pos u), negative_part-add t (pos u), positive_part-add a (pos u), negative_part-add a (pos u),
+        positive_part-add r (neg_ℤ (pos z)), negative_part-add r (neg_ℤ (pos z))))
+
+minus-zero : (a : ℤ) → a -ℤ pos 0 ≡ a
+minus-zero a = eq_of_parts _ _ (omega (positive_part-add a (neg_ℤ (pos 0)), negative_part-add a (neg_ℤ (pos 0)), positive_part-neg (pos 0), negative_part-neg (pos 0)))
+
+plus-zero : (a : ℤ) → a +ℤ pos 0 ≡ a
+plus-zero a = eq_of_parts _ _ (omega (positive_part-add a (pos 0), negative_part-add a (pos 0)))
+
+-- Halved: the bit that goes joins the part below.
+shape-carry : (sign : Bool) (S g N nn k lo : ℕ) (st : Bool) (eb : ℤ) → lo < 2 ^ k → st ≡ not (eqb lo 0) → S % 2 ≡ g % 2
+    → N ≡ S / 2 + cond ((st || not (eqb (g % 2) 0)) && eqb (S / 2 % 2) 0) 1 0
+    → Shape sign (S * 2 ^ k + lo) N (64 * nn + 64) (eb -ℤ pos (64 * nn + k + 64)) (eb +ℤ pos 1)
+shape-carry sign S g N nn k lo st eb ll se par ne =
+    let D = 2 ^ k in
+    let r = S % 2 in
+    let D2 : 2 ^ (k + 1) ≡ 2 * D = pow-add 2 k 1 ∙ omega in
+    let r1 : r ≤ 1 = omega in
+    let rD : r * D ≤ 1 * D = mul-le-mul_right D r1 in
+    let dm : S ≡ S / 2 * 2 + r = omega in
+    let ve : S * D + lo ≡ S / 2 * 2 ^ (k + 1) + (r * D + lo) =
+        omega (ap (λ t. t * D) dm, add-mul (S / 2 * 2) r D, mul_assoc (S / 2) 2 D, ap (λ t. S / 2 * t) D2) in
+    let Dp = two-pow-pos k in
+    let flag : (st || not (eqb (g % 2) 0)) ≡ not (eqb (r * D + lo) 0) =
+        let cs : (r ≡ 0) ⊎ (r ≡ 1) = omega in
+        elim cs [
+          inl z ↦
+            let e : r * D + lo ≡ lo = ap (λ t. t * D + lo) z ∙ omega in
+            let gz : g % 2 ≡ 0 = sym par ∙ z in
+            grind only (se, e, gz)
+        | inr o ↦
+            let e : r * D + lo ≢ 0 = λ h. omega (h, ap (λ t. t * D) o, Dp) in
+            let go : g % 2 ≢ 0 = λ h. omega (h, par, o) in
+            grind only (e, go)
+        ] in
+    let ex : k + 1 + (64 * nn + 64) ≡ 64 * nn + k + 64 + 1 = omega in
+    ( S / 2, k + 1, r * D + lo, eb -ℤ pos (64 * nn + k + 64)
+    , omega (rD, ll, D2)
+    , ne ∙ ap (λ b. S / 2 + cond (b && eqb (S / 2 % 2) 0) 1 0) flag
+    , ap (λ t. signed sign (nat t *ℚ pow2 (eb -ℤ pos (64 * nn + k + 64)))) ve
+    , ap (λ t. (eb -ℤ pos (64 * nn + k + 64)) +ℤ pos t) ex ∙ back-up eb (64 * nn + k + 64) 1 )
+
+-- Shifted up by `z`, by at most one if something lies below.
+shape-shift : (sign : Bool) (S N nn k lo z : ℕ) (st : Bool) (eb : ℤ) → lo < 2 ^ k → st ≡ not (eqb lo 0) → (st ≡ true → z ≤ 1)
+    → N ≡ S * 2 ^ z + cond (st && eqb (S * 2 ^ z % 2) 0) 1 0
+    → Shape sign (S * 2 ^ k + lo) N (64 * nn + 64) (eb -ℤ pos (64 * nn + k + 64)) (eb -ℤ pos z)
+shape-shift sign S N nn k lo z st eb ll se near ne =
+    let D = 2 ^ k in
+    let Z = 2 ^ z in
+    let L = 64 * nn + k + 64 in
+    let v = eb -ℤ pos (L + z) in
+    let up : signed sign (nat (S * D + lo) *ℚ pow2 (eb -ℤ pos L)) ≡ signed sign (nat ((S * D + lo) * Z) *ℚ pow2 v) =
+        ap (signed sign) (rescale (S * D + lo) L (L + z) eb omega ∙ ap (λ t. nat ((S * D + lo) * 2 ^ t) *ℚ pow2 v) {x = L + z - L} {y = z} omega) in
+    let sw : S * D * Z ≡ S * Z * D = mul_assoc S D Z ∙ ap (λ t. S * t) (mul_comm D Z) ∙ sym (mul_assoc S Z D) in
+    let full : (S * D + lo) * Z ≡ S * Z * D + lo * Z = add-mul (S * D) lo Z ∙ ap (λ t. t + lo * Z) sw in
+    let ex : (v +ℤ pos (k + (64 * nn + 64))) ≡ eb -ℤ pos z = back-down eb (L + z) z (k + (64 * nn + 64)) omega in
+    elim (split st) [
+      inr s ↦
+        let lz : lo ≡ 0 = (eqb-eq-true_iff lo 0).0 (grind only (s, se)) in
+        ( S * Z, k, 0, v, two-pow-pos k
+        , ne ∙ ap (λ b. S * Z + cond (b && eqb (S * Z % 2) 0) 1 0) s
+        , up ∙ ap (λ t. signed sign (nat t *ℚ pow2 v)) (full ∙ ap (λ t. S * Z * D + t * Z) lz ∙ omega)
+        , ex )
+    | inl s ↦
+        let ln : lo ≢ 0 = (eqb-eq-false_iff lo 0).0 (grind only (s, se)) in
+        let nf : not (eqb lo 0) ≡ true = sym se ∙ s in
+        let zc : (z ≡ 0) ⊎ (z ≡ 1) = omega (near s) in
+        elim zc [
+          inl z0 ↦
+            let one : Z ≡ 1 = ap (λ t. 2 ^ t) z0 in
+            let lo1 : lo * Z ≡ lo = ap (λ t. lo * t) one ∙ omega in
+            ( S * Z, k, lo, v, ll
+            , ne ∙ ap (λ b. S * Z + cond (b && eqb (S * Z % 2) 0) 1 0) se
+            , up ∙ ap (λ t. signed sign (nat t *ℚ pow2 v)) (full ∙ ap (λ t. S * Z * D + t) lo1)
+            , ex )
+        | inr z1 ↦
+            let two : Z ≡ 2 = ap (λ t. 2 ^ t) z1 in
+            let even : S * Z % 2 ≡ 0 = ap (λ t. S * t % 2) two ∙ mul-mod_left S 2 in
+            let n1 : N ≡ S * Z + 1 = ne ∙ ap (λ t. S * Z + t) (ap {B = ℕ} (λ b. cond b 1 0) {y = true} (grind only (s, even))) in
+            let l2 : lo * Z ≡ lo * 2 = ap (λ t. lo * t) two in
+            let c : (lo * 2 < D) ⊎ (D ≤ lo * 2) = omega in
+            elim c [
+              inl small ↦
+                let nz : eqb (lo * 2) 0 ≡ false = grind only (ln) in
+                ( S * Z, k, lo * 2, v, small
+                , n1 ∙ sym (ap (λ t. S * Z + t) (ap {B = ℕ} (λ b. cond b 1 0) {y = true} (grind only (nz, even))))
+                , up ∙ ap (λ t. signed sign (nat t *ℚ pow2 v)) (full ∙ ap (λ t. S * Z * D + t) l2)
+                , ex )
+            | inr big ↦
+                let odd : (S * Z + 1) % 2 ≡ 1 = omega even in
+                ( S * Z + 1, k, lo * 2 - D, v, omega (big, ll)
+                , n1 ∙ sym (ap (λ t. S * Z + 1 + t) (ap {B = ℕ} (λ b. cond b 1 0) {y = false} (grind only (odd))) ∙ omega)
+                , up ∙ ap (λ t. signed sign (nat t *ℚ pow2 v)) (omega (full, l2, big, add-mul (S * Z) 1 D))
+                , ex )
+            ]
+        ]
+    ]
+
+raised : (E : ℤ) (c up : Bool) (eb : ℤ) (z : ℕ) → E ≡ eb +ℤ pos (cond c 1 0)
+    → ((eb +ℤ pos (cond c 1 0)) +ℤ pos (cond up 1 0)) -ℤ pos z ≡ cond up ((E -ℤ pos z) +ℤ pos 1) (E -ℤ pos z)
+raised E c true eb z e = ap (λ t. (t +ℤ pos 1) -ℤ pos z) (sym e) ∙ sym (swap-parts E z 1)
+raised E c false eb z e = ap (λ t. (t +ℤ pos 0) -ℤ pos z) (sym e) ∙ ap (λ t. t -ℤ pos z) (plus-zero E)
+
+-- ---- `sum_limbs`
+
+pub long_sum-sum_limbs-add_gap_in_place-c-requires-clause-fits {𝓁} : long_sum-sum_limbs-add_gap_in_place-c-requires-clause-fits-goal {𝓁}
+long_sum-sum_limbs-add_gap_in_place-c-requires-clause-fits known =
+    let a = known.args in
+    let X = value a.xs.old in
+    let Y = value a.ys.now in
+    let n = length a.xs.old in
+    let m = length a.ys.now in
+    let k = known.k.result in
+    let xal = limbs-of-items a.xs.old known.ranges.xs-items in
+    let yal = limbs-of-items a.ys.now known.ranges.ys-items in
+    let n1 : 1 ≤ n = omega (known.requires.limbs, known.requires.prec_pos) in
+    let ke : 64 * n + k ≡ a.d + 64 * m = omega (known.k.is, known.len.ensures.value, known.len-n.ensures.value, known.requires.reach) in
+    let near = long-near a.sign a.add a.pb a.pc X Y n m a.d k a.eb a.ec known.requires.b_limbs known.requires.c_limbs known.requires.order known.requires.gap ke
+        known.requires.larger in
+    let y1 : Y < 2 ^ (64 * n) = omega (value-lt a.ys.now yal, two-pow-le-two-pow (64 * m) (64 * n) (omega known.requires.shorter)) in
+    omega (div-le_self Y (2 ^ k), y1)
+
+pub long_sum-sum_limbs-add_gap_in_place-c-requires-clause-smaller {𝓁} : long_sum-sum_limbs-add_gap_in_place-c-requires-clause-smaller-goal {𝓁}
+long_sum-sum_limbs-add_gap_in_place-c-requires-clause-smaller known off =
+    let a = known.args in
+    let X = value a.xs.old in
+    let Y = value a.ys.now in
+    let n = length a.xs.old in
+    let m = length a.ys.now in
+    let k = known.k.result in
+    let xal = limbs-of-items a.xs.old known.ranges.xs-items in
+    let yal = limbs-of-items a.ys.now known.ranges.ys-items in
+    let n1 : 1 ≤ n = omega (known.requires.limbs, known.requires.prec_pos) in
+    let ke : 64 * n + k ≡ a.d + 64 * m = omega (known.k.is, known.len.ensures.value, known.len-n.ensures.value, known.requires.reach) in
+    let near = long-near a.sign a.add a.pb a.pc X Y n m a.d k a.eb a.ec known.requires.b_limbs known.requires.c_limbs known.requires.order known.requires.gap ke
+        known.requires.larger in
+    let e : X * 2 ^ 64 * 2 ^ k ≡ X * 2 ^ k * 2 ^ 64 = mul_assoc X (2 ^ 64) (2 ^ k) ∙ ap (λ t. X * t) (mul_comm (2 ^ 64) (2 ^ k)) ∙ sym (mul_assoc X (2 ^ k) (2 ^ 64)) in
+    omega (near.0 off, e)
+
+pub long_sum-sum_limbs-normalize_in_place-z-requires-clause-top {𝓁} : long_sum-sum_limbs-normalize_in_place-z-requires-clause-top-goal {𝓁}
+long_sum-sum_limbs-normalize_in_place-z-requires-clause-top known off =
+    let xs = known.borrow-add_gap_in_place.new in
+    let n1 : 1 ≤ length xs = omega (known.borrow-add_gap_in_place.length, known.requires.limbs, known.requires.prec_pos) in
+    elim known.not-then-not-c.branch [
+      inl w ↦ absurd (cc (off, w.if-not-c.is))
+    | inr w ↦
+        let li : known.len-n.result - 1 ≡ length xs - 1 = ap (λ t. t - 1) (known.len-n.ensures.value ∙ sym known.borrow-add_gap_in_place.length) in
+        let at : get_or xs (length xs - 1) 0 ≡ w.element-xs.value =
+            cc (get_elem?-eq-get_or xs 0 {n = length xs - 1} (omega n1), w.element-xs.is, ap (λ t. get_elem? xs t) li) in
+        λ z. w.if-xs-eq0.is (sym at ∙ z)
+    ]
+
+pub long_sum-sum_limbs-returns-then-xs-eq0-clause-cancelled {𝓁} : long_sum-sum_limbs-returns-then-xs-eq0-clause-cancelled-goal {𝓁}
+long_sum-sum_limbs-returns-then-xs-eq0-clause-cancelled known _ =
+    let a = known.args in
+    let X = value a.xs.old in
+    let Y = value a.ys.now in
+    let n = length a.xs.old in
+    let m = length a.ys.now in
+    let k = known.k.result in
+    let xal = limbs-of-items a.xs.old known.ranges.xs-items in
+    let yal = limbs-of-items a.ys.now known.ranges.ys-items in
+    let n1 : 1 ≤ n = omega (known.requires.limbs, known.requires.prec_pos) in
+    let ke : 64 * n + k ≡ a.d + 64 * m = omega (known.k.is, known.len.ensures.value, known.len-n.ensures.value, known.requires.reach) in
+    let near = long-near a.sign a.add a.pb a.pc X Y n m a.d k a.eb a.ec known.requires.b_limbs known.requires.c_limbs known.requires.order known.requires.gap ke
+        known.requires.larger in
+    let G = known.add_gap_in_place-c in
+    let c = G.result.0 in
+    let g = G.result.1 in
+    let st = G.result.2 in
+    let T = value known.borrow-add_gap_in_place.new in
+    let W = 2 ^ (64 * n) in
+    let S = (T + cond c W 0) * 2 ^ 64 + g in
+    let sp = long-split a.add (X * 2 ^ 64) (Y * 2 ^ 64) k S st G.ensures.value G.ensures.sticky near.0 in
+    let lo = sp.0 in
+    let V = cond a.add (X * 2 ^ 64 * 2 ^ k + Y * 2 ^ 64) (X * 2 ^ 64 * 2 ^ k - Y * 2 ^ 64) in
+    let xl : 2 ^ (64 * n - 1) ≤ X = subst (λ t. 2 ^ (t - 1) ≤ X) known.requires.b_limbs known.requires.b_aligned.1 in
+    let high : st ≡ true → c ≡ false → 2 ^ (64 * n - 2) ≤ T =
+        sticky-high a.add X Y n m a.d k T g st c n1 known.requires.shorter ke xl (value-lt a.ys.now yal) G.range-field-1 G.ensures.value G.ensures.sticky in
+    let ys = known.borrow-add_gap_in_place.new in
+    let i = n - 1 in
+    let zn : length ys ≡ suc i = known.borrow-add_gap_in_place.length ∙ omega n1 in
+    let li : known.len-n.result - 1 ≡ i = ap (λ t. t - 1) known.len-n.ensures.value in
+    let at : get_or ys i 0 ≡ 0 =
+        cc (get_elem?-eq-get_or ys 0 {n = i} (omega zn), known.element-xs.is, ap (λ t. get_elem? ys t) li, known.if-xs-eq0.is) in
+    let whole : T ≡ value (take i ys) + 2 ^ (64 * i) * get_or ys i 0 = ap value (sym (take_of_length-le ys {i = suc i} (omega zn))) ∙ value-take-suc i ys in
+    let small : T < 2 ^ (64 * i) =
+        omega (whole, ap (λ t. 2 ^ (64 * i) * t) at, value-take-lt i ys (limbs-of-items ys known.ranges-returned-xs.xs-items)) in
+    let cf = known.if-not-c.is in
+    let quiet : lo ≡ 0 = elim (split st) [
+        inl s ↦ absurd (omega (high s cf, small, two-pow-le-two-pow (64 * i) (64 * n - 2) (omega n1)))
+      | inr s ↦ (eqb-eq-true_iff lo 0).0 (grind only (s, sp.2))
+      ] in
+    let xn : value a.xs.new ≡ T = ap value known.end-xs in
+    let R = T * 2 ^ 64 + g in
+    let sr : S ≡ R = ap (λ b. (T + cond b W 0) * 2 ^ 64 + g) cf ∙ omega in
+    let ve : V ≡ R * 2 ^ k = sym sp.3 ∙ ap (λ t. S * 2 ^ k + t) quiet ∙ ap (λ t. t * 2 ^ k + 0) sr ∙ omega in
+    let xp : 1 ≤ X = omega (xl, two-pow-pos (64 * n - 1)) in
+    let x64 : 1 ≤ X * 2 ^ 64 = omega xp in
+    let big : 1 ≤ X * 2 ^ 64 * 2 ^ k = omega (mul-le-mul_right (2 ^ k) x64, two-pow-pos k) in
+    let vp : 0 < V = elim (split a.add) [
+        inl t ↦ omega (big, ap (λ b. cond b (X * 2 ^ 64 * 2 ^ k + Y * 2 ^ 64) (X * 2 ^ 64 * 2 ^ k - Y * 2 ^ 64)) t)
+      | inr f ↦ omega (near.0 f, ap (λ b. cond b (X * 2 ^ 64 * 2 ^ k + Y * 2 ^ 64) (X * 2 ^ 64 * 2 ^ k - Y * 2 ^ 64)) f)
+      ] in
+    let rc : (R ≡ 0) ⊎ (0 < R) = omega in
+    let rp : 0 < R = elim rc [ inl z ↦ absurd (omega (vp, ve, ap (λ t. t * 2 ^ k) z)) | inr p ↦ p ] in
+    let L = 64 * n + k + 64 in
+    let sc : nat R *ℚ pow2 (a.eb -ℤ pos (64 * n + 64)) ≡ nat (R * 2 ^ k) *ℚ pow2 (a.eb -ℤ pos L) =
+        rescale R (64 * n + 64) L a.eb omega ∙ ap (λ t. nat (R * 2 ^ t) *ℚ pow2 (a.eb -ℤ pos L)) {x = L - (64 * n + 64)} {y = k} omega in
+    rw (xn) (rp, near.1 ∙ ap (λ t. signed a.sign (nat t *ℚ pow2 (a.eb -ℤ pos L))) ve ∙ sym (ap (signed a.sign) sc))
+
+pub long_sum-sum_limbs-round_limbs_in_place-up-requires-clause-exact {𝓁} : long_sum-sum_limbs-round_limbs_in_place-up-requires-clause-exact-goal {𝓁}
+long_sum-sum_limbs-round_limbs_in_place-up-requires-clause-exact known h =
+    let a = known.args in
+    let X = value a.xs.old in
+    let Y = value a.ys.now in
+    let n = length a.xs.old in
+    let m = length a.ys.now in
+    let k = known.k.result in
+    let xal = limbs-of-items a.xs.old known.ranges.xs-items in
+    let yal = limbs-of-items a.ys.now known.ranges.ys-items in
+    let n1 : 1 ≤ n = omega (known.requires.limbs, known.requires.prec_pos) in
+    let ke : 64 * n + k ≡ a.d + 64 * m = omega (known.k.is, known.len.ensures.value, known.len-n.ensures.value, known.requires.reach) in
+    let near = long-near a.sign a.add a.pb a.pc X Y n m a.d k a.eb a.ec known.requires.b_limbs known.requires.c_limbs known.requires.order known.requires.gap ke
+        known.requires.larger in
+    let G = known.add_gap_in_place-c in
+    let c = G.result.0 in
+    let g = G.result.1 in
+    let st = G.result.2 in
+    let T = value known.borrow-add_gap_in_place.new in
+    let W = 2 ^ (64 * n) in
+    let S = (T + cond c W 0) * 2 ^ 64 + g in
+    let sp = long-split a.add (X * 2 ^ 64) (Y * 2 ^ 64) k S st G.ensures.value G.ensures.sticky near.0 in
+    let lo = sp.0 in
+    let V = cond a.add (X * 2 ^ 64 * 2 ^ k + Y * 2 ^ 64) (X * 2 ^ 64 * 2 ^ k - Y * 2 ^ 64) in
+    let xl : 2 ^ (64 * n - 1) ≤ X = subst (λ t. 2 ^ (t - 1) ≤ X) known.requires.b_limbs known.requires.b_aligned.1 in
+    let high : st ≡ true → c ≡ false → 2 ^ (64 * n - 2) ≤ T =
+        sticky-high a.add X Y n m a.d k T g st c n1 known.requires.shorter ke xl (value-lt a.ys.now yal) G.range-field-1 G.ensures.value G.ensures.sticky in
+    let Z = known.normalize_in_place-z in
+    let zn : length known.borrow-add_gap_in_place.new ≡ n = known.borrow-add_gap_in_place.length in
+    let N = value known.borrow-normalize_in_place.new * 2 ^ 64 + Z.result.1 in
+    let par : S % 2 ≡ g % 2 = omega in
+    let shape : Shape a.sign (S * 2 ^ k + lo) N (64 * n + 64) (a.eb -ℤ pos (64 * n + k + 64)) ((a.eb +ℤ pos (cond c 1 0)) -ℤ pos Z.result.0) = elim (split c) [
+        inl t ↦
+          let r = Z.ensures.carried t in
+          let sc : (T + 2 ^ (64 * length known.borrow-add_gap_in_place.new)) * 2 ^ 64 + g ≡ S =
+              ap (λ x. (T + 2 ^ (64 * x)) * 2 ^ 64 + g) zn ∙ ap (λ b. (T + cond b W 0) * 2 ^ 64 + g) (sym t) in
+          let ne = r.1 ∙ ap (λ x. x / 2 + cond ((st || not (eqb (g % 2) 0)) && eqb (x / 2 % 2) 0) 1 0) sc in
+          subst (Shape a.sign (S * 2 ^ k + lo) N (64 * n + 64) (a.eb -ℤ pos (64 * n + k + 64)))
+            (ap (λ b. a.eb +ℤ pos (cond b 1 0)) (sym t) ∙ sym (minus-zero (a.eb +ℤ pos (cond c 1 0))) ∙ ap (λ x. (a.eb +ℤ pos (cond c 1 0)) -ℤ pos x) (sym r.0))
+            (shape-carry a.sign S g N n k lo st a.eb sp.1 sp.2 par ne)
+      | inr f ↦
+          let r = Z.ensures.shifted f in
+          let sc : T * 2 ^ 64 + g ≡ S = ap (λ t. t * 2 ^ 64 + g) omega ∙ ap (λ b. (T + cond b W 0) * 2 ^ 64 + g) (sym f) in
+          let zl : T * 2 ^ Z.result.0 < W = subst (λ x. T * 2 ^ Z.result.0 < 2 ^ (64 * x)) zn r.1 in
+          let ne = r.0 ∙ ap (λ x. x * 2 ^ Z.result.0 + cond (st && eqb (x * 2 ^ Z.result.0 % 2) 0) 1 0) sc in
+          subst (Shape a.sign (S * 2 ^ k + lo) N (64 * n + 64) (a.eb -ℤ pos (64 * n + k + 64)))
+            (ap (λ x. x -ℤ pos Z.result.0) (sym (plus-zero a.eb) ∙ ap (λ b. a.eb +ℤ pos (cond b 1 0)) (sym f)))
+            (shape-shift a.sign S N n k lo Z.result.0 st a.eb sp.1 sp.2 (λ s. one-lost T n Z.result.0 n1 (high s f) zl) ne)
+      ] in
+    let V-is = near.1 ∙ ap (λ t. signed a.sign (nat t *ℚ pow2 (a.eb -ℤ pos (64 * n + k + 64)))) (sym sp.3) ∙ shape.6 in
+    (shape.0, shape.1, shape.2, shape.3, shape.4, shape.5, subst (λ q. is-float {R = ℝ} a.prec (fin (rat q))) V-is (known.requires.exact h))
+
+pub long_sum-sum_limbs-returns-clause-rounds {𝓁} : long_sum-sum_limbs-returns-clause-rounds-goal {𝓁}
+long_sum-sum_limbs-returns-clause-rounds known e o re =
+    let a = known.args in
+    let X = value a.xs.old in
+    let Y = value a.ys.now in
+    let n = length a.xs.old in
+    let m = length a.ys.now in
+    let k = known.k.result in
+    let xal = limbs-of-items a.xs.old known.ranges.xs-items in
+    let yal = limbs-of-items a.ys.now known.ranges.ys-items in
+    let n1 : 1 ≤ n = omega (known.requires.limbs, known.requires.prec_pos) in
+    let ke : 64 * n + k ≡ a.d + 64 * m = omega (known.k.is, known.len.ensures.value, known.len-n.ensures.value, known.requires.reach) in
+    let near = long-near a.sign a.add a.pb a.pc X Y n m a.d k a.eb a.ec known.requires.b_limbs known.requires.c_limbs known.requires.order known.requires.gap ke
+        known.requires.larger in
+    let G = known.add_gap_in_place-c in
+    let c = G.result.0 in
+    let g = G.result.1 in
+    let st = G.result.2 in
+    let T = value known.borrow-add_gap_in_place.new in
+    let W = 2 ^ (64 * n) in
+    let S = (T + cond c W 0) * 2 ^ 64 + g in
+    let sp = long-split a.add (X * 2 ^ 64) (Y * 2 ^ 64) k S st G.ensures.value G.ensures.sticky near.0 in
+    let lo = sp.0 in
+    let V = cond a.add (X * 2 ^ 64 * 2 ^ k + Y * 2 ^ 64) (X * 2 ^ 64 * 2 ^ k - Y * 2 ^ 64) in
+    let xl : 2 ^ (64 * n - 1) ≤ X = subst (λ t. 2 ^ (t - 1) ≤ X) known.requires.b_limbs known.requires.b_aligned.1 in
+    let high : st ≡ true → c ≡ false → 2 ^ (64 * n - 2) ≤ T =
+        sticky-high a.add X Y n m a.d k T g st c n1 known.requires.shorter ke xl (value-lt a.ys.now yal) G.range-field-1 G.ensures.value G.ensures.sticky in
+    let Z = known.normalize_in_place-z in
+    let zn : length known.borrow-add_gap_in_place.new ≡ n = known.borrow-add_gap_in_place.length in
+    let N = value known.borrow-normalize_in_place.new * 2 ^ 64 + Z.result.1 in
+    let par : S % 2 ≡ g % 2 = omega in
+    let shape : Shape a.sign (S * 2 ^ k + lo) N (64 * n + 64) (a.eb -ℤ pos (64 * n + k + 64)) ((a.eb +ℤ pos (cond c 1 0)) -ℤ pos Z.result.0) = elim (split c) [
+        inl t ↦
+          let r = Z.ensures.carried t in
+          let sc : (T + 2 ^ (64 * length known.borrow-add_gap_in_place.new)) * 2 ^ 64 + g ≡ S =
+              ap (λ x. (T + 2 ^ (64 * x)) * 2 ^ 64 + g) zn ∙ ap (λ b. (T + cond b W 0) * 2 ^ 64 + g) (sym t) in
+          let ne = r.1 ∙ ap (λ x. x / 2 + cond ((st || not (eqb (g % 2) 0)) && eqb (x / 2 % 2) 0) 1 0) sc in
+          subst (Shape a.sign (S * 2 ^ k + lo) N (64 * n + 64) (a.eb -ℤ pos (64 * n + k + 64)))
+            (ap (λ b. a.eb +ℤ pos (cond b 1 0)) (sym t) ∙ sym (minus-zero (a.eb +ℤ pos (cond c 1 0))) ∙ ap (λ x. (a.eb +ℤ pos (cond c 1 0)) -ℤ pos x) (sym r.0))
+            (shape-carry a.sign S g N n k lo st a.eb sp.1 sp.2 par ne)
+      | inr f ↦
+          let r = Z.ensures.shifted f in
+          let sc : T * 2 ^ 64 + g ≡ S = ap (λ t. t * 2 ^ 64 + g) omega ∙ ap (λ b. (T + cond b W 0) * 2 ^ 64 + g) (sym f) in
+          let zl : T * 2 ^ Z.result.0 < W = subst (λ x. T * 2 ^ Z.result.0 < 2 ^ (64 * x)) zn r.1 in
+          let ne = r.0 ∙ ap (λ x. x * 2 ^ Z.result.0 + cond (st && eqb (x * 2 ^ Z.result.0 % 2) 0) 1 0) sc in
+          subst (Shape a.sign (S * 2 ^ k + lo) N (64 * n + 64) (a.eb -ℤ pos (64 * n + k + 64)))
+            (ap (λ x. x -ℤ pos Z.result.0) (sym (plus-zero a.eb) ∙ ap (λ b. a.eb +ℤ pos (cond b 1 0)) (sym f)))
+            (shape-shift a.sign S N n k lo Z.result.0 st a.eb sp.1 sp.2 (λ s. one-lost T n Z.result.0 n1 (high s f) zl) ne)
+      ] in
+    let V-is = near.1 ∙ ap (λ t. signed a.sign (nat t *ℚ pow2 (a.eb -ℤ pos (64 * n + k + 64)))) (sym sp.3) ∙ shape.6 in
+    let U = known.round_limbs_in_place-up in
+    let up = U.result.0 in
+    let nn : length known.borrow-normalize_in_place.new ≡ n = known.borrow-normalize_in_place.length ∙ zn in
+    let E = (a.eb +ℤ pos (cond c 1 0)) -ℤ pos Z.result.0 in
+    let M = value known.borrow-round_limbs_in_place.new in
+    let base = U.ensures.rounds shape.0 shape.1 shape.2 shape.3 shape.4 shape.5 in
+    let at : shape.3 +ℤ pos (shape.1 + (64 * length known.borrow-normalize_in_place.new + 64)) ≡ E =
+        ap (λ t. shape.3 +ℤ pos (shape.1 + (64 * t + 64))) nn ∙ shape.7 in
+    let pr = some-inj _ _ (sym re) in
+    let ee : e ≡ cond up (E +ℤ pos 1) E =
+        ap (λ t. t.0) pr ∙ known.e.is ∙ raised (a.eb +ℤ pos (cond c 1 0)) c up a.eb Z.result.0 refl in
+    let oe : o ≡ U.result.1 = ap (λ t. t.1) pr in
+    let xn : value a.xs.new ≡ M = ap value known.end-xs in
+    rw (xn, ee, oe, V-is) (U.ensures.aligned, rw at at base)
+
+-- ---- `add_magnitudes_in_place`
+
+last-bit : (E : ℤ) (up : Bool) → E +ℤ pos (cond up 1 0) ≡ cond up (E +ℤ pos 1) E
+last-bit E true = refl
+last-bit E false = plus-zero E
+
+width-limbs : (p : ℕ) → width p ≡ 64 * limbs_of p
+unfolding width limbs_of
+width-limbs p = omega
+
+-- Limbs that reach the top one have it.
+top-limb : (xs : List ℕ) → AreLimbs xs → 1 ≤ length xs → 2 ^ (64 * length xs - 1) ≤ value xs → get_or xs (length xs - 1) 0 ≢ 0
+top-limb xs fits n1 lo z =
+    let i = length xs - 1 in
+    let whole : value xs ≡ value (take i xs) + 2 ^ (64 * i) * get_or xs i 0 =
+        ap value (sym (take_of_length-le xs {i = suc i} (omega n1))) ∙ value-take-suc i xs in
+    omega (whole, ap (λ t. 2 ^ (64 * i) * t) z, value-take-lt i xs fits, lo, two-pow-le-two-pow (64 * i) (64 * length xs - 1) (omega n1))
+
+-- No number of one word is as wide.
+not-small : (x p : ℕ) → x < 2 ^ 64 → Aligned p x → 65 ≤ width p → ⊥
+not-small x p xl al wide = absurd (omega (word-width p x al xl, wide))
+
+pub long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-b_limbs {𝓁} : long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-b_limbs-goal {𝓁}
+long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-b_limbs known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    sym lb
+
+pub long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-c_limbs {𝓁} : long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-c_limbs-goal {𝓁}
+long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-c_limbs known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    let cx : cs ≡ known.deref-ys.result.now = grind_qf only (known.deref-ys.ensures.value) in
+    let cv : value cs ≡ a.mc.now = sym (known.in-Large.is) in
+    let lc : 64 * length known.deref-ys.result.now ≡ width a.pc =
+        ap (λ t. 64 * length t) (sym cx) ∙ ap (λ t. 64 * t) (large-count cs a.mc.now a.pc (limbs-of-items cs known.ranges-limbs.limbs-facts.1) known.invariant_of-mc.trimmed cv known.requires.c_aligned)
+          ∙ sym (width-limbs a.pc) in
+    sym lc
+
+pub long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-limbs {𝓁} : long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-limbs-goal {𝓁}
+long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-limbs known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    omega (lb, known.requires.b_limbs, width-is a.prec)
+
+pub long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-shorter {𝓁} : long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-shorter-goal {𝓁}
+long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-shorter known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    let cx : cs ≡ known.deref-ys.result.now = grind_qf only (known.deref-ys.ensures.value) in
+    let cv : value cs ≡ a.mc.now = sym (known.in-Large.is) in
+    let lc : 64 * length known.deref-ys.result.now ≡ width a.pc =
+        ap (λ t. 64 * length t) (sym cx) ∙ ap (λ t. 64 * t) (large-count cs a.mc.now a.pc (limbs-of-items cs known.ranges-limbs.limbs-facts.1) known.invariant_of-mc.trimmed cv known.requires.c_aligned)
+          ∙ sym (width-limbs a.pc) in
+    omega (lb, lc, known.requires.shorter)
+
+pub long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-reach {𝓁} : long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-reach-goal {𝓁}
+long_sum-add_magnitudes_in_place-sum_limbs-g-requires-clause-reach known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    let cx : cs ≡ known.deref-ys.result.now = grind_qf only (known.deref-ys.ensures.value) in
+    let cv : value cs ≡ a.mc.now = sym (known.in-Large.is) in
+    let lc : 64 * length known.deref-ys.result.now ≡ width a.pc =
+        ap (λ t. 64 * length t) (sym cx) ∙ ap (λ t. 64 * t) (large-count cs a.mc.now a.pc (limbs-of-items cs known.ranges-limbs.limbs-facts.1) known.invariant_of-mc.trimmed cv known.requires.c_aligned)
+          ∙ sym (width-limbs a.pc) in
+    omega (lb, lc, known.requires.reach)
+
+pub long_sum-add_magnitudes_in_place-invariant_of-mb {𝓁} : long_sum-add_magnitudes_in_place-invariant_of-mb-goal {𝓁}
+long_sum-add_magnitudes_in_place-invariant_of-mb known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    let ys = known.borrow-sum_limbs.new in
+    let nn : length ys ≡ length xs0 = known.borrow-sum_limbs.length in
+    let long : 2 ≤ length xs0 = subst (λ t. 2 ≤ length t) bx known.invariant_of-mb.long in
+    let zs = known.borrow-limbs.new in
+    let e : zs ≡ ys = grind_qf only (known.deref_mut-xs.ensures.after, known.end-xs) in
+    let r = known.sum_limbs-g.ensures.rounds known.in-Some.field-0.0 known.in-Some.field-0.1 known.in-Some.is in
+    let w : 64 * length ys ≡ width a.prec = omega (nn, lb, known.requires.b_limbs) in
+    let lo : 2 ^ (64 * length ys - 1) ≤ value ys = subst (λ t. 2 ^ (t - 1) ≤ value ys) (sym w) r.0.1 in
+    rw (e) (record {
+      long = omega (nn, long);
+      trimmed = top-limb ys (limbs-of-items ys known.ranges-returned-xs.xs-items) (omega (nn, long)) lo;
+    })
+
+pub long_sum-add_magnitudes_in_place-integer_parts-bits-requires-clause-exact {𝓁} : long_sum-add_magnitudes_in_place-integer_parts-bits-requires-clause-exact-goal {𝓁}
+long_sum-add_magnitudes_in_place-integer_parts-bits-requires-clause-exact known h =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    let cx : cs ≡ known.deref-ys.result.now = grind_qf only (known.deref-ys.ensures.value) in
+    let cv : value cs ≡ a.mc.now = sym (known.in-Large.is) in
+    let lc : 64 * length known.deref-ys.result.now ≡ width a.pc =
+        ap (λ t. 64 * length t) (sym cx) ∙ ap (λ t. 64 * t) (large-count cs a.mc.now a.pc (limbs-of-items cs known.ranges-limbs.limbs-facts.1) known.invariant_of-mc.trimmed cv known.requires.c_aligned)
+          ∙ sym (width-limbs a.pc) in
+    let ys = known.borrow-sum_limbs.new in
+    let nn : length ys ≡ length xs0 = known.borrow-sum_limbs.length in
+    let long : 2 ≤ length xs0 = subst (λ t. 2 ≤ length t) bx known.invariant_of-mb.long in
+    let g = known.sum_limbs-g.result.0 in
+    let all : known.borrow-extend_from_slice.new ≡ g ∷ ys =
+        equal_appends known.extend_from_slice.ensures.value ∙ ap (λ t. t ++ ys) (known.push.ensures.value ∙ ap (λ t. t ++ [ g ]) known.with_capacity-all.ensures.value) in
+    let sv : known.from_owned_limbs_asc-s.result ≡ value ys * 2 ^ 64 + g = known.from_owned_limbs_asc-s.ensures.value ∙ ap value all ∙ omega in
+    let r = known.sum_limbs-g.ensures.cancelled known.in-None.is in
+    let bm : value xs0 ≡ a.mb.old = ap value (sym bx) ∙ bv in
+    let cm : value known.deref-ys.result.now ≡ a.mc.now = ap value (sym cx) ∙ cv in
+    let w = a.eb -ℤ pos (64 * length xs0 + 64) in
+    let vis : signed a.sign (combine a.add (magnitude a.eb a.pb a.mb.old) (magnitude a.ec a.pc a.mc.now)) ≡ signed a.sign (nat known.from_owned_limbs_asc-s.result *ℚ pow2 w) =
+        ap (λ t. signed a.sign (combine a.add (magnitude a.eb a.pb t) (magnitude a.ec a.pc a.mc.now))) (sym bm)
+          ∙ ap (λ t. signed a.sign (combine a.add (magnitude a.eb a.pb (value xs0)) (magnitude a.ec a.pc t))) (sym cm)
+          ∙ r.1 ∙ ap (λ t. signed a.sign (nat t *ℚ pow2 w)) (sym sv) in
+    (w, subst (λ q. is-float {R = ℝ} a.prec (fin (rat q))) vis (known.requires.exact h))
+
+pub long_sum-add_magnitudes_in_place-invariant_of-mb-in-Large {𝓁} : long_sum-add_magnitudes_in_place-invariant_of-mb-in-Large-goal {𝓁}
+long_sum-add_magnitudes_in_place-invariant_of-mb-in-Large known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    let ys = known.borrow-sum_limbs.new in
+    let nn : length ys ≡ length xs0 = known.borrow-sum_limbs.length in
+    let long : 2 ≤ length xs0 = subst (λ t. 2 ≤ length t) bx known.invariant_of-mb.long in
+    let i = known.len-n.result - 1 in
+    let zs = known.borrow-limbs.new in
+    let e : zs ≡ set ys i 1 = grind_qf only (known.deref_mut-xs.ensures.after, known.end-xs) in
+    let ie : i ≡ length ys - 1 = omega (known.len-n.ensures.value, nn) in
+    rw (e, ie) (record {
+      long = grind only (lengths, nn, long);
+      trimmed = grind only (elements, lengths, nn, long);
+    })
+
+pub long_sum-add_magnitudes_in_place-returns-in-Large-clause-rounds {𝓁} : long_sum-add_magnitudes_in_place-returns-in-Large-clause-rounds-goal {𝓁}
+long_sum-add_magnitudes_in_place-returns-in-Large-clause-rounds known =
+    let a = known.args in
+    let bs = known.in-Large-mb.limbs in
+    let cs = known.in-Large.limbs in
+    let xs0 = known.deref_mut-xs.result.old in
+    let bx : bs ≡ xs0 = grind_qf only (known.deref_mut-xs.ensures.before) in
+    let bv : value bs ≡ a.mb.old = sym (known.in-Large-mb.is) in
+    let lb : 64 * length xs0 ≡ width a.pb =
+        ap (λ t. 64 * length t) (sym bx) ∙ ap (λ t. 64 * t) (large-count bs a.mb.old a.pb (limbs-of-items bs known.ranges-limbs-2.limbs-facts.1) known.invariant_of-mb.trimmed bv known.requires.b_aligned)
+          ∙ sym (width-limbs a.pb) in
+    let cx : cs ≡ known.deref-ys.result.now = grind_qf only (known.deref-ys.ensures.value) in
+    let cv : value cs ≡ a.mc.now = sym (known.in-Large.is) in
+    let lc : 64 * length known.deref-ys.result.now ≡ width a.pc =
+        ap (λ t. 64 * length t) (sym cx) ∙ ap (λ t. 64 * t) (large-count cs a.mc.now a.pc (limbs-of-items cs known.ranges-limbs.limbs-facts.1) known.invariant_of-mc.trimmed cv known.requires.c_aligned)
+          ∙ sym (width-limbs a.pc) in
+    let ys = known.borrow-sum_limbs.new in
+    let nn : length ys ≡ length xs0 = known.borrow-sum_limbs.length in
+    let long : 2 ≤ length xs0 = subst (λ t. 2 ≤ length t) bx known.invariant_of-mb.long in
+    let g = known.sum_limbs-g.result.0 in
+    let all : known.borrow-extend_from_slice.new ≡ g ∷ ys =
+        equal_appends known.extend_from_slice.ensures.value ∙ ap (λ t. t ++ ys) (known.push.ensures.value ∙ ap (λ t. t ++ [ g ]) known.with_capacity-all.ensures.value) in
+    let sv : known.from_owned_limbs_asc-s.result ≡ value ys * 2 ^ 64 + g = known.from_owned_limbs_asc-s.ensures.value ∙ ap value all ∙ omega in
+    let r = known.sum_limbs-g.ensures.cancelled known.in-None.is in
+    let bm : value xs0 ≡ a.mb.old = ap value (sym bx) ∙ bv in
+    let cm : value known.deref-ys.result.now ≡ a.mc.now = ap value (sym cx) ∙ cv in
+    let w = a.eb -ℤ pos (64 * length xs0 + 64) in
+    let vis : signed a.sign (combine a.add (magnitude a.eb a.pb a.mb.old) (magnitude a.ec a.pc a.mc.now)) ≡ signed a.sign (nat known.from_owned_limbs_asc-s.result *ℚ pow2 w) =
+        ap (λ t. signed a.sign (combine a.add (magnitude a.eb a.pb t) (magnitude a.ec a.pc a.mc.now))) (sym bm)
+          ∙ ap (λ t. signed a.sign (combine a.add (magnitude a.eb a.pb (value xs0)) (magnitude a.ec a.pc t))) (sym cm)
+          ∙ r.1 ∙ ap (λ t. signed a.sign (nat t *ℚ pow2 w)) (sym sv) in
+    let I = known.integer_parts-bits in
+    let up = I.result.2 in
+    let base = I.ensures.rounds w in
+    let ln : known.len-n.result ≡ length xs0 = known.len-n.ensures.value in
+    let ee : known.e.result ≡ cond up ((w +ℤ pos I.result.0) +ℤ pos 1) (w +ℤ pos I.result.0) =
+        known.e.is ∙ ap (λ t. ((a.eb -ℤ pos (64 * t + 64)) +ℤ pos I.result.0) +ℤ pos (cond up 1 0)) ln ∙ last-bit (w +ℤ pos I.result.0) up in
+    rw (known.end-mb, ee, vis) base
+
+pub long_sum-add_magnitudes_in_place-returns-clause-rounds {𝓁} : long_sum-add_magnitudes_in_place-returns-clause-rounds-goal {𝓁}
+long_sum-add_magnitudes_in_place-returns-clause-rounds known =
+    let a = known.args in
+    let l = known.requires.long in
+    absurd (not-small known.in-Small-mb.field-0 a.pb known.ranges-w.w (subst (Aligned a.pb) known.in-Small-mb.is known.requires.b_aligned)
+      (omega (width-is a.pc, l, known.requires.shorter)))
+
+pub long_sum-add_magnitudes_in_place-returns-clause-aligned {𝓁} : long_sum-add_magnitudes_in_place-returns-clause-aligned-goal {𝓁}
+long_sum-add_magnitudes_in_place-returns-clause-aligned known =
+    let a = known.args in
+    let l = known.requires.long in
+    absurd (not-small known.in-Small-mb.field-0 a.pb known.ranges-w.w (subst (Aligned a.pb) known.in-Small-mb.is known.requires.b_aligned)
+      (omega (width-is a.pc, l, known.requires.shorter)))
+
+pub long_sum-add_magnitudes_in_place-returns-in-Small-clause-rounds {𝓁} : long_sum-add_magnitudes_in_place-returns-in-Small-clause-rounds-goal {𝓁}
+long_sum-add_magnitudes_in_place-returns-in-Small-clause-rounds known =
+    let a = known.args in
+    let l = known.requires.long in
+    absurd (not-small known.in-Small.field-0 a.pc known.ranges-w.w (subst (Aligned a.pc) known.in-Small.is known.requires.c_aligned) (omega (width-is a.pc, l)))
+
+pub long_sum-add_magnitudes_in_place-returns-in-Small-clause-aligned {𝓁} : long_sum-add_magnitudes_in_place-returns-in-Small-clause-aligned-goal {𝓁}
+long_sum-add_magnitudes_in_place-returns-in-Small-clause-aligned known =
+    let a = known.args in
+    let l = known.requires.long in
+    absurd (not-small known.in-Small.field-0 a.pc known.ranges-w.w (subst (Aligned a.pc) known.in-Small.is known.requires.c_aligned) (omega (width-is a.pc, l)))
+
+-- ---- `leads`
+
+pub long_sum-leads-returns-then-eb-ec {𝓁} : long_sum-leads-returns-then-eb-ec-goal {𝓁}
+long_sum-leads-returns-then-eb-ec known _ =
+    let a = known.args in
+    let A = magnitude a.eb a.pb a.mb.now in
+    let B = magnitude a.ec a.pc a.mc.now in
+    let gt = known.if-eb-ec.is in
+    (omega (gt.by_parts), λ _. q-less B A (q-antisymm B A ∙ ap reversed (mag-order a.eb a.ec a.pb a.pc a.mb.now a.mc.now Greater
+        known.requires.b_aligned known.requires.c_aligned (inl (gt, refl)))))
+
+pub long_sum-leads-returns {𝓁} : long_sum-leads-returns-goal {𝓁}
+long_sum-leads-returns known yes' =
+    let a = known.args in
+    let A = magnitude a.eb a.pb a.mb.now in
+    let B = magnitude a.ec a.pc a.mc.now in
+    elim known.match-cmp_significands.branch [
+      inl w ↦
+        (known.if-eb-ec-2.is, λ _. q-less B A (q-antisymm B A ∙ ap reversed (mag-order a.eb a.ec a.pb a.pc a.mb.now a.mc.now Greater
+          known.requires.b_aligned known.requires.c_aligned
+          (inr (known.if-eb-ec.is, inr (known.if-eb-ec-2.is, sym w.in-Greater.is ∙ known.cmp_significands.ensures.value))))))
+    | inr w ↦ absurd (cc (yes', w.value-is))
+    ]
+
+-- ---- `sum_long_into`
+
+-- The sum of two finite floats, each with its sign as it is or turned.
+sum-finite : (b c : FloatModel) (fb fc s t sb sc : Bool) (eb ec : ℤ) (pb pc mb mc : ℕ) → b ≡ F.finite sb eb pb mb → c ≡ F.finite sc ec pc mc
+    → s ≡ not (beq sb fb) → t ≡ not (beq sc fc)
+    → sum {R = ℝ} (flipped fb b) (flipped fc c) ≡ some (fin (rat (signed s (magnitude eb pb mb)) +ᵣ rat (signed t (magnitude ec pc mc))))
+sum-finite b c fb fc s t sb sc eb ec pb pc mb mc be ce se te =
+    ap (λ x. sum {R = ℝ} (flipped fb x) (flipped fc c)) be ∙ ap (λ x. sum {R = ℝ} (flipped fb (F.finite sb eb pb mb)) (flipped fc x)) ce
+      ∙ ap (λ x. sum {R = ℝ} x (flipped fc (F.finite sc ec pc mc))) (flip-fin fb sb eb pb mb ∙ ap (λ u. F.finite u eb pb mb) (sym se))
+      ∙ ap (λ x. sum {R = ℝ} (F.finite s eb pb mb) x) (flip-fin fc sc ec pc mc ∙ ap (λ u. F.finite u ec pc mc) (sym te))
+
+val-any : (s t : Bool) (A B : ℚ) → rat {R = ℝ} (signed s (combine (beq s t) A B)) ≡ rat (signed s A) +ᵣ rat (signed t B)
+val-any s t A B = elim (split (beq s t)) [
+      inl e ↦ ap (λ b. rat {R = ℝ} (signed s (combine b A B))) e ∙ val-same s t A B (beq-true s t e)
+    | inr e ↦ ap (λ b. rat {R = ℝ} (signed s (combine b A B))) e ∙ val-greater s t A B (beq-false s t e).0
+    ]
+
+pub long_sum-sum_long_into-add_magnitudes_in_place-e-requires-clause-exact {𝓁} : long_sum-sum_long_into-add_magnitudes_in_place-e-requires-clause-exact-goal {𝓁}
+long_sum-sum_long_into-add_magnitudes_in_place-e-requires-clause-exact known h =
+    let a = known.args in
+    let b = known.in-Finite-b in
+    let c = known.in-Finite in
+    let A = magnitude b.exponent b.precision b.significand in
+    let B = magnitude c.exponent c.precision c.significand in
+    let s = known.s.result in
+    let t = known.t.result in
+    let v = rat {R = ℝ} (signed s A) +ᵣ rat (signed t B) in
+    let qe : known.qb.result ≡ b.precision = known.qb.is in
+    let ce : known.qc.result ≡ c.precision = known.qc.is in
+    let sv = sum-finite a.b.old a.c.now a.fb a.fc s t b.sign c.sign b.exponent c.exponent b.precision c.precision b.significand c.significand
+        b.is c.is known.s.is known.t.is in
+    let vq : rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result b.significand) (magnitude c.exponent known.qc.result c.significand))) ≡ v =
+        ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent q b.significand) (magnitude c.exponent known.qc.result c.significand)))) qe
+          ∙ ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) A (magnitude c.exponent q c.significand)))) ce ∙ val-any s t A B in
+    let ex : allows_exact a.prec a.rm (some (fin v)) = subst (λ w. allows_exact a.prec a.rm w) sv known.requires.exact in
+    float-at a.prec _ _ vq (ex h).0
+
+pub long_sum-sum_long_into-returns-then-e-clause-rounds {𝓁} : long_sum-sum_long_into-returns-then-e-clause-rounds-goal {𝓁}
+long_sum-sum_long_into-returns-then-e-clause-rounds known zs o re =
+    let a = known.args in
+    let b = known.in-Finite-b in
+    let c = known.in-Finite in
+    let A = magnitude b.exponent b.precision b.significand in
+    let B = magnitude c.exponent c.precision c.significand in
+    let s = known.s.result in
+    let t = known.t.result in
+    let v = rat {R = ℝ} (signed s A) +ᵣ rat (signed t B) in
+    let qe : known.qb.result ≡ b.precision = known.qb.is in
+    let ce : known.qc.result ≡ c.precision = known.qc.is in
+    let sv = sum-finite a.b.old a.c.now a.fb a.fc s t b.sign c.sign b.exponent c.exponent b.precision c.precision b.significand c.significand
+        b.is c.is known.s.is known.t.is in
+    let vq : rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result b.significand) (magnitude c.exponent known.qc.result c.significand))) ≡ v =
+        ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent q b.significand) (magnitude c.exponent known.qc.result c.significand)))) qe
+          ∙ ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) A (magnitude c.exponent q c.significand)))) ce ∙ val-any s t A B in
+    let ex : allows_exact a.prec a.rm (some (fin v)) = subst (λ w. allows_exact a.prec a.rm w) sv known.requires.exact in
+    let G = known.add_magnitudes_in_place-e in
+    let e = G.result.0 in
+    let M = known.borrow-add_magnitudes_in_place.new in
+    let RN = move a.prec a.rm _ v (Big.finite s e a.prec M) G.result.1 vq G.ensures.rounds in
+    let oe : o ≡ G.result.1 = some-inj _ _ (sym re) in
+    let fe : (a.b.new, o) ≡ fit (Big.finite s e a.prec M) G.result.1 a.prec a.rm true =
+        rw (oe) (grind_qf only (known.end-b, known.end-sb, known.end-eb, known.end-pb, known.end-mb, known.if-e.is, known.if-e-then-e.is, known.s.is)) in
+    subst (λ w. FitsVal {R = ℝ} a.prec a.rm zs w (a.b.new, o)) (sym sv) (fits-finite a.prec a.rm zs v s e M G.result.1 _ RN G.ensures.aligned fe)
+
+pub long_sum-sum_long_into-from_rounded_parts-r-requires-clause-exact {𝓁} : long_sum-sum_long_into-from_rounded_parts-r-requires-clause-exact-goal {𝓁}
+long_sum-sum_long_into-from_rounded_parts-r-requires-clause-exact known h =
+    let a = known.args in
+    let b = known.in-Finite-b in
+    let c = known.in-Finite in
+    let A = magnitude b.exponent b.precision b.significand in
+    let B = magnitude c.exponent c.precision c.significand in
+    let s = known.s.result in
+    let t = known.t.result in
+    let v = rat {R = ℝ} (signed s A) +ᵣ rat (signed t B) in
+    let qe : known.qb.result ≡ b.precision = known.qb.is in
+    let ce : known.qc.result ≡ c.precision = known.qc.is in
+    let sv = sum-finite a.b.old a.c.now a.fb a.fc s t b.sign c.sign b.exponent c.exponent b.precision c.precision b.significand c.significand
+        b.is c.is known.s.is known.t.is in
+    let vq : rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result b.significand) (magnitude c.exponent known.qc.result c.significand))) ≡ v =
+        ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent q b.significand) (magnitude c.exponent known.qc.result c.significand)))) qe
+          ∙ ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) A (magnitude c.exponent q c.significand)))) ce ∙ val-any s t A B in
+    let ex : allows_exact a.prec a.rm (some (fin v)) = subst (λ w. allows_exact a.prec a.rm w) sv known.requires.exact in
+    let G = known.add_magnitudes_in_place-e in
+    let e = G.result.0 in
+    let M = known.borrow-add_magnitudes_in_place.new in
+    let RN = move a.prec a.rm _ v (Big.finite s e a.prec M) G.result.1 vq G.ensures.rounds in
+    rw (known.replace-m.ensures.value) (range-finite a.prec a.rm v s e M G.result.1 RN G.ensures.aligned ex h)
+
+pub long_sum-sum_long_into-returns-in-Finite-clause-rounds {𝓁} : long_sum-sum_long_into-returns-in-Finite-clause-rounds-goal {𝓁}
+long_sum-sum_long_into-returns-in-Finite-clause-rounds known zs o re =
+    let a = known.args in
+    let b = known.in-Finite-b in
+    let c = known.in-Finite in
+    let A = magnitude b.exponent b.precision b.significand in
+    let B = magnitude c.exponent c.precision c.significand in
+    let s = known.s.result in
+    let t = known.t.result in
+    let v = rat {R = ℝ} (signed s A) +ᵣ rat (signed t B) in
+    let qe : known.qb.result ≡ b.precision = known.qb.is in
+    let ce : known.qc.result ≡ c.precision = known.qc.is in
+    let sv = sum-finite a.b.old a.c.now a.fb a.fc s t b.sign c.sign b.exponent c.exponent b.precision c.precision b.significand c.significand
+        b.is c.is known.s.is known.t.is in
+    let vq : rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result b.significand) (magnitude c.exponent known.qc.result c.significand))) ≡ v =
+        ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent q b.significand) (magnitude c.exponent known.qc.result c.significand)))) qe
+          ∙ ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) A (magnitude c.exponent q c.significand)))) ce ∙ val-any s t A B in
+    let ex : allows_exact a.prec a.rm (some (fin v)) = subst (λ w. allows_exact a.prec a.rm w) sv known.requires.exact in
+    let G = known.add_magnitudes_in_place-e in
+    let e = G.result.0 in
+    let M = known.borrow-add_magnitudes_in_place.new in
+    let RN = move a.prec a.rm _ v (Big.finite s e a.prec M) G.result.1 vq G.ensures.rounds in
+    let oe : o ≡ known.from_rounded_parts-r.result.1 = some-inj _ _ (sym re) in
+    let fe : (a.b.new, o) ≡ fit (Big.finite s e a.prec M) G.result.1 a.prec a.rm true =
+        rw (known.end-b, oe) (known.from_rounded_parts-r.ensures.value ∙ ap (λ m. fit (Big.finite s e a.prec m) G.result.1 a.prec a.rm true) known.replace-m.ensures.value) in
+    subst (λ w. FitsVal {R = ℝ} a.prec a.rm zs w (a.b.new, o)) (sym sv) (fits-finite a.prec a.rm zs v s e M G.result.1 _ RN G.ensures.aligned fe)
+
+-- ---- `sum_long`
+
+pub long_sum-sum_long-add_magnitudes_in_place-e-requires-clause-exact {𝓁} : long_sum-sum_long-add_magnitudes_in_place-e-requires-clause-exact-goal {𝓁}
+long_sum-sum_long-add_magnitudes_in_place-e-requires-clause-exact known h =
+    let a = known.args in
+    let b = known.in-Finite-b in
+    let c = known.in-Finite in
+    let A = magnitude b.exponent b.precision b.significand in
+    let B = magnitude c.exponent c.precision c.significand in
+    let s = known.s.result in
+    let t = known.t.result in
+    let v = rat {R = ℝ} (signed s A) +ᵣ rat (signed t B) in
+    let qe : known.qb.result ≡ b.precision = known.qb.is in
+    let ce : known.qc.result ≡ c.precision = known.qc.is in
+    let sv = sum-finite a.b.now a.c.now a.fb a.fc s t b.sign c.sign b.exponent c.exponent b.precision c.precision b.significand c.significand
+        b.is c.is known.s.is known.t.is in
+    let vq : rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result known.clone-m.result) (magnitude c.exponent known.qc.result c.significand))) ≡ v =
+        ap (λ m. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result m) (magnitude c.exponent known.qc.result c.significand)))) known.clone-m.ensures.value ∙
+        ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent q b.significand) (magnitude c.exponent known.qc.result c.significand)))) qe
+          ∙ ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) A (magnitude c.exponent q c.significand)))) ce ∙ val-any s t A B in
+    let ex : allows_exact a.prec a.rm (some (fin v)) = subst (λ w. allows_exact a.prec a.rm w) sv known.requires.exact in
+    float-at a.prec _ _ vq (ex h).0
+
+pub long_sum-sum_long-from_rounded_parts-requires-clause-exact {𝓁} : long_sum-sum_long-from_rounded_parts-requires-clause-exact-goal {𝓁}
+long_sum-sum_long-from_rounded_parts-requires-clause-exact known h =
+    let a = known.args in
+    let b = known.in-Finite-b in
+    let c = known.in-Finite in
+    let A = magnitude b.exponent b.precision b.significand in
+    let B = magnitude c.exponent c.precision c.significand in
+    let s = known.s.result in
+    let t = known.t.result in
+    let v = rat {R = ℝ} (signed s A) +ᵣ rat (signed t B) in
+    let qe : known.qb.result ≡ b.precision = known.qb.is in
+    let ce : known.qc.result ≡ c.precision = known.qc.is in
+    let sv = sum-finite a.b.now a.c.now a.fb a.fc s t b.sign c.sign b.exponent c.exponent b.precision c.precision b.significand c.significand
+        b.is c.is known.s.is known.t.is in
+    let vq : rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result known.clone-m.result) (magnitude c.exponent known.qc.result c.significand))) ≡ v =
+        ap (λ m. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result m) (magnitude c.exponent known.qc.result c.significand)))) known.clone-m.ensures.value ∙
+        ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent q b.significand) (magnitude c.exponent known.qc.result c.significand)))) qe
+          ∙ ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) A (magnitude c.exponent q c.significand)))) ce ∙ val-any s t A B in
+    let ex : allows_exact a.prec a.rm (some (fin v)) = subst (λ w. allows_exact a.prec a.rm w) sv known.requires.exact in
+    let G = known.add_magnitudes_in_place-e in
+    let e = G.result.0 in
+    let M = known.borrow-add_magnitudes_in_place.new in
+    let RN = move a.prec a.rm _ v (Big.finite s e a.prec M) G.result.1 vq G.ensures.rounds in
+    (range-finite a.prec a.rm v s e M G.result.1 RN G.ensures.aligned ex h)
+
+pub long_sum-sum_long-returns-in-Finite {𝓁} : long_sum-sum_long-returns-in-Finite-goal {𝓁}
+long_sum-sum_long-returns-in-Finite known zs r re =
+    let a = known.args in
+    let b = known.in-Finite-b in
+    let c = known.in-Finite in
+    let A = magnitude b.exponent b.precision b.significand in
+    let B = magnitude c.exponent c.precision c.significand in
+    let s = known.s.result in
+    let t = known.t.result in
+    let v = rat {R = ℝ} (signed s A) +ᵣ rat (signed t B) in
+    let qe : known.qb.result ≡ b.precision = known.qb.is in
+    let ce : known.qc.result ≡ c.precision = known.qc.is in
+    let sv = sum-finite a.b.now a.c.now a.fb a.fc s t b.sign c.sign b.exponent c.exponent b.precision c.precision b.significand c.significand
+        b.is c.is known.s.is known.t.is in
+    let vq : rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result known.clone-m.result) (magnitude c.exponent known.qc.result c.significand))) ≡ v =
+        ap (λ m. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent known.qb.result m) (magnitude c.exponent known.qc.result c.significand)))) known.clone-m.ensures.value ∙
+        ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) (magnitude b.exponent q b.significand) (magnitude c.exponent known.qc.result c.significand)))) qe
+          ∙ ap (λ q. rat {R = ℝ} (signed s (combine (beq s t) A (magnitude c.exponent q c.significand)))) ce ∙ val-any s t A B in
+    let ex : allows_exact a.prec a.rm (some (fin v)) = subst (λ w. allows_exact a.prec a.rm w) sv known.requires.exact in
+    let G = known.add_magnitudes_in_place-e in
+    let e = G.result.0 in
+    let M = known.borrow-add_magnitudes_in_place.new in
+    let RN = move a.prec a.rm _ v (Big.finite s e a.prec M) G.result.1 vq G.ensures.rounds in
+    let oe : r ≡ known.from_rounded_parts.result = some-inj _ _ (sym re) in
+    subst (λ w. FitsVal {R = ℝ} a.prec a.rm zs w r) (sym sv) (fits-finite a.prec a.rm zs v s e M G.result.1 _ RN G.ensures.aligned (oe ∙ known.from_rounded_parts.ensures.value))
+
+-- ---- `add_or_sub_assign_right`: the operands the other way round
+
+swapped : (x y : FloatModel) (n : Bool) → sum {R = ℝ} (flipped n y) (flipped false x) ≡ sum x (flipped n y)
+swapped x y n = sum-comm (F.to_val (flipped n y)) (F.to_val x)
+
+pub add-add_or_sub_assign_right-sum_long_into-requires-clause-exact {𝓁} : add-add_or_sub_assign_right-sum_long_into-requires-clause-exact-goal {𝓁}
+add-add_or_sub_assign_right-sum_long_into-requires-clause-exact known =
+    let a = known.args in
+    subst (λ w. allows_exact a.prec a.rm w) (sym (swapped a.x.now a.y.old a.negate)) known.requires.exact
+
+pub add-add_or_sub_assign_right-returns-in-Some {𝓁} : add-add_or_sub_assign_right-returns-in-Some-goal {𝓁}
+add-add_or_sub_assign_right-returns-in-Some known =
+    let a = known.args in
+    let o = known.in-Some.field-0 in
+    let r = known.sum_long_into.ensures.rounds (add_zero_sign a.x.now (flipped a.negate a.y.old) a.rm) o known.in-Some.is in
+    rw (known.end-y) (subst (λ w. FitsVal {R = ℝ} a.prec a.rm (add_zero_sign a.x.now (flipped a.negate a.y.old) a.rm) w (known.borrow-sum_long_into.new, o)) (swapped a.x.now a.y.old a.negate) r)
+
+-- ---- `add_or_sub_long`
+
+pub add-add_or_sub_long-sum_long-2-requires-clause-exact {𝓁} : add-add_or_sub_long-sum_long-2-requires-clause-exact-goal {𝓁}
+add-add_or_sub_long-sum_long-2-requires-clause-exact known =
+    let a = known.args in
+    subst (λ w. allows_exact a.prec a.rm w) (sym (swapped a.x.now a.y.now a.negate)) known.requires.exact
+
+pub add-add_or_sub_long-returns-in-Some-2 {𝓁} : add-add_or_sub_long-returns-in-Some-2-goal {𝓁}
+add-add_or_sub_long-returns-in-Some-2 known =
+    let a = known.args in
+    let zs = add_zero_sign a.x.now (flipped a.negate a.y.now) a.rm in
+    let r = known.in-Some-sum_long.field-0 in
+    subst (λ w. FitsVal {R = ℝ} a.prec a.rm zs w r) (swapped a.x.now a.y.now a.negate) (known.sum_long-2.ensures.value zs r known.in-Some-sum_long.is)

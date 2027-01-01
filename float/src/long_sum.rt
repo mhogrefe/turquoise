@@ -1,0 +1,272 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sums of long significands in the larger operand's limbs. For a precision of as many limbs as
+//! the larger operand has, and a smaller operand of no more limbs that doesn't end above it, the
+//! sum is formed there in one pass, with a limb below for the bits past the end
+//! (`limbs_float::add_gap_in_place`), shifted by the bit it gained or the few it lost, and rounded
+//! where it stands. A caller that owns the larger operand allocates nothing; another allocates the
+//! copy that becomes the result. Only a difference that cancels more than a limb needs a new number.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
+use natural::Natural;
+
+use crate::cmp::cmp_significands;
+use crate::{Float, MAX_EXPONENT};
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { from RattleIntegers.Integer use pos, positive_part, ◌-ℤ◌ };
+ghost { from native.Rat use nat, ◌<◌ as ◌<ℚ◌, ◌*◌ as ◌*ℚ◌ };
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+
+/// Up to this precision a sum by reference is formed in a copy of an operand. For a longer one with a small gap, a shift
+/// and then an addition, each several limbs at a time, is faster than one pass that does both.
+pub(crate) const ONE_BUFFER: u128 = 8192;
+
+/// `±(|b| ± |c|)` for `b`'s limbs `xs` and `c`'s limbs `ys`, with `d = e_b - e_c`, rounded to `prec`
+/// bits in `xs`: the exponent and the ordering. `None` if the top limb cancelled, with the exact
+/// difference left in `xs` and the limb below them.
+#[inline(always)]
+fn sum_limbs<level l>(
+    sign: bool,
+    add: bool,
+    eb: i64,
+    pb: u128,
+    xs: &mut [u64],
+    ec: i64,
+    pc: u128,
+    ys: &[u64],
+    d: u128,
+    prec: u64,
+    rm: RoundingMode,
+) -> (u64, Option<(i128, Ordering)>)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires b_range { specs.Add.Wide eb }
+    requires b_limbs { Big.width pb ≡ 64 * length xs.old }
+    requires c_limbs { Big.width pc ≡ 64 * length ys.now }
+    requires limbs { length xs.old ≡ (prec + 63) / 64 }
+    requires shorter { length ys.now ≤ length xs.old }
+    requires gap { d ≡ positive_part (eb -ℤ ec) }
+    requires reach { 64 * length xs.old ≤ d + 64 * length ys.now }
+    requires b_aligned { Big.Aligned pb (value xs.old) }
+    requires c_aligned { Big.Aligned pc (value ys.now) }
+    requires order { ec ≤ℤ eb }
+    requires larger { add ≡ false → specs.Add.magnitude ec pc (value ys.now) <ℚ specs.Add.magnitude eb pb (value xs.old) }
+    requires exact { rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb (value xs.old)) (specs.Add.magnitude ec pc (value ys.now)))))) }
+    ensures rounds {
+        (e : _) (o : _) → result.1 ≡ Some (e, o) → Big.Aligned prec (value xs.new)
+          × BigLift.RoundsNum {R = ℝ} prec rm
+              (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb (value xs.old)) (specs.Add.magnitude ec pc (value ys.now)))))
+              (Big.finite sign e prec (value xs.new)) o
+    }
+    ensures cancelled {
+        result.1 ≡ None → (0 < value xs.new * 2 ^ 64 + result.0)
+          × (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb (value xs.old)) (specs.Add.magnitude ec pc (value ys.now)))
+              ≡ Big.signed sign (nat (value xs.new * 2 ^ 64 + result.0) *ℚ Big.pow2 (eb -ℤ pos (64 * length xs.old + 64))))
+    }
+    ensures length { length xs.new ≡ length xs.old }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let n = xs.len();
+    let k = d + 64 * ys.len() as u128 - 64 * n as u128;
+    let (c, g, sticky) = limbs_float::add_gap_in_place(xs, add, ys, k);
+    if !c && xs[n - 1] == 0 {
+        return (g, None);
+    }
+    let (z, g) = limbs_float::normalize_in_place(xs, c, g, sticky);
+    let (up, o) = BigExponentFloat::round_limbs_in_place(sign, xs, g, prec, rm);
+    let e = eb as i128 + c as i128 + up as i128 - z as i128;
+    (0, Some((e, o)))
+}
+
+/// `add_magnitudes` in the limbs of `b`'s significand: the exponent and the ordering. `prec` has as
+/// many limbs as `b`, `c` has two or more and no more than `b`, and `c`'s last limb is no higher than
+/// `b`'s; `d = e_b - e_c`.
+#[inline(never)]
+pub(crate) fn add_magnitudes_in_place<level l>(
+    sign: bool,
+    add: bool,
+    eb: i64,
+    pb: u128,
+    mb: &mut Natural,
+    ec: i64,
+    pc: u128,
+    mc: &Natural,
+    d: u128,
+    prec: u64,
+    rm: RoundingMode,
+) -> (i128, Ordering)
+    where l >= 1, logic l
+    requires b_range { specs.Add.Wide eb }
+    requires b_limbs { Big.width pb ≡ Big.width prec }
+    requires long { 65 ≤ pc }
+    requires shorter { Big.width pc ≤ Big.width pb }
+    requires gap { d ≡ positive_part (eb -ℤ ec) }
+    requires reach { Big.width pb ≤ d + Big.width pc }
+    requires b_aligned { Big.Aligned pb mb.old }
+    requires c_aligned { Big.Aligned pc mc.now }
+    requires order { ec ≤ℤ eb }
+    requires larger { add ≡ false → specs.Add.magnitude ec pc mc.now <ℚ specs.Add.magnitude eb pb mb.old }
+    requires exact { rm ≡ Exact → is_float {R = ℝ} prec (fin (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb mb.old) (specs.Add.magnitude ec pc mc.now))))) }
+    ensures rounds {
+        BigLift.RoundsNum {R = ℝ} prec rm
+            (rat (Big.signed sign (specs.Add.combine add (specs.Add.magnitude eb pb mb.old) (specs.Add.magnitude ec pc mc.now))))
+            (Big.finite sign result.0 prec mb.new) result.1
+    }
+    ensures aligned { Big.Aligned prec mb.new }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    // Neither is one word: `c` is wider, and `b` no narrower.
+    let ys: &[u64] = match mc {
+        Natural::Small(w) => return (*w as i128, Ordering::Equal),
+        Natural::Large { limbs, .. } => limbs,
+    };
+    match mb {
+        Natural::Small(w) => (*w as i128, Ordering::Equal),
+        Natural::Large { limbs, .. } => {
+            let xs: &mut [u64] = limbs;
+            let n = xs.len();
+            let (g, r) = sum_limbs(sign, add, eb, pb, xs, ec, pc, ys, d, prec, rm);
+            if let Some((e, o)) = r {
+                return (e, o);
+            }
+            let mut all = Vec::with_capacity(n + 1);
+            all.push(g);
+            all.extend_from_slice(xs);
+            // Any limb but zero will do: the number is replaced below.
+            xs[n - 1] = 1;
+            let s = Natural::from_owned_limbs_asc(all);
+            let (bits, significand, up, o) = BigExponentFloat::integer_parts(sign, s, prec, rm);
+            *mb = significand;
+            let e = eb as i128 - (64 * n as i128 + 64) + bits as i128 + up as i128;
+            return (e, o);
+        }
+    }
+}
+
+/// Whether `|b|` is known to be the larger: by the exponents, or for a difference also by the significands. For
+/// a sum, equal exponents do.
+#[inline(always)]
+fn leads(add: bool, eb: i64, pb: u64, mb: &Natural, ec: i64, pc: u64, mc: &Natural) -> bool
+    requires b_aligned { Big.Aligned pb mb.now }
+    requires c_aligned { Big.Aligned pc mc.now }
+    ensures {
+        result ≡ true → (ec ≤ℤ eb) × (add ≡ false → specs.Add.magnitude ec pc mc.now <ℚ specs.Add.magnitude eb pb mb.now)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if eb > ec {
+        return true;
+    }
+    if eb < ec {
+        return false;
+    }
+    if add {
+        return true;
+    }
+    match cmp_significands(mb, pb as u128, mc, pc as u128) {
+        Ordering::Greater => true,
+        _ => false,
+    }
+}
+
+/// `±b + ±c`, rounded to `prec` bits by `rm` and fitted into the range, with the sign of `b` turned if `fb` and that
+/// of `c` if `fc`, in a copy of `b`'s limbs. `None` unless `b` is the larger, has as many limbs as the result, and
+/// `c` no more, with its last no higher, and at more than `ONE_BUFFER` bits.
+#[inline(always)]
+pub(crate) fn sum_long<level l>(b: &Float, fb: bool, c: &Float, fc: bool, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} (specs.Add.flipped fb b.now) (specs.Add.flipped fc c.now)) }
+    ensures {
+        (zs : _) (r : _) → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (specs.Add.sum (specs.Add.flipped fb b.now) (specs.Add.flipped fc c.now)) r
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sc, exponent: ec, precision: pc, significand: mc, .. } = c {
+        if let Float::Finite { sign: sb, exponent: eb, precision: pb, significand: mb, .. } = b {
+            let s = *sb != fb;
+            let t = *sc != fc;
+            if !leads(s == t, *eb, *pb, mb, *ec, *pc, mc) {
+                return None;
+            }
+            let p = prec as u128;
+            let qb = *pb as u128;
+            let qc = *pc as u128;
+            let wb = qb + (64 - qb % 64) % 64;
+            let wc = qc + (64 - qc % 64) % 64;
+            let d = (*eb - *ec) as u128;
+            if qc <= 64 || wb != p + (64 - p % 64) % 64 || wc > wb || wb > d + wc || p > ONE_BUFFER {
+                return None;
+            }
+            let mut m = mb.clone();
+            let (e, o) = add_magnitudes_in_place(s, s == t, *eb, qb, &mut m, *ec, qc, mc, d, prec, rm);
+            return Some(Float::from_rounded_parts(s, e, m, o, prec, rm));
+        }
+    }
+    None
+}
+
+/// `*b = ±b + ±c`, rounded to `prec` bits by `rm` and fitted into the range, with the sign of `b` turned if `fb`
+/// and that of `c` if `fc`: the ordering. `None`, and `b` as it was, unless `b` is the larger, has as many limbs
+/// as the result, and `c` no more, with its last no higher.
+#[inline(always)]
+pub(crate) fn sum_long_into<level l>(b: &mut Float, fb: bool, c: &Float, fc: bool, prec: u64, rm: RoundingMode) -> Option<Ordering>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.Add.sum {R = ℝ} (specs.Add.flipped fb b.old) (specs.Add.flipped fc c.now)) }
+    ensures same { result ≡ None → b.new ≡ b.old }
+    ensures rounds {
+        (zs : _) (o : _) → result ≡ Some o → specs.Range.FitsVal {R = ℝ} prec rm zs (specs.Add.sum (specs.Add.flipped fb b.old) (specs.Add.flipped fc c.now)) (b.new, o)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sc, exponent: ec, precision: pc, significand: mc, .. } = c {
+        if let Float::Finite { sign: sb, exponent: eb, precision: pb, significand: mb, .. } = b {
+            let s = *sb != fb;
+            let t = *sc != fc;
+            if !leads(s == t, *eb, *pb, mb, *ec, *pc, mc) {
+                return None;
+            }
+            let p = prec as u128;
+            let qb = *pb as u128;
+            let qc = *pc as u128;
+            let wb = qb + (64 - qb % 64) % 64;
+            let wc = qc + (64 - qc % 64) % 64;
+            let d = (*eb - *ec) as u128;
+            if qc <= 64 || wb != p + (64 - p % 64) % 64 || wc > wb || wb > d + wc {
+                return None;
+            }
+            let (e, o) = add_magnitudes_in_place(s, s == t, *eb, qb, mb, *ec, qc, mc, d, prec, rm);
+            if e >= -(MAX_EXPONENT as i128) && e <= MAX_EXPONENT as i128 {
+                *sb = s;
+                *eb = e as i64;
+                *pb = prec;
+                return Some(o);
+            }
+            // Out of the range: `b` is replaced, and until then a one.
+            let m = core::mem::replace(mb, Natural::Small(1u64 << 63));
+            *pb = 1;
+            let (r, o) = Float::from_rounded_parts(s, e, m, o, prec, rm);
+            *b = r;
+            return Some(o);
+        }
+    }
+    None
+}

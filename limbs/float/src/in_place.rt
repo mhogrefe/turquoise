@@ -1,0 +1,241 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! A sum of significands in the larger one's limbs: `y`, shifted right, is added to or subtracted
+//! from `x` in place (`add_gap_in_place`), with the limb below and whether anything lies below
+//! that; the result is shifted by the bit it gained or the few it lost (`normalize_in_place`) and
+//! rounded where it stands (`round_normal_in_place`). Nothing is allocated.
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+
+use crate::{add_shifted_in_place, clear_low_bits, low_word_shifted, set_top, sub_shifted_in_place};
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from Rattle.base.specs.Rounding use round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond, not, ◌&&◌, ◌||◌ };
+ghost { from native.List use drop, get_or, take };
+
+/// `⌊y / 2^h⌋` as its lowest limb and the rest, `⌊(y's limbs from j up) / 2^s⌋`, and whether any
+/// bit of `y` below `2^h` is set: `(j, s, low, sticky)`.
+#[total]
+#[inline(always)]
+pub(crate) fn gap_parts(ys: &[u64], h: u128) -> (usize, u64, u64, bool)
+    ensures inside { result.0 ≤ length ys.now }
+    ensures short { result.1 < 64 }
+    ensures value { value ys.now / 2 ^ h ≡ result.2 + 2 ^ 64 * (value (drop result.0 ys.now) / 2 ^ result.1) }
+    ensures sticky { result.3 ≡ not (eqb (value ys.now % 2 ^ h) 0) }
+{
+    let n = ys.len();
+    let s = (h % 64) as u64;
+    let k = if h / 64 < n as u128 { (h / 64) as usize } else { n };
+    let lo = &ys[..k];
+    let hi = &ys[k..];
+    prove! {
+        (value hi.now / 2 ^ s ≡ value ys.now / 2 ^ h)
+      × (value ys.now % 2 ^ h ≡ value lo.now + 2 ^ (64 * k) * (value hi.now % 2 ^ s))
+    };
+    let mut sticky = !limbs_cmp::all_zero(lo);
+    if k < n && hi[0] & ((1u64 << s) - 1) != 0 {
+        sticky = true;
+    }
+    prove! { sticky ≡ not (eqb (value ys.now % 2 ^ h) 0) };
+    let low = low_word_shifted(hi, s);
+    let one = if k < n { 1 } else { 0 };
+    prove! { value hi.now / 2 ^ s ≡ low + 2 ^ 64 * (value (drop (k + one) ys.now) / 2 ^ s) };
+    (k + one, s, low, sticky)
+}
+
+/// `x·2^64 ± (low + 2^64·⌊y / 2^s⌋)`, less one for a difference if `sticky`, as a carry, `x`'s limbs
+/// in place, and the limb below them.
+#[total]
+#[inline(always)]
+pub(crate) fn sum_in_place(xs: &mut [u64], add: bool, ys: &[u64], s: u64, low: u64, sticky: bool) -> (bool, u64)
+    requires short { s < 64 }
+    requires fits { value ys.now / 2 ^ s < 2 ^ (64 * length xs.old) }
+    requires smaller { add ≡ false → value ys.now / 2 ^ s < value xs.old }
+    ensures value {
+        (value xs.new + cond result.0 (2 ^ (64 * length xs.old)) 0) * 2 ^ 64 + result.1
+            ≡ cond add (value xs.old * 2 ^ 64 + (low + 2 ^ 64 * (value ys.now / 2 ^ s)))
+                (value xs.old * 2 ^ 64 - (low + 2 ^ 64 * (value ys.now / 2 ^ s)) - cond sticky 1 0)
+    }
+    ensures side { add ≡ false → result.0 ≡ false }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    if add {
+        let c = add_shifted_in_place(xs, ys, s);
+        (c, low)
+    } else {
+        let (g, b) = 0u64.borrowing_sub(low, sticky);
+        sub_shifted_in_place(xs, ys, s, b);
+        (false, g)
+    }
+}
+
+/// `x·2^64 ± ⌊y·2^64 / 2^k⌋`, less one for a difference that isn't exact, as a carry, `x`'s limbs in
+/// place, and the limb below them; and whether any bit of `y` lies lower still. One pass over the
+/// limbs.
+#[total]
+#[inline(always)]
+pub fn add_gap_in_place(xs: &mut [u64], add: bool, ys: &[u64], k: u128) -> (bool, u64, bool)
+    requires nonempty { 1 ≤ length ys.now }
+    requires fits { value ys.now / 2 ^ k < 2 ^ (64 * length xs.old) }
+    requires smaller { add ≡ false → value ys.now < value xs.old * 2 ^ k }
+    ensures value {
+        (value xs.new + cond result.0 (2 ^ (64 * length xs.old)) 0) * 2 ^ 64 + result.1
+            ≡ cond add (value xs.old * 2 ^ 64 + value ys.now * 2 ^ 64 / 2 ^ k)
+                (value xs.old * 2 ^ 64 - value ys.now * 2 ^ 64 / 2 ^ k - cond result.2 1 0)
+    }
+    ensures sticky { result.2 ≡ not (eqb (value ys.now * 2 ^ 64 % 2 ^ k) 0) }
+    ensures side { add ≡ false → result.0 ≡ false }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    if k < 64 {
+        let s = k as u64;
+        let low = if s == 0 { 0 } else { ys[0] << (64 - s) };
+        prove! {
+            (low + 2 ^ 64 * (value ys.now / 2 ^ s) ≡ value ys.now * 2 ^ 64 / 2 ^ k) × (value ys.now * 2 ^ 64 % 2 ^ k ≡ 0)
+        };
+        let (c, g) = sum_in_place(xs, add, ys, s, low, false);
+        (c, g, false)
+    } else {
+        let h = k - 64;
+        let (j, s, low, sticky) = gap_parts(ys, h);
+        let rest = &ys[j..];
+        prove! {
+            (low + 2 ^ 64 * (value rest.now / 2 ^ s) ≡ value ys.now * 2 ^ 64 / 2 ^ k)
+          × (sticky ≡ not (eqb (value ys.now * 2 ^ 64 % 2 ^ k) 0))
+        };
+        let (c, g) = sum_in_place(xs, add, rest, s, low, sticky);
+        (c, g, sticky)
+    }
+}
+
+/// `S = (x + carry·2^(64n))·2^64 + guard`, shifted to have its top bit at the top of `x`'s `n`
+/// limbs, in place: `(z, guard)` for the limb below. With a carry `S` is halved, and a bit lost or
+/// `sticky` sets the lowest bit; without, `S` is shifted up by `z`, and `sticky` sets the lowest
+/// bit.
+#[total]
+#[inline(always)]
+pub fn normalize_in_place(xs: &mut [u64], carry: bool, guard: u64, sticky: bool) -> (u64, u64)
+    requires nonempty { 1 ≤ length xs.old }
+    requires top { carry ≡ false → get_or xs.old (length xs.old - 1) 0 ≢ 0 }
+    ensures top { 2 ^ (64 * length xs.old - 1) ≤ value xs.new }
+    ensures length { length xs.new ≡ length xs.old }
+    ensures short { result.0 < 64 }
+    ensures carried {
+        carry ≡ true → (result.0 ≡ 0)
+          × (value xs.new * 2 ^ 64 + result.1 ≡ ((value xs.old + 2 ^ (64 * length xs.old)) * 2 ^ 64 + guard) / 2
+              + cond ((sticky || not (eqb (guard % 2) 0))
+                  && eqb (((value xs.old + 2 ^ (64 * length xs.old)) * 2 ^ 64 + guard) / 2 % 2) 0) 1 0)
+    }
+    ensures shifted {
+        carry ≡ false → (value xs.new * 2 ^ 64 + result.1 ≡ (value xs.old * 2 ^ 64 + guard) * 2 ^ result.0
+              + cond (sticky && eqb ((value xs.old * 2 ^ 64 + guard) * 2 ^ result.0 % 2) 0) 1 0)
+          × (value xs.old * 2 ^ result.0 < 2 ^ (64 * length xs.old))
+    }
+{
+    let n = xs.len();
+    let mut z = 0;
+    let mut g = guard;
+    let mut lost = sticky;
+    if carry {
+        let odd = xs[0] & 1;
+        limbs_shift::shr_bits_in_place(xs, 1);
+        let t = xs[n - 1];
+        xs[n - 1] = t + (1u64 << 63);
+        lost = sticky || guard & 1 != 0;
+        g = (guard >> 1) + (odd << 63);
+    } else {
+        z = xs[n - 1].leading_zeros() as u64;
+        if z != 0 {
+            limbs_shift::shl_bits_in_place(xs, z);
+            let t = xs[0];
+            xs[0] = t + (guard >> (64 - z));
+            g = guard << z;
+        }
+    }
+    if lost && g & 1 == 0 {
+        g += 1;
+    }
+    (z, g)
+}
+
+/// `⌊x / 2^pad⌋`, plus one if `up`, at the top of `x`'s limbs in place, and whether that carried to
+/// `2^p`.
+#[total]
+#[inline(always)]
+fn kept_in_place(xs: &mut [u64], p: u64, pad: u64, up: bool) -> bool
+    requires short { pad < 64 }
+    requires limbs { 64 * length xs.old ≡ p + pad }
+    requires prec_pos { 1 ≤ p }
+    ensures length { length xs.new ≡ length xs.old }
+    ensures carry { result ≡ eqb (value xs.old / 2 ^ pad + cond up 1 0) (2 ^ p) }
+    ensures value {
+        value xs.new ≡ cond result (2 ^ (64 * length xs.old - 1)) ((value xs.old / 2 ^ pad + cond up 1 0) * 2 ^ pad)
+    }
+{
+    clear_low_bits(xs, pad);
+    if up {
+        if limbs_add::add_limb_in_place(xs, 1u64 << pad) {
+            set_top(xs);
+            return true;
+        }
+    }
+    false
+}
+
+/// `x·2^64 + guard`, with `x`'s top bit set, rounded to `p` bits by `rm` in `x`'s limbs, for as many
+/// limbs as `p` needs: whether it carried to `2^p`, and how it compares. `round_pair` with nothing
+/// to shift.
+#[total]
+#[inline(always)]
+pub fn round_normal_in_place(xs: &mut [u64], guard: u64, p: u64, rm: RoundingMode) -> (bool, Ordering)
+    requires prec_pos { 1 ≤ p }
+    requires limbs { length xs.old ≡ (p + 63) / 64 }
+    requires top { 2 ^ (64 * length xs.old - 1) ≤ value xs.old }
+    ensures length { length xs.new ≡ length xs.old }
+    ensures carry {
+        result.0 ≡ eqb (round_div rm (value xs.old * 2 ^ 64 + guard) (2 ^ (64 * length xs.old + 64 - p))) (2 ^ p)
+    }
+    ensures value {
+        value xs.new ≡ cond result.0 (2 ^ (64 * length xs.old - 1))
+            (round_div rm (value xs.old * 2 ^ 64 + guard) (2 ^ (64 * length xs.old + 64 - p)) * 2 ^ (64 * length xs.old - p))
+    }
+    ensures order {
+        result.1 ≡ nat_cmp (round_div rm (value xs.old * 2 ^ 64 + guard) (2 ^ (64 * length xs.old + 64 - p))
+            * 2 ^ (64 * length xs.old + 64 - p)) (value xs.old * 2 ^ 64 + guard)
+    }
+{
+    let pad = (64 - p % 64) % 64;
+    let unit = 1u64 << pad;
+    let first = xs[0];
+    let r = (((first & (unit - 1)) as u128) << 64) + guard as u128;
+    let half = 1u128 << (63 + pad);
+    let odd = (first >> pad) & 1 == 1;
+    prove! {
+        (r ≡ (value xs.old * 2 ^ 64 + guard) % 2 ^ (64 + pad)) × (half * 2 ≡ 2 ^ (64 + pad))
+      × (odd ≡ eqb ((value xs.old * 2 ^ 64 + guard) / 2 ^ (64 + pad) % 2) 1)
+    };
+    let up = match rm {
+        RoundingMode::Nearest => (r > half) | ((r == half) & odd),
+        RoundingMode::Up => r != 0,
+        RoundingMode::Ceiling => r != 0,
+        _ => false,
+    };
+    prove! {
+        round_div rm (value xs.old * 2 ^ 64 + guard) (2 ^ (64 + pad))
+            ≡ (value xs.old * 2 ^ 64 + guard) / 2 ^ (64 + pad) + cond up 1 0
+    };
+    let carry = kept_in_place(xs, p, pad, up);
+    let o = if r == 0 {
+        Ordering::Equal
+    } else if up {
+        Ordering::Greater
+    } else {
+        Ordering::Less
+    };
+    (carry, o)
+}

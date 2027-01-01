@@ -124,6 +124,30 @@ pub fn trailing_zeros(xs: &[u64]) -> u128
     i as u128 * 64 + xs[i].trailing_zeros() as u128
 }
 
+/// From this many limbs, shifting in place several limbs at a time is faster than one after another.
+const WIDE: usize = 12;
+
+/// `shl_bits_in_place` for `0 < b` and at least one limb, from the top down: each limb is made of two that no write
+/// has reached and of nothing kept from the last, so the compiler makes several at once.
+#[total]
+fn shl_wide(xs: &mut [u64], b: u64) -> u64
+    requires positive { 1 ≤ b }
+    requires short { b < 64 }
+    requires nonempty { 1 ≤ length xs.old }
+    ensures value { value xs.new + 2 ^ (64 * length xs.old) * result ≡ value xs.old * 2 ^ b }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let n = xs.len();
+    let out = xs[n - 1] >> (64 - b);
+    let mut i = n - 1;
+    while i > 0 {
+        xs[i] = (xs[i] << b) + (xs[i - 1] >> (64 - b));
+        i -= 1;
+    }
+    xs[0] = xs[0] << b;
+    out
+}
+
 /// Shifts the limbs left by `b < 64` bits in place, returning the bits that pass the top limb.
 #[total]
 pub fn shl_bits_in_place(xs: &mut [u64], b: u64) -> u64
@@ -135,6 +159,9 @@ pub fn shl_bits_in_place(xs: &mut [u64], b: u64) -> u64
         return 0;
     }
     let n = xs.len();
+    if n >= WIDE {
+        return shl_wide(xs, b);
+    }
     let mut carry: u64 = 0;
     let mut i = 0;
     while i < n {
@@ -147,21 +174,33 @@ pub fn shl_bits_in_place(xs: &mut [u64], b: u64) -> u64
 }
 
 /// Shifts the limbs right by `b < 64` bits in place, dropping the bits that pass the bottom.
-/// Each limb takes the bits of the one above it before that one changes.
 #[total]
 pub fn shr_bits_in_place(xs: &mut [u64], b: u64)
     requires { b < 64 }
     ensures value { value xs.new ≡ value xs.old / 2 ^ b }
     ensures length { length xs.new ≡ length xs.old }
 {
+    shr_bits_in_place_from(xs, 0, b);
+}
+
+/// `shr_bits_in_place_from` for `0 < b` and at least one limb from `s` up. Limb `i` is made of two that no write has
+/// reached and of nothing kept from the last, so the compiler makes several at once.
+#[total]
+fn shr_wide(xs: &mut [u64], s: usize, b: u64)
+    requires positive { 1 ≤ b }
+    requires short { b < 64 }
+    requires within { s < length xs.old }
+    ensures value { value (take (length xs.old - s) xs.new) ≡ value (drop s xs.old) / 2 ^ b }
+    ensures length { length xs.new ≡ length xs.old }
+{
     let n = xs.len();
+    let m = n - s;
     let mut i = 0;
-    while i < n {
-        let high = if i + 1 < n { xs[i + 1] } else { 0 };
-        let w = ((high as u128) << 64) + xs[i] as u128;
-        xs[i] = ((w >> b) & (u64::MAX as u128)) as u64;
+    while i + 1 < m {
+        xs[i] = (xs[s + i] >> b) + (xs[s + i + 1] << (64 - b));
         i += 1;
     }
+    xs[m - 1] = xs[s + m - 1] >> b;
 }
 
 /// The limbs from `s` up, shifted right by `b < 64` bits, into the low `n − s` limbs of `xs` in
@@ -190,13 +229,20 @@ pub fn shr_bits_in_place_from(xs: &mut [u64], s: usize, b: u64)
         }
         return;
     }
+    if m >= WIDE {
+        shr_wide(xs, s, b);
+        return;
+    }
+    // A few limbs: each is kept for the next, which the compiler leaves as it is.
+    let mut x = xs[s];
     let mut i = 0;
     while i + 1 < m {
-        let w = ((xs[s + i + 1] as u128) << 64) + xs[s + i] as u128;
-        xs[i] = ((w >> b) & (u64::MAX as u128)) as u64;
+        let y = xs[s + i + 1];
+        xs[i] = (x >> b) + (y << (64 - b));
+        x = y;
         i += 1;
     }
-    xs[m - 1] = xs[s + m - 1] >> b;
+    xs[m - 1] = x >> b;
 }
 
 /// The number times `2 ^ bits`, in place: the bits within a limb first, then whole limbs, by
