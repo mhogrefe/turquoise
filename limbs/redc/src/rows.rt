@@ -1,0 +1,310 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Montgomery's product of two numbers of 3 to 8 limbs, with each row of the product followed at once by the row of the
+//! reduction that clears its lowest limb (Ç. K. Koç, T. Acar and B. S. Kaliski, "Analyzing and Comparing Montgomery
+//! Multiplication Algorithms", IEEE Micro 16(3), 1996, the coarsely integrated method). Between rows the sum is below
+//! twice the modulus, and for a constant number of limbs most of it stays in registers.
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or, take };
+
+/// The most limbs that `mont_mul_short` takes.
+pub const SHORT: usize = 8;
+
+/// `w + x y`: its lowest limb, the next `n − 1` in the lowest limbs of `w`, and its top limb.
+#[total]
+#[inline(always)]
+fn add_row(w: &mut [u64], x: &[u64], y: u64) -> (u64, u64)
+    requires nonempty { 1 ≤ length x.now }
+    requires same { length w.old ≡ length x.now }
+    ensures length { length w.new ≡ length w.old }
+    ensures value {
+        result.0 + 2 ^ 64 * value (take (length x.now - 1) w.new) + 2 ^ (64 * length x.now) * result.1 ≡ value w.old + value x.now * y
+    }
+{
+    let n = x.len();
+    let (first, mut c) = x[0].carrying_mul_add(y, 0, w[0]);
+    let mut i = 1;
+    while i < n {
+        let (l, h) = x[i].carrying_mul_add(y, c, w[i]);
+        w[i - 1] = l;
+        c = h;
+        i += 1;
+    }
+    (first, c)
+}
+
+/// The sum that `add_row` leaves plus `m u`, where that clears its lowest limb: the next `n − 1` limbs in the lowest limbs
+/// of `w`, and the top limb, without the one of `add_row`.
+#[total]
+#[inline(always)]
+fn clear_row(w: &mut [u64], m: &[u64], u: u64, first: u64) -> u64
+    requires nonempty { 1 ≤ length m.now }
+    requires same { length w.old ≡ length m.now }
+    requires clears { (get_or m.now 0 0 * u + first) % 2 ^ 64 ≡ 0 }
+    ensures length { length w.new ≡ length w.old }
+    ensures value {
+        2 ^ 64 * value (take (length m.now - 1) w.new) + 2 ^ (64 * length m.now) * result
+            ≡ first + 2 ^ 64 * value (take (length m.now - 1) w.old) + value m.now * u
+    }
+{
+    let n = m.len();
+    let (_, mut d) = m[0].carrying_mul_add(u, 0, first);
+    let mut i = 1;
+    while i < n {
+        let (l, h) = m[i].carrying_mul_add(u, d, w[i - 1]);
+        w[i - 1] = l;
+        d = h;
+        i += 1;
+    }
+    d
+}
+
+/// `(w + 2^(64n) top + x y + m u) / 2^64` for the word `u` that makes the sum a multiple of `2^64`, into `w`, with what
+/// passes its `n` limbs returned.
+#[total]
+#[inline(always)]
+fn row(w: &mut [u64], x: &[u64], m: &[u64], y: u64, minv: u64, top: u64) -> u64
+    requires nonempty { 1 ≤ length m.now }
+    requires wide { length x.now ≡ length m.now }
+    requires same { length w.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    ensures length { length w.new ≡ length w.old }
+    ensures value {
+        (u : ℕ) × (u < 2 ^ 64)
+            × (2 ^ 64 * (value w.new + 2 ^ (64 * length m.now) * result)
+                ≡ value w.old + 2 ^ (64 * length m.now) * top + value x.now * y + value m.now * u)
+    }
+{
+    let n = m.len();
+    let (first, c) = add_row(w, x, y);
+    let u = first.wrapping_mul(minv);
+    let d = clear_row(w, m, u, first);
+    let (s, over) = c.carrying_add(d, false);
+    let (last, again) = s.carrying_add(top, false);
+    w[n - 1] = last;
+    over as u64 + again as u64
+}
+
+/// `r = w − m`, with its borrow.
+#[total]
+#[inline(always)]
+fn less(r: &mut [u64], w: &[u64], m: &[u64]) -> bool
+    requires wide { length w.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures value { value r.new + value m.now ≡ value w.now + 2 ^ (64 * length m.now) * cond result 1 0 }
+{
+    let n = m.len();
+    let mut borrow = false;
+    let mut i = 0;
+    while i < n {
+        let (l, next) = w[i].borrowing_sub(m[i], borrow);
+        r[i] = l;
+        borrow = next;
+        i += 1;
+    }
+    borrow
+}
+
+/// Montgomery's product, `r y 2^(−64n) mod m` or with `square` `r² 2^(−64n) mod m`, into `r`. Called where the length of
+/// `m` is a constant. The words of `r` are read where they are, since a copy of words just written would have to wait.
+#[total]
+#[inline(always)]
+fn rows(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires nonempty { 1 ≤ length m.now }
+    requires narrow { length m.now ≤ 8 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    let n = m.len();
+    let mut window = [0u64; SHORT];
+    let w = &mut window[..n];
+    let mut top = 0;
+    let mut j = 0;
+    while j < n {
+        let digit = if square { r[j] } else { y[j] };
+        top = row(w, r, m, digit, minv, top);
+        j += 1;
+    }
+    let borrow = less(r, w, m);
+    if borrow as u64 != top {
+        let mut i = 0;
+        while i < n {
+            r[i] = w[i];
+            i += 1;
+        }
+    }
+}
+
+/// `rows` for 3 limbs.
+#[total]
+#[inline(never)]
+fn rows_3(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires width { length m.now ≡ 3 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    if square {
+        rows(r, y, true, &m[..3], minv);
+    } else {
+        rows(r, y, false, &m[..3], minv);
+    }
+}
+
+/// `rows` for 4 limbs.
+#[total]
+#[inline(never)]
+fn rows_4(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires width { length m.now ≡ 4 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    if square {
+        rows(r, y, true, &m[..4], minv);
+    } else {
+        rows(r, y, false, &m[..4], minv);
+    }
+}
+
+/// `rows` for 5 limbs.
+#[total]
+#[inline(never)]
+fn rows_5(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires width { length m.now ≡ 5 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    if square {
+        rows(r, y, true, &m[..5], minv);
+    } else {
+        rows(r, y, false, &m[..5], minv);
+    }
+}
+
+/// `rows` for 6 limbs.
+#[total]
+#[inline(never)]
+fn rows_6(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires width { length m.now ≡ 6 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    if square {
+        rows(r, y, true, &m[..6], minv);
+    } else {
+        rows(r, y, false, &m[..6], minv);
+    }
+}
+
+/// `rows` for 7 limbs.
+#[total]
+#[inline(never)]
+fn rows_7(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires width { length m.now ≡ 7 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    if square {
+        rows(r, y, true, &m[..7], minv);
+    } else {
+        rows(r, y, false, &m[..7], minv);
+    }
+}
+
+/// `rows` for 8 limbs.
+#[total]
+#[inline(never)]
+fn rows_8(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires width { length m.now ≡ 8 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    if square {
+        rows(r, y, true, &m[..8], minv);
+    } else {
+        rows(r, y, false, &m[..8], minv);
+    }
+}
+
+/// Montgomery's product for a modulus of 3 to 8 limbs: `r = r y 2^(−64n) mod m`, or with `square` `r = r² 2^(−64n) mod m`,
+/// where `y` isn't read. Each length has its own code.
+#[total]
+pub fn mont_mul_short(r: &mut [u64], y: &[u64], square: bool, m: &[u64], minv: u64)
+    requires wide { 3 ≤ length m.now }
+    requires narrow { length m.now ≤ 8 }
+    requires high { length y.now ≡ length m.now }
+    requires same { length r.old ≡ length m.now }
+    requires inverse { (get_or m.now 0 0 * minv + 1) % 2 ^ 64 ≡ 0 }
+    requires below { value r.old < value m.now }
+    ensures length { length r.new ≡ length r.old }
+    ensures small { value r.new < value m.now }
+    ensures congruent {
+        value r.new * 2 ^ (64 * length m.now) % value m.now ≡ value r.old * value (cond square r.old y.now) % value m.now
+    }
+{
+    let n = m.len();
+    if n == 3 {
+        rows_3(r, y, square, m, minv);
+    } else if n == 4 {
+        rows_4(r, y, square, m, minv);
+    } else if n == 5 {
+        rows_5(r, y, square, m, minv);
+    } else if n == 6 {
+        rows_6(r, y, square, m, minv);
+    } else if n == 7 {
+        rows_7(r, y, square, m, minv);
+    } else {
+        rows_8(r, y, square, m, minv);
+    }
+}
