@@ -1,0 +1,329 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding to an integer, and testing for one (`float/src/whole.rt`, `specs/Whole.antt` of `float_core`). The result is rounded
+//! once, to an integer that the precision holds. `CoreFloat` does it for exponents from 1 to 64 bits long. A number with a
+//! longer one is an integer, and one whose exponent is at most 0 goes to 0 or `±1`.
+
+use core::cmp::Ordering;
+
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use float::whole::{above_half, goes_to_one};
+use float::Float;
+use float_core::CoreFloat;
+use integer::Integer;
+use natural::Natural;
+
+use crate::near::View;
+use crate::BigExponentFloat;
+
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { use Rattle.float_core.specs.Whole as BigWhole };
+ghost { from Rattle.float_core.specs.Whole use IsWholeFloatVal, IsWholeVal, ServesWholeAway };
+ghost { from Rattle.base.types use Exact, Nearest };
+ghost { from Rattle.core.specs.Traits.Cmp use Greater, Less };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+ghost { from std.Bool use cond };
+ghost { from std.Logic use ◌↔◌ };
+
+/// A finite nonzero float, its exponent one higher if `carry`.
+#[total]
+pub(crate) fn raised(sign: bool, exponent: Integer, carry: bool, prec: u64, m: Natural) -> BigExponentFloat
+    requires { Big.Aligned prec m }
+    ensures { result ≡ Big.finite sign (cond carry (exponent +ℤ pos 1) exponent) prec m }
+{
+    if carry {
+        return BigExponentFloat::from_parts(sign, exponent + Integer::from(1u64), prec, m);
+    }
+    BigExponentFloat::from_parts(sign, exponent, prec, m)
+}
+
+/// `±1` at precision `prec` if `up`, else 0, and how it compares with a number between them.
+#[total]
+pub(crate) fn unit(sign: bool, prec: u64, up: bool) -> (BigExponentFloat, Ordering)
+    requires { 1 ≤ prec }
+    ensures value { result.0 ≡ cond up (Big.finite sign (pos 1) prec (2 ^ (Big.width prec - 1))) Big.zero }
+    ensures order { result.1 ≡ cond up (cond sign Greater Less) (cond sign Less Greater) }
+{
+    let (x, o) = Float::unit(sign, prec, up);
+    (BigExponentFloat::from_float(x), o)
+}
+
+impl BigExponentFloat {
+    /// Whether this is an integer: `NaN` and the infinities aren't, and zero is.
+    #[total]
+    pub fn is_integer(&self) -> bool
+        ensures { (result ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self.now) }
+    {
+        match self.view() {
+            View::NaN => {
+                return false;
+            }
+            View::Infinity(_) => {
+                return false;
+            }
+            View::Zero => {
+                return true;
+            }
+            View::Finite { exponent, precision, significand, .. } => {
+                if !exponent.sign() {
+                    return false;
+                }
+                match u64::checked_from(&exponent) {
+                    Some(e) => {
+                        if e == 0 {
+                            return false;
+                        }
+                        return CoreFloat::is_whole_parts(e, precision, significand);
+                    }
+                    None => {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `self` rounded once by `rm` to an integer that `prec` bits hold; how the result compares with `self`; and whether `self`
+    /// was an integer. `NaN`, the infinities and zero are kept (Malachite's `Float::round_to_integer_prec_round_ref`). In
+    /// `Exact`, the caller proves that `self` is an integer that `prec` bits hold.
+    pub fn round_to_integer_prec_round_ref<level l>(&self, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { rm ≡ Exact → IsWholeFloatVal {R = ℝ} prec (Big.to_val self.now) }
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} prec rm (Big.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let whole = self.is_integer();
+        match self.view() {
+            View::NaN => {
+                return (BigExponentFloat::nan(), Ordering::Equal, whole);
+            }
+            View::Infinity(s) => {
+                return (BigExponentFloat::signed_infinity(s), Ordering::Equal, whole);
+            }
+            View::Zero => {
+                return (BigExponentFloat::zero(), Ordering::Equal, whole);
+            }
+            View::Finite { sign, exponent, precision, significand, .. } => {
+                if !exponent.sign() {
+                    let (y, o) = unit(sign, prec, goes_to_one(sign, rm, false));
+                    return (y, o, whole);
+                }
+                match u64::checked_from(&exponent) {
+                    Some(e) => {
+                        if e == 0 {
+                            let (y, o) = unit(sign, prec, goes_to_one(sign, rm, above_half(precision, significand)));
+                            return (y, o, whole);
+                        }
+                        let (m, carry, o) = CoreFloat::whole_round_parts(sign, e, precision, significand, prec, rm);
+                        return (raised(sign, exponent, carry, prec, m), o, whole);
+                    }
+                    None => {
+                        let (m, carry, o) = CoreFloat::prec_round_parts_ref(sign, precision, significand, prec, rm);
+                        return (raised(sign, exponent, carry, prec, m), o, whole);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `round_to_integer_prec_round_ref`, taking `self` by value (Malachite's `Float::round_to_integer_prec_round`).
+    pub fn round_to_integer_prec_round<level l>(self, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { rm ≡ Exact → IsWholeFloatVal {R = ℝ} prec (Big.to_val self) }
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} prec rm (Big.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.round_to_integer_prec_round_ref(prec, rm)
+    }
+
+    /// `self` rounded once to the nearest integer that `prec` bits hold, ties to even (Malachite's
+    /// `BigExponentFloat::round_to_integer_prec`).
+    pub fn round_to_integer_prec<level l>(self, prec: u64) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} prec Nearest (Big.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.round_to_integer_prec_round(prec, RoundingMode::Nearest)
+    }
+
+    /// `round_to_integer_prec`, taking `self` by reference (Malachite's
+    /// `BigExponentFloat::round_to_integer_prec_ref`).
+    pub fn round_to_integer_prec_ref<level l>(&self, prec: u64) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} prec Nearest (Big.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.round_to_integer_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// `self` rounded once by `rm` to an integer that its own precision holds (Malachite's
+    /// `BigExponentFloat::round_to_integer_round`).
+    pub fn round_to_integer_round<level l>(self, rm: RoundingMode) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires exact { rm ≡ Exact → IsWholeFloatVal {R = ℝ} (specs.Add.prec_or_one self) (Big.to_val self) }
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} (specs.Add.prec_or_one self) rm (Big.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.round_to_integer_prec_round(prec, rm)
+    }
+
+    /// `round_to_integer_round`, taking `self` by reference (Malachite's
+    /// `BigExponentFloat::round_to_integer_round_ref`).
+    pub fn round_to_integer_round_ref<level l>(&self, rm: RoundingMode) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires exact { rm ≡ Exact → IsWholeFloatVal {R = ℝ} (specs.Add.prec_or_one self.now) (Big.to_val self.now) }
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} (specs.Add.prec_or_one self.now) rm (Big.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.round_to_integer_prec_round_ref(self.prec_or_one(), rm)
+    }
+
+    /// `self` rounded once to the nearest integer that its own precision holds, ties to even (Malachite's
+    /// `BigExponentFloat::round_to_integer`).
+    pub fn round_to_integer<level l>(self) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} (specs.Add.prec_or_one self) Nearest (Big.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.round_to_integer_prec_round(prec, RoundingMode::Nearest)
+    }
+
+    /// `round_to_integer`, taking `self` by reference (Malachite's
+    /// `BigExponentFloat::round_to_integer_ref`).
+    pub fn round_to_integer_ref<level l>(&self) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        ensures rounds { BigWhole.RoundsWhole {R = ℝ} (specs.Add.prec_or_one self.now) Nearest (Big.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.round_to_integer_prec_round_ref(self.prec_or_one(), RoundingMode::Nearest)
+    }
+
+    /// The mode, away from zero or toward it, that rounds `self` to the nearest integer that `prec` bits hold, with ties away from
+    /// zero. The first bit that is dropped says which: it is set for a half or more.
+    fn whole_away_mode<level l>(&self, prec: u64) -> RoundingMode
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures inexact { result ≢ Exact }
+        ensures serves { ServesWholeAway {R = ℝ} prec result (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self.view() {
+            View::NaN => {
+                return RoundingMode::Down;
+            }
+            View::Infinity(_) => {
+                return RoundingMode::Down;
+            }
+            View::Zero => {
+                return RoundingMode::Down;
+            }
+            View::Finite { exponent, precision, significand, .. } => {
+                if !exponent.sign() {
+                    return RoundingMode::Down;
+                }
+                let width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+                // No more bits than `prec` are kept, so a longer exponent is as good as the longest `u64`.
+                let kept = match u64::checked_from(&exponent) {
+                    Some(e) => if prec <= e { prec } else { e },
+                    None => prec,
+                };
+                if kept == 0 {
+                    // The top bit is worth a half.
+                    return RoundingMode::Up;
+                }
+                if kept as u128 >= width {
+                    return RoundingMode::Down;
+                }
+                if significand.bit_at(width - kept as u128 - 1) {
+                    return RoundingMode::Up;
+                }
+                return RoundingMode::Down;
+            }
+        }
+    }
+
+    /// `self` rounded once to the nearest integer that `prec` bits hold, with ties away from zero,; how the result compares with `self`; and whether `self` was an integer. The ties
+    /// are those of the integers that `prec` bits hold: 5 at 2 bits is 6, between 4 and 6, and 10 is 12.
+    /// `NaN`, the infinities and zero are kept (Malachite's
+    /// `BigExponentFloat::round_to_integer_ties_away_prec_ref`).
+    pub fn round_to_integer_ties_away_prec_ref<level l>(&self, prec: u64) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures rounds { BigWhole.RoundsWholeAway {R = ℝ} prec (Big.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let rm = self.whole_away_mode(prec);
+        self.round_to_integer_prec_round_ref(prec, rm)
+    }
+
+    /// `round_to_integer_ties_away_prec_ref`, taking `self` by value: its limbs are reused if the result
+    /// has as many (Malachite's `BigExponentFloat::round_to_integer_ties_away_prec`).
+    pub fn round_to_integer_ties_away_prec<level l>(self, prec: u64) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures rounds { BigWhole.RoundsWholeAway {R = ℝ} prec (Big.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let rm = self.whole_away_mode(prec);
+        self.round_to_integer_prec_round(prec, rm)
+    }
+
+    /// `self` rounded once to the nearest integer that its own precision holds, with ties away from zero
+    /// (Malachite's `BigExponentFloat::round_to_integer_ties_away_ref`).
+    pub fn round_to_integer_ties_away_ref<level l>(&self) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        ensures rounds { BigWhole.RoundsWholeAway {R = ℝ} (specs.Add.prec_or_one self.now) (Big.to_val self.now) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.round_to_integer_ties_away_prec_ref(prec)
+    }
+
+    /// `round_to_integer_ties_away_ref`, taking `self` by value (Malachite's
+    /// `BigExponentFloat::round_to_integer_ties_away`).
+    pub fn round_to_integer_ties_away<level l>(self) -> (BigExponentFloat, Ordering, bool)
+        where l >= 1, logic l
+        ensures rounds { BigWhole.RoundsWholeAway {R = ℝ} (specs.Add.prec_or_one self) (Big.to_val self) (result.0, result.1) }
+        ensures whole { (result.2 ≡ true) ↔ IsWholeVal {R = ℝ} (Big.to_val self) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.round_to_integer_ties_away_prec(prec)
+    }
+}

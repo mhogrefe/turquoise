@@ -1,0 +1,229 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `BigExponentFloat` to `Integer` and `Natural`, rounded or exact (`float/src/to_integer.rt`). An integer with an exponent
+//! beyond `2^56` has more bits than any memory, so the conversion stops as a failed allocation does.
+
+use core::cmp::Ordering;
+
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use float::to_integer::{floor_at, round_at};
+use float::ziv::out_of_memory;
+use float_core::CoreFloat;
+use integer::Integer;
+use natural::Natural;
+
+use crate::near::View;
+use crate::BigExponentFloat;
+
+ghost { use Rattle.float_core.specs.Integers as Ints };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from Rattle.base.specs.Rounding use allows_round, round_div };
+ghost { from Rattle.core.specs.Traits.Cmp use nat_cmp };
+ghost { from Rattle.float_core.specs.Lemmas.Integers use above, under };
+ghost { from RattleIntegers.Integer use negative_part, pos, positive_part, ◌-ℤ◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Logic use ◌↔◌, ◌⊎◌ };
+
+/// The place of a significand's lowest bit: the float is `m · 2^place`. A float below a quarter may get another place that also
+/// puts it below a quarter, as all of them are rounded alike.
+#[total]
+fn place(exponent: &Integer, precision: u64) -> i128
+    requires precision { precision < 2 ^ 64 }
+    ensures is {
+        (result ≡ exponent.now -ℤ pos (Big.width precision))
+            ⊎ ((Big.width precision + 2 ≤ negative_part result) × (Big.width precision + 2 ≤ negative_part (exponent.now -ℤ pos (Big.width precision))))
+    }
+    ensures small { positive_part result < 2 ^ 64 }
+{
+    match i64::checked_from(exponent) {
+        Some(e) => {
+            if e >= 1 << 56 {
+                out_of_memory();
+            }
+            return e as i128 - (precision as i128 + ((64 - precision % 64) % 64) as i128);
+        }
+        None => {
+            if exponent.sign() {
+                out_of_memory();
+            }
+            return -(1 << 66);
+        }
+    }
+}
+
+/// `m · 2^(exponent - width)` rounded to a natural by `rm`, and how that compares with it.
+#[total]
+fn round_parts(exponent: &Integer, precision: u64, m: &Natural, rm: RoundingMode) -> (Natural, Ordering)
+    requires aligned { Big.Aligned precision m.now }
+    requires exact { allows_round rm (above m.now (exponent.now -ℤ pos (Big.width precision))) (under (exponent.now -ℤ pos (Big.width precision))) }
+    ensures value { result.0 ≡ round_div rm (above m.now (exponent.now -ℤ pos (Big.width precision))) (under (exponent.now -ℤ pos (Big.width precision))) }
+    ensures order {
+        result.1 ≡ nat_cmp (result.0 * under (exponent.now -ℤ pos (Big.width precision))) (above m.now (exponent.now -ℤ pos (Big.width precision)))
+    }
+{
+    round_at(m, place(exponent, precision), rm)
+}
+
+/// `⌊m · 2^(exponent - width)⌋`.
+#[total]
+fn floor_parts(exponent: &Integer, precision: u64, m: &Natural) -> Natural
+    requires aligned { Big.Aligned precision m.now }
+    ensures { result ≡ above m.now (exponent.now -ℤ pos (Big.width precision)) / under (exponent.now -ℤ pos (Big.width precision)) }
+{
+    floor_at(m, place(exponent, precision))
+}
+
+impl BigExponentFloat {
+    /// This float rounded to an `Integer` by `rm`, and how the result compares with it, taking it by reference (Malachite's
+    /// `Integer::rounding_from`). The caller proves that it is neither `NaN` nor infinite, and in `Exact` that it is an integer.
+    pub fn to_integer_round_ref<level l>(&self, rm: RoundingMode) -> (Integer, Ordering)
+        where l >= 1, logic l
+        requires { Ints.AllowsInt {R = ℝ} rm (Big.to_val self.now) }
+        ensures { Ints.RoundsInt {R = ℝ} rm (Big.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self.view() {
+            View::Finite { sign, exponent, precision, significand, .. } => {
+                if sign {
+                    let (n, o) = round_parts(&exponent, precision, significand, rm);
+                    return (Integer::from_sign_and_abs(true, n), o);
+                }
+                let (n, o) = round_parts(&exponent, precision, significand, CoreFloat::mirror(rm));
+                return (Integer::from_sign_and_abs(false, n), o.reverse());
+            }
+            View::Zero => {
+                return (Integer::from(0u64), Ordering::Equal);
+            }
+            // The caller has proved that these don't happen.
+            View::Infinity(_) => {
+                return (Integer::from(0u64), Ordering::Equal);
+            }
+            View::NaN => {
+                return (Integer::from(0u64), Ordering::Equal);
+            }
+        }
+    }
+
+    /// This float rounded to a `Natural` by `rm`, and how the result compares with it, taking it by reference (Malachite's
+    /// `Natural::rounding_from`). A negative float, `-∞` too, gives 0 in `Ceiling`, `Down` and `Nearest`; in `Floor` and `Up` the
+    /// caller proves that it isn't negative, in `Exact` that it is a natural number, and always that it is neither `NaN` nor `+∞`.
+    pub fn to_natural_round_ref<level l>(&self, rm: RoundingMode) -> (Natural, Ordering)
+        where l >= 1, logic l
+        requires { Ints.AllowsNat {R = ℝ} rm (Big.to_val self.now) }
+        ensures { Ints.RoundsNat {R = ℝ} rm (Big.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self.view() {
+            View::Finite { sign, exponent, precision, significand, .. } => {
+                if !sign {
+                    return (Natural::Small(0), Ordering::Greater);
+                }
+                return round_parts(&exponent, precision, significand, rm);
+            }
+            View::Zero => {
+                return (Natural::Small(0), Ordering::Equal);
+            }
+            View::Infinity(_) => {
+                return (Natural::Small(0), Ordering::Greater);
+            }
+            // The caller has proved that this doesn't happen.
+            View::NaN => {
+                return (Natural::Small(0), Ordering::Equal);
+            }
+        }
+    }
+
+    /// This float as an `Integer`, if it is one, taking it by reference (Malachite's `Integer::try_from`).
+    #[total]
+    pub fn to_integer_ref(&self) -> Option<Integer>
+        ensures { (z : ℤ) → (result ≡ Some z) ↔ Ints.IsIntVal {R = ℝ} z (Big.to_val self.now) }
+    {
+        if !self.is_integer() {
+            return None;
+        }
+        match self.view() {
+            View::Finite { sign, exponent, precision, significand, .. } => {
+                return Some(Integer::from_sign_and_abs(sign, floor_parts(&exponent, precision, significand)));
+            }
+            View::Zero => {
+                return Some(Integer::from(0u64));
+            }
+            View::Infinity(_) => {
+                return None;
+            }
+            View::NaN => {
+                return None;
+            }
+        }
+    }
+
+    /// This float as a `Natural`, if it is one, taking it by reference (Malachite's `Natural::try_from`). Zero is.
+    #[total]
+    pub fn to_natural_ref(&self) -> Option<Natural>
+        ensures { (n : ℕ) → (result ≡ Some n) ↔ Ints.IsNatVal {R = ℝ} n (Big.to_val self.now) }
+    {
+        if !self.is_integer() {
+            return None;
+        }
+        match self.view() {
+            View::Finite { sign, exponent, precision, significand, .. } => {
+                if !sign {
+                    return None;
+                }
+                return Some(floor_parts(&exponent, precision, significand));
+            }
+            View::Zero => {
+                return Some(Natural::Small(0));
+            }
+            View::Infinity(_) => {
+                return None;
+            }
+            View::NaN => {
+                return None;
+            }
+        }
+    }
+
+    /// `to_integer_round_ref`, taking this float by value (Malachite's `Integer::rounding_from`).
+    pub fn to_integer_round<level l>(self, rm: RoundingMode) -> (Integer, Ordering)
+        where l >= 1, logic l
+        requires { Ints.AllowsInt {R = ℝ} rm (Big.to_val self) }
+        ensures { Ints.RoundsInt {R = ℝ} rm (Big.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.to_integer_round_ref(rm)
+    }
+
+    /// `to_natural_round_ref`, taking this float by value (Malachite's `Natural::rounding_from`).
+    pub fn to_natural_round<level l>(self, rm: RoundingMode) -> (Natural, Ordering)
+        where l >= 1, logic l
+        requires { Ints.AllowsNat {R = ℝ} rm (Big.to_val self) }
+        ensures { Ints.RoundsNat {R = ℝ} rm (Big.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.to_natural_round_ref(rm)
+    }
+
+    /// `to_integer_ref`, taking this float by value (Malachite's `Integer::try_from`).
+    #[total]
+    pub fn to_integer(self) -> Option<Integer>
+        ensures { (z : ℤ) → (result ≡ Some z) ↔ Ints.IsIntVal {R = ℝ} z (Big.to_val self) }
+    {
+        self.to_integer_ref()
+    }
+
+    /// `to_natural_ref`, taking this float by value (Malachite's `Natural::try_from`).
+    #[total]
+    pub fn to_natural(self) -> Option<Natural>
+        ensures { (n : ℕ) → (result ≡ Some n) ↔ Ints.IsNatVal {R = ℝ} n (Big.to_val self) }
+    {
+        self.to_natural_ref()
+    }
+}

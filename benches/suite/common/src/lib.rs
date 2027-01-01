@@ -93,8 +93,11 @@ pub struct Pool {
     pub n: Vec<Float>,
     /// A copy of `x`.
     pub x2: Vec<Float>,
-    /// `x` and `t` with any exponent.
+    /// `x`, `t` and the rest with any exponent.
     pub e: Vec<BigExponentFloat>,
+    /// A copy of `e`.
+    pub e2: Vec<BigExponentFloat>,
+    pub en: Vec<BigExponentFloat>,
     pub et: Vec<BigExponentFloat>,
     pub ey: Vec<BigExponentFloat>,
     pub ez: Vec<BigExponentFloat>,
@@ -132,7 +135,7 @@ pub fn pool(s: u64, count: usize, light: bool) -> Pool {
         i: Vec::new(), j: Vec::new(), k: Vec::new(), ij: Vec::new(), ia: Vec::new(), i2: Vec::new(), l: Vec::new(), hi: Vec::new(), lo: Vec::new(), a2: Vec::new(),
         p: Vec::new(), q: Vec::new(), g: Vec::new(), h: Vec::new(), p2: Vec::new(), px: Vec::new(),
         x: Vec::new(), y: Vec::new(), z: Vec::new(), w: Vec::new(), f: Vec::new(), t: Vec::new(), n: Vec::new(), x2: Vec::new(),
-        e: Vec::new(), et: Vec::new(), ey: Vec::new(), ez: Vec::new(), ew: Vec::new(), ef: Vec::new(),
+        e: Vec::new(), e2: Vec::new(), en: Vec::new(), et: Vec::new(), ey: Vec::new(), ez: Vec::new(), ew: Vec::new(), ef: Vec::new(),
         sa: Vec::new(), si: Vec::new(), da: Vec::new(), sx: Vec::new(), hx: Vec::new(), fd: Vec::new(), ff: Vec::new(),
         la: Vec::new(), lb: Vec::new(), lc: Vec::new(), ld: Vec::new(), lm: Vec::new(), lab: Vec::new(), lz: Vec::new(),
     };
@@ -201,6 +204,8 @@ pub fn pool(s: u64, count: usize, light: bool) -> Pool {
         let t = float_of(&a, e + (s / 2) as i64);
         r.n.push(float_of(&a, 0));
         r.e.push(BigExponentFloat::from_float(float_of(&a, e)));
+        r.e2.push(BigExponentFloat::from_float(float_of(&a, e)));
+        r.en.push(BigExponentFloat::from_float(float_of(&a, 0)));
         r.et.push(BigExponentFloat::from_float(t.clone()));
         r.ey.push(BigExponentFloat::from_float(r.y[r.y.len() - 1].clone()));
         r.ez.push(BigExponentFloat::from_float(r.z[r.z.len() - 1].clone()));

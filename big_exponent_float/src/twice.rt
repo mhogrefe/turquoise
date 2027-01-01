@@ -1,0 +1,163 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Rounding to an integer and then to a precision, two roundings (`float/src/twice.rt`), in one pass: the integer isn't written
+//! down.
+
+use core::cmp::Ordering;
+
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use float::whole::{above_half, goes_to_one};
+use float_core::CoreFloat;
+
+use crate::near::View;
+use crate::whole::{raised, unit};
+use crate::BigExponentFloat;
+
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { use Rattle.float_core.specs.Twice as BigTwice };
+ghost { from Rattle.float_core.specs.Twice use ServesAway };
+ghost { from Rattle.base.types use Exact };
+ghost { use Rattle.float.specs.Twice as FloatTwice };
+
+impl BigExponentFloat {
+    /// `self` rounded by `first` to an integer, and that integer rounded by `rm` to `prec` bits; and how the result compares with
+    /// the integer. 10.5 to the nearest, at 2 bits, is 8: 10 first, and then the even one of 8 and 12.
+    /// `round_to_integer_prec_round` rounds once, to 12. `NaN`, the infinities and zero are kept (Malachite's
+    /// `Float::round_to_integer_then_prec_round_ref`). With `first` `Exact`, the caller proves that `self` is an integer; with
+    /// `rm` `Exact`, that `prec` bits hold the integer.
+    pub fn round_to_integer_then_prec_round_ref<level l>(&self, first: RoundingMode, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires whole { FloatTwice.allows_first {R = ℝ} first (Big.to_val self.now) }
+        requires exact { specs.Twice.allows_second first prec rm (Big.to_val self.now) }
+        ensures { BigTwice.RoundsThen {R = ℝ} first prec rm (Big.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self.view() {
+            View::NaN => {
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            View::Infinity(s) => {
+                return (BigExponentFloat::signed_infinity(s), Ordering::Equal);
+            }
+            View::Zero => {
+                return (BigExponentFloat::zero(), Ordering::Equal);
+            }
+            View::Finite { sign, exponent, precision, significand, .. } => {
+                // 0 or ±1, which every precision holds.
+                if !exponent.sign() {
+                    let (y, _) = unit(sign, prec, goes_to_one(sign, first, false));
+                    return (y, Ordering::Equal);
+                }
+                match u64::checked_from(&exponent) {
+                    Some(e) => {
+                        if e == 0 {
+                            let (y, _) = unit(sign, prec, goes_to_one(sign, first, above_half(precision, significand)));
+                            return (y, Ordering::Equal);
+                        }
+                        let (m, carry, o) = CoreFloat::whole_then_round_parts(sign, e, precision, significand, prec, first, rm);
+                        return (raised(sign, exponent, carry, prec, m), o);
+                    }
+                    None => {
+                        let (m, carry, o) = CoreFloat::prec_round_parts_ref(sign, precision, significand, prec, rm);
+                        return (raised(sign, exponent, carry, prec, m), o);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `round_to_integer_then_prec_round_ref`, taking `self` by value (Malachite's `Float::round_to_integer_then_prec_round`).
+    pub fn round_to_integer_then_prec_round<level l>(self, first: RoundingMode, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires whole { FloatTwice.allows_first {R = ℝ} first (Big.to_val self) }
+        requires exact { specs.Twice.allows_second first prec rm (Big.to_val self) }
+        ensures { BigTwice.RoundsThen {R = ℝ} first prec rm (Big.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.round_to_integer_then_prec_round_ref(first, prec, rm)
+    }
+
+    /// The mode, away from zero or toward it, that rounds `self` to the nearest integer with ties away from zero. The first bit
+    /// below the point says which: it is set for a half or more.
+    fn away_mode<level l>(&self) -> RoundingMode
+        where l >= 1, logic l
+        ensures inexact { result ≢ Exact }
+        ensures serves { ServesAway {R = ℝ} result (Big.to_val self.now) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match self.view() {
+            View::NaN => {
+                return RoundingMode::Down;
+            }
+            View::Infinity(_) => {
+                return RoundingMode::Down;
+            }
+            View::Zero => {
+                return RoundingMode::Down;
+            }
+            View::Finite { exponent, precision, significand, .. } => {
+                if !exponent.sign() {
+                    return RoundingMode::Down;
+                }
+                let width = precision as u128 + ((64 - precision % 64) % 64) as u128;
+                match u64::checked_from(&exponent) {
+                    Some(e) => {
+                        if e as u128 >= width {
+                            return RoundingMode::Down;
+                        }
+                        if significand.bit_at(width - e as u128 - 1) {
+                            return RoundingMode::Up;
+                        }
+                        return RoundingMode::Down;
+                    }
+                    None => {
+                        return RoundingMode::Down;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `self` rounded to the nearest integer, with ties away from zero, and that integer rounded by `rm`
+    /// to `prec` bits; and how the result compares with the integer. 10.5 at 2 bits, to the nearest, is
+    /// 12: 11 first, and then the nearer of 8 and 12. `NaN`, the infinities and zero are kept, and a
+    /// zero result has the sign of `self` (Malachite's
+    /// `BigExponentFloat::round_to_integer_ties_away_then_prec_round_ref`). With `rm` `Exact`, the caller proves that
+    /// `prec` bits hold the integer.
+    pub fn round_to_integer_ties_away_then_prec_round_ref<level l>(&self, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Twice.allows_second_away prec rm (Big.to_val self.now) }
+        ensures { BigTwice.RoundsAwayThen {R = ℝ} prec rm (Big.to_val self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let first = self.away_mode();
+        self.round_to_integer_then_prec_round_ref(first, prec, rm)
+    }
+
+    /// `round_to_integer_ties_away_then_prec_round_ref`, taking `self` by value: its limbs are reused if
+    /// the result has as many (Malachite's `BigExponentFloat::round_to_integer_ties_away_then_prec_round`).
+    pub fn round_to_integer_ties_away_then_prec_round<level l>(self, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Twice.allows_second_away prec rm (Big.to_val self) }
+        ensures { BigTwice.RoundsAwayThen {R = ℝ} prec rm (Big.to_val self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let first = self.away_mode();
+        self.round_to_integer_then_prec_round(first, prec, rm)
+    }
+}

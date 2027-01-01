@@ -63,7 +63,7 @@ def turquoise():
         body = HEAD.replace("// Written", f"//! Times the suite's operations of `{g}`.\n\n// Written")
         text = "\n".join(x[2] for x in xs)
         body += "#![allow(unused_imports)]\n\nuse base::arithmetic::*;\nuse base::bits::BitAccess;\nuse base::conversion::*;\nuse base::digits::Digits;\nuse base::rounding::*;\nuse base::strings::*;\n"
-        body += "use big_exponent_float::BigExponentFloat;\nuse common::{Plan, Pool, main_with, time};\nuse core::hint::black_box;\nuse core::ops::*;\nuse core::str::FromStr;\n"
+        body += "use big_exponent_float::BigExponentFloat;\nuse big_exponent_float::cmp::ComparableBigExponentFloat;\nuse common::{Plan, Pool, main_with, time};\nuse core::hint::black_box;\nuse core::ops::*;\nuse core::str::FromStr;\n"
         body += "use float::Float;\nuse float::cmp::ComparableFloat;\nuse integer::Integer;\nuse natural::Natural;\nuse rational::Rational;\n\n"
         for k, x in enumerate(xs):
             sized = "    let s = p.s;\n" if "let s = " in closure(x[2]) else ""

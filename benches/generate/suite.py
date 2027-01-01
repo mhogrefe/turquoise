@@ -87,7 +87,7 @@ def float_operands(name, kinds):
 
 def big(toks, kinds):
     """The pools of `BigExponentFloat`s in place of the `Float`s, for the operands of that type."""
-    return [{"x": "e", "t": "et", "y": "ey", "z": "ez", "w": "ew", "f": "ef"}.get(t, t) if k in ("BigExponentFloat", "Self") else t for t, k in zip(toks, kinds)]
+    return [{"x": "e", "x2": "e2", "n": "en", "t": "et", "y": "ey", "z": "ez", "w": "ew", "f": "ef"}.get(t, t) if k in ("BigExponentFloat", "Self") else t for t, k in zip(toks, kinds)]
 
 
 def counterpart(name, toks):
@@ -104,7 +104,7 @@ def counterpart(name, toks):
 
 
 HELPERS = [
-    (r"(^into_core|^from_float|^out_of_memory|^mul_finite|_parts|_parts_owned|_word|_parts_sticky|_two_words|_four_words|_words_four|_words_two|_words_one|_high_words)$|^(bit\w+_less$|and_not_less$|sub_ref$|set_u128$|ones_from$|sub_owned$|sub_from_owned$|round_guarded|round_limbs|round_above|mirror|finite_|shl_any|power_of_five|round_decimal|round_natural|read_|f64_|f32_|rounded_digits|shortest_digits|term_count$|count$|halvings|exp_burst|exp_halved|exp_unit|series|waves|ln_2_split|pi_split|ascii_string|in_base_bytes|from_base_bytes|decimal_bytes|from_numeral|fmt_to|agm_fixed|exponent$|exp_fixed|ln_fixed|fit_range|add_in_width|sub_in_width|bit_at$|sin_cos_|floor_|table)",
+    (r"(^into_core|^from_float|^out_of_memory|^mul_finite|_parts|_parts_owned|_word|_parts_sticky|_two_words|_four_words|_words_four|_words_two|_words_one|_high_words)$|^(bit\w+_less$|and_not_less$|sub_ref$|set_u128$|ones_from$|sub_owned$|sub_from_owned$|round_guarded|round_limbs|round_above|mirror|finite_|shl_any|power_of_five|round_decimal|round_natural|read_|f64_|f32_|rounded_digits|shortest_digits|term_count$|count$|halvings|exp_burst|exp_halved|exp_unit|series|waves|ln_2_split|pi_split|ascii_string|in_base_bytes|from_base_bytes|decimal_bytes|from_numeral|fmt_to|agm_fixed|exponent$|exp_fixed|ln_fixed|fit_range|add_in_width|sub_in_width|bit_at$|sin_cos_|floor_|table|unit$|cmp_(limbs|whole|ratio|significands|finite)$|partial_cmp_(limbs|signed)$)",
      "a helper of other crates, public only because Rattle has no visibility between a crate and the world"),
 ]
 KEEP = {"integer_and_fractional_parts", "from_sign_and_abs", "floor_sqrt", "sin_cos_pi", "sin_cos_with_period", "sin_cos_rational", "sin_cos_pi_rational",
@@ -135,18 +135,21 @@ def suite():
             if name == "fmt":
                 f = next(x for x in fs if x["trait"].startswith("Display"))
             taken = [bare(t) for n, t in f["params"] if t != "RoundingMode" and n not in ("self", "prec", "out_prec") and not name.startswith("integer_and")]
-            full = (["Rational" if bare(f["owner"]) == "Rational" else "Float"] if has_self else []) + ["Float" if k in ("BigExponentFloat", "ComparableFloat", "Self") else k for k in taken]
+            full = (["Rational" if bare(f["owner"]) == "Rational" else "Float"] if has_self else []) + ["Float" if k in ("BigExponentFloat", "ComparableFloat", "ComparableBigExponentFloat", "Self") else k for k in taken]
             toks = ["x"] if name == "fmt" else float_operands(name, full)
             if name in ("add_mul_rational", "sub_mul_rational"):
                 toks = ["x", "y", "q"]  # y · p is x.
             if name in ("from_float_prec", "set"):
                 prec = "hs"
-            peer = T.FLOAT.get(label) if owner == "ComparableFloat" else counterpart(name, toks)
+            comparable = owner in ("ComparableFloat", "ComparableBigExponentFloat")
+            peer = T.FLOAT.get("ComparableFloat." + name) if comparable else counterpart(name, toks)
             if crate == "big_exponent_float":
                 toks = big(toks, (["Rational" if bare(f["owner"]) == "Rational" else "Self"] if has_self else []) + taken)
-            if owner == "ComparableFloat":
+            if comparable:
+                k = "x" if owner == "ComparableFloat" else "e"
                 m = {"eq": "==", "partial_cmp": "partial_cmp", "cmp": "cmp"}[name]
-                e = "ComparableFloat(p.x[i].clone()) == ComparableFloat(p.x2[i].clone())" if m == "==" else f"ComparableFloat(p.x[i].clone()).{m}(&ComparableFloat(p.x2[i].clone()))"
+                a, b = f"{owner}(p.{k}[i].clone())", f"{owner}(p.{k}2[i].clone())"
+                e = f"{a} == {b}" if m == "==" else f"{a}.{m}(&{b})"
                 out.append((crate, label, e, peer, fs))
                 continue
         else:
@@ -173,6 +176,8 @@ def suite():
                     e += ".is_some()"
                 if label in ("Float.to_integer", "Float.to_natural"):
                     e = f"guards::{name}(&p.{toks[0]}[i])"
+                if label in ("BigExponentFloat.to_integer", "BigExponentFloat.to_natural"):
+                    e = f"guards::big_{name}(&p.{toks[0]}[i])"
                 if name in ("increment", "decrement"):
                     e = e.replace("let o = ", "if !r.is_normal() { panic!(); } let o = ")
             except IndexError:

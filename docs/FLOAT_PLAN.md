@@ -365,8 +365,7 @@ Next, in order:
     five rounding modes (`benches/float_with_rational`, `benches/float_of_rational`, `benches/float_fused_rational`). Three choices: `log_base_power_of_2_rational` of 1 is always `+0`, `Rational - Float` of
     equal numbers is `+0`, as Malachite's documentation says (0.14 gives `-0`, 0.15.0 `+0`), and no function panics on long operands.
     A new function of a float gets its rational variants in the same step, as `ln` did.
-    `BigExponentFloat` has the same functions in Malachite. Turquoise's has no arithmetic yet, so they wait for it; the core
-    (`round_ratio`, `add_scaled`) works on parts with an `i128` exponent, and needs only another last step.
+    `BigExponentFloat` has the arithmetic ones too (see "BigExponentFloat" below); the special functions are next.
 30. **Done**: Elementary functions: `π`, `ln 2`, `exp`, `ln` and the AGM, each by the fastest algorithm known, not Azurite's where that
    is slower, however hard the proof is:
    - **`π`: Chudnovsky's series by binary splitting**, about 47 bits a term. Azurite sums Machin's formula (4.6 bits a
@@ -725,3 +724,17 @@ of Rattle's logic (`reals`, constructive). What each function needs:
 ## Open questions
 
 - Names: `Float` and `BigExponentFloat`, Malachite's names (Azurite's `AzFloat` doc comment gives the second).
+
+## BigExponentFloat
+
+Done in January 2027, each function in all of `Float`'s forms and with its variants for rational numbers: sums, differences, products,
+squares, quotients, reciprocals, roots, the fused operations, comparisons with every number type and the total order, `max` and `min`,
+rounding to integers (with either rule for ties, and then to a precision), fractional parts, and conversions to `Integer` and `Natural`.
+
+Next: the special functions, in the order exponentials, logarithms, powers, AGM, trigonometric, inverse trigonometric, hyperbolic
+and inverse hyperbolic functions, and the constants. They run `Float`'s function where no exponent is near the end of its range. What is left is
+tiny arguments, whose results are next to a simple number, huge results, whose exponent is an integer part that is
+computed apart, and arguments too large for any memory, which stop as a failed allocation does.
+
+Not planned, since the range has no ends: `min_positive_value`, `max_finite_value`, `increment`, `decrement`, `ulp`, `is_normal`, and
+anything about a negative zero.

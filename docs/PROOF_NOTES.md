@@ -2991,3 +2991,10 @@ the Toom-3 notes:
   those over ℚ by the lemmas that the operators already needed (`float/lemmas/Transfer.antt`).
 - **`match` arms that `return` have goals of their own,** and the default tactic closes those of NaN and the infinities. A `match` used
   as a value leaves one goal with all the cases in it.
+- **Flat goals can be proved by one generator.** With a `return` in each arm, rounding to an integer, its variant with ties away, the
+  double rounding, the fraction and the conversions to integers gave 57 goals of a few shapes. Small helpers for each shape
+  (`small-back`, `from-leaves`, `to-int`), and proofs written out by a script from the names that the trial printed, closed them in
+  a few runs.
+- **Lemmas over every exponent pay off later.** The core's lemmas on integers and fractions take the exponent as an integer of any size,
+  or only ask that it is positive, so the second type needed only three facts of its own: an exponent over 64 bits long means an
+  integer, all numbers below a quarter round alike, and a checked conversion tells which case holds.

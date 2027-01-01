@@ -28,7 +28,7 @@ def key(f):
         g = dict(f, crate="float", owner=to(f["owner"]), params=[(n, to(t) if t != "Float" else "AsFloat") for n, t in f["params"]],
                  name=re.sub(r"_big_exponent_float(?=_|$)", "_float", f["name"]))
         _, owner, name, kinds = key(g)
-        back = {"Float": "BigExponentFloat", "AsFloat": "Float"}
+        back = {"Float": "BigExponentFloat", "AsFloat": "Float", "ComparableFloat": "ComparableBigExponentFloat"}
         return f["crate"], back.get(owner, owner), name, tuple(back.get(k, k) for k in kinds)
     owner = bare(f["owner"] or "")
     name = base_name(f["name"])

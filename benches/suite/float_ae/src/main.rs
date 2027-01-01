@@ -14,6 +14,7 @@ use base::digits::Digits;
 use base::rounding::*;
 use base::strings::*;
 use big_exponent_float::BigExponentFloat;
+use big_exponent_float::cmp::ComparableBigExponentFloat;
 use common::{Plan, Pool, main_with, time};
 use core::hint::black_box;
 use core::ops::*;
