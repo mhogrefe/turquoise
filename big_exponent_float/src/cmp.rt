@@ -1,0 +1,274 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Comparing floats by value (`specs/Compare.antt`), with each other and with `Float`s. Two `Float`s are left to `Float`. A number
+//! whose exponent no `Float` has is beyond all of them, or nearer to zero than any but zero, so the sign of its exponent decides.
+
+use core::cmp::Ordering;
+
+use float::cmp::cmp_significands;
+use float::Float;
+use integer::Integer;
+use natural::Natural;
+
+use crate::BigExponentFloat;
+
+ghost { from Prim.Native.Nat use ℕ };
+
+ghost { from Rattle.core.specs.Traits.Cmp use is_eq, partial_reversed };
+ghost { from Rattle.float.specs.Compare use finite_magnitude, q_cmp };
+ghost { use Rattle.float.specs.Compare as FloatCompare };
+ghost { use Rattle.float.specs.Value as FloatValue };
+ghost { use Rattle.float_core.specs.Value as Big };
+
+/// Compares a `Float` with a number of the sign `t` whose exponent `f` no `Float` has.
+#[total]
+fn cmp_far(x: &Float, t: bool, f: &Integer) -> Option<Ordering>
+    requires far { specs.Value.Far f.now }
+    ensures value { (q n : ℕ) → Big.Aligned q n → result ≡ FloatCompare.value_cmp x.now (FloatValue.finite t f.now q n) }
+{
+    match x {
+        Float::NaN => {
+            return None;
+        }
+        Float::Infinity(s) => {
+            return Some(if *s { Ordering::Greater } else { Ordering::Less });
+        }
+        Float::Zero(_) => {
+            return Some(if t { Ordering::Less } else { Ordering::Greater });
+        }
+        Float::Finite { sign, .. } => {
+            if *sign != t {
+                return Some(if *sign { Ordering::Greater } else { Ordering::Less });
+            }
+            let o = if f.sign() { Ordering::Less } else { Ordering::Greater };
+            return Some(if t { o } else { o.reverse() });
+        }
+    }
+}
+
+/// Compares the absolute value of a `Float` with a positive number whose exponent `f` no `Float` has.
+#[total]
+fn cmp_far_abs(x: &Float, f: &Integer) -> Option<Ordering>
+    requires far { specs.Value.Far f.now }
+    ensures value {
+        (q n : ℕ) → Big.Aligned q n → result ≡ FloatCompare.value_cmp (FloatValue.absolute x.now) (FloatValue.finite true f.now q n)
+    }
+{
+    match x {
+        Float::NaN => {
+            return None;
+        }
+        Float::Infinity(_) => {
+            return Some(Ordering::Greater);
+        }
+        Float::Zero(_) => {
+            return Some(Ordering::Less);
+        }
+        Float::Finite { significand: _m, .. } => {
+            return Some(if f.sign() { Ordering::Less } else { Ordering::Greater });
+        }
+    }
+}
+
+/// Compares two finite nonzero magnitudes with exponents of any size.
+#[total]
+fn cmp_finite(e: &Integer, p: u64, m: &Natural, f: &Integer, q: u64, n: &Natural) -> Ordering
+    requires m_aligned { Big.Aligned p m.now }
+    requires n_aligned { Big.Aligned q n.now }
+    ensures { result ≡ q_cmp (finite_magnitude e.now p m.now) (finite_magnitude f.now q n.now) }
+{
+    match e.cmp(f) {
+        Ordering::Less => {
+            return Ordering::Less;
+        }
+        Ordering::Greater => {
+            return Ordering::Greater;
+        }
+        Ordering::Equal => {}
+    }
+    cmp_significands(m, p as u128, n, q as u128)
+}
+
+#[total]
+fn reversed(o: Option<Ordering>) -> Option<Ordering>
+    ensures { result ≡ partial_reversed o }
+{
+    match o {
+        None => None,
+        Some(o) => Some(o.reverse()),
+    }
+}
+
+impl BigExponentFloat {
+    /// Compares with a `Float`.
+    #[total]
+    pub fn partial_cmp_float(&self, other: &Float) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus_float self.now other.now }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => {
+                return float.partial_cmp(other);
+            }
+            BigExponentFloat::Large { sign, exponent, .. } => {
+                return reversed(cmp_far(other, *sign, exponent));
+            }
+        }
+    }
+
+    /// Compares the absolute values (Malachite's `partial_cmp_abs`): `NaN` is comparable with nothing.
+    #[total]
+    pub fn partial_cmp_abs(&self, other: &BigExponentFloat) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.value_cmp (Big.absolute self.now) (Big.absolute other.now) }
+    {
+        match self {
+            BigExponentFloat::Small { float: x, .. } => match other {
+                BigExponentFloat::Small { float: y, .. } => {
+                    return x.partial_cmp_abs(y);
+                }
+                BigExponentFloat::Large { exponent: f, .. } => {
+                    return cmp_far_abs(x, f);
+                }
+            },
+            BigExponentFloat::Large { exponent: e, precision: p, significand: m, .. } => match other {
+                BigExponentFloat::Small { float: y, .. } => {
+                    return reversed(cmp_far_abs(y, e));
+                }
+                BigExponentFloat::Large { exponent: f, precision: q, significand: n, .. } => {
+                    return Some(cmp_finite(e, *p, m, f, *q, n));
+                }
+            },
+        }
+    }
+
+    /// Whether the absolute values are equal; false if either is `NaN`.
+    #[total]
+    pub fn eq_abs(&self, other: &BigExponentFloat) -> bool
+        ensures { result ≡ specs.Compare.value_eq (Big.absolute self.now) (Big.absolute other.now) }
+    {
+        match self.partial_cmp_abs(other) {
+            Some(Ordering::Equal) => true,
+            _ => false,
+        }
+    }
+
+    /// The place of the float's kind in the total order, and its precision, or 0 if it has none.
+    #[total]
+    fn kind(&self) -> (u64, u64)
+        ensures kind { result.0 ≡ FloatCompare.kind (FloatValue.of_big self.now) }
+        ensures precision { result.1 ≡ specs.Compare.precision_or_zero self.now }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::Infinity(s) => {
+                    return (if *s { 6 } else { 0 }, 0);
+                }
+                Float::Zero(_) => {
+                    return (4, 0);
+                }
+                Float::NaN => {
+                    return (3, 0);
+                }
+                Float::Finite { sign, precision, .. } => {
+                    return (if *sign { 5 } else { 1 }, *precision);
+                }
+            },
+            BigExponentFloat::Large { sign, precision, .. } => {
+                return (if *sign { 5 } else { 1 }, *precision);
+            }
+        }
+    }
+
+    /// A total order of all floats, like `Float::total_cmp`: `-∞`, the negative floats, `NaN`, zero, the positive floats, `+∞`.
+    /// Floats of one value are ordered by precision, the more precise one further from zero. Only a float and itself are `Equal`.
+    #[total]
+    pub fn total_cmp(&self, other: &BigExponentFloat) -> Ordering
+        ensures { result ≡ specs.Compare.total_cmp self.now other.now }
+    {
+        let (a, p) = self.kind();
+        let (b, q) = other.kind();
+        if a < b {
+            return Ordering::Less;
+        }
+        if a > b {
+            return Ordering::Greater;
+        }
+        let o = p.cmp(&q);
+        let o = if a == 1 { o.reverse() } else { o };
+        match self.partial_cmp(other) {
+            Some(v) => v.then(o),
+            None => Ordering::Equal,
+        }
+    }
+}
+
+impl PartialOrd for BigExponentFloat {
+    ghost partial_cmp = { specs.Compare.value_cmp };
+
+    #[total]
+    fn partial_cmp(&self, other: &BigExponentFloat) -> Option<Ordering> {
+        match other {
+            BigExponentFloat::Small { float, .. } => {
+                return self.partial_cmp_float(float);
+            }
+            BigExponentFloat::Large { sign: t, exponent: f, precision: q, significand: n, .. } => match self {
+                BigExponentFloat::Small { float, .. } => {
+                    return cmp_far(float, *t, f);
+                }
+                BigExponentFloat::Large { sign: s, exponent: e, precision: p, significand: m, .. } => {
+                    if *s != *t {
+                        return Some(if *s { Ordering::Greater } else { Ordering::Less });
+                    }
+                    let o = cmp_finite(e, *p, m, f, *q, n);
+                    return Some(if *s { o } else { o.reverse() });
+                }
+            },
+        }
+    }
+}
+
+impl PartialEq for BigExponentFloat {
+    ghost eq = { specs.Compare.value_eq };
+
+    #[total]
+    fn eq(&self, other: &BigExponentFloat) -> bool {
+        match self.partial_cmp(other) {
+            Some(Ordering::Equal) => true,
+            _ => false,
+        }
+    }
+}
+
+/// A `BigExponentFloat` ordered by `BigExponentFloat::total_cmp`, so that it can be a key or be sorted. Unlike a
+/// `BigExponentFloat`, it is equal to another only if that is the same float: `NaN` equals `NaN`, and `1.0#1` and `1.0#2` differ.
+#[derive(Clone, Drop)]
+pub struct ComparableBigExponentFloat(pub BigExponentFloat);
+
+impl PartialEq for ComparableBigExponentFloat {
+    ghost eq = { λ x y. is_eq (specs.Compare.total_cmp x.field-0 y.field-0) };
+
+    #[total]
+    fn eq(&self, other: &ComparableBigExponentFloat) -> bool {
+        self.0.total_cmp(&other.0).is_eq()
+    }
+}
+
+impl Eq for ComparableBigExponentFloat {}
+
+impl PartialOrd for ComparableBigExponentFloat {
+    ghost partial_cmp = { λ x y. Some (specs.Compare.total_cmp x.field-0 y.field-0) };
+
+    #[total]
+    fn partial_cmp(&self, other: &ComparableBigExponentFloat) -> Option<Ordering> {
+        Some(self.0.total_cmp(&other.0))
+    }
+}
+
+impl Ord for ComparableBigExponentFloat {
+    ghost cmp = { λ x y. specs.Compare.total_cmp x.field-0 y.field-0 };
+
+    #[total]
+    fn cmp(&self, other: &ComparableBigExponentFloat) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}

@@ -1,0 +1,177 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Comparing `BigExponentFloat`s with numbers of other types by value (`specs/Compare.antt`), with nothing rounded. As for `Float`,
+//! whose code does the work (`float/src/cmp_numbers.rt`), these are methods. An exponent of more than 127 bits decides alone.
+
+use core::cmp::Ordering;
+
+use base::conversion::CheckedFrom;
+use float::cmp_numbers::{cmp_ratio, cmp_whole};
+use float::Float;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+
+ghost { from Rattle.float.specs.Compare use finite_magnitude, q_cmp };
+ghost { use Rattle.float.specs.Ieee as Ieee };
+ghost { from native.Rat use nat, ◌//◌ };
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Value as Big };
+
+/// Compares a finite nonzero magnitude with a natural number other than 0.
+#[total]
+fn cmp_far_whole(e: &Integer, p: u64, m: &Natural, a: &Natural) -> Ordering
+    requires aligned { Big.Aligned p m.now }
+    requires positive { 0 < a.now }
+    ensures { result ≡ q_cmp (finite_magnitude e.now p m.now) (nat a.now) }
+{
+    if let Some(x) = i128::checked_from(e) {
+        return cmp_whole(x, p, m, a);
+    }
+    // At most `2^70`, far less than `|e|`.
+    let _n = a.significant_bits();
+    if e.sign() {
+        return Ordering::Greater;
+    }
+    Ordering::Less
+}
+
+/// Compares a finite nonzero magnitude with `a / b`.
+#[total]
+fn cmp_far_ratio(e: &Integer, p: u64, m: &Natural, a: &Natural, b: &Natural) -> Ordering
+    requires aligned { Big.Aligned p m.now }
+    requires num_pos { 0 < a.now }
+    requires den_pos { 0 < b.now }
+    ensures { result ≡ q_cmp (finite_magnitude e.now p m.now) (a.now // b.now) }
+{
+    if let Some(x) = i128::checked_from(e) {
+        return cmp_ratio(x, p, m, a, b);
+    }
+    // At most `2^70`, far less than `|e|`.
+    let _n = a.significant_bits();
+    let _d = b.significant_bits();
+    if e.sign() {
+        return Ordering::Greater;
+    }
+    Ordering::Less
+}
+
+impl BigExponentFloat {
+    /// Compares with `±n`.
+    #[total]
+    fn partial_cmp_signed(&self, sign: bool, n: &Natural) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (Big.signed sign (nat n.now)) }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => {
+                return float.partial_cmp_signed(sign, n);
+            }
+            BigExponentFloat::Large { sign: s, exponent, precision, significand, .. } => {
+                if n.significant_bits() == 0 || *s != sign {
+                    return Some(if *s { Ordering::Greater } else { Ordering::Less });
+                }
+                let o = cmp_far_whole(exponent, *precision, significand, n);
+                return Some(if sign { o } else { o.reverse() });
+            }
+        }
+    }
+
+    /// Compares with a natural number.
+    #[total]
+    pub fn partial_cmp_natural(&self, other: &Natural) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (nat other.now) }
+    {
+        self.partial_cmp_signed(true, other)
+    }
+
+    /// Compares with an integer.
+    #[total]
+    pub fn partial_cmp_integer(&self, other: &Integer) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (BigConvert.int_value other.now) }
+    {
+        self.partial_cmp_signed(other.sign(), other.unsigned_abs_ref())
+    }
+
+    /// Compares with a rational number.
+    #[total]
+    pub fn partial_cmp_rational(&self, other: &Rational) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now other.now }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => {
+                return float.partial_cmp_rational(other);
+            }
+            BigExponentFloat::Large { sign: s, exponent, precision, significand, .. } => {
+                let (sign, a, b) = other.sign_and_parts_ref();
+                if a.significant_bits() == 0 || *s != sign {
+                    return Some(if *s { Ordering::Greater } else { Ordering::Less });
+                }
+                let o = cmp_far_ratio(exponent, *precision, significand, a, b);
+                return Some(if sign { o } else { o.reverse() });
+            }
+        }
+    }
+
+    /// Compares with a `u64`, and so with any smaller unsigned type.
+    #[total]
+    pub fn partial_cmp_u64(&self, other: u64) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (nat other) }
+    {
+        self.partial_cmp_signed(true, &Natural::Small(other))
+    }
+
+    /// Compares with an `i64`, and so with any smaller signed type.
+    #[total]
+    pub fn partial_cmp_i64(&self, other: i64) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (BigConvert.int_value other) }
+    {
+        self.partial_cmp_signed(other >= 0, &Natural::Small(other.unsigned_abs()))
+    }
+
+    /// Compares with a `u128`.
+    #[total]
+    pub fn partial_cmp_u128(&self, other: u128) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (nat other) }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => {
+                return float.partial_cmp_u128(other);
+            }
+            _ => {}
+        }
+        self.partial_cmp_natural(&Natural::from(other))
+    }
+
+    /// Compares with an `i128`.
+    #[total]
+    pub fn partial_cmp_i128(&self, other: i128) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus self.now (BigConvert.int_value other) }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => {
+                return float.partial_cmp_i128(other);
+            }
+            _ => {}
+        }
+        self.partial_cmp_integer(&Integer::from(other))
+    }
+
+    /// Compares with an `f64`: `NaN` is comparable with nothing, and the zeros are equal.
+    #[total]
+    pub fn partial_cmp_f64(&self, other: f64) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus_float self.now (Ieee.of_ieee other) }
+    {
+        self.partial_cmp_float(&Float::from_f64(other))
+    }
+
+    /// Compares with an `f32`: `NaN` is comparable with nothing, and the zeros are equal.
+    #[total]
+    pub fn partial_cmp_f32(&self, other: f32) -> Option<Ordering>
+        ensures { result ≡ specs.Compare.versus_float self.now (Ieee.of_ieee other) }
+    {
+        self.partial_cmp_float(&Float::from_f32(other))
+    }
+}
