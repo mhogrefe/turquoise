@@ -22,6 +22,14 @@ def base_name(name):
 
 def key(f):
     """`(crate, type, operation, operands)`"""
+    if f["crate"] == "big_exponent_float":
+        # As the same function of `Float`s, whose names the tables have.
+        to = lambda t: t and t.replace("BigExponentFloat", "Float")
+        g = dict(f, crate="float", owner=to(f["owner"]), params=[(n, to(t) if t != "Float" else "AsFloat") for n, t in f["params"]],
+                 name=re.sub(r"_big_exponent_float(?=_|$)", "_float", f["name"]))
+        _, owner, name, kinds = key(g)
+        back = {"Float": "BigExponentFloat", "AsFloat": "Float"}
+        return f["crate"], back.get(owner, owner), name, tuple(back.get(k, k) for k in kinds)
     owner = bare(f["owner"] or "")
     name = base_name(f["name"])
     kinds = [bare(t) for n, t in f["params"] if t != "RoundingMode" and n not in ("prec", "out_prec", "self", "f")]
