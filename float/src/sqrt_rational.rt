@@ -9,6 +9,7 @@ use core::cmp::Ordering;
 
 use base::arithmetic::{DivRem, FloorSqrt};
 use base::rounding::RoundingMode;
+use big_exponent_float::BigExponentFloat;
 use natural::Natural;
 use rational::Rational;
 
@@ -16,17 +17,65 @@ use crate::Float;
 use crate::ziv::{TOO_MANY_BITS, out_of_memory};
 
 ghost { from Rattle.base.specs.RoundingTarget use fin };
-ghost { from Rattle.base.types use Nearest };
+ghost { from Rattle.base.types use Exact, Nearest };
 ghost { from native.Rat use ◌//◌ };
 ghost { from reals.Analysis.Sqrt use sqrt };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
 ghost { from reals.Field.CompleteField use rat };
-ghost { from std.Bool use Bool };
+ghost { from std.Bool use Bool, true };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+ghost { from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell };
 ghost { from std.Option use some };
 
-/// `√(n / d)`, rounded to `prec` bits by `rm` and fitted into the range. `n / d` need not be in lowest terms.
-fn sqrt_ratio<level l>(n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+/// `√(n / d)`, for `n` and `d` of `bn` and `bd` bits, if the leading bits of the quotient tell how it rounds: one division and
+/// one root, of little more than `prec` bits each. A root that is a float, or near the middle of two, gives `None`.
+fn sqrt_leading<level l>(n: &Natural, d: &Natural, bn: u128, bd: u128, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { (1 ≤ prec) × (prec < 2 ^ 56) }
+    requires num { (1 ≤ bn) × (bn < 2 ^ 56) × (2 ^ (bn - 1) ≤ n.now) × (n.now < 2 ^ bn) }
+    requires den { (bd < 2 ^ 56) × (0 < d.now) × (d.now < 2 ^ bd) }
+    requires inexact_mode { rm ≡ Exact → ⊥ }
+    ensures {
+        (zs : Bool) (r : _) → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (sqrt (rat (n.now // d.now))))) r
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    // The root has `len` limbs, at least 9 more bits than decide the rounding, and the quotient one limb more.
+    let len = (prec + 74) / 64;
+    let spare = 64 * len - (prec + 2);
+    let guard = if spare > 63 { 63 } else { spare };
+    let t = (64 - bd % 64) % 64;
+    let need = 64 * len as u128 + 64 + bd + t;
+    let z = if need > bn { (need - bn + 63) / 64 } else { 0 };
+    let (top, _) = if t == 0 {
+        BigExponentFloat::quotient_parts(n, d, z as usize)
+    } else {
+        BigExponentFloat::quotient_parts(n, &(d << t), z as usize)
+    };
+    let bits = top.significant_bits();
+    if bits < 64 * len as u128 || bits >= TOO_MANY_BITS {
+        return None;
+    }
+    let shift = (64 - bits % 64) % 64;
+    let width = bits + shift;
+    let odd = (t + shift) % 2 == 1;
+    let top = if shift == 0 { top } else { top << shift };
+    let (q, _, _) = Float::root_parts(width as u64, &top, len as usize, odd);
+    // `√(n / d)` is from `q · 2^k` to `(q + 2) · 2^k`.
+    let twice = t + 64 + width + (if odd { 1 } else { 0 }) - shift;
+    let k = (twice / 2) as i128 - (32 * z + 64 * len as u128) as i128;
+    prove! {
+        (2 ^ prec ≤ q / 2 ^ guard)
+          × (specs.Ziv.settled 1 2 q guard ≡ true → InCell {R = ℝ} (q / 2 ^ guard) (k +ℤ pos guard) (sqrt (rat (n.now // d.now))))
+    };
+    Float::round_inside(q, guard, k, prec, rm)
+}
+
+/// `√(n / d)`, rounded to `prec` bits by `rm` and fitted into the range. `n / d` need not be in lowest terms. One division and one root of
+/// all the bits.
+fn sqrt_whole<level l>(n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
     where l >= 1, logic l
     requires prec_pos { 1 ≤ prec }
     requires num_pos { 0 < n.now }
@@ -56,6 +105,37 @@ fn sqrt_ratio<level l>(n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) ->
     let inexact = r != Natural::Small(0) || &q * &q != x;
     let s = (q << 1u64) + Natural::Small(if inexact { 1 } else { 0 });
     Float::round_ratio(true, &s, &Natural::Small(1), k - 1, prec, rm)
+}
+
+/// `√(n / d)`, rounded to `prec` bits by `rm` and fitted into the range. `n / d` need not be in lowest terms.
+fn sqrt_ratio<level l>(n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires exact { specs.Range.allows_exact prec rm (some (fin (sqrt (rat (n.now // d.now))))) }
+    ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (sqrt (rat (n.now // d.now))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let leading = match rm {
+        RoundingMode::Exact => None,
+        _ => {
+            let bn = n.significant_bits();
+            let bd = d.significant_bits();
+            if (prec as u128) < TOO_MANY_BITS && bn < TOO_MANY_BITS && bd < TOO_MANY_BITS
+                && bd <= 8 * (prec as u128) + 128 && bn <= bd + 2 * (prec as u128) + 256
+            {
+                sqrt_leading(n, d, bn, bd, prec, rm)
+            } else {
+                None
+            }
+        }
+    };
+    match leading {
+        Some(r) => r,
+        None => sqrt_whole(n, d, prec, rm),
+    }
 }
 
 impl Float {

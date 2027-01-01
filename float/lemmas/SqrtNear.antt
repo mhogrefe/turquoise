@@ -1,0 +1,251 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The root of a fraction from its leading bits (`src/sqrt_rational.rt`'s `sqrt_leading`). For `T = ⌊N / E⌋`, a root `q` of
+-- `T · Z / W`, rounded down, is within 2 units of that of `N Z / (E W)` if `T Z / W` has at least half of its bits in `T`. So
+-- the real root lies between `q` and `q + 2`, on the scale `2^K`, and if no multiple of `2^g` is near, in one cell of `2^g` units.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-neg, positive_part-add, positive_part-neg
+from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell
+from Rattle.big_exponent_float.specs.Lemmas.Dyadic use pow2-add, pow2-pos
+from Rattle.big_exponent_float.specs.Lemmas.Binade use scaled-is
+from Rattle.big_exponent_float.specs.Target use scaled
+from Rattle.big_exponent_float.specs.Value use pow2
+from Rattle.float.specs.Lemmas.Sqrt use Radicand, root-above, root-below
+from Rattle.float.specs.Lemmas.SqrtRational use fraction-back
+from Rattle.float.specs.Ziv use settled
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.Nat use add-mul, div-add-mod', div-lt_iff_lt-mul, le-div_iff_mul-le, mod-lt, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right, mul-pos, mul_assoc, mul_comm, pow-add
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌//◌
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat, whole, ◌<◌ as ◌<ℝ◌, ◌≤◌ as ◌≤ℝ◌, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌
+from reals.Field.FieldLaws use <_of_gap, mul-pos as positive, rat-pos
+from reals.Field.Size use whole-add
+from reals.Field.Solve use algebra, fold-rat, follows, lin, multiple, of_≡, over, reify, var
+from reals.Field.Strict use whole-suc-pos
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- the scale
+
+pub shifted : (n d a b : ℕ) (K : ℤ) → 0 < d → pos a ≡ pos b +ℤ (K +ℤ K) → Radicand (d * 2 ^ a) (n * 2 ^ b) K (n // d)
+shifted n d a b K dp e = record {
+  some = mul-pos {m = d} {n = 2 ^ a} dp (two-pow-pos a);
+  nonneg = Q.//_nonneg n d;
+  scale =
+    let P = nat (2 ^ a) in
+    let R = nat (2 ^ b) in
+    let two : P ≡ R *ℚ (pow2 K *ℚ pow2 K) = ap pow2 e ∙ pow2-add (pos b) (K +ℤ K) ∙ ap (λ x. R *ℚ x) (pow2-add K K) in
+    ap (λ x. x *ℚ (n // d)) (Q.nat-mul d (2 ^ a) ∙ Q.mul_comm (nat d) P) ∙ Q.mul_assoc P (nat d) (n // d)
+      ∙ ap (λ x. P *ℚ x) (fraction-back n d dp) ∙ Q.mul_comm P (nat n) ∙ ap (λ x. nat n *ℚ x) two
+      ∙ sym (Q.mul_assoc (nat n) R (pow2 K *ℚ pow2 K)) ∙ ap (λ x. x *ℚ (pow2 K *ℚ pow2 K)) (sym (Q.nat-mul n (2 ^ b)));
+}
+
+-- ---- the integers
+
+-- The quotient without its guard limb, which a sticky bit may have raised by 1.
+pub floor-of : (T g N D : ℕ) → 0 < D → g < 2 ^ 64 → T * 2 ^ 64 + g ≡ N / D + cond (not (eqb (N % D) 0) && eqb (N / D % 2) 0) 1 0
+    → (T * (D * 2 ^ 64) ≤ N) × (N < (T + 1) * (D * 2 ^ 64))
+floor-of T g N D dp gl e =
+    let q = N / D in
+    let b : (T * 2 ^ 64 ≤ q) × (q + 1 ≤ (T + 1) * 2 ^ 64) = go (not (eqb (N % D) 0)) (eqb (q % 2) 0) refl e in
+    let dm = div-add-mod' N D in
+    let ml = mod-lt N {m = D} dp in
+    let l : T * 2 ^ 64 * D ≤ q * D = mul-le-mul_right D b.0 in
+    let h : (q + 1) * D ≤ (T + 1) * 2 ^ 64 * D = mul-le-mul_right D b.1 in
+    let a1 : T * (D * 2 ^ 64) ≡ T * 2 ^ 64 * D = omega in
+    let a2 : (T + 1) * (D * 2 ^ 64) ≡ (T + 1) * 2 ^ 64 * D = omega in
+    (omega (l, dm, a1), omega (h, dm, ml, a2, add-mul q 1 D))
+  where
+    go : (r s : Bool) → eqb (N / D % 2) 0 ≡ s → T * 2 ^ 64 + g ≡ N / D + cond (r && s) 1 0 → (T * 2 ^ 64 ≤ N / D) × (N / D + 1 ≤ (T + 1) * 2 ^ 64)
+    go true true h e = let ev : N / D % 2 ≡ 0 = grind only (h) in (omega (ev, e, gl), omega (ev, e, gl))
+    go true false h e = (omega (e, gl), omega (e, gl))
+    go false s h e = (omega (e, gl), omega (e, gl))
+
+pub half-root : (q h T Z W : ℕ) → (2 * q + h) * (2 * q + h) * W ≤ 4 * T * Z → 4 * T * Z < (2 * q + h + 1) * (2 * q + h + 1) * W → h ≤ 1
+    → (q * q * W ≤ T * Z) × (T * Z < (q + 1) * (q + 1) * W)
+half-root q h T Z W lo hi h1 =
+    let a : (2 * q) * (2 * q) ≤ (2 * q + h) * (2 * q + h) = mul-le-mul omega omega in
+    let b : (2 * q + h + 1) * (2 * q + h + 1) ≤ (2 * q + 2) * (2 * q + 2) = mul-le-mul (omega h1) (omega h1) in
+    let a' = mul-le-mul_right W a in
+    let b' = mul-le-mul_right W b in
+    let a2 : 2 * q * (2 * q) * W ≡ 4 * (q * q * W) = omega in
+    let b2 : (2 * q + 2) * (2 * q + 2) * W ≡ 4 * ((q + 1) * (q + 1) * W) = omega in
+    let c : 4 * T * Z ≡ 4 * (T * Z) = omega in
+    (omega (a', a2, lo, c), omega (b', b2, hi, c))
+
+pub near-root : (T E N q W Z : ℕ) → 0 < E → T * E ≤ N → N < (T + 1) * E → 0 < Z → q * q * W ≤ T * Z → T * Z < (q + 1) * (q + 1) * W → Z ≤ 2 * q * W
+    → (q * q * (E * W) ≤ N * Z) × (N * Z < (q + 2) * (q + 2) * (E * W))
+near-root T E N q W Z ep nl nh zp lo hi room =
+    let a : q * q * W * E ≤ T * Z * E = mul-le-mul_right E lo in
+    let b : T * E * Z ≤ N * Z = mul-le-mul_right Z nl in
+    let c : N * Z < (T + 1) * E * Z = mul-lt-mul_of_pos_right nh zp in
+    let s : T * Z + Z ≤ (q + 2) * (q + 2) * W =
+        (let x : (q + 2) * (q + 2) * W ≡ (q + 1) * (q + 1) * W + 2 * q * W + 3 * W = omega in omega (x, hi, room)) in
+    let d : (T * Z + Z) * E ≤ (q + 2) * (q + 2) * W * E = mul-le-mul_right E s in
+    let e1 : T * Z * E ≡ T * E * Z = omega in
+    let e2 : (T + 1) * E * Z ≡ (T * Z + Z) * E = omega in
+    let e3 : q * q * (E * W) ≡ q * q * W * E = omega in
+    let e4 : (q + 2) * (q + 2) * (E * W) ≡ (q + 2) * (q + 2) * W * E = omega in
+    (omega (a, b, e1, e3), omega (c, d, e2, e4))
+
+-- ---- the cell
+
+scale-up : (n g : ℕ) (K : ℤ) → scaled {R = ℝ} (n * 2 ^ g) K ≡ scaled n (K +ℤ pos g)
+scale-up n g K = ap rat (ap (λ x. x *ℚ pow2 K) (Q.nat-mul n (2 ^ g)) ∙ Q.mul_assoc (nat n) (nat (2 ^ g)) (pow2 K)
+    ∙ ap (λ x. nat n *ℚ x) (Q.mul_comm (nat (2 ^ g)) (pow2 K) ∙ sym (pow2-add K (pos g))))
+
+pub root-cell : (D M : ℕ) (K : ℤ) (v : ℚ) → Radicand D M K v → (q g : ℕ) → q * q * D ≤ M → M < (q + 2) * (q + 2) * D
+    → settled 1 2 q g ≡ true → InCell {R = ℝ} (q / 2 ^ g) (K +ℤ pos g) (sqrt (rat v))
+root-cell D M K v S q g lo hi st =
+    let G = 2 ^ g in
+    let c = q / G in
+    let m : (1 ≤ q % G) × (q % G + 2 < G) = grind only (st) in
+    let dm : c * G + q % G ≡ q = div-add-mod' q G in
+    let low : c * G < q = omega (dm, m) in
+    let high : q + 2 ≤ suc c * G = omega (dm, m, add-mul c 1 G, (let o : suc c ≡ c + 1 = omega in ap (λ t. t * G) o)) in
+    let D0 = S.some in
+    let a : c * G * (c * G) < q * q = square-lt (c * G) q low in
+    let a' : c * G * (c * G) * D < q * q * D = mul-lt-mul_of_pos_right a D0 in
+    let b : (q + 2) * (q + 2) * D ≤ suc c * G * (suc c * G) * D = mul-le-mul_right D (mul-le-mul high high) in
+    ( subst (λ z. z <ℝ sqrt (rat v)) (scale-up c g K) (root-above D M K v S (c * G) (omega (a', lo)))
+    , subst (λ z. sqrt (rat v) <ℝ z) (scale-up (suc c) g K) (root-below D M K v S (suc c * G) (omega (b, hi))) )
+  where
+    square-lt : (a b : ℕ) → a < b → a * a < b * b
+    square-lt a b h = let x : (a + 1) * (a + 1) ≤ b * b = mul-le-mul (omega h) (omega h) in omega x
+
+scaled-lt : (a b : ℕ) (j : ℤ) → a < b → scaled {R = ℝ} a j <ℝ scaled b j
+scaled-lt a b j h = rw (scaled-is a j, scaled-is b j)
+    (<_of_gap _ _ (whole (suc (b - suc a)) *ℝ rat (pow2 j)) (positive _ _ (whole-suc-pos ℝ _) (rat-pos ℝ (pow2 j) (pow2-pos j)))
+      (go _ _ _ _ (ap whole (let e : b ≡ a + suc (b - suc a) = omega h in e) ∙ whole-add a (suc (b - suc a)))))
+  where
+    go : (a c b u : ℝ) → b ≡ a +ℝ c → a *ℝ u +ℝ c *ℝ u ≤ℝ b *ℝ u
+    go = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin (multiple (var 3) (of_≡ h)) unfold follows in tt
+
+-- `q` with something behind it, as `round_inside` rounds it, is in `q`'s cell.
+pub stand-in : (q g : ℕ) (k : ℤ) → 1 ≤ q % 2 ^ g → InCell {R = ℝ} (q / 2 ^ g) (k +ℤ pos g) (scaled ((q * 2 ^ 64 + 1) * 2 ^ 0 + 0) (k -ℤ pos 64))
+stand-in q g k m =
+    let G = 2 ^ g in
+    let c = q / G in
+    let j = k -ℤ pos 64 in
+    let V = (q * 2 ^ 64 + 1) * 2 ^ 0 + 0 in
+    let Ve : V ≡ q * 2 ^ 64 + 1 = omega in
+    let dm : c * G + q % G ≡ q = div-add-mod' q G in
+    let ml : q % G < G = mod-lt q {m = G} (two-pow-pos g) in
+    let high : q + 1 ≤ suc c * G = omega (dm, ml, add-mul c 1 G, (let o : suc c ≡ c + 1 = omega in ap (λ t. t * G) o)) in
+    let back : j +ℤ pos 64 ≡ k = grind in
+    let up : (n : ℕ) → scaled {R = ℝ} (n * G * 2 ^ 64) j ≡ scaled n (k +ℤ pos g) = λ n. scale-up (n * G) 64 j ∙ ap (λ t. scaled (n * G) t) back ∙ scale-up n g k in
+    ( subst (λ z. z <ℝ scaled V j) (up c) (scaled-lt (c * G * 2 ^ 64) V j (omega (dm, m, Ve)))
+    , subst (λ z. scaled V j <ℝ z) (up (suc c)) (scaled-lt V (suc c * G * 2 ^ 64) j (omega (high, Ve))) )
+
+-- ---- all the steps
+
+scale-parts : (a b x y : ℕ) → a + 2 * y ≡ b + 2 * x → pos a ≡ pos b +ℤ ((pos x -ℤ pos y) +ℤ (pos x -ℤ pos y))
+scale-parts a b x y e =
+    let u = pos x -ℤ pos y in
+    let p0 = positive_part-neg (pos y) in
+    let n0 = negative_part-neg (pos y) in
+    let p1 = positive_part-add (pos x) (neg_ℤ (pos y)) in
+    let n1 = negative_part-add (pos x) (neg_ℤ (pos y)) in
+    let p2 = positive_part-add u u in
+    let n2 = negative_part-add u u in
+    let p3 = positive_part-add (pos b) (u +ℤ u) in
+    let n3 = negative_part-add (pos b) (u +ℤ u) in
+    eq_of_parts _ _ (omega (p0, n0, p1, n1, p2, n2, p3, n3, e))
+
+two-cond : (odd : Bool) → cond odd 2 1 ≡ 2 ^ cond odd 1 0
+two-cond true = refl
+two-cond false = refl
+
+mod _ (n d p len g t z T U bits sh w q : ℕ) (odd h : Bool) (K : ℤ)
+      (dp : 0 < d)
+      (fl : T * (d * 2 ^ t * 2 ^ 64) ≤ n * 2 ^ (64 * z)) (fh : n * 2 ^ (64 * z) < (T + 1) * (d * 2 ^ t * 2 ^ 64))
+      (lenis : len ≡ (p + 74) / 64) (gis : g ≤ 64 * len - (p + 2))
+      (long : 64 * len ≤ bits) (shis : sh ≡ (64 - bits % 64) % 64) (wis : w ≡ bits + sh) (oddis : odd ≡ eqb ((t + sh) % 2) 1)
+      (Uis : U ≡ T * 2 ^ sh)
+      (Kis : K ≡ pos ((t + 64 + w + cond odd 1 0 - sh) / 2) -ℤ pos (32 * z + 64 * len))
+      (lo : (2 * q + cond h 1 0) * (2 * q + cond h 1 0) * (2 ^ w * cond odd 2 1) ≤ 4 * U * 2 ^ (64 * (2 * len)))
+      (hi : 4 * U * 2 ^ (64 * (2 * len)) < (2 * q + cond h 1 0 + 1) * (2 * q + cond h 1 0 + 1) * (2 ^ w * cond odd 2 1))
+      (qlo : 2 ^ (64 * len - 1) ≤ q) (qhi : q < 2 ^ (64 * len)) where
+  c : ℕ
+  c = cond odd 1 0
+
+  room : p + 11 ≤ 64 * len
+  room = omega lenis
+
+  pub kept-low : 2 ^ p ≤ q / 2 ^ g
+  kept-low =
+      let e : 2 ^ (p + g) ≡ 2 ^ p * 2 ^ g = pow-add 2 p g in
+      let a : 2 ^ (p + g) ≤ 2 ^ (64 * len - 1) = two-pow-le-two-pow (p + g) (64 * len - 1) (omega (gis, room)) in
+      (le-div_iff_mul-le {k = 2 ^ g} {x = 2 ^ p} {y = q} (two-pow-pos g)).1 (omega (a, e, qlo))
+
+  c-even : (t + sh + c) % 2 ≡ 0
+  unfolding c
+  c-even = go odd oddis
+    where
+      go : (b : Bool) → b ≡ eqb ((t + sh) % 2) 1 → (t + sh + cond b 1 0) % 2 ≡ 0
+      go true e = let x : (t + sh) % 2 ≡ 1 = grind only (e) in omega x
+      go false e = let x : ¬ ((t + sh) % 2 ≡ 1) = grind only (e) in omega x
+
+  N : ℕ
+  N = n * 2 ^ (64 * z)
+  E : ℕ
+  E = d * 2 ^ t * 2 ^ 64
+  W : ℕ
+  W = 2 ^ w * cond odd 2 1
+  Z : ℕ
+  Z = 2 ^ sh * 2 ^ (64 * (2 * len))
+
+  bounds : (q * q * (E * W) ≤ N * Z) × (N * Z < (q + 2) * (q + 2) * (E * W))
+  unfolding N E W Z
+  bounds =
+      let u : 4 * U * 2 ^ (64 * (2 * len)) ≡ 4 * T * Z = ap (λ x. 4 * x * 2 ^ (64 * (2 * len))) Uis ∙ omega in
+      let h1 : cond h 1 0 ≤ 1 = bit h in
+      let H = half-root q (cond h 1 0) T Z W (omega (lo, u)) (omega (hi, u)) h1 in
+      let ep : 0 < E = mul-pos {m = d * 2 ^ t} {n = 2 ^ 64} (mul-pos {m = d} {n = 2 ^ t} dp (two-pow-pos t)) omega in
+      let zp : 0 < Z = mul-pos {m = 2 ^ sh} {n = 2 ^ (64 * (2 * len))} (two-pow-pos sh) (two-pow-pos (64 * (2 * len))) in
+      let z1 : Z ≤ 2 ^ (64 * len) * 2 ^ w =
+          (let x : Z ≡ 2 ^ (sh + 64 * (2 * len)) = sym (pow-add 2 sh (64 * (2 * len))) in
+           let y : 2 ^ (64 * len) * 2 ^ w ≡ 2 ^ (64 * len + w) = sym (pow-add 2 (64 * len) w) in
+           omega (x, y, two-pow-le-two-pow (sh + 64 * (2 * len)) (64 * len + w) (omega (long, wis)))) in
+      let z2 : 2 ^ (64 * len) ≤ 2 * q =
+          (let x : 2 ^ (64 * len) ≡ 2 ^ (64 * len - 1) * 2 = ap (λ t. 2 ^ t) {x = 64 * len} {y = 64 * len - 1 + 1} (omega room) ∙ pow-add 2 (64 * len - 1) 1 in
+           omega (x, qlo)) in
+      let z3 : 2 ^ (64 * len) * 2 ^ w ≤ 2 * q * 2 ^ w = mul-le-mul_right (2 ^ w) z2 in
+      let z4 : 2 * q * 2 ^ w ≤ 2 * q * W = mul-le-mul_left (2 * q) (wide odd) in
+      near-root T E N q W Z ep fl fh zp H.0 H.1 (omega (z1, z3, z4))
+    where
+      bit : (b : Bool) → cond b 1 0 ≤ 1
+      bit true = omega
+      bit false = omega
+      wide : (b : Bool) → 2 ^ w ≤ 2 ^ w * cond b 2 1
+      wide true = omega
+      wide false = omega
+
+  on-scale : Radicand (E * W) (N * Z) K (n // d)
+  unfolding N E W Z c
+  on-scale =
+      let a = t + 64 + w + c in
+      let b = 64 * z + (sh + 64 * (2 * len)) in
+      let ea : d * 2 ^ a ≡ E * W =
+          ap (λ x. d * x) (pow-add 2 (t + 64 + w) c ∙ ap (λ x. x * 2 ^ c) (pow-add 2 (t + 64) w ∙ ap (λ x. x * 2 ^ w) (pow-add 2 t 64)))
+            ∙ ap (λ x. d * (2 ^ t * 2 ^ 64 * 2 ^ w * x)) (sym (two-cond odd)) ∙ re d (2 ^ t) (2 ^ 64) (2 ^ w) (cond odd 2 1) in
+      let eb : n * 2 ^ b ≡ N * Z =
+          ap (λ x. n * x) (pow-add 2 (64 * z) (sh + 64 * (2 * len)) ∙ ap (λ x. 2 ^ (64 * z) * x) (pow-add 2 sh (64 * (2 * len))))
+            ∙ sym (mul_assoc n (2 ^ (64 * z)) (2 ^ sh * 2 ^ (64 * (2 * len)))) in
+      let ev = c-even in
+      let hf : a + 2 * (32 * z + 64 * len) ≡ b + 2 * ((t + 64 + w + cond odd 1 0 - sh) / 2) = omega (ev, wis) in
+      let S = shifted n d a b K dp (scale-parts a b _ _ hf ∙ ap (λ k. pos b +ℤ (k +ℤ k)) (sym Kis)) in
+      subst (λ x. Radicand x (N * Z) K (n // d)) ea (subst (λ x. Radicand (d * 2 ^ a) x K (n // d)) eb S)
+    where
+      re : (d a b w c : ℕ) → d * (a * b * w * c) ≡ d * a * b * (w * c)
+      re d a b w c = omega
+
+  pub leading-cell : settled 1 2 q g ≡ true → InCell {R = ℝ} (q / 2 ^ g) (K +ℤ pos g) (sqrt (rat (n // d)))
+  leading-cell st = root-cell (E * W) (N * Z) K (n // d) on-scale q g bounds.0 bounds.1 st

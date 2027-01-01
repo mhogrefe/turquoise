@@ -19,9 +19,10 @@ ghost { from Rattle.base.types use Exact };
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.big_exponent_float.specs.Lemmas.Cell use InCell };
 ghost { from Rattle.float.specs.Lemmas.TriesNear use Approached, Cut, Firm };
-ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { from RattleIntegers.Integer use negsuc, pos, ◌+ℤ◌ };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Bool use true };
 ghost { from std.Option use some };
 
 /// Numbers of `2^56` bits take `2^53` bytes, which no machine has.
@@ -55,7 +56,46 @@ pub(crate) fn cell(n: &Natural, guard: u64, below: u64, above: u64) -> Option<Na
     Some(n >> guard)
 }
 
+/// `n`'s lowest limb.
+#[total]
+fn lowest_limb(n: &Natural) -> u64
+    ensures { result ≡ n.now % 2 ^ 64 }
+{
+    match n {
+        Natural::Small(x) => *x,
+        Natural::Large { limbs, .. } => limbs[0],
+    }
+}
+
 impl Float {
+    /// A positive number known to be in the cell of `2^guard` units that `q`, an approximation in units of `2^k`, is in, if `q` is at
+    /// least 1 unit above the cell's start and more than 2 below its end: the number rounded to `prec` bits by `rm`, or `None` if `q`
+    /// is too near an end. `q`, with something behind it, rounds as the number does, so `q`'s own buffer becomes the result's.
+    pub(crate) fn round_inside<level l>(q: Natural, guard: u64, k: i128, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires guard_word { (1 ≤ guard) × (guard ≤ 63) }
+        requires kept { 2 ^ prec ≤ q / 2 ^ guard }
+        requires k_small { (negsuc (2 ^ 98) <ℤ k) × (k <ℤ pos (2 ^ 98)) }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (x : ℝ) (zs : Bool) (r : _) → (specs.Ziv.settled 1 2 q guard ≡ true → InCell {R = ℝ} (q / 2 ^ guard) (k +ℤ pos guard) x)
+            → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin x)) r
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let unit = 1u64 << guard;
+        let low = lowest_limb(&q) & (unit - 1);
+        if low < 1 || low + 2 >= unit {
+            return None;
+        }
+        let (bits, m, carry, o) = BigExponentFloat::integer_parts_sticky(true, q, 1, prec, rm);
+        let u = k - 64;
+        let e = if carry { u + bits as i128 + 1 } else { u + bits as i128 };
+        Some(Float::from_rounded_parts(true, e, m, o, prec, rm))
+    }
+
     /// A number strictly between `c · 2^k` and `(c + 1) · 2^k`, rounded to `prec` bits by `rm`.
     pub(crate) fn round_cell<level l>(c: Natural, k: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
         where l >= 1, logic l

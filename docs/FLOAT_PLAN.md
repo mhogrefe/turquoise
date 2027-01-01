@@ -682,6 +682,11 @@ order:
 - **A square root** above 256 bits is level with MPFR at 257 and ahead from 320 (2027-01-01: 0.83× to
   0.94×), since its last step no longer forms the remainder (`limbs_sqrt::root_split`) and a root of two
   limbs in registers ends the recursion.
+- **A rational number to a float**, and sums, products and quotients of a float and a rational number, take the
+  quotient's division since 2027-01-01 (`BigExponentFloat::ratio_sticky`): the conversion is at 0.73× to 0.94× to 16384 bits, and a
+  sum with a rational number ahead to 256 bits and 1.14× to 1.4× above.
+- **Roots and reciprocal roots of rational numbers** take the leading bits of the quotient first (2027-01-01): 0.69× to 1.03× and
+  0.56× to 0.67× from 53 to 4096 bits.
 - **A reciprocal square root** is faster than MPFR's to 64 limbs at all three precisions (2.8× at
   one limb, 1.03× to 1.18× from 16), level at 256 and ahead at 4096. It is behind to twice 256 limbs
   (1.18×), whose last step is past the short products, and at 1024 (1.12×, to half 1.19×; to twice it
