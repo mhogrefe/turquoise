@@ -668,7 +668,9 @@ order:
   at 256 bits 53, 45 and 50; `x·y ± z·w` 30, 18 and 43, then 41, 30 and 75, then 75, 64 and 81.
   Above 256 bits, addition and subtraction work in one buffer (`src/long_sum.rt`), the larger
   operand's own where it is owned: at 257 bits 51, 38 and 15 (about 17 without the copy), at 1024
-  59, 52 and 25. The other operations still take the general way there.
+  59, 52 and 25. Products and squares of up to 1024 bits are formed on the stack (`src/long_product.rt`) by faster limb
+  products at 4 to 8 limbs (`limbs_mul::mul`): at 257 bits 66, 50 and 35, at 512 about 105, 79 and 61; squares 62, 48 and 31.
+  The other operations still take the general way there.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
   and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
 - **A square root** is level with MPFR to 8 limbs with its allocation counted, and 1.2× to 1.8×

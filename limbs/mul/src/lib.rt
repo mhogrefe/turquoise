@@ -278,33 +278,184 @@ pub fn matrix_sub_into(o1: &mut [u64], o2: &mut [u64], xs: &[u64], ys: &[u64], a
     true
 }
 
-/// The product of two numbers, as `xs.len() + ys.len()` limbs (Knuth, TAOCP vol. 2, §4.3.1,
-/// Algorithm M): one row `xs * ys[j]` added in at limb `j` for each limb of `ys`. Fastest with
-/// the longer number as `xs`, since the rows are the outer loop.
+/// One row of a strip: `w + xs · y`, whose lowest limb is returned, with the rest left in `w`.
 #[total]
-pub fn mul(xs: &[u64], ys: &[u64]) -> Vec<u64>
-    ensures { value result ≡ value xs.now * value ys.now }
-    ensures length { length result ≡ length xs.now + length ys.now }
+#[inline(always)]
+fn strip_row(w: &mut [u64], xs: &[u64], y: u64) -> u64
+    requires nonempty { 1 ≤ length xs.now }
+    requires same { length w.old ≡ length xs.now }
+    ensures value { result + 2 ^ 64 * value w.new ≡ value w.old + value xs.now * y }
+    ensures length { length w.new ≡ length w.old }
 {
-    if xs.len() >= 4 {
-        return mul_rows(xs, ys);
+    let n = xs.len();
+    let (low, mut carry) = xs[0].carrying_mul_add(y, 0, w[0]);
+    let mut i = 1;
+    while i < n {
+        let (l, h) = xs[i].carrying_mul_add(y, carry, w[i]);
+        w[i - 1] = l;
+        carry = h;
+        i += 1;
     }
+    w[n - 1] = carry;
+    low
+}
+
+/// The product of a number of at most 8 limbs and one of any length. Row `j` adds `xs · ys[j]` to a window of `xs.len()`
+/// limbs, whose lowest limb is then done and leaves it. Called where the length of `xs` is a constant, so that the rows
+/// are written out and the window stays in registers.
+#[total]
+#[inline(always)]
+fn strip(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires nonempty { 1 ≤ length xs.now }
+    requires narrow { length xs.now ≤ 8 }
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
     let n = xs.len();
     let m = ys.len();
-    let mut out: Vec<u64> = Vec::new();
-    out.resize_with_copies(n + m, 0);
+    let mut window = [0u64; 8];
+    let w = &mut window[..n];
     let mut j = 0;
     while j < m {
-        let carry = add_mul_limb_at(&mut out, j, xs, ys[j]);
+        out[j] = strip_row(w, xs, ys[j]);
+        j += 1;
+    }
+    let mut i = 0;
+    while i < n {
+        out[m + i] = w[i];
+        i += 1;
+    }
+}
+
+/// `strip` for 4 limbs.
+#[total]
+#[inline(never)]
+fn strip_4(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires width { length xs.now ≡ 4 }
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    strip(out, &xs[..4], ys);
+}
+
+/// `strip` for 5 limbs.
+#[total]
+#[inline(never)]
+fn strip_5(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires width { length xs.now ≡ 5 }
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    strip(out, &xs[..5], ys);
+}
+
+/// `strip` for 6 limbs.
+#[total]
+#[inline(never)]
+fn strip_6(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires width { length xs.now ≡ 6 }
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    strip(out, &xs[..6], ys);
+}
+
+/// `strip` for 7 limbs.
+#[total]
+#[inline(never)]
+fn strip_7(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires width { length xs.now ≡ 7 }
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    strip(out, &xs[..7], ys);
+}
+
+/// `strip` for 8 limbs.
+#[total]
+#[inline(never)]
+fn strip_8(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires width { length xs.now ≡ 8 }
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    strip(out, &xs[..8], ys);
+}
+
+/// `strip` for 4 to 8 limbs of `xs`, each length with its own code.
+#[total]
+#[inline(always)]
+fn strips(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires wide { 4 ≤ length xs.now }
+    requires narrow { length xs.now ≤ 8 }
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    let n = xs.len();
+    if n == 4 {
+        strip_4(out, xs, ys);
+    } else if n == 5 {
+        strip_5(out, xs, ys);
+    } else if n == 6 {
+        strip_6(out, xs, ys);
+    } else if n == 7 {
+        strip_7(out, xs, ys);
+    } else {
+        strip_8(out, xs, ys);
+    }
+}
+
+/// Schoolbook multiplication (Knuth, TAOCP vol. 2, §4.3.1, Algorithm M) into an `out` of zeros: one row `xs * ys[j]` for
+/// each limb of `ys`, in machine code (`limbs_asm::add_mul_1`), added in at limb `j`. Its carry fills limb `j + n`, which
+/// is still zero.
+#[total]
+#[inline(always)]
+fn rows_into(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    requires zero { (k : ℕ) → get_or out.old k 0 ≡ 0 }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut j = 0;
+    while j < m {
+        let carry = limbs_asm::add_mul_1(out, j, xs, ys[j]);
         out[j + n] = carry;
         j += 1;
     }
-    out
 }
 
-/// `mul` from 4 limbs of `xs` on, with each row in machine code: `limbs_asm::add_mul_1` adds
-/// `xs * ys[j]` in at limb `j` in one pass, and its carry fills limb `j + n`, which is still zero.
+/// `rows_into` for fewer than 4 limbs of `xs`, where a call for each row costs more than a loop.
 #[total]
+fn short_rows_into(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires long { length out.old ≡ length xs.now + length ys.now }
+    requires zero { (k : ℕ) → get_or out.old k 0 ≡ 0 }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    let n = xs.len();
+    let m = ys.len();
+    let mut j = 0;
+    while j < m {
+        let carry = add_mul_limb_at(out, j, xs, ys[j]);
+        out[j + n] = carry;
+        j += 1;
+    }
+}
+
+/// `mul` from 9 limbs of `xs` on, with each row in machine code: `limbs_asm::add_mul_1` adds
+/// `xs * ys[j]` in at limb `j` in one pass, and its carry fills limb `j + n`, which is still zero. `rows_into`
+/// does the same and is 5% slower at 24 to 32 limbs: the compiler gives its loop other registers.
+#[total]
+#[inline(never)]
 fn mul_rows(xs: &[u64], ys: &[u64]) -> Vec<u64>
     ensures { value result ≡ value xs.now * value ys.now }
     ensures length { length result ≡ length xs.now + length ys.now }
@@ -322,24 +473,49 @@ fn mul_rows(xs: &[u64], ys: &[u64]) -> Vec<u64>
     out
 }
 
-/// `out = xs * ys`, schoolbook, into `out` of their lengths together: `mul` without its allocation.
+/// The product of two numbers, as `xs.len() + ys.len()` limbs, schoolbook: for 4 to 8 limbs of `xs` by `strips`,
+/// otherwise by rows. Fastest with the longer number as `xs`.
+#[total]
+pub fn mul(xs: &[u64], ys: &[u64]) -> Vec<u64>
+    ensures { value result ≡ value xs.now * value ys.now }
+    ensures length { length result ≡ length xs.now + length ys.now }
+{
+    let n = xs.len();
+    if n > 8 {
+        return mul_rows(xs, ys);
+    }
+    let mut out: Vec<u64> = Vec::new();
+    out.resize_with_copies(n + ys.len(), 0);
+    if n >= 4 {
+        strips(&mut out, xs, ys);
+    } else {
+        short_rows_into(&mut out, xs, ys);
+    }
+    out
+}
+
+/// `out = xs * ys`, into `out` of their lengths together: `mul` without its allocation.
 #[total]
 pub fn mul_into(out: &mut [u64], xs: &[u64], ys: &[u64])
     requires { length out.old ≡ length xs.now + length ys.now }
-    ensures { value out.new ≡ value xs.now * value ys.now }
+    ensures value { value out.new ≡ value xs.now * value ys.now }
+    ensures length { length out.new ≡ length out.old }
 {
     let n = xs.len();
-    let m = ys.len();
+    if n >= 4 && n <= 8 {
+        strips(out, xs, ys);
+        return;
+    }
+    let total = out.len();
     let mut z = 0;
-    while z < n + m {
+    while z < total {
         out[z] = 0;
         z += 1;
     }
-    let mut j = 0;
-    while j < m {
-        let carry = add_mul_row(out, j, xs, ys[j]);
-        out[j + n] = carry;
-        j += 1;
+    if n > 8 {
+        rows_into(out, xs, ys);
+    } else {
+        short_rows_into(out, xs, ys);
     }
 }
 
@@ -366,6 +542,11 @@ pub fn square_into(out: &mut [u64], xs: &[u64])
     ensures { value out.new ≡ value xs.now * value xs.now }
 {
     let n = xs.len();
+    if n >= 4 && n <= 8 {
+        // The products saved don't pay for the second pass yet.
+        mul_into(out, xs, xs);
+        return;
+    }
     let mut z = 0;
     while z < 2 * n {
         out[z] = 0;
