@@ -27,16 +27,16 @@ use rational::Rational;
 
 fn run_0(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.pow_s_prec_round_assign:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.x[i].clone(); let o = r.pow_s_prec_round_assign(-1000, s, RoundingMode::Nearest); (o, r) } });
+    time(o, "Float.pow_s_prec_round_assign:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.x[i].clone(); let o = r.pow_s_prec_round_assign(-1000i64, s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_1(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.pow_s_prec_assign:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.x[i].clone(); let o = r.pow_s_prec_assign(-1000, s); (o, r) } });
+    time(o, "Float.pow_s_prec_assign:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.x[i].clone(); let o = r.pow_s_prec_assign(-1000i64, s); (o, r) } });
 }
 
 fn run_2(o: Plan<'_>, p: &Pool) {
-    time(o, "Float.pow_s_round_assign:r", p, |i: usize| { { let mut r = p.x[i].clone(); let o = r.pow_s_round_assign(-1000, RoundingMode::Nearest); (o, r) } });
+    time(o, "Float.pow_s_round_assign:r", p, |i: usize| { { let mut r = p.x[i].clone(); let o = r.pow_s_round_assign(-1000i64, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_3(o: Plan<'_>, p: &Pool) {
@@ -181,7 +181,7 @@ fn run_33(o: Plan<'_>, p: &Pool) {
 
 fn run_34(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.power_of_2_prec:", p, |i: usize| { let s = if s < 4 { 4 } else { s }; Float::power_of_2_prec(-5, s) });
+    time(o, "Float.power_of_2_prec:", p, |i: usize| { let s = if s < 4 { 4 } else { s }; Float::power_of_2_prec(-5i64, s) });
 }
 
 fn run_35(o: Plan<'_>, p: &Pool) {

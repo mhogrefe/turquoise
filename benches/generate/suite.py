@@ -16,6 +16,10 @@ def operand(tok, ty):
         t = {"HS": "hs", "S": "s"}.get(tok, tok)
         if bare(ty) == "u128" and t in ("hs", "s"):
             t += " as u128"
+        if bare(ty) == "Integer":
+            t = f"Integer::from({t}i64)"
+        if t.startswith("-") and bare(ty) in ("i64", "T"):
+            t += "i64"
         return "&" + t if ty.startswith("&") else t
     v = f"p.{tok}[i]"
     if ty.startswith("&"):
@@ -104,7 +108,7 @@ def counterpart(name, toks):
 
 
 HELPERS = [
-    (r"(^into_core|^from_float|^out_of_memory|^mul_finite|_parts|_parts_owned|_word|_parts_sticky|_two_words|_four_words|_words_four|_words_two|_words_one|_high_words)$|^(bit\w+_less$|and_not_less$|sub_ref$|set_u128$|ones_from$|sub_owned$|sub_from_owned$|round_guarded|round_limbs|round_above|mirror|finite_|shl_any|power_of_five|round_decimal|round_natural|read_|f64_|f32_|rounded_digits|shortest_digits|term_count$|count$|halvings|exp_burst|exp_halved|exp_unit|series|waves|ln_2_split|pi_split|ascii_string|in_base_bytes|from_base_bytes|decimal_bytes|from_numeral|fmt_to|agm_fixed|exponent$|exp_fixed|ln_fixed|fit_range|add_in_width|sub_in_width|bit_at$|sin_cos_|floor_|table|unit$|cmp_(limbs|whole|ratio|significands|finite)$|partial_cmp_(limbs|signed)$)",
+    (r"(^into_core|^from_float|^out_of_memory|^mul_finite|_parts|_parts_owned|_word|_parts_sticky|_two_words|_four_words|_words_four|_words_two|_words_one|_high_words)$|^(bit\w+_less$|and_not_less$|sub_ref$|set_u128$|ones_from$|sub_owned$|sub_from_owned$|round_guarded|round_cell$|exp_far$|round_limbs|round_above|mirror|finite_|shl_any|power_of_five|round_decimal|round_natural|read_|f64_|f32_|rounded_digits|shortest_digits|term_count$|count$|halvings|exp_burst|exp_halved|exp_unit|series|waves|ln_2_split|pi_split|ascii_string|in_base_bytes|from_base_bytes|decimal_bytes|from_numeral|fmt_to|agm_fixed|exponent$|exp_fixed|ln_fixed|fit_range|add_in_width|sub_in_width|bit_at$|sin_cos_|floor_|table|unit$|cmp_(limbs|whole|ratio|significands|finite)$|partial_cmp_(limbs|signed)$)",
      "a helper of other crates, public only because Rattle has no visibility between a crate and the world"),
 ]
 KEEP = {"integer_and_fractional_parts", "from_sign_and_abs", "floor_sqrt", "sin_cos_pi", "sin_cos_with_period", "sin_cos_rational", "sin_cos_pi_rational",

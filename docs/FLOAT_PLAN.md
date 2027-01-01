@@ -729,9 +729,10 @@ of Rattle's logic (`reals`, constructive). What each function needs:
 
 Done in January 2027, each function in all of `Float`'s forms and with its variants for rational numbers: sums, differences, products,
 squares, quotients, reciprocals, roots, the fused operations, comparisons with every number type and the total order, `max` and `min`,
-rounding to integers (with either rule for ties, and then to a precision), fractional parts, and conversions to `Integer` and `Natural`.
+rounding to integers (with either rule for ties, and then to a precision), fractional parts, conversions to `Integer` and `Natural`,
+powers of 2 and the other simple constants, and the exponential.
 
-Next: the special functions, in the order exponentials, logarithms, powers, AGM, trigonometric, inverse trigonometric, hyperbolic
+Next: the other special functions, in the order exponentials, logarithms, powers, AGM, trigonometric, inverse trigonometric, hyperbolic
 and inverse hyperbolic functions, and the constants. They run `Float`'s function where no exponent is near the end of its range. What is left is
 tiny arguments, whose results are next to a simple number, huge results, whose exponent is an integer part that is
 computed apart, and arguments too large for any memory, which stop as a failed allocation does.

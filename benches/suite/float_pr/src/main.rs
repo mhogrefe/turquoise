@@ -50,7 +50,7 @@ fn run_5(o: Plan<'_>, p: &Pool) {
 }
 
 fn run_6(o: Plan<'_>, p: &Pool) {
-    time(o, "Float.partial_cmp_i64", p, |i: usize| { p.x[i].partial_cmp_i64(-3) });
+    time(o, "Float.partial_cmp_i64", p, |i: usize| { p.x[i].partial_cmp_i64(-3i64) });
 }
 
 fn run_7(o: Plan<'_>, p: &Pool) {
@@ -91,7 +91,7 @@ fn run_14(o: Plan<'_>, p: &Pool) {
 
 fn run_15(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.pow_s", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].pow_s_prec_round_ref(-1000, s, RoundingMode::Nearest) });
+    time(o, "Float.pow_s", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].pow_s_prec_round_ref(-1000i64, s, RoundingMode::Nearest) });
 }
 
 fn run_16(o: Plan<'_>, p: &Pool) {
@@ -106,7 +106,7 @@ fn run_17(o: Plan<'_>, p: &Pool) {
 
 fn run_18(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.power_of_2", p, |i: usize| { let s = if s < 4 { 4 } else { s }; Float::power_of_2_prec_round(-5, s, RoundingMode::Nearest) });
+    time(o, "Float.power_of_2", p, |i: usize| { let s = if s < 4 { 4 } else { s }; Float::power_of_2_prec_round(-5i64, s, RoundingMode::Nearest) });
 }
 
 fn run_19(o: Plan<'_>, p: &Pool) {

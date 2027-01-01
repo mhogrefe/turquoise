@@ -1,0 +1,173 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `e^(±y)` and `10^(±y)` for a `y` of any size (`specs/ExpFar.antt`), as a correctly rounded number from 1 to 3 and a power of 2 whose
+//! exponent is a `Natural`. `BigExponentFloat` has such results; no `Float` does.
+//!
+//! `y = n / D`, where `D` is `2^f` (`dyadic`) or `d`, times `ln` of the base. `k` comes from the first try's `y` and `ln 2`, and then
+//! `r = ±(y − k ln 2)` is from 0 to 3/4 (`lemmas/ExpFar.antt`). All tries approximate the one number `exp r`. For a `y` of `e` bits
+//! before the point, `y` and `ln 2` have `e + 64` places more than `r` needs.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::SaturatingSub;
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::Float;
+use crate::exp_fixed::exp_small;
+use crate::exp_x_minus_1::cut;
+use crate::ln_2::ln_2_approx;
+use crate::log_base::ln_base_near;
+use crate::ziv::{TOO_MANY_BITS, cell, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.float.specs.Constants use ln_2 };
+ghost { from Rattle.float.specs.ExpFar use Close, Fine, Kept, Reduced, places, rest, size, size_of };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.Lemmas.Settles use Apart, Near };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Analysis.Exp use exp };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from std.Option use some };
+
+/// `2^c y` within 2 units.
+#[total]
+fn size_near(ten: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, c: u64) -> Natural
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
+    requires e_small { e < 2 ^ 53 }
+    requires c_small { c < 2 ^ 54 }
+    ensures near { Near (size ten (n.now // bottom dyadic f d.now)) 2 2 c result }
+{
+    if !ten {
+        return cut(n, d, f, dyadic, c);
+    }
+    let len = (c + e + 40) / 64 + 2;
+    let b = ln_base_near(true, len);
+    cut(&(&b * n), d, f, dyadic, 0) >> (64 * len - c)
+}
+
+/// The `k` for `y`, from `y` and `ln 2` at one scale.
+#[total]
+fn far_turns(positive: bool, x: &Natural, l: &Natural) -> Natural
+    requires large { 2 ≤ l.now }
+    ensures { result ≡ cond positive ((x.now - 2) / (l.now + 3)) ((x.now + 2) / (l.now - 1) + 1) }
+{
+    if positive {
+        let a = x.clone().saturating_sub(Natural::Small(2));
+        let b = l + &Natural::Small(3);
+        return &a / &b;
+    }
+    let a = x + &Natural::Small(2);
+    let b = l.clone().saturating_sub(Natural::Small(1));
+    &a / &b + Natural::Small(1)
+}
+
+/// The places for `exp` of a number that is known to `w` places: what `exp_small` takes.
+#[total]
+fn far_places(w: u64) -> u64
+    requires small { w < 2 ^ 53 }
+    ensures { result ≡ places w }
+{
+    if w <= 2240 { (w + 63) / 64 * 64 } else { w }
+}
+
+impl Float {
+    /// One try with `guard` bits below the `prec` that decide the rounding of `exp r`, from `x` and `l` near `y` and `ln 2`. `None` if it
+    /// doesn't settle.
+    #[total]
+    fn far_try<level l>(positive: bool, x: &Natural, l: &Natural, k: &Natural, e: u64, guard: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires short { prec + guard < 2 ^ 53 }
+        requires long { 64 ≤ prec + guard }
+        requires e_small { e < 2 ^ 53 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires close { (y : ℝ) × Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now × Apart (exp (rest positive y k.now)) }
+        ensures yes {
+            (y : ℝ) (zs : Bool) (r : _) → Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now → Apart (exp (rest positive y k.now))
+            → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (exp (rest positive y k.now)))) r
+        }
+        ensures no {
+            (y : ℝ) → Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now → result ≡ None
+            → (n : ℕ) × Near (exp (rest positive y k.now)) (2 ^ 31) (2 ^ 31) (prec + guard) n × (specs.Ziv.settled (2 ^ 31) (2 ^ 31) n guard ≡ false)
+        }
+    {
+        let w = prec + guard;
+        let v = far_places(w);
+        let t = k * l;
+        let r = if positive { x.clone().saturating_sub(t) } else { t.saturating_sub(x.clone()) };
+        prove! { r ≡ cond positive (x.now - k.now * l.now) (k.now * l.now - x.now) };
+        let n = exp_small(&(r >> (e + 64)), v) >> (v - w);
+        prove! { (y : ℝ) → Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now → Near (exp (rest positive y k.now)) (2 ^ 31) (2 ^ 31) (prec + guard) n };
+        match cell(&n, guard, 1 << 31, 1 << 31) {
+            None => return None,
+            Some(c) => return Some(Float::round_cell(c, -(prec as i128), prec, rm)),
+        }
+    }
+
+    /// `e^(±y)` or `10^(±y)` as `z · 2^(±k)`, with `z` rounded to `prec` bits by `rm`, for a `y` of at most `2^e`.
+    ///
+    /// If a try would need about `2^53` bits (1 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn exp_far<level l>(
+        ten: bool,
+        positive: bool,
+        n: &Natural,
+        d: &Natural,
+        f: u64,
+        dyadic: bool,
+        e: u64,
+        prec: u64,
+        rm: RoundingMode,
+    ) -> (Float, Natural, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 1 ≤ d.now }
+        requires some { 1 ≤ n.now }
+        requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
+        requires e_small { e < 2 ^ 52 }
+        requires broken { ten ≡ true → n.now % bottom dyadic f d.now ≡ 0 → ⊥ }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures reduced { Reduced (rest positive (size ten (n.now // bottom dyadic f d.now)) result.1) }
+        ensures value {
+            (zs : Bool)
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (exp (rest positive (size ten (n.now // bottom dyadic f d.now)) result.1)))) (result.0, result.2)
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS / 16 {
+            out_of_memory();
+        }
+        // `ln 10 < 4`.
+        let r = e + 2;
+        let c = far_places(prec + 63) + r + 64;
+        let x = size_near(ten, n, d, f, dyadic, e, c);
+        let l = ln_2_approx(c);
+        let k = far_turns(positive, &x, &l);
+        prove! { Reduced (rest positive (size_of ten n.now (bottom dyadic f d.now)) k) × Kept r k };
+        if let Some(z) = Float::far_try(positive, &x, &l, &k, r, 63, prec, rm) {
+            return (z.0, k, z.1);
+        }
+        let mut tries: u64 = 1;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            if prec as u128 + guard as u128 >= TOO_MANY_BITS / 8 {
+                out_of_memory();
+            }
+            let c = far_places(prec + guard) + r + 64;
+            let x = size_near(ten, n, d, f, dyadic, e, c);
+            let l = ln_2_approx(c);
+            if let Some(z) = Float::far_try(positive, &x, &l, &k, r, guard, prec, rm) {
+                return (z.0, k, z.1);
+            }
+            tries += 1;
+        }
+    }
+}

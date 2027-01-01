@@ -2998,3 +2998,7 @@ the Toom-3 notes:
 - **Lemmas over every exponent pay off later.** The core's lemmas on integers and fractions take the exponent as an integer of any size,
   or only ask that it is positive, so the second type needed only three facts of its own: an exponent over 64 bits long means an
   integer, all numbers below a quarter round alike, and a checked conversion tells which case holds.
+- **`//` starts a comment in `prove! { .. }` too,** so a quotient of AnTT can't be written there (the message is "expected '}'" some lines
+  on). Name it by an abbreviation of the crate's specs.
+- **Three facts stated in the body paid for a whole function.** `far_try` and `exp_far` state by `prove!` what the remainder is, that a
+  try is near the value, and that `k` leaves a reduced remainder. The other dozen goals are then one or two lines each.

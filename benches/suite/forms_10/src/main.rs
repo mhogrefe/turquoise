@@ -676,25 +676,25 @@ fn run_144(o: Plan<'_>, p: &Pool) {
 
 fn run_145(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.pow_s_prec_ref:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].pow_s_prec_ref(-1000, s) });
+    time(o, "Float.pow_s_prec_ref:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].pow_s_prec_ref(-1000i64, s) });
 }
 
 fn run_146(o: Plan<'_>, p: &Pool) {
-    time(o, "Float.pow_s_round_ref:r", p, |i: usize| { p.x[i].pow_s_round_ref(-1000, RoundingMode::Nearest) });
+    time(o, "Float.pow_s_round_ref:r", p, |i: usize| { p.x[i].pow_s_round_ref(-1000i64, RoundingMode::Nearest) });
 }
 
 fn run_147(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.pow_s_prec_round:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].clone().pow_s_prec_round(-1000, s, RoundingMode::Nearest) });
+    time(o, "Float.pow_s_prec_round:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].clone().pow_s_prec_round(-1000i64, s, RoundingMode::Nearest) });
 }
 
 fn run_148(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.pow_s_prec:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].clone().pow_s_prec(-1000, s) });
+    time(o, "Float.pow_s_prec:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].clone().pow_s_prec(-1000i64, s) });
 }
 
 fn run_149(o: Plan<'_>, p: &Pool) {
-    time(o, "Float.pow_s_round:v", p, |i: usize| { p.x[i].clone().pow_s_round(-1000, RoundingMode::Nearest) });
+    time(o, "Float.pow_s_round:v", p, |i: usize| { p.x[i].clone().pow_s_round(-1000i64, RoundingMode::Nearest) });
 }
 
 fn run(o: Plan<'_>, p: &Pool) {
