@@ -30,11 +30,61 @@ ghost { from Rattle.base.types use Nearest };
 ghost { from Rattle.float.specs.Lemmas.Settles use Apart };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from RattleIntegers.Integer use positive_part };
 ghost { from std.Option use some };
 
 impl Float {
+    /// A try at the AGM of `x = mx 2^(ex − width px)` and `y = my 2^(ey − width py)`, positive, with `ey ≤ ex`: rounded to `prec`
+    /// bits by `rm`, if `guard` bits more than `prec + 3` settle that.
+    fn agm_attempt<level l>(
+        ex: i64,
+        px: u64,
+        mx: &Natural,
+        ey: i64,
+        py: u64,
+        my: &Natural,
+        prec: u64,
+        guard: u64,
+        rm: RoundingMode,
+    ) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires order { ey ≤ℤ ex }
+        requires range_x { specs.Value.InRange ex }
+        requires range_y { specs.Value.InRange ey }
+        requires aligned_x { Big.Aligned px mx.now }
+        requires aligned_y { Big.Aligned py my.now }
+        requires prec_pos { 1 ≤ prec }
+        requires wide { 61 ≤ prec + guard }
+        requires narrow { prec + 3 + guard < 2 ^ 55 }
+        requires exact { BigConvert.allows_float prec rm (some (fin (specs.Agm.positive_mean ex px mx.now ey py my.now))) }
+        ensures value {
+            (zs : Bool) (r : _) → result ≡ Some r
+                → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Agm.positive_mean ex px mx.now ey py my.now))) r
+        }
+        ensures missed {
+            result ≡ None
+                → specs.Ziv.settled 16385 16385
+                    (specs.AgmFixed.agm_fixed mx.now (Big.width px) my.now (Big.width py) (positive_part (ex -ℤ ey)) (prec + 3 + guard)).0 guard ≡ false
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let fx = px as u128 + ((64 - px % 64) % 64) as u128;
+        let fy = py as u128 + ((64 - py % 64) % 64) as u128;
+        if fx >= 1 << 63 || fy >= 1 << 63 {
+            out_of_memory();
+        }
+        let d = (ex as i128 - ey as i128) as u64;
+        let w = prec + 3 + guard;
+        let (n, q) = agm_fixed(mx, fx as u64, my, fy as u64, d, w);
+        let c = match cell(&n, guard, (1 << 14) + 1, (1 << 14) + 1) { Some(c) => c, None => return None };
+        let j = c.significant_bits() - (prec as u128 + 1);
+        let k = ex as i128 - q as i128 + (j as i128 - (prec as i128 + 3));
+        Some(Float::round_cell(c >> j, k, prec, rm))
+    }
+
     /// The AGM of `x = mx 2^(ex − width px)` and `y = my 2^(ey − width py)`, positive, with `ey ≤ ex`, rounded to `prec` bits by
-    /// `rm`.
+    /// `rm`. From 60 to 90 bits, a first try has the guard bits that still fit the registers of `agm_words.rt`, 32 at least.
     fn agm_rounded<level l>(ex: i64, px: u64, mx: &Natural, ey: i64, py: u64, my: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
         where l >= 1, logic l
         requires order { ey ≤ℤ ex }
@@ -48,27 +98,22 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { Apart (specs.Agm.positive_mean ex px mx.now ey py my.now) }
     {
-        let fx = px as u128 + ((64 - px % 64) % 64) as u128;
-        let fy = py as u128 + ((64 - py % 64) % 64) as u128;
-        if fx >= 1 << 63 || fy >= 1 << 63 {
-            out_of_memory();
+        if prec >= 60 && prec <= 90 {
+            if let Some(r) = Float::agm_attempt(ex, px, mx, ey, py, my, prec, 122 - prec, rm) {
+                return r;
+            }
         }
-        let d = (ex as i128 - ey as i128) as u64;
         let mut tries: u64 = 0;
         'attempt: loop {
             if tries > 50 {
                 out_of_memory();
             }
             let guard = (64u64 << tries) - 1;
-            let w = prec as u128 + 3 + guard as u128;
-            if w >= TOO_MANY_BITS / 2 {
+            if prec as u128 + 3 + guard as u128 >= TOO_MANY_BITS / 2 {
                 out_of_memory();
             }
-            let (n, q) = agm_fixed(mx, fx as u64, my, fy as u64, d, w as u64);
-            if let Some(c) = cell(&n, guard, (1 << 14) + 1, (1 << 14) + 1) {
-                let j = c.significant_bits() - (prec as u128 + 1);
-                let k = ex as i128 - q as i128 + (j as i128 - (prec as i128 + 3));
-                return Float::round_cell(c >> j, k, prec, rm);
+            if let Some(r) = Float::agm_attempt(ex, px, mx, ey, py, my, prec, guard, rm) {
+                return r;
             }
             tries += 1;
         }

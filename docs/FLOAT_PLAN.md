@@ -480,7 +480,7 @@ Next, in order:
        `series-near` (`|agm (1 + t) (1 − t) − P(t²)| ≤ t^16 / 32` for `t² ≤ 1/32`) and `agm-series`, its scaled form.
      - **Done**: the fixed-point iteration with this ending, `float::agm_fixed::agm_fixed`, with its error proved: `agm_fixed-near` in
        `float/lemmas/AgmFar.antt` (within 16,384 units of `2^(w + q)` times the AGM), from `near-near` in `AgmNear.antt` (1,464 units) and
-       `series_end-near` in `AgmEnd.antt`. At 53 and 64 bits the series runs in registers (`float/src/agm_words.rt`).
+       `series_end-near` in `AgmEnd.antt`. Up to 90 bits of precision the iteration and the series run in registers (`float/src/agm_words.rt`).
      - **Done**: the function (`float/src/agm.rt`), all of Malachite's forms and the `Agm` and `AgmAssign` traits, with the special values
        above. It agrees with Malachite in five rounding modes on 26,000 pairs, among them equal values and exponents up to `2^31` apart
        (`benches/float_agm`). The test asks for one unit more than the error on each side, so the cell it finds holds the AGM with no

@@ -20,7 +20,18 @@ fn shifted_product(x: u128, y: u128, s: u64) -> u128
     ensures { result ≡ x * y / 2 ^ s }
 {
     let (high, low) = mul_halves(x, y);
-    (low >> s) + ((high << 1) << (127 - s))
+    shifted_down(high, low, s)
+}
+
+/// `⌊(h 2^128 + l) / 2^s⌋`, if that fits in two words.
+#[total]
+#[inline(always)]
+fn shifted_down(h: u128, l: u128, s: u64) -> u128
+    requires short { s ≤ 127 }
+    requires fits { h < 2 ^ s }
+    ensures { result ≡ (h * 2 ^ 128 + l) / 2 ^ s }
+{
+    (l >> s) + ((h << 1) << (127 - s))
 }
 
 /// `⌊n / 2^c⌋`, if it fits in two words.
@@ -79,6 +90,29 @@ fn horner_words(y: u128, r: u64, w: u64, k: u64) -> u128
     shifted_product(h, y << 8, w + 8 - r)
 }
 
+/// What the end takes off `m`, from the leading bits of `m²`, of the gap and of `m`.
+#[total]
+fn taken_off(d: u128, g: u128, t: u128, r: u64, w: u64, k: u64) -> Option<u128>
+    requires terms { k ≤ 7 }
+    requires positive { 1 ≤ r }
+    requires inside { r < w }
+    requires widths { k * r < w + 8 }
+    requires bounded { w < 2 ^ 59 }
+    requires two_words { w + 8 ≤ r + 127 }
+    ensures value { (x : ℕ) → result ≡ Some x → x ≡ t * AgmFixed.horner (g * 2 ^ (w - r) / d) r w k / 2 ^ (w + 8 - r) }
+    ensures divisor { (x : ℕ) → result ≡ Some x → 0 < d }
+{
+    if g >= d {
+        return None;
+    }
+    let e = w - r;
+    let z = d.leading_zeros();
+    let n = g << z;
+    let x = divided(n >> (128 - e), n << e, d << z);
+    let h = horner_words(x, r, w, k);
+    Some(shifted_product(t, h, w + 8 - r))
+}
+
 /// What `series_end` takes off `m`, if its numbers fit.
 #[total]
 pub(crate) fn series_words(m: &Natural, sq: &Natural, gap: &Natural, r: u64, c: u64, w: u64, k: u64) -> Option<u128>
@@ -99,15 +133,7 @@ pub(crate) fn series_words(m: &Natural, sq: &Natural, gap: &Natural, r: u64, c: 
     let d = match window(sq, c) { Some(d) => d, None => return None };
     let g = match window(gap, c.saturating_sub(r)) { Some(g) => g, None => return None };
     let t = match window(m, r) { Some(t) => t, None => return None };
-    if g >= d {
-        return None;
-    }
-    let e = w - r;
-    let z = d.leading_zeros();
-    let n = g << z;
-    let x = divided(n >> (128 - e), n << e, d << z);
-    let h = horner_words(x, r, w, k);
-    Some(shifted_product(t, h, w + 8 - r))
+    taken_off(d, g, t, r, w, k)
 }
 
 /// The quotient of four words by two.
@@ -122,4 +148,121 @@ fn divided(high: u128, low: u128, d: u128) -> u128
     let d0 = (d & (u64::MAX as u128)) as u64;
     let v = limbs_div::reciprocal_3_by_2(d1, d0);
     limbs_div::div_4_by_2(high, low, d, v).0
+}
+
+// ---- The iteration in registers, for numbers below 2^127 with squares of four words
+
+/// `x − y`, if that isn't negative.
+#[total]
+#[inline(always)]
+fn minus(xh: u128, xl: u128, yh: u128, yl: u128) -> Option<(u128, u128)>
+    ensures { (h l : ℕ) → result ≡ Some (h, l) → h * 2 ^ 128 + l ≡ xh * 2 ^ 128 + xl - (yh * 2 ^ 128 + yl) }
+{
+    let (low, b) = xl.borrowing_sub(yl, false);
+    let (high, c) = xh.borrowing_sub(yh, b);
+    if c { None } else { Some((high, low)) }
+}
+
+/// `⌊(x + y + 3) / 4⌋`, for numbers below `2^254`.
+#[total]
+#[inline(always)]
+fn quarter_sum(xh: u128, xl: u128, yh: u128, yl: u128) -> (u128, u128)
+    requires x_small { xh < 2 ^ 126 }
+    requires y_small { yh < 2 ^ 126 }
+    ensures { result.0 * 2 ^ 128 + result.1 ≡ (xh * 2 ^ 128 + xl + (yh * 2 ^ 128 + yl) + 3) / 4 }
+{
+    let (l, c) = xl.carrying_add(yl, false);
+    let (low, e) = l.carrying_add(3, false);
+    let high = xh + yh + c as u128 + e as u128;
+    (high >> 2, (low >> 2) + ((high & 3) << 126))
+}
+
+/// How many bits a number of four words has.
+#[total]
+#[inline(always)]
+fn length(h: u128, l: u128) -> u64
+    ensures { result ≡ specs.ExpFixed.bits (h * 2 ^ 128 + l) }
+{
+    if h > 0 { 256 - h.leading_zeros() as u64 } else { 128 - l.leading_zeros() as u64 }
+}
+
+/// `⌊(h 2^128 + l) / 2^c⌋`, if it fits in two words.
+#[total]
+#[inline(always)]
+fn window_four(h: u128, l: u128, c: u64) -> Option<u128>
+    ensures { (x : ℕ) → result ≡ Some x → x ≡ (h * 2 ^ 128 + l) / 2 ^ c }
+{
+    if c >= 128 {
+        if c >= 256 { None } else { Some(h >> (c - 128)) }
+    } else if h >> c != 0 {
+        None
+    } else {
+        Some(shifted_down(h, l, c))
+    }
+}
+
+/// `series_end` for a square and a gap of four words.
+#[total]
+fn series_end_words(m: u128, qh: u128, ql: u128, gh: u128, gl: u128, r: u64, bits: u64, w: u64) -> Option<u128>
+    requires positive { 1 ≤ r }
+    requires bounded { w < 2 ^ 59 }
+    requires exact { bits ≡ specs.ExpFixed.bits (qh * 2 ^ 128 + ql) }
+    ensures { (x : ℕ) → result ≡ Some x → x ≡ AgmFixed.series_end m (qh * 2 ^ 128 + ql) (gh * 2 ^ 128 + gl) r w }
+{
+    if r >= w || r >= 128 || bits > 2 * w + 8 || w + 8 > r + 127 {
+        return None;
+    }
+    let k = ((w + 4) / r).min(7);
+    let c = bits.saturating_sub(1).saturating_sub(w - r);
+    let d = match window_four(qh, ql, c) { Some(d) => d, None => return None };
+    let g = match window_four(gh, gl, c.saturating_sub(r)) { Some(g) => g, None => return None };
+    match taken_off(d, g, m >> r, r, w, k) {
+        Some(t) => Some(m.saturating_sub(t)),
+        None => None,
+    }
+}
+
+/// `near` in `agm_fixed.rt`, if its numbers fit.
+#[total]
+pub(crate) fn near_words(a: u128, b: u128, w: u64) -> Option<u128>
+    requires bounded { w < 2 ^ 59 }
+    ensures { (x : ℕ) → result ≡ Some x → x ≡ AgmFixed.near a b w }
+{
+    if a >= 1 << 127 || b >= 1 << 127 {
+        return None;
+    }
+    let least = ((w + 2) / 8).max(5);
+    let (ph, pl) = mul_halves(a, b);
+    let (mut sh, mut sl) = match minus(ph, pl, 0, a + b) { Some(s) => s, None => return None };
+    let mut m = (a + b) >> 1;
+    let (mut qh, mut ql) = mul_halves(m, m);
+    let mut fuel: u64 = 100;
+    while fuel > 0 {
+        let (gh, gl) = match minus(qh, ql, sh, sl) { Some(g) => g, None => return None };
+        let bits = length(qh, ql);
+        let r = bits.saturating_sub(1).saturating_sub(length(gh, gl));
+        if r >= least {
+            return series_end_words(m, qh, ql, gh, gl, r, bits, w);
+        }
+        if sh == 0 || sh >= 1 << 126 || qh >= 1 << 126 {
+            return None;
+        }
+        let (root, _, _) = limbs_sqrt::floor_sqrt_rem_four(sh, sl);
+        if root >= 1 << 127 {
+            return None;
+        }
+        let (th, tl) = quarter_sum(qh, ql, sh, sl);
+        m = (m + root) >> 1;
+        let (nh, nl) = mul_halves(m, m);
+        let (uh, ul) = match minus(nh, nl, th, tl) { Some(u) => u, None => return None };
+        if uh >= 1 << 127 {
+            return None;
+        }
+        qh = nh;
+        ql = nl;
+        sh = (uh << 1) + (ul >> 127);
+        sl = ul << 1;
+        fuel -= 1;
+    }
+    None
 }

@@ -90,6 +90,58 @@ pub(crate) fn leading(n: &Natural, d: &Natural, s: i128) -> Natural
 }
 
 impl Float {
+    /// A try at what `agm_ratio_rounded` computes, with `guard` bits more than `prec + 3`.
+    fn agm_ratio_attempt<level l>(
+        n1: &Natural,
+        d1: &Natural,
+        u1: i128,
+        e1: i128,
+        n2: &Natural,
+        d2: &Natural,
+        u2: i128,
+        e2: i128,
+        d: u64,
+        prec: u64,
+        guard: u64,
+        rm: RoundingMode,
+    ) -> Option<(Float, Ordering)>
+        where l >= 1, logic l
+        requires order { e1 ≡ e2 +ℤ pos d }
+        requires den_pos_1 { 0 < d1.now }
+        requires den_pos_2 { 0 < d2.now }
+        requires in_1 { specs.AgmRational.InBinade (specs.AgmRational.value n1.now d1.now u1) e1 }
+        requires in_2 { specs.AgmRational.InBinade (specs.AgmRational.value n2.now d2.now u2) e2 }
+        requires u1_small { specs.AgmRational.Small u1 }
+        requires e1_small { specs.AgmRational.Small e1 }
+        requires u2_small { specs.AgmRational.Small u2 }
+        requires e2_small { specs.AgmRational.Small e2 }
+        requires prec_pos { 1 ≤ prec }
+        requires wide { 61 ≤ prec + guard }
+        requires narrow { prec + 3 + guard < 2 ^ 55 }
+        requires exact { specs.Range.allows_exact prec rm (some (fin (agm (rat (specs.AgmRational.value n1.now d1.now u1)) (rat (specs.AgmRational.value n2.now d2.now u2))))) }
+        ensures value {
+            (zs : Bool) (r : _) → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs
+                (some (fin (agm (rat (specs.AgmRational.value n1.now d1.now u1)) (rat (specs.AgmRational.value n2.now d2.now u2))))) r
+        }
+        ensures missed {
+            result ≡ None → (w : ℕ) → w ≡ prec + 3 + guard
+                → specs.Ziv.settled 16385 16449
+                    (specs.AgmFixed.agm_fixed (specs.AgmRational.leading n1.now d1.now (u1 +ℤ (pos w -ℤ e1))) w
+                        (specs.AgmRational.leading n2.now d2.now (u2 +ℤ (pos w -ℤ e2))) w d w).0 guard ≡ false
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let w = prec + 3 + guard;
+        let m1 = leading(n1, d1, u1 + (w as i128 - e1));
+        let m2 = leading(n2, d2, u2 + (w as i128 - e2));
+        let (n, q) = agm_fixed(&m1, w, &m2, w, d, w);
+        let c = match cell(&n, guard, (1 << 14) + 1, (1 << 14) + 65) { Some(c) => c, None => return None };
+        let j = c.significant_bits() - (prec as u128 + 1);
+        let k = e1 - q as i128 + (j as i128 - (prec as i128 + 3));
+        Some(Float::round_cell(c >> j, k, prec, rm))
+    }
+
     /// The AGM of `x = (n1 / d1) 2^u1`, in the binade `e1`, and `y = (n2 / d2) 2^u2`, in the binade `e2 ≤ e1`, rounded to `prec`
     /// bits by `rm`.
     fn agm_ratio_rounded<level l>(
@@ -129,23 +181,23 @@ impl Float {
             out_of_memory();
         }
         let d = gap as u64;
+        if prec >= 60 && prec <= 90 {
+            // As in `agm_rounded`.
+            if let Some(r) = Float::agm_ratio_attempt(n1, d1, u1, e1, n2, d2, u2, e2, d, prec, 122 - prec, rm) {
+                return r;
+            }
+        }
         let mut tries: u64 = 0;
         'attempt: loop {
             if tries > 50 {
                 out_of_memory();
             }
             let guard = (64u64 << tries) - 1;
-            let w = prec as u128 + 3 + guard as u128;
-            if w >= TOO_MANY_BITS / 2 {
+            if prec as u128 + 3 + guard as u128 >= TOO_MANY_BITS / 2 {
                 out_of_memory();
             }
-            let m1 = leading(n1, d1, u1 + (w as i128 - e1));
-            let m2 = leading(n2, d2, u2 + (w as i128 - e2));
-            let (n, q) = agm_fixed(&m1, w as u64, &m2, w as u64, d, w as u64);
-            if let Some(c) = cell(&n, guard, (1 << 14) + 1, (1 << 14) + 65) {
-                let j = c.significant_bits() - (prec as u128 + 1);
-                let k = e1 - q as i128 + (j as i128 - (prec as i128 + 3));
-                return Float::round_cell(c >> j, k, prec, rm);
+            if let Some(r) = Float::agm_ratio_attempt(n1, d1, u1, e1, n2, d2, u2, e2, d, prec, guard, rm) {
+                return r;
             }
             tries += 1;
         }
