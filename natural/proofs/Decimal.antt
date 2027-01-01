@@ -1,0 +1,524 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Base 10 text, from digits in base 10^19 (`decimal.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Decimal ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Digits use all_below, digits_value
+from Rattle.base.specs.Lemmas.Digits use all_below-append, all_below-left, all_below-right, digits_value-append
+from Rattle.base.specs.Strings use char_digit, digit_char, in_base, reads_in_base, text_in
+from Rattle.base.specs.Lemmas.Strings use Shows, shows-snoc, text_in-last
+from Rattle.natural.crate.needs use
+    decimal-read_chunk-loop-i-preserved-goal,
+    decimal-read_chunk-returns-clause-other-goal,
+    decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-clause-none-goal,
+    decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-2-clause-none-goal,
+    decimal-impl-Natural-from_decimal_bytes-returns-then-len-eq19-clause-some-goal,
+    decimal-impl-Natural-from_decimal_bytes-loop-rest-init-goal,
+    decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-3-clause-none-goal,
+    decimal-impl-Natural-from_decimal_bytes-loop-rest-preserved-goal,
+    decimal-impl-Natural-from_decimal_bytes-returns-clause-some-goal,
+    decimal-impl-Natural-from_long_decimal-loop-rest-init-goal,
+    decimal-impl-Natural-from_long_decimal-returns-then-not-all-clause-none-goal,
+    decimal-impl-Natural-from_long_decimal-loop-rest-preserved-goal,
+    decimal-impl-Natural-from_long_decimal-returns-then-not-all-2-clause-none-goal,
+    decimal-impl-Natural-from_long_decimal-returns-clause-some-goal,
+    decimal-impl-Natural-from_long_decimal-returns-clause-none-goal,
+    digits-mul_add_limb-returns-goal,
+    decimal-push_top-loop-y-preserved-goal, decimal-push_top-returns-goal, decimal-push_chunk-returns-goal,
+    decimal-impl-Natural-to_decimal_bytes-loop-i-init-goal, decimal-impl-Natural-to_decimal_bytes-loop-i-preserved-goal,
+    decimal-impl-Natural-to_decimal_bytes-push_chunk-requires-goal, decimal-impl-Natural-to_decimal_bytes-returns-goal,
+    decimal-impl-Natural-to_decimal_bytes-returns-then-n-eq0-goal,
+    strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-shows-goal, strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-ascii-goal
+from Rattle.natural.crate.proofs.Digits use element-get
+from Rattle.natural.crate.proofs.Hex use in_base-below, shown-in_base
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_appends
+from Rattle.limbs_value.specs.Value use value
+from Rattle.limbs_value.specs.Lemmas.Value use value-append
+from native.Bool use ltb
+from native.List use drop, drop-eq-get_or-cons, drop-length, drop-set_of_lt, get_or, get_or-set_same, length, length-set, set, length-append, length-drop, length-map, length-reverse, length-take_of_le, take, take-append-drop, take-length, take-suc
+from native.Nat use add-mul-mod_self_left, div-add-mod, mod-eq_of_lt, mod-lt, mul-le-mul_left, mul-suc, mul_comm, pow-add, pow-le-pow_right, pow-suc
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Option use some
+from std.List use List, [], append-nil, append_assoc, map, map-append, reverse, reverse-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One more digit.
+text-step : (v d : ℕ) → 0 < v → d < 10 → text_in 10 (v * 10 + d) ≡ text_in 10 v ++ [ digit_char 10 d ]
+text-step v d vp lt =
+    let t : ltb (v * 10 + d) 10 ≡ false = grind (vp) in
+    let q : (v * 10 + d) / 10 ≡ v = omega (lt) in
+    let m : (v * 10 + d) % 10 ≡ d = omega (lt) in
+    text_in-last 10 (v * 10 + d) omega ∙ ap (λ c. cond c [] (text_in 10 ((v * 10 + d) / 10)) ++ [ digit_char 10 ((v * 10 + d) % 10) ]) t
+      ∙ ap (λ x. text_in 10 x ++ [ digit_char 10 ((v * 10 + d) % 10) ]) q ∙ ap (λ x. text_in 10 v ++ [ digit_char 10 x ]) m
+
+text-one : (d : ℕ) → d < 10 → text_in 10 d ≡ [ digit_char 10 d ]
+text-one d lt =
+    let t : ltb d 10 ≡ true = grind (lt) in
+    text_in-last 10 d omega ∙ ap (λ c. cond c [] (text_in 10 (d / 10)) ++ [ digit_char 10 (d % 10) ]) t ∙ ap (λ x. [ digit_char 10 x ]) (mod-eq_of_lt lt)
+
+-- The digits of `x` below `10 ^ k`, all `k` of them.
+lower_digits : (k x : ℕ) → List ℕ
+lower_digits zero x = []
+lower_digits (suc k) x = digit_char 10 (x / 10 ^ k % 10) ∷ lower_digits k x
+
+ten-pos : (k : ℕ) → 0 < 10 ^ k
+ten-pos zero = omega
+ten-pos (suc k) = omega (ten-pos k, pow-suc 10 k)
+
+mod-split : (x D : ℕ) → 0 < D → x % (D * 10) ≡ x % D + D * (x / D % 10)
+mod-split x D dp =
+    let q = x / D in
+    let a = div-add-mod x D in
+    let b = div-add-mod q 10 in
+    let r = x % D + D * (q % 10) in
+    let e : x ≡ r + D * 10 * (q / 10) = grind only (a, ap (λ t. D * t) b) in
+    let le : D * suc (q % 10) ≤ D * 10 = mul-le-mul_left D (mod-lt q {m = 10} omega) in
+    let lt : r < D * 10 = omega (le, mul-suc D (q % 10), mod-lt x dp) in
+    ap (λ t. t % (D * 10)) e ∙ add-mul-mod_self_left r (D * 10) (q / 10) ∙ mod-eq_of_lt lt
+
+text-lower : (k v x : ℕ) → 0 < v → text_in 10 (v * 10 ^ k + x % 10 ^ k) ≡ text_in 10 v ++ lower_digits k x
+unfolding lower_digits
+text-lower zero v x vp =
+    let e : v * 10 ^ 0 + x % 10 ^ 0 ≡ v = omega in
+    ap (text_in 10) e ∙ sym (append-nil (text_in 10 v))
+text-lower (suc k) v x vp =
+    let D = 10 ^ k in
+    let d = x / D % 10 in
+    let m : x % (D * 10) ≡ x % D + D * d = mod-split x D (ten-pos k) in
+    let e : v * 10 ^ suc k + x % 10 ^ suc k ≡ (v * 10 + d) * D + x % D =
+        ap (λ q. v * q + x % q) (pow-suc 10 k) ∙ ap (λ y. v * (D * 10) + y) m ∙ grind in
+    ap (text_in 10) e ∙ text-lower k (v * 10 + d) x (omega vp) ∙ ap (λ t. t ++ lower_digits k x) (text-step v d vp omega)
+      ∙ append_assoc (text_in 10 v) [ digit_char 10 d ] (lower_digits k x)
+
+pub decimal-push_chunk-returns {𝓁} : decimal-push_chunk-returns-goal {𝓁}
+unfolding lower_digits
+decimal-push_chunk-returns known v vp e =
+    let x = known.args.x in
+    let m : x % 10 ^ 19 ≡ x = mod-eq_of_lt known.requires in
+    let whole : text_in 10 (v * 10 ^ 19 + x) ≡ text_in 10 v ++ lower_digits 19 x =
+        ap (λ y. text_in 10 (v * 10 ^ 19 + y)) (sym m) ∙ text-lower 19 v x vp in
+    let last : x / 10 ^ 0 ≡ x = omega in
+    let second : x / 10 ^ 1 ≡ x / 10 = omega in
+    let lowest : digit_char 10 (x % 10) ≡ digit_char 10 (x / 10 ^ 0 % 10) = ap (λ y. digit_char 10 (y % 10)) (sym last) in
+    let bytes : List ℕ = known.digit_byte.result ∷ known.digit_byte-2.result ∷ known.digit_byte-3.result ∷ known.digit_byte-4.result ∷ known.digit_byte-5.result ∷ known.digit_byte-6.result ∷ known.digit_byte-7.result ∷ known.digit_byte-8.result ∷ known.digit_byte-9.result ∷ known.digit_byte-10.result ∷ known.digit_byte-11.result ∷ known.digit_byte-12.result ∷ known.digit_byte-13.result ∷ known.digit_byte-14.result ∷ known.digit_byte-15.result ∷ known.digit_byte-16.result ∷ known.digit_byte-17.result ∷ known.digit_byte-18.result ∷ known.digit_byte-19.result ∷ [] in
+    let same : bytes ≡ lower_digits 19 x = cc only (known.digit_byte.ensures.value, known.digit_byte-2.ensures.value, known.digit_byte-3.ensures.value, known.digit_byte-4.ensures.value, known.digit_byte-5.ensures.value, known.digit_byte-6.ensures.value, known.digit_byte-7.ensures.value, known.digit_byte-8.ensures.value, known.digit_byte-9.ensures.value, known.digit_byte-10.ensures.value, known.digit_byte-11.ensures.value, known.digit_byte-12.ensures.value, known.digit_byte-13.ensures.value, known.digit_byte-14.ensures.value, known.digit_byte-15.ensures.value, known.digit_byte-16.ensures.value, known.digit_byte-17.ensures.value, known.digit_byte-18.ensures.value, known.digit_byte-19.ensures.value, lowest, second) in
+    equal_appends known.extend_from_slice.ensures.value ∙ ap (λ l. l ++ bytes) e ∙ ap (λ l. text_in 10 v ++ l) same ∙ sym whole
+
+-- ---- push_top
+
+-- The list from the place that was just written.
+written : (xs : List ℕ) (i b : ℕ) → i < length xs → drop i (set xs i b) ≡ b ∷ drop (i + 1) xs
+written xs i b inside =
+    let l : i < length (set xs i b) = omega (inside, length-set xs i b) in
+    drop-eq-get_or-cons (set xs i b) i 0 l ∙ ap (λ y. y ∷ drop (suc i) (set xs i b)) (get_or-set_same xs i b 0 inside)
+      ∙ ap (λ t. b ∷ t) (drop-set_of_lt (suc i) xs i b omega ∙ ap (λ k. drop k xs) {x = suc i} {y = i + 1} omega)
+
+pub decimal-push_top-loop-y-preserved {𝓁} : decimal-push_top-loop-y-preserved-goal {𝓁}
+decimal-push_top-loop-y-preserved known =
+    let L = known.loop-y in
+    let inv = L.invariant in
+    let big = known.loop-y-test.is in
+    let i = L.i in
+    let y = L.y in
+    let b = known.digit_byte-buffer.result in
+    let p : 10 ^ (i + 1) ≡ 10 ^ i * 10 = ap (λ k. 10 ^ k) {x = i + 1} {y = suc i} omega ∙ pow-suc 10 i in
+    let some : 1 ≤ i =
+        let c : (1 ≤ i) ⊎ (i ≡ 0) = omega in
+        elim c [ inl ok ↦ ok | inr z ↦ absurd (omega (inv.1, ap (λ k. 10 ^ (k + 1)) z, big)) ] in
+    let back : known.i.result + 1 ≡ i = omega (known.i.is, some) in
+    let split : text_in 10 y ≡ text_in 10 (y / 10) ++ [ digit_char 10 (y % 10) ] =
+        ap (text_in 10) {x = y} {y = y / 10 * 10 + y % 10} omega ∙ text-step (y / 10) (y % 10) (omega big) omega in
+    ( omega (known.i.is, inv.0)
+    , subst (λ k. known.y.result < 10 ^ k) (sym back) (omega (known.y.is, inv.1, p))
+    , length-set L.buffer i b ∙ inv.2
+    , inv.3 ∙ ap (λ t. t ++ drop (i + 1) L.buffer) split ∙ append_assoc (text_in 10 (y / 10)) [ digit_char 10 (y % 10) ] (drop (i + 1) L.buffer)
+        ∙ ap (λ t. text_in 10 (y / 10) ++ (t ∷ drop (i + 1) L.buffer)) (sym known.digit_byte-buffer.ensures.value)
+        ∙ ap (λ t. text_in 10 (y / 10) ++ t) (sym (written L.buffer i b (omega (inv.0, inv.2))))
+        ∙ ap (λ k. text_in 10 (y / 10) ++ drop k (set L.buffer i b)) (sym back)
+        ∙ ap (λ q. text_in 10 q ++ drop (known.i.result + 1) (set L.buffer i b)) (sym known.y.is) )
+
+pub decimal-push_top-returns {𝓁} : decimal-push_top-returns-goal {𝓁}
+decimal-push_top-returns known =
+    let L = known.loop-y in
+    let inv = L.invariant in
+    let b = known.digit_byte-buffer-2.result in
+    equal_appends known.extend_from_slice.ensures.value ∙ ap (λ l. l ++ known.index.result.now) known.requires ∙ known.index.ensures.value
+      ∙ written L.buffer L.i b (omega (inv.0, inv.2)) ∙ ap (λ t. t ∷ drop (L.i + 1) L.buffer) known.digit_byte-buffer-2.ensures.value
+      ∙ ap (λ t. t ++ drop (L.i + 1) L.buffer) (sym (text-one L.y (omega known.loop-y-test.is))) ∙ sym inv.3
+
+-- ---- to_decimal_bytes
+
+below-at : (b : ℕ) (ds : List ℕ) (i : ℕ) → all_below b ds → i < length ds → get_or ds i 0 < b
+below-at b [] i h lt = absurd (omega lt)
+below-at b (d ∷ ds) zero h lt = h.0
+below-at b (d ∷ ds) (suc i) h lt = below-at b ds i h.1 (omega lt)
+
+from-place : (ds : List ℕ) (i v : ℕ) → i < length ds → v ≡ get_or ds i 0
+    → digits_value (10 ^ 19) (drop i ds) ≡ digits_value (10 ^ 19) (drop (suc i) ds) * 10 ^ 19 + v
+from-place ds i v lt g = ap (digits_value (10 ^ 19)) (drop-eq-get_or-cons ds i 0 lt) ∙ omega (g)
+
+pub decimal-impl-Natural-to_decimal_bytes-loop-i-init {𝓁} : decimal-impl-Natural-to_decimal_bytes-loop-i-init-goal {𝓁}
+decimal-impl-Natural-to_decimal_bytes-loop-i-init known =
+    let ds = known.to_digits_asc_ref-ds.result in
+    let i = known.i.result in
+    let v = known.element-value.value in
+    let n-is = known.len-n.ensures.value in
+    let lt : i < length ds = omega (known.i.is, n-is, known.if-n-eq0.is) in
+    let de : known.deref.result.now ≡ ds = grind_qf (known.deref.ensures.value) in
+    let g : v ≡ get_or ds i 0 = element-get ds i v lt (cc (known.element-value.is, de)) in
+    let ie : i ≡ length ds - 1 = omega (known.i.is, n-is) in
+    let T = known.to_digits_asc_ref-ds.ensures.value.2 in
+    let nz : 0 < v = elim T [
+          inl none ↦ absurd (omega (ap length none, lt))
+        | inr top ↦ let w : v ≢ 0 = λ z. top (ap (λ k. get_or ds k 0) (sym ie) ∙ sym g ∙ z) in omega w
+        ] in
+    let rest : digits_value (10 ^ 19) (drop (suc i) ds) ≡ 0 =
+        ap (λ k. digits_value (10 ^ 19) (drop k ds)) {x = suc i} {y = length ds} (omega (ie, lt)) ∙ ap (digits_value (10 ^ 19)) (drop-length ds) in
+    let dr : digits_value (10 ^ 19) (drop i ds) ≡ v = omega (from-place ds i v lt g, rest) in
+    (lt, known.push_top-2.ensures.value ∙ ap (text_in 10) (sym dr), omega (dr, nz))
+
+pub decimal-impl-Natural-to_decimal_bytes-push_chunk-requires {𝓁} : decimal-impl-Natural-to_decimal_bytes-push_chunk-requires-goal {𝓁}
+decimal-impl-Natural-to_decimal_bytes-push_chunk-requires known =
+    let ds = known.to_digits_asc_ref-ds.result in
+    let inv = known.loop-i.invariant in
+    let i = known.i-2.result in
+    let v = known.element-value-2.value in
+    let lt : i < length ds = omega (known.i-2.is, inv.0) in
+    let de : known.deref-2.result.now ≡ ds = grind_qf (known.deref-2.ensures.value) in
+    let g : v ≡ get_or ds i 0 = element-get ds i v lt (cc (known.element-value-2.is, de)) in
+    subst (λ k. k < 10 ^ 19) (sym g) (below-at (10 ^ 19) ds i known.to_digits_asc_ref-ds.ensures.value.1 lt)
+
+pub decimal-impl-Natural-to_decimal_bytes-loop-i-preserved {𝓁} : decimal-impl-Natural-to_decimal_bytes-loop-i-preserved-goal {𝓁}
+decimal-impl-Natural-to_decimal_bytes-loop-i-preserved known =
+    let ds = known.to_digits_asc_ref-ds.result in
+    let inv = known.loop-i.invariant in
+    let i = known.i-2.result in
+    let v = known.element-value-2.value in
+    let lt : i < length ds = omega (known.i-2.is, inv.0) in
+    let de : known.deref-2.result.now ≡ ds = grind_qf (known.deref-2.ensures.value) in
+    let g : v ≡ get_or ds i 0 = element-get ds i v lt (cc (known.element-value-2.is, de)) in
+    let si : suc i ≡ known.loop-i.i = omega (known.i-2.is, known.loop-i-test.is) in
+    let V = digits_value (10 ^ 19) (drop known.loop-i.i ds) in
+    let dr : digits_value (10 ^ 19) (drop i ds) ≡ V * 10 ^ 19 + v =
+        from-place ds i v lt g ∙ ap (λ k. digits_value (10 ^ 19) (drop k ds) * 10 ^ 19 + v) si in
+    (lt, known.push_chunk.ensures.value V inv.2 inv.1 ∙ ap (text_in 10) (sym dr), omega (dr, inv.2))
+
+-- ---- Reading
+
+shows-join : (a c : List ℕ) (x y : ℕ) → Shows 10 a x → Shows 10 c y → Shows 10 (a ++ c) (y + 10 ^ length c * x)
+shows-join a c x y h g =
+    let f = char_digit 10 in
+    let P = 10 ^ length c in
+    let mp : map f (a ++ c) ≡ map f a ++ map f c = map-append f a c in
+    let rv = ap reverse mp ∙ reverse-append (map f a) (map f c) in
+    let lr : length (reverse (map f c)) ≡ length c = length-reverse (map f c) ∙ length-map c f in
+    let la : 10 ^ length (a ++ c) ≡ 10 ^ length a * P =
+        ap (λ i. 10 ^ i) (length-append a c) ∙ pow-add 10 (length a) (length c) in
+    let xl : P * suc x ≤ P * 10 ^ length a = mul-le-mul_left P h.2 in
+    ( subst (all_below 10) (sym mp) (all_below-append 10 (map f a) (map f c) h.0 g.0)
+    , ap (digits_value 10) rv ∙ digits_value-append 10 (reverse (map f c)) (reverse (map f a))
+        ∙ ap (λ i. digits_value 10 (reverse (map f c)) + 10 ^ i * digits_value 10 (reverse (map f a))) lr
+        ∙ ap (λ i. i + P * digits_value 10 (reverse (map f a))) g.1 ∙ ap (λ i. y + P * i) h.1
+    , omega (la, g.2, xl, mul_comm P (10 ^ length a), mul-suc P x) )
+
+shows-none : Shows 10 [] 0
+shows-none = (tt, refl, omega)
+
+-- A byte that isn't a digit spoils the whole.
+spoiled : (text a c : List ℕ) → text ≡ a ++ c → all_below 10 (map (char_digit 10) text)
+    → all_below 10 (map (char_digit 10) a) × all_below 10 (map (char_digit 10) c)
+spoiled text a c e r =
+    let f = char_digit 10 in
+    let h : all_below 10 (map f a ++ map f c) = subst (all_below 10) (ap (map f) e ∙ map-append f a c) r in
+    (all_below-left 10 (map f a) (map f c) h, all_below-right 10 (map f a) (map f c) h)
+
+split-at : (m : ℕ) (text front rest : List ℕ) → front ≡ take m text → rest ≡ drop m text → text ≡ front ++ rest
+split-at m text front rest f r =
+    sym (take-append-drop m text) ∙ ap (λ t. t ++ drop m text) (sym f) ∙ ap (λ t. front ++ t) (sym r)
+
+-- What subtracting 48 from a byte says.
+digit-of : (c d : ℕ) → c < 256 → d ≡ (c + 2 ^ 8 - 48) % 2 ^ 8
+    → (d < 10 → char_digit 10 c ≡ d) × (char_digit 10 c < 10 → d < 10)
+digit-of c d lt e =
+    let cases : (c < 48) ⊎ ((48 ≤ c) × (c < 58)) ⊎ (58 ≤ c) = omega in
+    elim cases [
+      inl low ↦
+        let big : d ≡ c + 208 = omega (e, low) in
+        let v : char_digit 10 c ≡ 62 = grind (low) in
+        ((λ h. absurd (omega (h, big))), (λ h. absurd (omega (h, v))))
+    | inr (inl mid) ↦
+        let small : d ≡ c - 48 = omega (e, mid.0, mid.1) in
+        let v : char_digit 10 c ≡ c - 48 = grind (mid.0, mid.1) in
+        ((λ h. v ∙ sym small), (λ h. omega (small, mid.1)))
+    | inr (inr high) ↦
+        let big : d ≡ c - 48 = omega (e, high, lt) in
+        let v : 10 ≤ char_digit 10 c = grind (high) in
+        ((λ h. absurd (omega (h, big, high))), (λ h. absurd (omega (h, v))))
+    ]
+
+pub decimal-read_chunk-loop-i-preserved {𝓁} : decimal-read_chunk-loop-i-preserved-goal {𝓁}
+decimal-read_chunk-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let f = char_digit 10 in
+    let lt : i < length xs = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let c = known.element-bytes.value in
+    let g : c ≡ get_or xs i 0 = element-get xs i c lt known.element-bytes.is in
+    let d = known.wrapping_sub-d.result in
+    let D = digit-of c d known.ranges-bytes.value known.wrapping_sub-d.ensures.value in
+    let ie : known.i.result ≡ suc i = omega (known.i.is) in
+    let tk : take known.i.result xs ≡ take i xs ++ [ c ] = ap (λ k. take k xs) ie ∙ take-suc xs i 0 lt ∙ ap (λ y. take i xs ++ [ y ]) (sym g) in
+    let X = known.loop-i.x in
+    let ln : length (take i xs) ≡ i = length-take_of_le i xs (omega lt) in
+    ( omega (ie, lt)
+    , (λ a.
+        let two = both known.loop-i.all (ltb d 10) (sym known.all.is ∙ a) in
+        let dl : d < 10 = grind (two.1) in
+        let s = inv.1 two.0 in
+        let r = shows-snoc 10 (take i xs) X c d omega s dl (D.0 dl) in
+        let hi : 10 ^ length (take i xs) ≤ 10 ^ 18 = subst (λ k. 10 ^ k ≤ 10 ^ 18) (sym ln) (pow-le-pow_right {n = 10} omega {i = i} {j = 18} (omega (lt, known.requires))) in
+        let xl : X < 10 ^ 18 = omega (s.2, hi) in
+        let m : known.wrapping_mul.result ≡ X * 10 = known.wrapping_mul.ensures.value ∙ mod-eq_of_lt (omega xl) in
+        let w : known.wrapping_add-x.result ≡ d + 10 * X =
+            known.wrapping_add-x.ensures.value ∙ mod-eq_of_lt (omega (m, xl, dl)) ∙ omega (m) in
+        subst (λ t. Shows 10 t known.wrapping_add-x.result) (sym tk) (subst (Shows 10 (take i xs ++ [ c ])) (sym w) r))
+    , (λ a h.
+        let h2 : all_below 10 (map f (take i xs) ++ [ f c ]) = subst (all_below 10) (ap (map f) tk ∙ map-append f (take i xs) [ c ]) h in
+        let dl : ltb d 10 ≡ true = let q = D.1 (all_below-right 10 (map f (take i xs)) [ f c ] h2).0 in grind (q) in
+        let al : known.loop-i.all ≡ false = left-false known.loop-i.all (ltb d 10) (sym known.all.is ∙ a) dl in
+        inv.2 al (all_below-left 10 (map f (take i xs)) [ f c ] h2)) )
+  where
+    both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+    both true true e = (refl, refl)
+    both true false e = absurd (cc e)
+    both false b e = absurd (cc e)
+    left-false : (a b : Bool) → a && b ≡ false → b ≡ true → a ≡ false
+    left-false false b e h = refl
+    left-false true true e h = e
+    left-false true false e h = absurd (cc h)
+
+pub decimal-read_chunk-returns-clause-other {𝓁} : decimal-read_chunk-returns-clause-other-goal {𝓁}
+decimal-read_chunk-returns-clause-other known a h =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.bytes.now in
+    let e : known.loop-i.i ≡ length xs = omega (inv.0, known.loop-i-test.is, known.len.ensures.value) in
+    inv.2 a (subst (λ t. all_below 10 (map (char_digit 10) t)) (sym (ap (λ k. take k xs) e ∙ take-length xs)) h)
+
+same-some : {a b : ℕ} → some a ≡ some b → a ≡ b
+same-some e = cc e
+
+reads : (text : List ℕ) (v r n : ℕ) → 0 < length text → Shows 10 text v → r ≡ v → some r ≡ some n → reads_in_base 10 text n
+reads text v r n long s rv e =
+    ((λ z. absurd (omega (ap length z, long))), s.0, s.1 ∙ sym rv ∙ same-some e)
+
+pub decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-clause-none {𝓁} : decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-clause-none-goal {𝓁}
+decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-clause-none known _ n r =
+    let F = known.split_at-front in
+    let whole = split-at ((known.len-3.result - 1) % 19 + 1) known.args.bytes.now F.result.0.now F.result.1.now F.ensures.front F.ensures.rest in
+    known.read_chunk-x.ensures.other known.if-not-all.is (spoiled known.args.bytes.now F.result.0.now F.result.1.now whole r.1).0
+
+pub decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-2-clause-none {𝓁} : decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-2-clause-none-goal {𝓁}
+decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-2-clause-none known _ n r =
+    let F = known.split_at-front in
+    let whole = split-at ((known.len-3.result - 1) % 19 + 1) known.args.bytes.now F.result.0.now F.result.1.now F.ensures.front F.ensures.rest in
+    known.read_chunk-y.ensures.other known.if-not-all-then-len-eq19.is (spoiled known.args.bytes.now F.result.0.now F.result.1.now whole r.1).1
+
+pub decimal-impl-Natural-from_decimal_bytes-returns-then-len-eq19-clause-some {𝓁} : decimal-impl-Natural-from_decimal_bytes-returns-then-len-eq19-clause-some-goal {𝓁}
+decimal-impl-Natural-from_decimal_bytes-returns-then-len-eq19-clause-some known n e =
+    let F = known.split_at-front in
+    let a = F.result.0.now in
+    let c = F.result.1.now in
+    let x = known.read_chunk-x.result.0 in
+    let y = known.read_chunk-y.result.0 in
+    let whole = split-at ((known.len-3.result - 1) % 19 + 1) known.args.bytes.now a c F.ensures.front F.ensures.rest in
+    let s = shows-join a c x y (known.read_chunk-x.ensures.digits known.if-not-all.is) (known.read_chunk-y.ensures.digits known.if-not-all-then-len-eq19.is) in
+    let p : 10 ^ length c ≡ 10 ^ 19 = ap (λ k. 10 ^ k) (sym known.len-5.ensures.value ∙ known.if-len-eq19.is) in
+    reads known.args.bytes.now (y + 10 ^ length c * x) known.from_u128.result n (omega (known.len.ensures.value, known.if-len-eq0.is))
+      (subst (λ t. Shows 10 t (y + 10 ^ length c * x)) (sym whole) s)
+      (known.from_u128.ensures.value ∙ omega ∙ ap (λ q. y + q * x) (sym p)) e
+
+pub decimal-impl-Natural-from_decimal_bytes-loop-rest-init {𝓁} : decimal-impl-Natural-from_decimal_bytes-loop-rest-init-goal {𝓁}
+decimal-impl-Natural-from_decimal_bytes-loop-rest-init known =
+    let F = known.split_at-front in
+    let text = known.args.bytes.now in
+    let L = known.len-3.result in
+    let whole = split-at ((L - 1) % 19 + 1) text F.result.0.now F.result.1.now F.ensures.front F.ensures.rest in
+    let x = known.read_chunk-x.result.0 in
+    let v : value known.borrow-push.new ≡ x =
+        ap value (known.push.ensures.value ∙ ap (λ l. l ++ [ x ]) known.with_capacity-limbs.ensures.value) ∙ omega in
+    ( omega (ap length F.ensures.rest, length-drop ((L - 1) % 19 + 1) text, known.len-3.ensures.value, known.len.ensures.value, known.if-len-eq0.is)
+    , (F.result.0.now, whole, subst (Shows 10 F.result.0.now) (sym v) (known.read_chunk-x.ensures.digits known.if-not-all.is)) )
+
+pub decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-3-clause-none {𝓁} : decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-3-clause-none-goal {𝓁}
+decimal-impl-Natural-from_decimal_bytes-returns-then-not-all-3-clause-none known _ n r =
+    let inv = known.loop-rest.invariant.1 in
+    let R = known.loop-rest.rest.now in
+    let F = known.split_at-next in
+    let whole = split-at 19 R F.result.0.now F.result.1.now F.ensures.front F.ensures.rest in
+    known.read_chunk-y-2.ensures.other known.if-not-all-2.is
+      (spoiled R F.result.0.now F.result.1.now whole (spoiled known.args.bytes.now inv.0 R inv.1 r.1).1).0
+
+pub decimal-impl-Natural-from_decimal_bytes-loop-rest-preserved {𝓁} : decimal-impl-Natural-from_decimal_bytes-loop-rest-preserved-goal {𝓁}
+decimal-impl-Natural-from_decimal_bytes-loop-rest-preserved known =
+    let inv = known.loop-rest.invariant.1 in
+    let R = known.loop-rest.rest.now in
+    let F = known.split_at-next in
+    let a = F.result.0.now in
+    let c = F.result.1.now in
+    let y = known.read_chunk-y-2.result.0 in
+    let V = value known.loop-rest.limbs in
+    let long : 19 ≤ length R = omega (known.loop-rest.invariant.0, known.loop-rest-test.is, known.len-7.ensures.value) in
+    let whole = split-at 19 R a c F.ensures.front F.ensures.rest in
+    let al : length a ≡ 19 = ap length F.ensures.front ∙ length-take_of_le 19 R long in
+    let s = shows-join inv.0 a V y inv.2 (known.read_chunk-y-2.ensures.digits known.if-not-all-2.is) in
+    let v : value known.borrow-mul_add_limb.new ≡ y + 10 ^ length a * V =
+        known.mul_add_limb.ensures.value ∙ omega ∙ ap (λ k. y + 10 ^ k * V) (sym al) in
+    ( omega (ap length F.ensures.rest, length-drop 19 R, known.loop-rest.invariant.0, long)
+    , ( inv.0 ++ a
+      , inv.1 ∙ ap (λ t. inv.0 ++ t) whole ∙ sym (append_assoc inv.0 a c)
+      , subst (Shows 10 (inv.0 ++ a)) (sym v) s ) )
+
+pub decimal-impl-Natural-from_decimal_bytes-returns-clause-some {𝓁} : decimal-impl-Natural-from_decimal_bytes-returns-clause-some-goal {𝓁}
+decimal-impl-Natural-from_decimal_bytes-returns-clause-some known n e =
+    let inv = known.loop-rest.invariant.1 in
+    let R = known.loop-rest.rest.now in
+    let none : R ≡ [] = length-zero R (omega (known.loop-rest-test.is, known.len-7.ensures.value)) in
+    let whole : known.args.bytes.now ≡ inv.0 = inv.1 ∙ ap (λ t. inv.0 ++ t) none ∙ append-nil inv.0 in
+    reads known.args.bytes.now (value known.loop-rest.limbs) known.from_owned_limbs_asc.result n (omega (known.len.ensures.value, known.if-len-eq0.is))
+      (subst (λ t. Shows 10 t (value known.loop-rest.limbs)) (sym whole) inv.2) known.from_owned_limbs_asc.ensures.value e
+  where
+    length-zero : (l : List ℕ) → length l ≡ 0 → l ≡ []
+    length-zero [] h = refl
+    length-zero (x ∷ l) h = absurd (omega h)
+
+-- ---- A long text
+
+chunks : (k : ℕ) → (10 ^ 19) ^ k ≡ 10 ^ (19 * k)
+chunks zero = refl
+chunks (suc k) =
+    let i : 19 * suc k ≡ 19 * k + 19 = omega in
+    pow-suc (10 ^ 19) k ∙ ap (λ q. q * 10 ^ 19) (chunks k) ∙ sym (ap (λ q. 10 ^ q) i ∙ pow-add 10 (19 * k) 19)
+
+-- One more chunk, above the others.
+more : (ds new front done : List ℕ) (x : ℕ) → new ≡ ds ++ [ x ] → length front ≤ 19 → all_below (10 ^ 19) ds
+    → Shows 10 front x → Shows 10 done (digits_value (10 ^ 19) ds) → length done ≡ 19 * length ds
+    → all_below (10 ^ 19) new × Shows 10 (front ++ done) (digits_value (10 ^ 19) new)
+more ds new front done x e short below f d ln =
+    let s = shows-join front done x (digits_value (10 ^ 19) ds) f d in
+    let one : digits_value (10 ^ 19) [ x ] ≡ x = omega in
+    let w : 10 ^ length done ≡ (10 ^ 19) ^ length ds = ap (λ k. 10 ^ k) ln ∙ sym (chunks (length ds)) in
+    let v : digits_value (10 ^ 19) new ≡ digits_value (10 ^ 19) ds + 10 ^ length done * x =
+        ap (digits_value (10 ^ 19)) e ∙ digits_value-append (10 ^ 19) ds [ x ]
+          ∙ ap (λ y. digits_value (10 ^ 19) ds + (10 ^ 19) ^ length ds * y) one
+          ∙ ap (λ q. digits_value (10 ^ 19) ds + q * x) (sym w) in
+    let hi : 10 ^ length front ≤ 10 ^ 19 = pow-le-pow_right {n = 10} omega {i = length front} {j = 19} short in
+    let xl : x < 10 ^ 19 = omega (f.2, hi) in
+    ( subst (all_below (10 ^ 19)) (sym e) (all_below-append (10 ^ 19) ds [ x ] below (xl, tt))
+    , subst (Shows 10 (front ++ done)) (sym v) s )
+
+pub decimal-impl-Natural-from_long_decimal-loop-rest-init {𝓁} : decimal-impl-Natural-from_long_decimal-loop-rest-init-goal {𝓁}
+decimal-impl-Natural-from_long_decimal-loop-rest-init known =
+    let e = known.with_capacity-ds.ensures.value in
+    ( known.requires, subst (all_below (10 ^ 19)) (sym e) tt
+    , ([], sym (append-nil known.args.bytes.now), subst (λ l. Shows 10 [] (digits_value (10 ^ 19) l)) (sym e) shows-none, sym (ap (λ l. 19 * length l) e)) )
+
+pub decimal-impl-Natural-from_long_decimal-returns-then-not-all-clause-none {𝓁} : decimal-impl-Natural-from_long_decimal-returns-then-not-all-clause-none-goal {𝓁}
+decimal-impl-Natural-from_long_decimal-returns-then-not-all-clause-none known _ n r =
+    let inv = known.loop-rest.invariant.2 in
+    let R = known.loop-rest.rest.now in
+    let F = known.split_at-front in
+    let whole = split-at (known.len-3.result - 19) R F.result.0.now F.result.1.now F.ensures.front F.ensures.rest in
+    known.read_chunk-x.ensures.other known.if-not-all.is
+      (spoiled R F.result.0.now F.result.1.now whole (spoiled known.args.bytes.now R inv.0 inv.1 r.1).0).1
+
+pub decimal-impl-Natural-from_long_decimal-loop-rest-preserved {𝓁} : decimal-impl-Natural-from_long_decimal-loop-rest-preserved-goal {𝓁}
+decimal-impl-Natural-from_long_decimal-loop-rest-preserved known =
+    let I = known.loop-rest.invariant in
+    let inv = I.2 in
+    let R = known.loop-rest.rest.now in
+    let ds = known.loop-rest.ds in
+    let F = known.split_at-front in
+    let m = known.len-3.result - 19 in
+    let a = F.result.0.now in
+    let c = F.result.1.now in
+    let x = known.read_chunk-x.result.0 in
+    let big : 19 < length R = omega (known.loop-rest-test.is, known.len-2.ensures.value) in
+    let me : m ≡ length R - 19 = omega (known.len-3.ensures.value) in
+    let whole = split-at m R a c F.ensures.front F.ensures.rest in
+    let al : length a ≡ m = ap length F.ensures.front ∙ length-take_of_le m R (omega me) in
+    let cl : length c ≡ 19 = ap length F.ensures.rest ∙ length-drop m R ∙ omega (me, big) in
+    let M = more ds known.borrow-push.new c inv.0 x known.push.ensures.value (omega cl) I.1 (known.read_chunk-x.ensures.digits known.if-not-all.is) inv.2 inv.3 in
+    ( omega (al, me, big), M.0
+    , ( c ++ inv.0
+      , inv.1 ∙ ap (λ t. t ++ inv.0) whole ∙ append_assoc a c inv.0
+      , M.1
+      , length-append c inv.0 ∙ omega (cl, inv.3, ap length known.push.ensures.value, length-append ds [ x ]) ) )
+
+pub decimal-impl-Natural-from_long_decimal-returns-then-not-all-2-clause-none {𝓁} : decimal-impl-Natural-from_long_decimal-returns-then-not-all-2-clause-none-goal {𝓁}
+decimal-impl-Natural-from_long_decimal-returns-then-not-all-2-clause-none known _ n r =
+    let inv = known.loop-rest.invariant.2 in
+    known.read_chunk-x-2.ensures.other known.if-not-all-2.is (spoiled known.args.bytes.now known.loop-rest.rest.now inv.0 inv.1 r.1).0
+
+pub decimal-impl-Natural-from_long_decimal-returns-clause-some {𝓁} : decimal-impl-Natural-from_long_decimal-returns-clause-some-goal {𝓁}
+decimal-impl-Natural-from_long_decimal-returns-clause-some known n e =
+    let I = known.loop-rest.invariant in
+    let inv = I.2 in
+    let R = known.loop-rest.rest.now in
+    let new = known.borrow-push-2.new in
+    let de : known.deref.result.now ≡ new = grind_qf (known.deref.ensures.value) in
+    let M = more known.loop-rest.ds new R inv.0 known.read_chunk-x-2.result.0 known.push-2.ensures.value
+        (omega (known.loop-rest-test.is, known.len-2.ensures.value)) I.1 (known.read_chunk-x-2.ensures.digits known.if-not-all-2.is) inv.2 inv.3 in
+    let v = known.from_digits_asc_ref.ensures.some n e in
+    reads known.args.bytes.now (digits_value (10 ^ 19) new) n n known.requires (subst (λ t. Shows 10 t (digits_value (10 ^ 19) new)) (sym inv.1) M.1)
+      (v.1 ∙ ap (digits_value (10 ^ 19)) de) refl
+
+pub decimal-impl-Natural-from_long_decimal-returns-clause-none {𝓁} : decimal-impl-Natural-from_long_decimal-returns-clause-none-goal {𝓁}
+decimal-impl-Natural-from_long_decimal-returns-clause-none known e n r =
+    let I = known.loop-rest.invariant in
+    let inv = I.2 in
+    let new = known.borrow-push-2.new in
+    let de : known.deref.result.now ≡ new = grind_qf (known.deref.ensures.value) in
+    let M = more known.loop-rest.ds new known.loop-rest.rest.now inv.0 known.read_chunk-x-2.result.0 known.push-2.ensures.value
+        (omega (known.loop-rest-test.is, known.len-2.ensures.value)) I.1 (known.read_chunk-x-2.ensures.digits known.if-not-all-2.is) inv.2 inv.3 in
+    known.from_digits_asc_ref.ensures.none e (subst (all_below (10 ^ 19)) (sym de) M.0)
+
+-- ---- `digits.rt`'s step of Horner's rule
+
+pub digits-mul_add_limb-returns {𝓁} : digits-mul_add_limb-returns-goal {𝓁}
+digits-mul_add_limb-returns known =
+    let D = known.deref_mut in
+    let M = known.mul_add_limb_in_place-carry in
+    let old = known.args.limbs.old in
+    let mid = known.borrow-deref_mut.new in
+    let b : D.result.old ≡ old = grind_qf (D.ensures.before) in
+    let a : D.result.new ≡ mid = grind_qf (D.ensures.after) in
+    let len : length mid ≡ length D.result.old = ap length (sym a) ∙ M.ensures.length in
+    let all : value mid + 2 ^ (64 * length mid) * M.result ≡ value old * known.args.y + known.args.c =
+        ap (λ k. value mid + 2 ^ (64 * k) * M.result) len ∙ ap (λ l. value l + 2 ^ (64 * length D.result.old) * M.result) (sym a)
+          ∙ M.ensures.value ∙ ap (λ l. value l * known.args.y + known.args.c) b in
+    elim known.if-carry-ne0.branch [
+      inl way ↦
+        let one : value [ M.result ] ≡ M.result = omega in
+        ap value way.push.ensures.value ∙ value-append mid [ M.result ] ∙ ap (λ v. value mid + 2 ^ (64 * length mid) * v) one ∙ all
+    | inr way ↦
+        ap value way.end-limbs ∙ omega ∙ ap (λ v. value mid + 2 ^ (64 * length mid) * v) (sym way.if-carry-ne0.is) ∙ all
+    ]
+
+-- ---- in_base_bytes
+
+pub strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-shows {𝓁} : strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-shows-goal {𝓁}
+strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-shows known =
+    let n = known.args.self.now in
+    subst (λ b. in_base b n known.to_decimal_bytes.result) (sym known.if-b-eq10.is)
+      (subst (in_base 10 n) (sym known.to_decimal_bytes.ensures.value) (shown-in_base 10 n omega))
+
+pub strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-ascii {𝓁} : strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-ascii-goal {𝓁}
+strings-impl-Natural-in_base_bytes-returns-then-b-eq10-clause-ascii known =
+    let n = known.args.self.now in
+    subst (all_below 128) (sym known.to_decimal_bytes.ensures.value) (in_base-below 10 n (text_in 10 n) omega (shown-in_base 10 n omega))

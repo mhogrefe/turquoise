@@ -1,0 +1,196 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Base 10 text, by way of the digits in base 10^19: each is 19 characters, worked out side by side.
+//! `strings.rt` comes here for base 10.
+
+ghost { from Rattle.base.specs.Strings use char_digit, digit_char, reads_in_base, text_in };
+ghost { from Rattle.base.specs.Lemmas.Strings use Shows };
+ghost { from Rattle.base.specs.Digits use all_below };
+ghost { from std.List use map };
+
+use crate::digits::mul_add_limb;
+use crate::Natural;
+
+/// The largest power of 10 in a limb.
+const CHUNK: u64 = 10_000_000_000_000_000_000;
+
+/// Texts of at most this many bytes are read by Horner's rule.
+const READ_DC_THRESHOLD: usize = 19 * 100;
+
+/// The byte that shows `d`.
+#[total]
+#[inline]
+fn digit_byte(d: u64) -> u8
+    requires { d < 10 }
+    ensures { result ≡ digit_char 10 d }
+{
+    (48 + d) as u8
+}
+
+/// Appends the digits of `x`, without leading zeros, to an empty `out`.
+#[total]
+fn push_top(out: &mut Vec<u8>, x: u64)
+    requires { out.old ≡ [] }
+    ensures { out.new ≡ text_in 10 x }
+{
+    let mut buffer = [0u8; 20];
+    let mut i: usize = 19;
+    let mut y = x;
+    while y >= 10 {
+        buffer[i] = digit_byte(y % 10);
+        y /= 10;
+        i -= 1;
+    }
+    buffer[i] = digit_byte(y);
+    out.extend_from_slice(&buffer[i..]);
+}
+
+/// Appends the 19 digits of `x`, leading zeros too.
+#[total]
+#[inline]
+fn push_chunk(out: &mut Vec<u8>, x: u64)
+    requires { x < 10 ^ 19 }
+    ensures { (v : ℕ) → 0 < v → out.old ≡ text_in 10 v → out.new ≡ text_in 10 (v * 10 ^ 19 + x) }
+{
+    out.extend_from_slice(
+        &[
+            digit_byte((x / 1_000_000_000_000_000_000) % 10),
+            digit_byte((x / 100_000_000_000_000_000) % 10),
+            digit_byte((x / 10_000_000_000_000_000) % 10),
+            digit_byte((x / 1_000_000_000_000_000) % 10),
+            digit_byte((x / 100_000_000_000_000) % 10),
+            digit_byte((x / 10_000_000_000_000) % 10),
+            digit_byte((x / 1_000_000_000_000) % 10),
+            digit_byte((x / 100_000_000_000) % 10),
+            digit_byte((x / 10_000_000_000) % 10),
+            digit_byte((x / 1_000_000_000) % 10),
+            digit_byte((x / 100_000_000) % 10),
+            digit_byte((x / 10_000_000) % 10),
+            digit_byte((x / 1_000_000) % 10),
+            digit_byte((x / 100_000) % 10),
+            digit_byte((x / 10_000) % 10),
+            digit_byte((x / 1_000) % 10),
+            digit_byte((x / 100) % 10),
+            digit_byte((x / 10) % 10),
+            digit_byte(x % 10),
+        ],
+    );
+}
+
+/// The number that up to 19 digits show, and whether every byte is a digit. The number means
+/// nothing if one isn't.
+#[total]
+#[inline]
+fn read_chunk(bytes: &[u8]) -> (u64, bool)
+    requires { length bytes.now ≤ 19 }
+    ensures digits { result.1 ≡ true → Shows 10 bytes.now result.0 }
+    ensures other { result.1 ≡ false → all_below 10 (map (char_digit 10) bytes.now) → ⊥ }
+{
+    let mut x = 0u64;
+    let mut all = true;
+    let mut i = 0;
+    while i < bytes.len() {
+        let d = bytes[i].wrapping_sub(48);
+        all = all & (d < 10);
+        x = x.wrapping_mul(10).wrapping_add(d as u64);
+        i += 1;
+    }
+    (x, all)
+}
+
+impl Natural {
+    /// The bytes that show `self` in base 10.
+    #[total]
+    pub(crate) fn to_decimal_bytes(&self) -> Vec<u8>
+        ensures { result ≡ text_in 10 self.now }
+    {
+        if let Natural::Small(x) = self {
+            let mut out = Vec::with_capacity(20);
+            push_top(&mut out, *x);
+            return out;
+        }
+        let ds = self.to_digits_asc_ref(CHUNK);
+        let n = ds.len();
+        if n == 0 {
+            let mut out = Vec::with_capacity(1);
+            push_top(&mut out, 0);
+            return out;
+        }
+        let mut i = n - 1;
+        let mut out = Vec::with_capacity(n.saturating_mul(19));
+        push_top(&mut out, ds[i]);
+        while i > 0 {
+            i -= 1;
+            push_chunk(&mut out, ds[i]);
+        }
+        out
+    }
+
+    /// The number that `bytes` show in base 10, or `None` if there are none or one isn't a digit.
+    #[total]
+    pub(crate) fn from_decimal_bytes(bytes: &[u8]) -> Option<Natural>
+        ensures some { (n : ℕ) → result ≡ Some n → reads_in_base 10 bytes.now n }
+        ensures none { result ≡ None → (n : ℕ) → reads_in_base 10 bytes.now n → ⊥ }
+    {
+        if bytes.len() == 0 {
+            return None;
+        }
+        if bytes.len() > READ_DC_THRESHOLD {
+            return Natural::from_long_decimal(bytes);
+        }
+        let (front, mut rest) = bytes.split_at((bytes.len() - 1) % 19 + 1);
+        let (x, all) = read_chunk(front);
+        if !all {
+            return None;
+        }
+        if rest.len() == 0 {
+            return Some(Natural::Small(x));
+        }
+        if rest.len() == 19 {
+            let (y, all) = read_chunk(rest);
+            if !all {
+                return None;
+            }
+            return Some(Natural::from_u128(x as u128 * CHUNK as u128 + y as u128));
+        }
+        let mut limbs = Vec::with_capacity(rest.len() / 19 + 1);
+        limbs.push(x);
+        while rest.len() > 0 {
+            let (next, later) = rest.split_at(19);
+            let (y, all) = read_chunk(next);
+            if !all {
+                return None;
+            }
+            mul_add_limb(&mut limbs, CHUNK, y);
+            rest = later;
+        }
+        Some(Natural::from_owned_limbs_asc(limbs))
+    }
+
+    /// `from_decimal_bytes` of a long text, by the digits in base 10^19.
+    #[total]
+    fn from_long_decimal(bytes: &[u8]) -> Option<Natural>
+        requires { 0 < length bytes.now }
+        ensures some { (n : ℕ) → result ≡ Some n → reads_in_base 10 bytes.now n }
+        ensures none { result ≡ None → (n : ℕ) → reads_in_base 10 bytes.now n → ⊥ }
+    {
+        let mut ds = Vec::with_capacity(bytes.len() / 19 + 1);
+        let mut rest = bytes;
+        while rest.len() > 19 {
+            let (front, last) = rest.split_at(rest.len() - 19);
+            let (x, all) = read_chunk(last);
+            if !all {
+                return None;
+            }
+            ds.push(x);
+            rest = front;
+        }
+        let (x, all) = read_chunk(rest);
+        if !all {
+            return None;
+        }
+        ds.push(x);
+        Natural::from_digits_asc_ref(CHUNK, &ds)
+    }
+}

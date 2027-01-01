@@ -13,6 +13,7 @@
 use base::arithmetic::Square;
 use base::digits::Digits;
 
+ghost { from Rattle.limbs_value.specs.Value use value };
 ghost { from Rattle.base.specs.Digits use all_below, are_digits, digits_value };
 ghost { from std.List use reverse };
 ghost { from native.List use get_or };
@@ -20,13 +21,13 @@ ghost { from native.List use get_or };
 use crate::Natural;
 
 /// Below this many limbs, a number is converted to digits by repeated division by `P` alone.
-const TO_DIGITS_DC_THRESHOLD: u64 = 30;
+const TO_DIGITS_DC_THRESHOLD: u64 = 20;
 
 /// At this level and below, `2 ^ k` divisions by `P` convert a padded part.
-const TO_DIGITS_BASE_LEVEL: u64 = 4;
+const TO_DIGITS_BASE_LEVEL: u64 = 3;
 
 /// Below this many limbs' worth of digits (times `E`), digits are joined by Horner's rule alone.
-const FROM_DIGITS_DC_THRESHOLD: u64 = 16;
+const FROM_DIGITS_DC_THRESHOLD: u64 = 50;
 
 /// `(P, E)` with `P = b ^ E`, the largest power of `b` below `2 ^ 64`: `(10 ^ 19, 19)` for 10.
 #[total]
@@ -99,7 +100,7 @@ fn push_digits_basecase(out: &mut Vec<u64>, n: Natural, count: u64, b: u64, e: u
     let mut x = n;
     let mut i: u64 = 0;
     while i < count {
-        let (q, r) = x.div_mod_limb(p);
+        let (q, r) = x.into_div_mod_limb(p);
         push_super_digit(out, r, b, e);
         x = q;
         i += 1;
@@ -119,7 +120,7 @@ fn push_digits_unpadded_basecase(out: &mut Vec<u64>, n: Natural, b: u64, e: u64,
 {
     let mut x = n;
     while x.limb_count() != 0 {
-        let (q, r) = x.div_mod_limb(p);
+        let (q, r) = x.into_div_mod_limb(p);
         push_super_digit(out, r, b, e);
         x = q;
     }
@@ -192,6 +193,18 @@ fn power_table(size: u64, b: u64, e: u64, p: u64) -> Vec<Natural>
     table
 }
 
+/// `limbs · y + c` in place, longer by a limb if it has to be.
+#[total]
+#[inline]
+pub(crate) fn mul_add_limb(limbs: &mut Vec<u64>, y: u64, c: u64)
+    ensures { value limbs.new ≡ value limbs.old * y + c }
+{
+    let carry = limbs_mul::mul_add_limb_in_place(limbs, y, c);
+    if carry != 0 {
+        limbs.push(carry);
+    }
+}
+
 /// The number with digits `ds` in base `b`, by Horner's rule from the top, gathering digits
 /// into one limb `sd` until it holds `e` of them.
 #[total]
@@ -202,7 +215,7 @@ fn from_digits_basecase(ds: &[u64], b: u64, e: u64, p: u64) -> Natural
     requires digits { all_below b ds.now }
     ensures { result ≡ digits_value b ds.now }
 {
-    let mut acc = Natural::Small(0);
+    let mut acc = Vec::with_capacity(ds.len() / (e as usize) + 1);
     let mut sd: u64 = 0;
     let mut pw: u64 = 1;
     let mut c: u64 = 0;
@@ -213,13 +226,14 @@ fn from_digits_basecase(ds: &[u64], b: u64, e: u64, p: u64) -> Natural
         pw *= b;
         c += 1;
         if c == e {
-            acc = acc.mul_limb(pw) + Natural::Small(sd);
+            mul_add_limb(&mut acc, pw, sd);
             sd = 0;
             pw = 1;
             c = 0;
         }
     }
-    acc.mul_limb(pw) + Natural::Small(sd)
+    mul_add_limb(&mut acc, pw, sd);
+    Natural::from_owned_limbs_asc(acc)
 }
 
 /// The number with digits `ds`: below the threshold by Horner's rule, else the low
@@ -257,8 +271,10 @@ impl Natural {
         ensures { are_digits b self.now result }
     {
         let (p, e) = base_power(b);
-        let mut out = Vec::new();
         let size = self.limb_count();
+        // Room for 9/8 as many groups of `e` digits as there are limbs; more, if need be, is grown.
+        let groups = (size as usize).saturating_add(size as usize / 8).saturating_add(2);
+        let mut out = Vec::with_capacity(groups.saturating_mul(e as usize));
         if size < TO_DIGITS_DC_THRESHOLD {
             push_digits_unpadded_basecase(&mut out, self.clone(), b, e, p);
         } else {
