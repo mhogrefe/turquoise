@@ -1091,7 +1091,7 @@ fn run_214(l: &Plan, p: &Pool, o: &mut Out) {
     time(l, "Float.csch_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_csch(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_215(l: &Plan, p: &Pool, o: &mut Out) {
-    time(l, "Float.div_rational", p, |i| unsafe { let e = mpfr_div_q(&mut o.r as *mut _ as P, &p.x[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
+    time(l, "Float.div_rational", p, |i| unsafe { let e = mpfr_div_q(&mut o.r as *mut _ as P, &p.y[i] as *const _ as P, &p.p[i] as *const _ as P, 0); (Fl(&o.r), ord(e)) });
 }
 fn run_216(l: &Plan, p: &Pool, o: &mut Out) {
     time(l, "Float.exp_rational", p, |i| unsafe { mpfr_set_q(&mut o.t3 as *mut _ as P, &p.p[i] as *const _ as P, 0); let e = mpfr_exp(&mut o.r as *mut _ as P, &mut o.t3 as *mut _ as P, 0); (Fl(&o.r), ord(e)) });

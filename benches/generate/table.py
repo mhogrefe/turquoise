@@ -69,7 +69,7 @@ FLOAT = {
     "add_mul": "f: mpfr_fma(r, y, z, x, N)", "sub_mul": "~-f: mpfr_fms(t0, y, z, x, N); mpfr_neg(r, t0, N)",
     "mul_add_mul": "f: mpfr_fmma(r, x, y, z, w, N)", "mul_sub_mul": "f: mpfr_fmms(r, x, y, z, w, N)",
     "add_rational": "f: mpfr_add_q(r, x, p, N)", "sub_rational": "f: mpfr_sub_q(r, x, p, N)", "mul_rational": "f: mpfr_mul_q(r, x, p, N)",
-    "div_rational": "f: mpfr_div_q(r, x, p, N)", "rational_add_float": "F: mpfr_add_q(r, x, p, N)", "rational_mul_float": "F: mpfr_mul_q(r, x, p, N)",
+    "div_rational": "f: mpfr_div_q(r, y, p, N)", "rational_add_float": "F: mpfr_add_q(r, x, p, N)", "rational_mul_float": "F: mpfr_mul_q(r, x, p, N)",
     "rational_sub_float": "~F: mpfr_sub_q(t0, x, p, N); mpfr_neg(r, t0, N)",
     "rational_div_float": "~f: mpfr_set_q(t1, p, N); mpfr_div(r, t1, x, N)",
     "add_mul_rational": "~f: mpfr_set_q(t1, q, N); mpfr_fma(r, y, t1, x, N)",
@@ -131,6 +131,8 @@ FLOAT_OPERANDS = {
     "from_f64": ["fd"], "from_f32": ["ff"], "from_decimal_string": ["sx"], "from_str": ["sx"], "from_hex_string": ["hx"], "from_integer": ["j"],
     "power_of_2": ["-5"], "pow_u": ["x", "1000"], "pow_s": ["x", "-1000"], "unsigned_pow": ["7", "x"], "unsigned_pow_unsigned": ["7", "1000"],
     "unsigned_pow_rational": ["7", "p"],
+    # `x / p` is exact, since `x` and `p`'s numerator have the same bits.
+    "div_rational": ["y", "p"],
 }
 
 # `type operation(operand types)`: operands and counterpart.

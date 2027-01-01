@@ -241,7 +241,7 @@ fn run_42(o: Plan<'_>, p: &Pool) {
 
 fn run_43(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "Float.div_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.x[i].div_rational_prec_round_ref_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "Float.div_rational", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.y[i].div_rational_prec_round_ref_ref(&p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_44(o: Plan<'_>, p: &Pool) {
