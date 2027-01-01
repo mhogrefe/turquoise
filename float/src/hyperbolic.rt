@@ -21,7 +21,7 @@ use rational::Rational;
 use crate::Float;
 use crate::exp_x_minus_1::{cut, exp_down, exp_near, is_far};
 use crate::trig::{Wave, power_places, uses};
-use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+use crate::ziv::{Found, TOO_MANY_BITS, out_of_memory};
 
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.base.types use Exact, rounding-RoundingMode as Rounding };
@@ -42,7 +42,7 @@ ghost { from std.Option use some };
 
 /// Whether the function is a quotient of the sine and the cosine.
 #[total]
-fn is_quotient_of(f: Wave) -> bool
+pub fn is_quotient_of(f: Wave) -> bool
     ensures { result ≡ is_quotient f }
 {
     match f {
@@ -54,7 +54,7 @@ fn is_quotient_of(f: Wave) -> bool
 
 /// The sign of a function of `x`, or of `−x`, for a positive `x`.
 #[total]
-fn sign_out(positive: bool, f: Wave) -> bool
+pub fn sign_out(positive: bool, f: Wave) -> bool
     ensures { result ≡ out positive f }
 {
     match f {
@@ -192,7 +192,7 @@ fn is_flat(n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64) -> bool
 
 impl Float {
     /// A hyperbolic function of `x = ± n / D`, rounded to `prec` bits by `rm`, for a `lift` as in `hyper_near`.
-    fn hyper_loop<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, lift: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    pub fn hyper_loop<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, lift: u64, prec: u64) -> Found
         where l >= 1, logic l
         requires num_pos { 1 ≤ n.now }
         requires den_pos { 1 ≤ d.now }
@@ -203,8 +203,7 @@ impl Float {
         requires even { (used wave).0 ≡ false → lift ≡ 0 }
         requires lift_small { lift < 2 ^ 53 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+        ensures { specs.Ziv.Finds prec (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -221,7 +220,7 @@ impl Float {
             }
             let w = long as u64;
             let (x, k) = hyper_near(wave, n, d, f, dyadic, lift, w);
-            if let Some(r) = Float::settle(sign, &x, guard, scale(wave, lift, k), prec, rm) {
+            if let Some(r) = Float::find(sign, &x, guard, scale(wave, lift, k), prec) {
                 return r;
             }
             tries += 1;
@@ -244,28 +243,43 @@ impl Float {
         match wave {
             Wave::Sine => Float::raised_far(sign, true, prec, rm),
             Wave::Cosine => Float::raised_far(sign, true, prec, rm),
-            Wave::Tangent => Float::round_next_to_power(sign, true, 0, prec, rm),
-            Wave::Cotangent => Float::round_next_to_power(sign, false, 0, prec, rm),
+            Wave::Tangent => Float::round_found(Float::hyper_flat(wave, positive, prec), prec, rm),
+            Wave::Cotangent => Float::round_found(Float::hyper_flat(wave, positive, prec), prec, rm),
             Wave::Secant => Float::raised_far(sign, false, prec, rm),
             Wave::Cosecant => Float::raised_far(sign, false, prec, rm),
         }
     }
 
-    /// A hyperbolic function of `x = ± n / D` other than 0, rounded to `prec` bits by `rm`.
-    fn hyper<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    /// The tangent or the cotangent of an `x` so large that it is next to 1 or to -1, as the cell that it is in.
+    pub fn hyper_flat<level l>(wave: Wave, positive: bool, prec: u64) -> Found
+        where l >= 1, logic l
+        requires quotient { is_quotient wave ≡ true }
+        requires prec_pos { 1 ≤ prec }
+        ensures { (n D : ℕ) → 1 ≤ n → 1 ≤ D → 3 * (prec + 3) * D ≤ 8 * n → specs.Ziv.Finds prec (value_of wave (Big.signed positive (n // D))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match wave {
+            Wave::Tangent => Float::power_cell(positive, true, 0, prec),
+            _ => Float::power_cell(positive, false, 0, prec),
+        }
+    }
+
+    /// A hyperbolic function of `x = ± n / D` other than 0, as the cell that it is in. `n / D` is below `2^30`, except for the tangent and
+    /// the cotangent.
+    pub fn hyper_cell<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64) -> Found
         where l >= 1, logic l
         requires num_pos { 1 ≤ n.now }
         requires den_pos { 1 ≤ d.now }
         requires places { f < 2 ^ 62 }
+        requires reach { is_quotient wave ≡ false → n.now < bottom dyadic f d.now * 2 ^ 30 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+        ensures { specs.Ziv.Finds prec (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let far = if is_quotient_of(wave) { is_flat(n, d, f, dyadic, prec) } else { is_far(n, d, f, dyadic) };
-        if far {
-            return Float::hyper_far(wave, positive, prec, rm);
+        if is_quotient_of(wave) && is_flat(n, d, f, dyadic, prec) {
+            return Float::hyper_flat(wave, positive, prec);
         }
         let bn = n.significant_bits();
         let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
@@ -278,35 +292,35 @@ impl Float {
             match wave {
                 Wave::Cosine => {
                     if close {
-                        return Float::round_next_to_power(true, false, 0, prec, rm);
+                        return Float::power_cell(true, false, 0, prec);
                     }
                 }
                 Wave::Secant => {
                     if close {
-                        return Float::round_next_to_power(true, true, 0, prec, rm);
+                        return Float::power_cell(true, true, 0, prec);
                     }
                 }
                 Wave::Sine => {
                     if short {
-                        return Float::round_next_to(positive, false, n, bn as u64, -(f as i128), prec, rm);
+                        return Float::next_found(positive, false, n, bn as u64, -(f as i128), prec);
                     }
                 }
                 Wave::Tangent => {
                     if short {
-                        return Float::round_next_to(positive, true, n, bn as u64, -(f as i128), prec, rm);
+                        return Float::next_found(positive, true, n, bn as u64, -(f as i128), prec);
                     }
                 }
                 Wave::Cotangent => {
                     if close && dyadic {
                         if let Some(l) = power_places(n, f) {
-                            return Float::round_next_to_power(positive, false, l, prec, rm);
+                            return Float::power_cell(positive, false, l, prec);
                         }
                     }
                 }
                 Wave::Cosecant => {
                     if close && dyadic {
                         if let Some(l) = power_places(n, f) {
-                            return Float::round_next_to_power(positive, true, l, prec, rm);
+                            return Float::power_cell(positive, true, l, prec);
                         }
                     }
                 }
@@ -317,7 +331,25 @@ impl Float {
         if lift >= TOO_MANY_BITS / 8 {
             out_of_memory();
         }
-        Float::hyper_loop(wave, positive, n, d, f, dyadic, lift as u64, prec, rm)
+        Float::hyper_loop(wave, positive, n, d, f, dyadic, lift as u64, prec)
+    }
+
+    /// The same, rounded to `prec` bits by `rm`, for every `n / D`.
+    fn hyper<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if !is_quotient_of(wave) && is_far(n, d, f, dyadic) {
+            return Float::hyper_far(wave, positive, prec, rm);
+        }
+        Float::round_found(Float::hyper_cell(wave, positive, n, d, f, dyadic, prec), prec, rm)
     }
 
     /// The same for `x = ± m / 2^f`.
@@ -425,7 +457,7 @@ impl Float {
 
     /// The end of a try for the sine or the cosine alone, from `x`, which is near it.
     #[total]
-    fn settle_hyper<level l>(wave: Wave, positive: bool, lift: u64, k: u64, x: &Natural, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    fn settle_hyper<level l>(wave: Wave, positive: bool, lift: u64, k: u64, x: &Natural, prec: u64) -> Option<Found>
         where l >= 1, logic l
         requires one { (wave ≡ Sine) ⊎ (wave ≡ Cosine) }
         requires prec_pos { 1 ≤ prec }
@@ -433,37 +465,36 @@ impl Float {
         requires lift_small { lift < 2 ^ 53 }
         requires k_small { k < 2 ^ 62 }
         requires near { (n : ℕ) × (D : ℕ) × (1 ≤ n) × (1 ≤ D) × (n < D * 2 ^ 30) × Sized wave n D lift × (k ≡ turns_of true n D) × Near (scaled_hyper wave n D lift) (2 ^ 34) (2 ^ 34) (prec + 66) x.now }
-        requires inexact { rm ≡ Exact → ⊥ }
         ensures {
-            (n D : ℕ) (zs : Bool) (r : _) → 1 ≤ n → 1 ≤ D → n < D * 2 ^ 30 → Sized wave n D lift → k ≡ turns_of true n D
+            (n D : ℕ) (r : _) → 1 ≤ n → 1 ≤ D → n < D * 2 ^ 30 → Sized wave n D lift → k ≡ turns_of true n D
             → Near (scaled_hyper wave n D lift) (2 ^ 34) (2 ^ 34) (prec + 66) x.now
-            → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n // D))))) r
+            → result ≡ Some r → specs.Ziv.Finds prec (value_of wave (Big.signed positive (n // D))) r
         }
     {
-        Float::settle(sign_out(positive, wave), x, 63, scale(wave, lift, k), prec, rm)
+        Float::find(sign_out(positive, wave), x, 63, scale(wave, lift, k), prec)
     }
 
-    /// The sine and the cosine of `x = ± n / D` other than 0, both rounded to `prec` bits by `rm`. One try gives both; in the rare case
-    /// that it isn't enough for one of them, that one is computed alone.
-    fn hyper_both<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+    /// The sine and the cosine of `x = ± n / D` other than 0 and below `2^30`, as the cells that they are in. One try gives both; in the rare
+    /// case that it isn't enough for one of them, that one is computed alone.
+    pub fn hyper_cells<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64) -> (Found, Found)
         where l >= 1, logic l
         requires num_pos { 1 ≤ n.now }
         requires den_pos { 1 ≤ d.now }
         requires places { f < 2 ^ 62 }
+        requires reach { n.now < bottom dyadic f d.now * 2 ^ 30 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.0, result.2) }
-        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.1, result.3) }
+        ensures sine { specs.Ziv.Finds prec (value_of Sine (Big.signed positive (n.now // bottom dyadic f d.now))) result.0 }
+        ensures cosine { specs.Ziv.Finds prec (value_of Cosine (Big.signed positive (n.now // bottom dyadic f d.now))) result.1 }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
         let bn = n.significant_bits();
         let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
         let zeros = bd.saturating_sub(bn);
-        if 2 * zeros > prec as u128 + 3 || is_far(n, d, f, dyadic) {
-            let (s, a) = Float::hyper(Wave::Sine, positive, n, d, f, dyadic, prec, rm);
-            let (c, b) = Float::hyper(Wave::Cosine, positive, n, d, f, dyadic, prec, rm);
-            return (s, c, a, b);
+        if 2 * zeros > prec as u128 + 3 {
+            let s = Float::hyper_cell(Wave::Sine, positive, n, d, f, dyadic, prec);
+            let c = Float::hyper_cell(Wave::Cosine, positive, n, d, f, dyadic, prec);
+            return (s, c);
         }
         let long = prec as u128 + 66;
         if long >= TOO_MANY_BITS / 8 {
@@ -476,14 +507,38 @@ impl Float {
         let r = mirror(&x, k, v);
         let y = (&x + &r) >> (4 + lift);
         let z = x.saturating_sub(r) >> 4;
-        let (s, a) = match Float::settle_hyper(Wave::Sine, positive, lift, k, &z, prec, rm) {
+        let s = match Float::settle_hyper(Wave::Sine, positive, lift, k, &z, prec) {
             Some(r) => r,
-            None => Float::hyper_loop(Wave::Sine, positive, n, d, f, dyadic, lift, prec, rm),
+            None => Float::hyper_loop(Wave::Sine, positive, n, d, f, dyadic, lift, prec),
         };
-        let (c, b) = match Float::settle_hyper(Wave::Cosine, positive, 0, k, &y, prec, rm) {
+        let c = match Float::settle_hyper(Wave::Cosine, positive, 0, k, &y, prec) {
             Some(r) => r,
-            None => Float::hyper_loop(Wave::Cosine, positive, n, d, f, dyadic, 0, prec, rm),
+            None => Float::hyper_loop(Wave::Cosine, positive, n, d, f, dyadic, 0, prec),
         };
+        (s, c)
+    }
+
+    /// The sine and the cosine of `x = ± n / D` other than 0, both rounded to `prec` bits by `rm`.
+    fn hyper_both<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.0, result.2) }
+        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.1, result.3) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if is_far(n, d, f, dyadic) {
+            let (s, a) = Float::hyper(Wave::Sine, positive, n, d, f, dyadic, prec, rm);
+            let (c, b) = Float::hyper(Wave::Cosine, positive, n, d, f, dyadic, prec, rm);
+            return (s, c, a, b);
+        }
+        let (s, c) = Float::hyper_cells(positive, n, d, f, dyadic, prec);
+        let (s, a) = Float::round_found(s, prec, rm);
+        let (c, b) = Float::round_found(c, prec, rm);
         (s, c, a, b)
     }
 

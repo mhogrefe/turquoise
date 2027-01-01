@@ -1,0 +1,147 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The trigonometric functions of a number of turns (`specs/Turns.antt`), by the same core as `Float`'s, `float/src/turns.rt`, which rounds to
+//! a number of any exponent. Poles are found first: they have no value here.
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use float::Float;
+use float::trig::Wave;
+use float::turns::{nearest_quarter, quarters_of};
+use float_core::CoreFloat;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+use crate::near::View;
+use crate::places::to_places;
+
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from Rattle.big_exponent_float.specs.Lemmas.Poles use pole_at };
+ghost { from Rattle.big_exponent_float.specs.Turns use no_pole, rational_with_period, with_period };
+ghost { from Rattle.float.specs.Lemmas.TurnForms use Whole_turns };
+ghost { from Rattle.float.specs.Turns use turn };
+ghost { from Rattle.float.types use Cosine, Sine };
+ghost { from Rattle.float_core.specs.Convert use allows_float };
+ghost { from Rattle.float_core.specs.Lift use RoundsVal };
+ghost { from native.Rat use ℚ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+
+/// Whether the function has a pole after a whole number of quarter turns that is `odd` or not.
+#[total]
+fn is_pole(wave: Wave, odd: bool) -> bool
+    ensures { result ≡ pole_at wave odd }
+{
+    match wave {
+        Wave::Sine => false,
+        Wave::Cosine => false,
+        Wave::Tangent => odd,
+        Wave::Cotangent => !odd,
+        Wave::Secant => odd,
+        Wave::Cosecant => !odd,
+    }
+}
+
+/// The function after `± n / D` quarter turns, or after any whole number of turns more, for `D = d · 2^g`.
+fn turn_fraction<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, g: u64, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+    where l >= 1, logic l
+    requires den_pos { 1 ≤ d.now }
+    requires g_small { g < 2 ^ 62 }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { (T : ℚ) × Whole_turns n.now (d.now * 2 ^ g) T × allows_float prec rm (no_pole (turn wave positive (Big.signed positive T))) }
+    ensures { (T : ℚ) → Whole_turns n.now (d.now * 2 ^ g) T → RoundsVal {R = ℝ} prec rm (no_pole (turn wave positive (Big.signed positive T))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (j, above, r) = nearest_quarter(n, d, g);
+    if r.significant_bits() == 0 {
+        if is_pole(wave, j.bit_at(0)) {
+            return (CoreFloat::NaN, Ordering::Equal);
+        }
+    }
+    Float::turn_placed(wave, positive, &j, above, &r, d, g, prec, rm)
+}
+
+/// The function of `2 π x / u` for every float `x`.
+pub(crate) fn turn_of_float<level l>(wave: Wave, x: &BigExponentFloat, u: u64, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (with_period wave u x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (with_period wave u x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if u == 0 {
+        return (CoreFloat::NaN, Ordering::Equal);
+    }
+    match x.view() {
+        View::NaN => return (CoreFloat::NaN, Ordering::Equal),
+        View::Infinity(_) => return (CoreFloat::NaN, Ordering::Equal),
+        View::Zero => return turn_fraction(wave, true, &Natural::Small(0), &Natural::Small(1), 0, prec, rm),
+        View::Finite { sign, exponent: e, precision: p, significand: m, .. } => {
+            let (n, d, g) = quarters_of(to_places(&e), p, m, u);
+            return turn_fraction(wave, sign, &n, &d, g, prec, rm);
+        }
+    }
+}
+
+/// The function of `2 π x / u` for every rational number `x`.
+pub(crate) fn turn_of_rational<level l>(wave: Wave, q: &Rational, u: u64, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_with_period wave u q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_with_period wave u q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if u == 0 {
+        return (CoreFloat::NaN, Ordering::Equal);
+    }
+    let (positive, n, d) = q.sign_and_parts_ref();
+    turn_fraction(wave, positive, &(n << 2u64), &(d * &Natural::from(u)), 0, prec, rm)
+}
+
+/// The sine and the cosine of `2 π x / u` for every float `x`.
+pub(crate) fn turn_both_of_float<level l>(x: &BigExponentFloat, u: u64, prec: u64, rm: RoundingMode) -> (CoreFloat, CoreFloat, Ordering, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact_sine { allows_float prec rm (with_period Sine u x.now) }
+    requires exact_cosine { allows_float prec rm (with_period Cosine u x.now) }
+    ensures sine { RoundsVal {R = ℝ} prec rm (with_period Sine u x.now) (result.0, result.2) }
+    ensures cosine { RoundsVal {R = ℝ} prec rm (with_period Cosine u x.now) (result.1, result.3) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if u == 0 {
+        return (CoreFloat::NaN, CoreFloat::NaN, Ordering::Equal, Ordering::Equal);
+    }
+    match x.view() {
+        View::NaN => return (CoreFloat::NaN, CoreFloat::NaN, Ordering::Equal, Ordering::Equal),
+        View::Infinity(_) => return (CoreFloat::NaN, CoreFloat::NaN, Ordering::Equal, Ordering::Equal),
+        View::Zero => return Float::turn_quarters_both(true, &Natural::Small(0), &Natural::Small(1), 0, prec, rm),
+        View::Finite { sign, exponent: e, precision: p, significand: m, .. } => {
+            let (n, d, g) = quarters_of(to_places(&e), p, m, u);
+            return Float::turn_quarters_both(sign, &n, &d, g, prec, rm);
+        }
+    }
+}
+
+/// The sine and the cosine of `2 π x / u` for every rational number `x`.
+pub(crate) fn turn_both_of_rational<level l>(q: &Rational, u: u64, prec: u64, rm: RoundingMode) -> (CoreFloat, CoreFloat, Ordering, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact_sine { allows_float prec rm (rational_with_period Sine u q.now) }
+    requires exact_cosine { allows_float prec rm (rational_with_period Cosine u q.now) }
+    ensures sine { RoundsVal {R = ℝ} prec rm (rational_with_period Sine u q.now) (result.0, result.2) }
+    ensures cosine { RoundsVal {R = ℝ} prec rm (rational_with_period Cosine u q.now) (result.1, result.3) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if u == 0 {
+        return (CoreFloat::NaN, CoreFloat::NaN, Ordering::Equal, Ordering::Equal);
+    }
+    let (positive, n, d) = q.sign_and_parts_ref();
+    Float::turn_quarters_both(positive, &(n << 2u64), &(d * &Natural::from(u)), 0, prec, rm)
+}

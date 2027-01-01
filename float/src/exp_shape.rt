@@ -1,0 +1,103 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Functions of an exponential of any size (`specs/ExpShape.antt`): from `e^r`, where `e^y = 2^k e^r`, those of `e^y` as `e^y − 1`, or the
+//! hyperbolic sine.
+
+use base::arithmetic::SaturatingSub;
+use natural::Natural;
+
+ghost { from Rattle.float.specs.ExpFar use Reduced };
+ghost { from Rattle.float.specs.ExpShape use Shaped, is_plain, reflection, tiny };
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from reals.Analysis.Exp use exp };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+
+/// What is made of `e^y`: itself, `e^y − 1`, `e^y ± e^(−y)`, and the reciprocals of those.
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Plain,
+    LessOne,
+    Sum,
+    Difference,
+    InverseSum,
+    InverseDifference,
+}
+
+/// `k`, if it is less than `v`.
+#[total]
+fn shift_below(k: &Natural, v: u64) -> Option<u64>
+    requires { v < 2 ^ 62 }
+    ensures some { (j : ℕ) → result ≡ Some j → (j ≡ k.now) × (j < v) }
+    ensures none { result ≡ None → v ≤ k.now }
+{
+    let (j, fits) = k.low_u128();
+    if fits && j < v as u128 { Some(j as u64) } else { None }
+}
+
+/// `2^(−k)`.
+#[total]
+fn tiny_near(k: &Natural, v: u64) -> Natural
+    requires { v < 2 ^ 62 }
+    ensures near { Near (tiny k.now) 1 1 v result }
+{
+    match shift_below(k, v) {
+        None => return Natural::Small(0),
+        Some(j) => return Natural::Small(1) << (v - j),
+    }
+}
+
+/// `2^(−2 k) / e^r`, from `x`, which is near `e^r`.
+#[total]
+fn reflected<level l>(x: &Natural, k: &Natural, v: u64) -> Natural
+    where l >= 1, logic l
+    requires v_low { 64 ≤ v }
+    requires v_high { v < 2 ^ 62 }
+    requires near { (r : ℝ) × Reduced r × Near (exp r) (2 ^ 31) (2 ^ 31) v x.now }
+    ensures near { (r : ℝ) → Reduced r → Near (exp r) (2 ^ 31) (2 ^ 31) v x.now → Near (reflection r k.now) (2 ^ 33) (2 ^ 33) v result }
+{
+    match shift_below(k, v) {
+        None => return Natural::Small(0),
+        Some(j) => {
+            let s = 2 * j;
+            if s >= v {
+                return Natural::Small(0);
+            }
+            return (Natural::Small(1) << (2 * (v - s))) / (x >> s);
+        }
+    }
+}
+
+/// The function of this shape, from `n`, which is near `e^r` at 4 more places.
+#[total]
+pub(crate) fn shape_near<level l>(shape: Shape, n: Natural, k: &Natural, w: u64) -> Natural
+    where l >= 1, logic l
+    requires w_low { 64 ≤ w }
+    requires w_high { w < 2 ^ 60 }
+    requires near { (r : ℝ) × Reduced r × Near (exp r) (2 ^ 31) (2 ^ 31) (w + 4) n }
+    requires turned { is_plain shape ≡ false → 1 ≤ k.now }
+    ensures near { (r v : ℝ) → Reduced r → Near (exp r) (2 ^ 31) (2 ^ 31) (w + 4) n → Shaped shape r k.now v → Near v (2 ^ 34) (2 ^ 34) w result }
+{
+    let u = w + 4;
+    match shape {
+        Shape::Plain => return n >> 4,
+        Shape::LessOne => return n.saturating_sub(tiny_near(k, u)) >> 4,
+        Shape::Sum => {
+            let t = reflected(&n, k, u);
+            return (n + t) >> 4;
+        }
+        Shape::Difference => {
+            let t = reflected(&n, k, u);
+            return n.saturating_sub(t) >> 4;
+        }
+        Shape::InverseSum => {
+            let t = reflected(&n, k, u);
+            return (Natural::Small(1) << (u + w)) / (n + t);
+        }
+        Shape::InverseDifference => {
+            let t = reflected(&n, k, u);
+            return (Natural::Small(1) << (u + w)) / n.saturating_sub(t);
+        }
+    }
+}

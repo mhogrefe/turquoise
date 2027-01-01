@@ -39,7 +39,7 @@ def call(f, toks, prec="s"):
             args.append(prec)
         elif t.startswith("&mut"):
             v = "r" if n == "self" else "r2"
-            pre += f"let mut {v} = {operand(toks.pop(0) if n == 'self' else 'x', 'T')}; "
+            pre += f"let mut {v} = {operand(toks.pop(0) if n == 'self' else 'e' if bare(owner) == 'BigExponentFloat' else 'x', 'T')}; "
             post += f", {v}"
             if n == "self":
                 recv = v

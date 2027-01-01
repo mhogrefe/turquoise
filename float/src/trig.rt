@@ -20,11 +20,12 @@ use crate::Float;
 use crate::exp_x_minus_1::cut;
 use crate::quarter_turns::{gap_near, place, quarter_turns};
 use crate::sin_cos_fixed::sin_cos_fixed;
-use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+use crate::ziv::{Found, TOO_MANY_BITS, out_of_memory};
 
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.base.types use Exact, rounding-RoundingMode as Rounding };
 ghost { from Rattle.float.types use Cosine, Sine };
+ghost { from RattleIntegers.Integer use ◌<ℤ◌, negsuc, pos };
 ghost { use Rattle.float_core.specs.Value as Big };
 ghost { from Rattle.float_core.specs.Value use pow2 };
 ghost { from Rattle.float.specs.ExpMinusOne use bottom };
@@ -35,7 +36,7 @@ ghost { from Rattle.float.specs.Lemmas.Settles use Apart };
 ghost { from Rattle.float.specs.Lemmas.TrigSmall use NextToPower };
 ghost { from Rattle.float.specs.Trig use scale as scaled_by, sign_of as sign_from, signs, uses as used, wave as value_of, trig as trig_value, rational_trig as rational_value, wave_zero as value_at_zero };
 ghost { from native.Bits use test_bit };
-ghost { from native.Rat use ℚ, ◌//◌ };
+ghost { from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌ };
 ghost { from reals.Analysis.Trig use cos, sin };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
@@ -45,7 +46,7 @@ ghost { from std.Option use some };
 
 /// One of the six functions.
 #[derive(Clone, Copy)]
-pub(crate) enum Wave {
+pub enum Wave {
     Sine,
     Cosine,
     Tangent,
@@ -204,6 +205,17 @@ pub(crate) fn sign_out(positive: bool, f: Wave, sign: bool) -> bool
     }
 }
 
+/// The place of the last bit of a significand of precision `p`, which has whole limbs, for the exponent `e`.
+#[total]
+#[inline(always)]
+pub(crate) fn last_place(e: i64, p: u64) -> i128
+    requires range { specs.Value.InRange e }
+    ensures { result ≡ e -ℤ pos (Big.width p) }
+    ensures small { (negsuc (2 ^ 100) <ℤ result) × (result <ℤ pos (2 ^ 100)) }
+{
+    e as i128 - (p as i128 + ((64 - p % 64) % 64) as i128)
+}
+
 impl Float {
     /// A trigonometric function of `x = ± n / D`, rounded to `prec` bits by `rm`, for `n / D = j π/2 ± y`, where `y` has about `lift` zeros
     /// after its point.
@@ -218,8 +230,7 @@ impl Float {
         above: bool,
         lift: u64,
         prec: u64,
-        rm: RoundingMode,
-    ) -> (Float, Ordering)
+    ) -> Found
         where l >= 1, logic l
         requires num_pos { 1 ≤ n.now }
         requires den_pos { 1 ≤ d.now }
@@ -228,9 +239,8 @@ impl Float {
         requires placed { Placed (n.now // bottom dyadic f d.now) j.now above lift }
         requires near { ((j.now ≡ 0) × (n.now ≤ bottom dyadic f d.now)) ⊎ Reals.◌≤±◌ (off (n.now // bottom dyadic f d.now) j.now) (rat (7 // 8)) }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
         ensures {
-            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result
+            specs.Ziv.Finds prec (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))) result
         }
         panics_only_if { ⊥ }
         total_if { ⊤ }
@@ -255,19 +265,20 @@ impl Float {
             let y = gap_near(n, d, f, dyadic, j, above, v);
             let (s, c) = sine_cosine(&y, v, w, lift, sine, cosine);
             let x = if odd { quotient(wave, c, s, w) } else { quotient(wave, s, c, w) };
-            if let Some(r) = Float::settle(sign, &x, guard, t, prec, rm) {
+            if let Some(r) = Float::find(sign, &x, guard, t, prec) {
                 return r;
             }
             tries += 1;
         }
     }
-    /// A number next to `2^l` (`sign`), or the negative of one, rounded to `prec` bits by `rm`: below `2^l` by at most `2^(l − prec − 1)`,
-    /// or above it by at most that.
-    pub(crate) fn round_next_to_power<level l>(sign: bool, below: bool, l: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+
+    /// A number next to `2^l` (`sign`), or the negative of one, as the cell that it is in: below `2^l` by at most `2^(l − prec − 1)`, or above
+    /// it by at most that.
+    pub fn power_cell<level l>(sign: bool, below: bool, l: u64, prec: u64) -> Found
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures { (y : ℝ) (zs : Bool) → Apart y → NextToPower below l (prec + 1) y → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (specs.Ln.signed sign y))) result }
+        ensures bits { specs.Ziv.InBits prec result.c result.k }
+        ensures value { (y : ℝ) → Apart y → NextToPower below l (prec + 1) y → specs.Ziv.Finds prec (specs.Ln.signed sign y) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -276,18 +287,17 @@ impl Float {
         }
         let places = prec + 1;
         let c = Natural::Small(1) << places;
-        Float::round_signed_cell(sign, if below { c - Natural::Small(1) } else { c }, l as i128 - places as i128, prec, rm)
+        Found { sign, c: if below { c - Natural::Small(1) } else { c }, k: l as i128 - places as i128 }
     }
 
     /// A trigonometric function of `x = ± n / D` other than 0, rounded to `prec` bits by `rm`.
-    fn trig<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    pub fn trig<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64) -> Found
         where l >= 1, logic l
         requires num_pos { 1 ≤ n.now }
         requires den_pos { 1 ≤ d.now }
         requires places { f < 2 ^ 62 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+        ensures { specs.Ziv.Finds prec (value_of wave (Big.signed positive (n.now // bottom dyadic f d.now))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -302,52 +312,51 @@ impl Float {
             match wave {
                 Wave::Cosine => {
                     if close {
-                        return Float::round_next_to_power(true, true, 0, prec, rm);
+                        return Float::power_cell(true, true, 0, prec);
                     }
                 }
                 Wave::Secant => {
                     if close {
-                        return Float::round_next_to_power(true, false, 0, prec, rm);
+                        return Float::power_cell(true, false, 0, prec);
                     }
                 }
                 Wave::Sine => {
                     if short {
-                        return Float::round_next_to(positive, true, n, bn as u64, -(f as i128), prec, rm);
+                        return Float::next_found(positive, true, n, bn as u64, -(f as i128), prec);
                     }
                 }
                 Wave::Tangent => {
                     if short {
-                        return Float::round_next_to(positive, false, n, bn as u64, -(f as i128), prec, rm);
+                        return Float::next_found(positive, false, n, bn as u64, -(f as i128), prec);
                     }
                 }
                 Wave::Cotangent => {
                     if close && dyadic {
                         if let Some(l) = power_places(n, f) {
-                            return Float::round_next_to_power(positive, true, l, prec, rm);
+                            return Float::power_cell(positive, true, l, prec);
                         }
                     }
                 }
                 Wave::Cosecant => {
                     if close && dyadic {
                         if let Some(l) = power_places(n, f) {
-                            return Float::round_next_to_power(positive, false, l, prec, rm);
+                            return Float::power_cell(positive, false, l, prec);
                         }
                     }
                 }
             }
         }
         let (j, above, lift) = reduced(n, d, f, dyadic);
-        Float::trig_loop(wave, positive, n, d, f, dyadic, &j, above, lift, prec, rm)
+        Float::trig_loop(wave, positive, n, d, f, dyadic, &j, above, lift, prec)
     }
 
     /// The same for `x = ± m / 2^f`.
-    fn trig_dyadic<level l>(wave: Wave, positive: bool, m: &Natural, f: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    pub fn trig_dyadic<level l>(wave: Wave, positive: bool, m: &Natural, f: u64, prec: u64) -> Found
         where l >= 1, logic l
         requires some { 1 ≤ m.now }
         requires places { f < 2 ^ 62 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive (m.now // 2 ^ f))))) result }
+        ensures { specs.Ziv.Finds prec (value_of wave (Big.signed positive (m.now // 2 ^ f))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -356,34 +365,55 @@ impl Float {
             if let Some(zeros) = m.trailing_zeros() {
                 let z = if zeros < f as u128 { zeros as u64 } else { f };
                 if z > 0 {
-                    return Float::trig(wave, positive, &(m >> z), &Natural::Small(1), f - z, true, prec, rm);
+                    return Float::trig(wave, positive, &(m >> z), &Natural::Small(1), f - z, true, prec);
                 }
             }
         }
-        Float::trig(wave, positive, m, &Natural::Small(1), f, true, prec, rm)
+        Float::trig(wave, positive, m, &Natural::Small(1), f, true, prec)
     }
 
-    /// The same for a finite float other than 0.
-    fn trig_finite<level l>(wave: Wave, sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    /// The same for `x = ± m · 2^u`. Beyond `2^±(2^62)` it aborts, as a failed allocation does.
+    pub fn trig_scaled<level l>(wave: Wave, positive: bool, m: &Natural, u: i128, prec: u64) -> Found
         where l >= 1, logic l
+        requires some { 1 ≤ m.now }
+        requires u_small { (negsuc (2 ^ 100) <ℤ u) × (u <ℤ pos (2 ^ 100)) }
         requires prec_pos { 1 ≤ prec }
-        requires range { specs.Value.InRange e }
-        requires aligned { Big.Aligned p m.now }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.finite_value sign e p m.now)))) result }
+        ensures { specs.Ziv.Finds prec (value_of wave (Big.signed positive (nat m.now *ℚ pow2 u))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let width = p as u128 + ((64 - p % 64) % 64) as u128;
-        if e as i128 > width as i128 {
-            let more = (e as i128 - width as i128) as u64;
-            return Float::trig_dyadic(wave, sign, &(m << more), 0, prec, rm);
+        if u > 0 {
+            if u >= 1 << 62 {
+                out_of_memory();
+            }
+            return Float::trig_dyadic(wave, positive, &(m << u as u64), 0, prec);
         }
-        let places = (width as i128 - e as i128) as u128;
+        let places = -u;
         if places >= 1 << 62 {
             out_of_memory();
         }
-        Float::trig_dyadic(wave, sign, m, places as u64, prec, rm)
+        Float::trig_dyadic(wave, positive, m, places as u64, prec)
+    }
+
+    /// The same for `x = ± n / d`.
+    pub fn trig_ratio<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, prec: u64) -> Found
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Ziv.Finds prec (value_of wave (Big.signed positive (n.now // d.now))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let bd = d.significant_bits();
+        if bd <= 1 << 60 {
+            if let Some(zeros) = d.trailing_zeros() {
+                if zeros == bd - 1 {
+                    return Float::trig_dyadic(wave, positive, n, zeros as u64, prec);
+                }
+            }
+        }
+        Float::trig(wave, positive, n, d, 0, false, prec)
     }
 
     /// The function of `±0`.
@@ -417,7 +447,9 @@ impl Float {
             Float::NaN => (Float::NaN, Ordering::Equal),
             Float::Infinity(_) => (Float::NaN, Ordering::Equal),
             Float::Zero(s) => Float::trig_zero(wave, *s, prec),
-            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::trig_finite(wave, *sign, *e, *p, m, prec, rm),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => {
+                Float::round_found(Float::trig_scaled(wave, *sign, m, last_place(*e, *p), prec), prec, rm)
+            }
         }
     }
 
@@ -434,57 +466,45 @@ impl Float {
         if n.significant_bits() == 0 {
             return Float::trig_zero(wave, true, prec);
         }
-        let bd = d.significant_bits();
-        if bd <= 1 << 60 {
-            if let Some(zeros) = d.trailing_zeros() {
-                if zeros == bd - 1 {
-                    return Float::trig_dyadic(wave, positive, n, zeros as u64, prec, rm);
-                }
-            }
-        }
-        Float::trig(wave, positive, n, d, 0, false, prec, rm)
+        Float::round_found(Float::trig_ratio(wave, positive, n, d, prec), prec, rm)
     }
 
     /// The end of a try for the sine or the cosine alone, from `x`, which is near it.
     #[total]
-    fn settle_wave<level l>(wave: Wave, positive: bool, j: &Natural, above: bool, lift: u64, x: &Natural, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    fn settle_wave<level l>(wave: Wave, positive: bool, j: &Natural, above: bool, lift: u64, x: &Natural, prec: u64) -> Option<Found>
         where l >= 1, logic l
         requires one { (wave ≡ Sine) ⊎ (wave ≡ Cosine) }
         requires prec_pos { 1 ≤ prec }
         requires prec_small { prec < 2 ^ 55 }
         requires lift_small { lift < 2 ^ 54 }
         requires near { (q : ℚ) × (q ≡ 0 // 1 → ⊥) × Placed q j.now above lift × Near (scaled_size wave q j.now lift) (2 ^ 33) (2 ^ 33) (prec + 66) x.now }
-        requires inexact { rm ≡ Exact → ⊥ }
         ensures {
-            (q : ℚ) (zs : Bool) (r : _) → (q ≡ 0 // 1 → ⊥) → Placed q j.now above lift → Near (scaled_size wave q j.now lift) (2 ^ 33) (2 ^ 33) (prec + 66) x.now
-            → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of wave (Big.signed positive q)))) r
+            (q : ℚ) (r : _) → (q ≡ 0 // 1 → ⊥) → Placed q j.now above lift → Near (scaled_size wave q j.now lift) (2 ^ 33) (2 ^ 33) (prec + 66) x.now
+            → result ≡ Some r → specs.Ziv.Finds prec (value_of wave (Big.signed positive q)) r
         }
     {
         let sign = sign_out(positive, wave, sign_of(wave, j, above));
         let t = if j.bit_at(0) { scale(wave, 0, lift) } else { scale(wave, lift, 0) };
-        Float::settle(sign, x, 63, t, prec, rm)
+        Float::find(sign, x, 63, t, prec)
     }
 
-    /// The sine and the cosine of `x = ± n / D` other than 0, both rounded to `prec` bits by `rm`. One try gives both; in the rare case
-    /// that it isn't enough for one of them, that one is computed alone.
-    fn sine_and_cosine<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+    /// The sine and the cosine of `x = ± n / D` other than 0. One try gives both; in the rare case that it isn't enough for one of them,
+    /// that one is computed alone.
+    pub fn sine_and_cosine<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64) -> (Found, Found)
         where l >= 1, logic l
         requires num_pos { 1 ≤ n.now }
         requires den_pos { 1 ≤ d.now }
         requires places { f < 2 ^ 62 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.0, result.2) }
-        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.1, result.3) }
+        ensures sine { specs.Ziv.Finds prec (value_of Sine (Big.signed positive (n.now // bottom dyadic f d.now))) result.0 }
+        ensures cosine { specs.Ziv.Finds prec (value_of Cosine (Big.signed positive (n.now // bottom dyadic f d.now))) result.1 }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
         let bn = n.significant_bits();
         let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
         if 2 * bd.saturating_sub(bn) > prec as u128 + 3 {
-            let (s, a) = Float::trig(Wave::Sine, positive, n, d, f, dyadic, prec, rm);
-            let (c, b) = Float::trig(Wave::Cosine, positive, n, d, f, dyadic, prec, rm);
-            return (s, c, a, b);
+            return (Float::trig(Wave::Sine, positive, n, d, f, dyadic, prec), Float::trig(Wave::Cosine, positive, n, d, f, dyadic, prec));
         }
         let (j, above, lift) = reduced(n, d, f, dyadic);
         let long = prec as u128 + 66;
@@ -496,26 +516,25 @@ impl Float {
         let y = gap_near(n, d, f, dyadic, &j, above, v);
         let (p, q) = sine_cosine(&y, v, w, lift, true, true);
         let (x, z) = if j.bit_at(0) { (q, p) } else { (p, q) };
-        let (s, a) = match Float::settle_wave(Wave::Sine, positive, &j, above, lift, &x, prec, rm) {
+        let s = match Float::settle_wave(Wave::Sine, positive, &j, above, lift, &x, prec) {
             Some(r) => r,
-            None => Float::trig_loop(Wave::Sine, positive, n, d, f, dyadic, &j, above, lift, prec, rm),
+            None => Float::trig_loop(Wave::Sine, positive, n, d, f, dyadic, &j, above, lift, prec),
         };
-        let (c, b) = match Float::settle_wave(Wave::Cosine, positive, &j, above, lift, &z, prec, rm) {
+        let c = match Float::settle_wave(Wave::Cosine, positive, &j, above, lift, &z, prec) {
             Some(r) => r,
-            None => Float::trig_loop(Wave::Cosine, positive, n, d, f, dyadic, &j, above, lift, prec, rm),
+            None => Float::trig_loop(Wave::Cosine, positive, n, d, f, dyadic, &j, above, lift, prec),
         };
-        (s, c, a, b)
+        (s, c)
     }
 
     /// The same for `x = ± m / 2^f`.
-    fn sine_and_cosine_dyadic<level l>(positive: bool, m: &Natural, f: u64, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+    pub fn sine_and_cosine_dyadic<level l>(positive: bool, m: &Natural, f: u64, prec: u64) -> (Found, Found)
         where l >= 1, logic l
         requires some { 1 ≤ m.now }
         requires places { f < 2 ^ 62 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.signed positive (m.now // 2 ^ f))))) (result.0, result.2) }
-        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.signed positive (m.now // 2 ^ f))))) (result.1, result.3) }
+        ensures sine { specs.Ziv.Finds prec (value_of Sine (Big.signed positive (m.now // 2 ^ f))) result.0 }
+        ensures cosine { specs.Ziv.Finds prec (value_of Cosine (Big.signed positive (m.now // 2 ^ f))) result.1 }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -524,35 +543,57 @@ impl Float {
             if let Some(zeros) = m.trailing_zeros() {
                 let z = if zeros < f as u128 { zeros as u64 } else { f };
                 if z > 0 {
-                    return Float::sine_and_cosine(positive, &(m >> z), &Natural::Small(1), f - z, true, prec, rm);
+                    return Float::sine_and_cosine(positive, &(m >> z), &Natural::Small(1), f - z, true, prec);
                 }
             }
         }
-        Float::sine_and_cosine(positive, m, &Natural::Small(1), f, true, prec, rm)
+        Float::sine_and_cosine(positive, m, &Natural::Small(1), f, true, prec)
     }
 
-    /// The same for a finite float other than 0.
-    fn sine_and_cosine_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Float, Ordering, Ordering)
+    /// The same for `x = ± m · 2^u`. Beyond `2^±(2^62)` it aborts, as a failed allocation does.
+    pub fn sine_and_cosine_scaled<level l>(positive: bool, m: &Natural, u: i128, prec: u64) -> (Found, Found)
         where l >= 1, logic l
+        requires some { 1 ≤ m.now }
+        requires u_small { (negsuc (2 ^ 100) <ℤ u) × (u <ℤ pos (2 ^ 100)) }
         requires prec_pos { 1 ≤ prec }
-        requires range { specs.Value.InRange e }
-        requires aligned { Big.Aligned p m.now }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures sine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Sine (Big.finite_value sign e p m.now)))) (result.0, result.2) }
-        ensures cosine { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (value_of Cosine (Big.finite_value sign e p m.now)))) (result.1, result.3) }
+        ensures sine { specs.Ziv.Finds prec (value_of Sine (Big.signed positive (nat m.now *ℚ pow2 u))) result.0 }
+        ensures cosine { specs.Ziv.Finds prec (value_of Cosine (Big.signed positive (nat m.now *ℚ pow2 u))) result.1 }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let width = p as u128 + ((64 - p % 64) % 64) as u128;
-        if e as i128 > width as i128 {
-            let more = (e as i128 - width as i128) as u64;
-            return Float::sine_and_cosine_dyadic(sign, &(m << more), 0, prec, rm);
+        if u > 0 {
+            if u >= 1 << 62 {
+                out_of_memory();
+            }
+            return Float::sine_and_cosine_dyadic(positive, &(m << u as u64), 0, prec);
         }
-        let places = (width as i128 - e as i128) as u128;
+        let places = -u;
         if places >= 1 << 62 {
             out_of_memory();
         }
-        Float::sine_and_cosine_dyadic(sign, m, places as u64, prec, rm)
+        Float::sine_and_cosine_dyadic(positive, m, places as u64, prec)
+    }
+
+    /// The same for `x = ± n / d`.
+    pub fn sine_and_cosine_ratio<level l>(positive: bool, n: &Natural, d: &Natural, prec: u64) -> (Found, Found)
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires prec_pos { 1 ≤ prec }
+        ensures sine { specs.Ziv.Finds prec (value_of Sine (Big.signed positive (n.now // d.now))) result.0 }
+        ensures cosine { specs.Ziv.Finds prec (value_of Cosine (Big.signed positive (n.now // d.now))) result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let bd = d.significant_bits();
+        if bd <= 1 << 60 {
+            if let Some(zeros) = d.trailing_zeros() {
+                if zeros == bd - 1 {
+                    return Float::sine_and_cosine_dyadic(positive, n, zeros as u64, prec);
+                }
+            }
+        }
+        Float::sine_and_cosine(positive, n, d, 0, false, prec)
     }
 
     /// The same for every float.
@@ -570,7 +611,12 @@ impl Float {
             Float::NaN => (Float::NaN, Float::NaN, Ordering::Equal, Ordering::Equal),
             Float::Infinity(_) => (Float::NaN, Float::NaN, Ordering::Equal, Ordering::Equal),
             Float::Zero(s) => (Float::Zero(*s), Float::one_prec(prec), Ordering::Equal, Ordering::Equal),
-            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::sine_and_cosine_finite(*sign, *e, *p, m, prec, rm),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => {
+                let (s, c) = Float::sine_and_cosine_scaled(*sign, m, last_place(*e, *p), prec);
+                let (s, a) = Float::round_found(s, prec, rm);
+                let (c, b) = Float::round_found(c, prec, rm);
+                (s, c, a, b)
+            }
         }
     }
 
@@ -589,14 +635,9 @@ impl Float {
         if n.significant_bits() == 0 {
             return (Float::Zero(true), Float::one_prec(prec), Ordering::Equal, Ordering::Equal);
         }
-        let bd = d.significant_bits();
-        if bd <= 1 << 60 {
-            if let Some(zeros) = d.trailing_zeros() {
-                if zeros == bd - 1 {
-                    return Float::sine_and_cosine_dyadic(positive, n, zeros as u64, prec, rm);
-                }
-            }
-        }
-        Float::sine_and_cosine(positive, n, d, 0, false, prec, rm)
+        let (s, c) = Float::sine_and_cosine_ratio(positive, n, d, prec);
+        let (s, a) = Float::round_found(s, prec, rm);
+        let (c, b) = Float::round_found(c, prec, rm);
+        (s, c, a, b)
     }
 }

@@ -22,7 +22,7 @@ use crate::{Float, MAX_EXPONENT};
 use crate::exp_fixed::{exp_fixed, exponent, scaled};
 use crate::exp_rational::is_large;
 use crate::power_of_2::least_significand;
-use crate::ziv::{TOO_MANY_BITS, out_of_memory};
+use crate::ziv::{Found, TOO_MANY_BITS, out_of_memory};
 
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.base.types use Exact, Nearest };
@@ -45,7 +45,7 @@ ghost { from std.Option use some };
 
 /// Whether `n / D` is `2^30` or more.
 #[total]
-pub(crate) fn is_far(n: &Natural, d: &Natural, f: u64, dyadic: bool) -> bool
+pub fn is_far(n: &Natural, d: &Natural, f: u64, dyadic: bool) -> bool
     requires den_pos { 1 ≤ d.now }
     ensures yes { result ≡ true → bottom dyadic f d.now * 2 ^ 30 ≤ n.now }
     ensures no { result ≡ false → n.now < bottom dyadic f d.now * 2 ^ 30 }
@@ -138,7 +138,7 @@ fn fall_near(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, lif
 }
 
 impl Float {
-    /// `exp x − 1` rounded to `prec` bits by `rm`, for `x = ± n / D` and a `lift` as in `fall_near`.
+    /// The cell of `exp x − 1` for the precision `prec`, for `x = ± n / D` and a `lift` as in `fall_near`.
     fn exp_less_one_loop<level l>(
         positive: bool,
         n: &Natural,
@@ -147,8 +147,7 @@ impl Float {
         dyadic: bool,
         lift: u64,
         prec: u64,
-        rm: RoundingMode,
-    ) -> (Float, Ordering)
+    ) -> Found
         where l >= 1, logic l
         requires num_pos { 1 ≤ n.now }
         requires den_pos { 1 ≤ d.now }
@@ -159,10 +158,7 @@ impl Float {
         requires size_high { 1 ≤ lift → 2 ^ lift * n.now ≤ 2 * bottom dyadic f d.now }
         requires lift_small { lift < 2 ^ 54 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures {
-            (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (Big.signed positive (n.now // bottom dyadic f d.now))))) result
-        }
+        ensures { specs.Ziv.Holds prec result.sign result.c result.k (less_one (Big.signed positive (n.now // bottom dyadic f d.now))) }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -177,7 +173,7 @@ impl Float {
                 out_of_memory();
             }
             let (x, k) = fall_near(positive, n, d, f, dyadic, lift, w as u64);
-            if let Some(r) = Float::settle(positive, &x, guard, lift as i128 - k as i128, prec, rm) {
+            if let Some(r) = Float::find(positive, &x, guard, lift as i128 - k as i128, prec) {
                 return r;
             }
             tries += 1;
@@ -198,13 +194,11 @@ impl Float {
         Float::from_rounded_parts(true, MAX_EXPONENT as i128 + 1, least_significand(prec), Ordering::Less, prec, rm)
     }
 
-    /// `exp(−q) − 1` for a `q` so large that this is next to -1.
-    fn exp_less_one_under<level l>(prec: u64, rm: RoundingMode) -> (Float, Ordering)
-        where l >= 1, logic l
+    /// The cell of `exp(−q) − 1` for a `q` so large that this is next to -1.
+    pub fn exp_less_one_under(prec: u64) -> Found
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
         ensures {
-            (n d : ℕ) (zs : Bool) → 1 ≤ d → (d * (prec + 2) ≤ n) ⊎ (d * 2 ^ 64 ≤ n) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (less_one (Q.neg (n // d))))) result
+            (n d : ℕ) → 1 ≤ d → (d * (prec + 2) ≤ n) ⊎ (d * 2 ^ 64 ≤ n) → specs.Ziv.Holds prec result.sign result.c result.k (less_one (Q.neg (n // d)))
         }
         panics_only_if { ⊥ }
         total_if { ⊤ }
@@ -213,7 +207,37 @@ impl Float {
             out_of_memory();
         }
         let places = prec + 1;
-        Float::round_signed_cell(false, (Natural::Small(1) << places) - Natural::Small(1), -(places as i128), prec, rm)
+        Found { sign: false, c: (Natural::Small(1) << places) - Natural::Small(1), k: -(places as i128) }
+    }
+
+    /// The cell of `exp x − 1` for the precision `prec`, for `x = ± n / D` other than 0, and below `2^30`.
+    pub fn exp_less_one_cell<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, prec: u64) -> Found
+        where l >= 1, logic l
+        requires num_pos { 1 ≤ n.now }
+        requires den_pos { 1 ≤ d.now }
+        requires reach { positive ≡ true → n.now < bottom dyadic f d.now * 2 ^ 30 }
+        requires places { f < 2 ^ 62 }
+        requires prec_pos { 1 ≤ prec }
+        ensures { specs.Ziv.Holds prec result.sign result.c result.k (less_one (Big.signed positive (n.now // bottom dyadic f d.now))) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let bn = n.significant_bits();
+        let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
+        if !positive && bn > bd + (128 - (prec as u128 + 1).leading_zeros()) as u128 {
+            return Float::exp_less_one_under(prec);
+        }
+        if dyadic {
+            let long = bn + (prec as u128 + 2).saturating_sub(bn);
+            if f as u128 > bn + long {
+                return Float::next_cell(positive, !positive, n, bn as u64, -(f as i128), prec);
+            }
+        }
+        let lift = bd.saturating_sub(bn);
+        if lift >= TOO_MANY_BITS / 4 {
+            out_of_memory();
+        }
+        Float::exp_less_one_loop(positive, n, d, f, dyadic, lift as u64, prec)
     }
 
     /// `exp x − 1` rounded to `prec` bits by `rm`, for `x = ± n / D` other than 0.
@@ -230,26 +254,10 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let bn = n.significant_bits();
-        let bd = if dyadic { f as u128 + 1 } else { d.significant_bits() };
-        if positive {
-            if is_far(n, d, f, dyadic) {
-                return Float::exp_less_one_over(prec, rm);
-            }
-        } else if bn > bd + (128 - (prec as u128 + 1).leading_zeros()) as u128 {
-            return Float::exp_less_one_under(prec, rm);
+        if positive && is_far(n, d, f, dyadic) {
+            return Float::exp_less_one_over(prec, rm);
         }
-        if dyadic {
-            let long = bn + (prec as u128 + 2).saturating_sub(bn);
-            if f as u128 > bn + long {
-                return Float::round_next_to(positive, !positive, n, bn as u64, -(f as i128), prec, rm);
-            }
-        }
-        let lift = bd.saturating_sub(bn);
-        if lift >= TOO_MANY_BITS / 4 {
-            out_of_memory();
-        }
-        Float::exp_less_one_loop(positive, n, d, f, dyadic, lift as u64, prec, rm)
+        Float::round_found(Float::exp_less_one_cell(positive, n, d, f, dyadic, prec), prec, rm)
     }
 
     /// The same for `x = ± m / 2^f`.
@@ -288,7 +296,10 @@ impl Float {
     {
         if e > 64 {
             // `|x| ≥ 2^64`, which is more than `prec`.
-            return if sign { Float::exp_less_one_over(prec, rm) } else { Float::exp_less_one_under(prec, rm) };
+            if sign {
+                return Float::exp_less_one_over(prec, rm);
+            }
+            return Float::round_found(Float::exp_less_one_under(prec), prec, rm);
         }
         let width = p as u128 + ((64 - p % 64) % 64) as u128;
         let places = (width as i128 - e as i128) as u128;

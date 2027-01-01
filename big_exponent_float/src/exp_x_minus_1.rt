@@ -1,0 +1,345 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `exp x − 1` (`specs/ExpMinusOne.antt`), for floats and for rational numbers.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{ExpXMinus1, ExpXMinus1Assign};
+use base::rounding::RoundingMode;
+use float::Float;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::cells::{round_beside, round_here};
+use crate::near::{near_mode, settled, View};
+use crate::power_parts::{fraction_parts, is_huge, power_by_parts, ratio_size};
+use float::exp_far::Base;
+use float::exp_shape::Shape;
+use float::exp_x_minus_1::is_far;
+use crate::BigExponentFloat;
+
+ghost { from Rattle.base.types use Nearest };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom, less_one };
+ghost { from native.Rat use ◌//◌ };
+ghost { from std.Option use some };
+
+/// `exp x − 1` for `x = ± n / D` other than 0, where `D` is `2^f` (`dyadic`) or `d`, and `n / D` is at most `2^e`.
+pub(crate) fn less_one_parts<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
+    requires e_small { e < 2 ^ 52 }
+    requires places { f < 2 ^ 62 }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { BigConvert.allows_float prec rm (some (fin (less_one (Big.signed positive (n.now // bottom dyadic f d.now))))) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (less_one (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if positive && is_far(n, d, f, dyadic) {
+        return power_by_parts(true, Shape::LessOne, true, Base::Euler, n, d, f, dyadic, e, prec, rm);
+    }
+    round_here(Float::exp_less_one_cell(positive, n, d, f, dyadic, prec), prec, rm)
+}
+
+/// The same for a finite number other than 0.
+fn less_one_finite<level l>(sign: bool, exponent: &Integer, precision: u64, significand: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires aligned { Big.Aligned precision significand.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { BigConvert.allows_float prec rm (some (fin (less_one (Big.finite_value sign exponent.now precision significand.now)))) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (less_one (Big.finite_value sign exponent.now precision significand.now)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Some(r) = round_beside(sign, !sign, exponent, precision, significand, prec, rm) {
+        return r;
+    }
+    if !sign && is_huge(exponent) {
+        return round_here(Float::exp_less_one_under(prec), prec, rm);
+    }
+    let (n, f, e) = fraction_parts(exponent, precision, significand);
+    less_one_parts(sign, &n, &Natural::Small(1), f, true, e, prec, rm)
+}
+
+/// `exp_x_minus_1_prec_round_ref` for exponents of any size.
+#[inline(never)]
+fn exp_x_minus_1_far<level l>(x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { BigConvert.allows_float prec rm (specs.ExpMinusOne.exp_minus_1 x.now) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.ExpMinusOne.exp_minus_1 x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => {
+            if s {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::negative_one_prec(prec), Ordering::Equal);
+        }
+        View::Zero => return (BigExponentFloat::zero(), Ordering::Equal),
+        View::Finite { sign, exponent, precision, significand, .. } => return less_one_finite(sign, &exponent, precision, significand, prec, rm),
+    }
+}
+
+/// `exp_x_minus_1_rational_prec_round_ref` for exponents of any size.
+#[inline(never)]
+fn exp_x_minus_1_rational_far<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { BigConvert.allows_float prec rm (specs.ExpMinusOne.rational_exp_minus_1 q.now) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.ExpMinusOne.rational_exp_minus_1 q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (positive, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        return (BigExponentFloat::zero(), Ordering::Equal);
+    }
+    less_one_parts(positive, n, d, 0, false, ratio_size(n, d), prec, rm)
+}
+
+impl BigExponentFloat {
+    /// The exponential of `self` less 1, rounded to `prec` bits by `rm`, and how the result compares with the exact value
+    /// (Malachite's `BigExponentFloat::exp_x_minus_1_prec_round_ref`). The exponential is not rounded. The result for `±0`
+    /// is `±0`, for `+∞` it is `+∞`, and for `-∞` it is -1. In `Exact`, the caller proves that the result is a float of
+    /// precision `prec`, which that for a finite number other than 0 never is. If a try would need about `2^54` bits (2
+    /// PiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    #[inline]
+    pub fn exp_x_minus_1_prec_round_ref<level l>(&self, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.ExpMinusOne.exp_minus_1 self.now) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.ExpMinusOne.exp_minus_1 self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if let BigExponentFloat::Small { float: a, .. } = self {
+            let (z, o) = a.exp_x_minus_1_prec_round_ref(prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+        exp_x_minus_1_far(self, prec, rm)
+    }
+
+    /// The exponential of `self` less 1, to the nearest float of precision `prec` (Malachite's
+    /// `BigExponentFloat::exp_x_minus_1_prec_ref`).
+    pub fn exp_x_minus_1_prec_ref<level l>(&self, prec: u64) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { BigLift.RoundsVal {R = ℝ} prec Nearest (specs.ExpMinusOne.exp_minus_1 self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_x_minus_1_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// The exponential of `self` less 1, rounded by `rm` to `self`'s precision (Malachite's
+    /// `BigExponentFloat::exp_x_minus_1_round_ref`).
+    pub fn exp_x_minus_1_round_ref<level l>(&self, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires exact { BigConvert.allows_float (specs.Add.prec_or_one self.now) rm (specs.ExpMinusOne.exp_minus_1 self.now) }
+        ensures { BigLift.RoundsVal {R = ℝ} (specs.Add.prec_or_one self.now) rm (specs.ExpMinusOne.exp_minus_1 self.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.exp_x_minus_1_prec_round_ref(prec, rm)
+    }
+
+    /// The exponential of `self` less 1, rounded to `prec` bits by `rm`, taking `self` by value (Malachite's
+    /// `BigExponentFloat::exp_x_minus_1_prec_round`).
+    pub fn exp_x_minus_1_prec_round<level l>(self, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.ExpMinusOne.exp_minus_1 self) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.ExpMinusOne.exp_minus_1 self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_x_minus_1_prec_round_ref(prec, rm)
+    }
+
+    /// Replaces `self` by its exponential less 1, rounding to `prec` bits by `rm`; how the result compares with the exact
+    /// value (Malachite's `BigExponentFloat::exp_x_minus_1_prec_round_assign`).
+    pub fn exp_x_minus_1_prec_round_assign<level l>(&mut self, prec: u64, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.ExpMinusOne.exp_minus_1 self.old) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.ExpMinusOne.exp_minus_1 self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (z, o) = self.exp_x_minus_1_prec_round_ref(prec, rm);
+        *self = z;
+        o
+    }
+
+    /// The exponential of `self` less 1, to the nearest float of precision `prec`, taking `self` by value (Malachite's
+    /// `BigExponentFloat::exp_x_minus_1_prec`).
+    pub fn exp_x_minus_1_prec<level l>(self, prec: u64) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { BigLift.RoundsVal {R = ℝ} prec Nearest (specs.ExpMinusOne.exp_minus_1 self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_x_minus_1_prec_round_ref(prec, RoundingMode::Nearest)
+    }
+
+    /// Replaces `self` by its exponential less 1, to the nearest float of precision `prec`; how the result compares with
+    /// the exact value (Malachite's `BigExponentFloat::exp_x_minus_1_prec_assign`).
+    pub fn exp_x_minus_1_prec_assign<level l>(&mut self, prec: u64) -> Ordering
+        where l >= 1, logic l
+        requires { 1 ≤ prec }
+        ensures { BigLift.RoundsVal {R = ℝ} prec Nearest (specs.ExpMinusOne.exp_minus_1 self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (z, o) = self.exp_x_minus_1_prec_round_ref(prec, RoundingMode::Nearest);
+        *self = z;
+        o
+    }
+
+    /// The exponential of `self` less 1, rounded by `rm` to `self`'s precision, taking `self` by value (Malachite's
+    /// `BigExponentFloat::exp_x_minus_1_round`).
+    pub fn exp_x_minus_1_round<level l>(self, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires exact { BigConvert.allows_float (specs.Add.prec_or_one self) rm (specs.ExpMinusOne.exp_minus_1 self) }
+        ensures { BigLift.RoundsVal {R = ℝ} (specs.Add.prec_or_one self) rm (specs.ExpMinusOne.exp_minus_1 self) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        self.exp_x_minus_1_prec_round_ref(prec, rm)
+    }
+
+    /// Replaces `self` by its exponential less 1, rounding by `rm` to its precision; how the result compares with the exact
+    /// value (Malachite's `BigExponentFloat::exp_x_minus_1_round_assign`).
+    pub fn exp_x_minus_1_round_assign<level l>(&mut self, rm: RoundingMode) -> Ordering
+        where l >= 1, logic l
+        requires exact { BigConvert.allows_float (specs.Add.prec_or_one self.old) rm (specs.ExpMinusOne.exp_minus_1 self.old) }
+        ensures { BigLift.RoundsVal {R = ℝ} (specs.Add.prec_or_one self.old) rm (specs.ExpMinusOne.exp_minus_1 self.old) (self.new, result) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let prec = self.prec_or_one();
+        let (z, o) = self.exp_x_minus_1_prec_round_ref(prec, rm);
+        *self = z;
+        o
+    }
+
+    /// The exponential of a rational number less 1, rounded to `prec` bits by `rm`, taking the rational number by reference
+    /// (Malachite's `BigExponentFloat::exp_x_minus_1_rational_prec_round_ref`). The exponential is not rounded. In `Exact`,
+    /// the caller proves that the result is a float of precision `prec`, which that for a number other than 0 never is. If
+    /// a try would need about `2^54` bits (2 PiB) or more, the function aborts as a failed allocation does, and returns
+    /// nothing.
+    #[inline]
+    pub fn exp_x_minus_1_rational_prec_round_ref<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.ExpMinusOne.rational_exp_minus_1 q.now) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.ExpMinusOne.rational_exp_minus_1 q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (z, o) = Float::exp_x_minus_1_rational_prec_round_ref(q, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+        exp_x_minus_1_rational_far(q, prec, rm)
+    }
+
+    /// The exponential of a rational number less 1, rounded to `prec` bits by `rm`, taking the rational number by value
+    /// (Malachite's `BigExponentFloat::exp_x_minus_1_rational_prec_round`).
+    pub fn exp_x_minus_1_rational_prec_round<level l>(q: Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (specs.ExpMinusOne.rational_exp_minus_1 q) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.ExpMinusOne.rational_exp_minus_1 q) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        BigExponentFloat::exp_x_minus_1_rational_prec_round_ref(&q, prec, rm)
+    }
+
+    /// The exponential of a rational number less 1, to the nearest float of precision `prec`, taking the rational number by
+    /// reference (Malachite's `BigExponentFloat::exp_x_minus_1_rational_prec_ref`).
+    pub fn exp_x_minus_1_rational_prec_ref<level l>(q: &Rational, prec: u64) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { BigLift.RoundsVal {R = ℝ} prec Nearest (specs.ExpMinusOne.rational_exp_minus_1 q.now) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        BigExponentFloat::exp_x_minus_1_rational_prec_round_ref(q, prec, RoundingMode::Nearest)
+    }
+
+    /// The exponential of a rational number less 1, to the nearest float of precision `prec`, taking the rational number by
+    /// value (Malachite's `BigExponentFloat::exp_x_minus_1_rational_prec`).
+    pub fn exp_x_minus_1_rational_prec<level l>(q: Rational, prec: u64) -> (BigExponentFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        ensures { BigLift.RoundsVal {R = ℝ} prec Nearest (specs.ExpMinusOne.rational_exp_minus_1 q) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        BigExponentFloat::exp_x_minus_1_rational_prec_round_ref(&q, prec, RoundingMode::Nearest)
+    }
+}
+
+impl<level l> ExpXMinus1<l> for BigExponentFloat where l >= 1 {
+    type Output = BigExponentFloat;
+
+    ghost exp_x_minus_1_gives = { λ a result. specs.ExpMinusOne.ExpXMinus1Gives a result };
+
+    /// The exponential of `self` less 1, to the nearest float of `self`'s precision (Malachite's `BigExponentFloat::exp_x_minus_1`).
+    fn exp_x_minus_1(self) -> BigExponentFloat
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = (&self).exp_x_minus_1_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<'a, level l> ExpXMinus1<l> for &'a BigExponentFloat where l >= 1 {
+    type Output = BigExponentFloat;
+
+    ghost exp_x_minus_1_gives = { λ a result. specs.ExpMinusOne.ExpXMinus1Gives a.now result };
+
+    /// The exponential of `self` less 1, to the nearest float of `self`'s precision (Malachite's `(&BigExponentFloat)::exp_x_minus_1`).
+    fn exp_x_minus_1(self) -> BigExponentFloat
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (result, _) = self.exp_x_minus_1_round_ref(RoundingMode::Nearest);
+        result
+    }
+}
+
+impl<level l> ExpXMinus1Assign<l> for BigExponentFloat where l >= 1 {
+    ghost exp_x_minus_1_assign_gives = { λ before after. specs.ExpMinusOne.ExpXMinus1Gives before after };
+
+    /// Replaces `self` by its exponential less 1, to the nearest float of its precision (Malachite's
+    /// `BigExponentFloat::exp_x_minus_1_assign`).
+    fn exp_x_minus_1_assign(&mut self)
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        self.exp_x_minus_1_round_assign(RoundingMode::Nearest);
+    }
+}

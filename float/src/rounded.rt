@@ -1,0 +1,159 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Correctly rounded results before they are fitted into `Float`'s range.
+//!
+//! A `CoreFloat` has an exponent of any size. What the special functions compute is rounded to one, so that `Float` and
+//! `BigExponentFloat` share everything up to there.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use float_core::CoreFloat;
+use integer::Integer;
+use natural::Natural;
+
+use crate::Float;
+use crate::ziv::{Found, TOO_MANY_BITS, out_of_memory};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { from Rattle.float_core.specs.Lemmas.Cell use InCell };
+ghost { from Rattle.float.specs.Lemmas.NextTo use NextTo };
+ghost { from Rattle.float.specs.Lemmas.Settles use Apart };
+ghost { from Rattle.float.specs.Lemmas.TriesNear use Approached, Firm };
+ghost { from Rattle.float_core.specs.Value use pow2 };
+ghost { from Rattle.rational.specs.Value use signed_fraction };
+ghost { from RattleIntegers.Integer use ◌<ℤ◌, negsuc, pos };
+ghost { from native.Rat use ◌*◌ as ◌*ℚ◌, nat };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Option use some };
+
+impl Float {
+    /// A number in the cell that a retry loop found, rounded to `prec` bits by `rm`.
+    pub fn core_found<level l>(found: Found, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires bits { specs.Ziv.InBits prec found.c found.k }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (x : ℝ) → specs.Ziv.Finds prec x found → BigLift.RoundsVal {R = ℝ} prec rm (some (fin x)) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (e, m, o) = CoreFloat::round_guarded(found.sign, found.c, true, found.k + 1, prec, rm);
+        (CoreFloat::Finite { sign: found.sign, exponent: Integer::from(e), precision: prec, significand: m }, o)
+    }
+
+    /// `±(n / d) · 2^u`, rounded to `prec` bits by `rm`.
+    pub fn core_ratio<level l>(sign: bool, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires num_pos { 0 < n.now }
+        requires den_pos { 0 < d.now }
+        requires u_small { (negsuc (2 ^ 120) <ℤ u) × (u <ℤ pos (2 ^ 120)) }
+        requires exact { BigConvert.allows_float prec rm (some (fin (rat (signed_fraction sign n.now d.now *ℚ pow2 u)))) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (rat (signed_fraction sign n.now d.now *ℚ pow2 u)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if prec as u128 >= TOO_MANY_BITS || n.significant_bits() >= TOO_MANY_BITS || d.significant_bits() >= TOO_MANY_BITS {
+            out_of_memory();
+        }
+        let (e, m, o) = CoreFloat::ratio_parts(sign, n, d, prec, rm);
+        (CoreFloat::Finite { sign, exponent: Integer::from(e + u), precision: prec, significand: m }, o)
+    }
+
+    /// A number strictly between `c · 2^k` and `(c + 1) · 2^k` (`sign`), or the negative of such a number, rounded to `prec` bits
+    /// by `rm`.
+    pub fn core_signed_cell<level l>(sign: bool, c: Natural, k: i128, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires low { 2 ^ prec ≤ c }
+        requires high { c < 2 ^ (prec + 2) }
+        requires k_small { (negsuc (2 ^ 98) <ℤ k) × (k <ℤ pos (2 ^ 98)) }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { (x : ℝ) → InCell {R = ℝ} c k x → BigLift.RoundsVal {R = ℝ} prec rm (some (fin (specs.Ln.signed sign x))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::core_found(Found { sign, c, k }, prec, rm)
+    }
+
+    /// `settle` without `Float`'s range.
+    #[total]
+    pub(crate) fn core_settle<level l>(sign: bool, x: &Natural, guard: u64, t: i128, prec: u64, rm: RoundingMode) -> Option<(CoreFloat, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires t_small { (negsuc (2 ^ 70) <ℤ t) × (t <ℤ pos (2 ^ 70)) }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires near { (L : ℝ) × Approached L t (prec + 3 + guard) x.now }
+        ensures yes {
+            (L : ℝ) (r : _) → Approached L t (prec + 3 + guard) x.now → result ≡ Some r → BigLift.RoundsVal {R = ℝ} prec rm (some (fin (specs.Ln.signed sign L))) r
+        }
+        ensures no { result ≡ None → specs.Ziv.settled (2 ^ 34) (2 ^ 34) x.now guard ≡ false }
+    {
+        match Float::find(sign, x, guard, t, prec) {
+            Some(found) => Some(Float::core_found(found, prec, rm)),
+            None => None,
+        }
+    }
+
+    /// `settle_firm` without `Float`'s range.
+    #[total]
+    pub(crate) fn core_settle_firm<level l>(sign: bool, x: &Natural, guard: u64, t: i128, prec: u64, rm: RoundingMode) -> Option<(CoreFloat, Ordering)>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires t_small { (negsuc (2 ^ 70) <ℤ t) × (t <ℤ pos (2 ^ 70)) }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires near { (L : ℝ) × Firm L t (prec + 3 + guard) x.now }
+        ensures yes {
+            (L : ℝ) (r : _) → Firm L t (prec + 3 + guard) x.now → result ≡ Some r → BigLift.RoundsVal {R = ℝ} prec rm (some (fin (specs.Ln.signed sign L))) r
+        }
+        ensures no { result ≡ None → specs.Ziv.settled (2 ^ 34) (2 ^ 34) x.now guard ≡ false }
+    {
+        match Float::find_firm(sign, x, guard, t, prec) {
+            Some(found) => Some(Float::core_found(found, prec, rm)),
+            None => None,
+        }
+    }
+
+    /// `round_next_to` without `Float`'s range.
+    pub fn core_next_to<level l>(sign: bool, below: bool, m: &Natural, w: u64, t: i128, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        requires width { 1 ≤ w }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires tiny { t +ℤ pos (w + (w + (prec + 2 - w)) + 1) ≤ℤ pos 0 }
+        requires t_small { negsuc (2 ^ 62) <ℤ t }
+        ensures { (y : ℝ) → Apart y → NextTo below (rat (nat m.now *ℚ pow2 t)) y → BigLift.RoundsVal {R = ℝ} prec rm (some (fin (specs.Ln.signed sign y))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::core_found(Float::next_found(sign, below, m, w, t, prec), prec, rm)
+    }
+
+    /// A correctly rounded result, fitted into the range. `zero_sign` is the sign of a zero.
+    pub(crate) fn from_core<level l>(x: CoreFloat, o: Ordering, zero_sign: bool, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires rounded { (v : _) × BigLift.RoundsVal {R = ℝ} prec rm v (x, o) × specs.Range.allows_exact prec rm v }
+        ensures { (v : _) → BigLift.RoundsVal {R = ℝ} prec rm v (x, o) → specs.Range.FitsVal {R = ℝ} prec rm zero_sign v result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match x {
+            CoreFloat::NaN => (Float::NaN, o),
+            CoreFloat::Infinity(s) => (Float::Infinity(s), o),
+            CoreFloat::Zero => (Float::Zero(zero_sign), o),
+            CoreFloat::Finite { sign, exponent, precision, significand, .. } => {
+                Float::fit_range((CoreFloat::Finite { sign, exponent, precision, significand }, o), prec, rm, zero_sign)
+            }
+        }
+    }
+}

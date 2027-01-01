@@ -39,6 +39,16 @@ pub fn out_of_memory() -> !
     }
 }
 
+/// What a retry loop finds: a number strictly between `c · 2^k` and `(c + 1) · 2^k` (`sign`), or the negative of such a number
+/// (`specs.Ziv.Holds`). `c` has one or two bits more than the precision, so this decides the rounding in every mode, and nothing depends on
+/// the range of a type's exponents.
+#[derive(Drop)]
+pub struct Found {
+    pub sign: bool,
+    pub c: Natural,
+    pub k: i128,
+}
+
 /// `n` without its lowest `guard` bits, if every number from `n − below` to `n + above` has the same bits there and
 /// some bit below them.
 #[total]
@@ -128,6 +138,79 @@ impl Float {
     {
         let (e, m, o) = CoreFloat::round_guarded(sign, c, true, k + 1, prec, rm);
         Float::from_rounded_parts(sign, e, m, o, prec, rm)
+    }
+
+    /// A number in the cell that a retry loop found, rounded to `prec` bits by `rm`.
+    pub fn round_found<level l>(found: Found, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires bits { specs.Ziv.InBits prec found.c found.k }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            (x : ℝ) (zs : Bool) → specs.Ziv.Holds prec found.sign found.c found.k x → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin x)) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        Float::round_signed_cell(found.sign, found.c, found.k, prec, rm)
+    }
+
+    /// The end of a try: `L` (`sign`) or `−L`, as the cell that it is in, if `x`, an approximation of
+    /// `2^(prec + 3 + guard) (2^t L)`, is so far from the boundaries that it is in the same cell; `None` if it is not. `2^t L` is from 1/8
+    /// to 16.
+    #[total]
+    fn find_cut<level l>(sign: bool, x: &Natural, guard: u64, t: i128, prec: u64) -> Option<Found>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires t_small { (negsuc (2 ^ 70) <ℤ t) × (t <ℤ pos (2 ^ 70)) }
+        requires near { (L : ℝ) × Cut L t prec guard x.now }
+        ensures yes {
+            (L : ℝ) (r : _) → Cut L t prec guard x.now → result ≡ Some r
+            → specs.Ziv.Holds prec r.sign r.c r.k (specs.Ln.signed sign L)
+        }
+        ensures no { result ≡ None → specs.Ziv.settled (2 ^ 34) (2 ^ 34) x.now guard ≡ false }
+    {
+        match cell(x, guard, 1 << 34, 1 << 34) {
+            None => None,
+            Some(c) => {
+                let j = c.significant_bits() - (prec as u128 + 1);
+                let k = j as i128 - (prec as i128 + 3) - t;
+                Some(Found { sign, c: c >> j, k })
+            }
+        }
+    }
+
+    /// The end of a try: `L` (`sign`) or `−L`, as the cell that it is in, if `x`, within `2^34` units of
+    /// `2^(prec + 3 + guard) (2^t L)`, is far enough from the boundaries; `None` if it is not. `2^t L` is from 1/8 to 16.
+    #[total]
+    pub(crate) fn find<level l>(sign: bool, x: &Natural, guard: u64, t: i128, prec: u64) -> Option<Found>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires t_small { (negsuc (2 ^ 70) <ℤ t) × (t <ℤ pos (2 ^ 70)) }
+        requires near { (L : ℝ) × Approached L t (prec + 3 + guard) x.now }
+        ensures yes {
+            (L : ℝ) (r : _) → Approached L t (prec + 3 + guard) x.now → result ≡ Some r
+            → specs.Ziv.Holds prec r.sign r.c r.k (specs.Ln.signed sign L)
+        }
+        ensures no { result ≡ None → specs.Ziv.settled (2 ^ 34) (2 ^ 34) x.now guard ≡ false }
+    {
+        Float::find_cut(sign, x, guard, t, prec)
+    }
+
+    /// The same for an `L` that may be rational, if `x` is at most `2^34 − 1` units too large.
+    #[total]
+    pub(crate) fn find_firm<level l>(sign: bool, x: &Natural, guard: u64, t: i128, prec: u64) -> Option<Found>
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires t_small { (negsuc (2 ^ 70) <ℤ t) × (t <ℤ pos (2 ^ 70)) }
+        requires near { (L : ℝ) × Firm L t (prec + 3 + guard) x.now }
+        ensures yes {
+            (L : ℝ) (r : _) → Firm L t (prec + 3 + guard) x.now → result ≡ Some r
+            → specs.Ziv.Holds prec r.sign r.c r.k (specs.Ln.signed sign L)
+        }
+        ensures no { result ≡ None → specs.Ziv.settled (2 ^ 34) (2 ^ 34) x.now guard ≡ false }
+    {
+        Float::find_cut(sign, x, guard, t, prec)
     }
 
     /// The end of a try: `L` (`sign`) or `−L`, rounded to `prec` bits by `rm`, if `x`, an approximation of

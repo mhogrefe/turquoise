@@ -1,0 +1,259 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Logarithms of `x = m · 2^(e − w)` and of `1 + x` for an exponent `e` of any size, from `2^52` on (`specs/LnFar.antt`).
+//! `BigExponentFloat` has such numbers; no `Float` is one.
+//!
+//! `|ln x| = k ln 2 ± ln U` with `U` from 1 to 2. `k` has `r` bits, and a try gives `2^(−r) |ln x|`. `ln (1 + x)` is larger by less than
+//! one unit of any try, so the same number serves for it, and the loop ends because `ln x` is apart from every rational number
+//! (`lemmas/LnFar.antt`).
+
+use core::cmp::Ordering;
+
+use base::arithmetic::SaturatingSub;
+use base::rounding::RoundingMode;
+use float_core::CoreFloat;
+use integer::Integer;
+use natural::Natural;
+
+use crate::Float;
+use crate::ln::ln_reduced;
+use crate::ln_2::ln_2_approx;
+use crate::log_base::{Base, over_base, zeros};
+use crate::ziv::{Found, out_of_memory};
+
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.Lemmas.LogRoot use Based };
+ghost { from Rattle.float.specs.Lemmas.Settles use Near };
+ghost { from Rattle.float.specs.Ln use Reduced, abs_ln, ln, signed };
+ghost { from Rattle.float.specs.LnFar use argument, beside_one, far_place, placed };
+ghost { from Rattle.float.specs.LogBase use NoPower, PowerOf, log_root };
+ghost { from Rattle.float_core.specs.Value use pow2, trailing_zeros };
+ghost { from RattleIntegers.Integer use leb_ℤ, magnitude, neg_ℤ, pos, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from std.Option use some };
+
+/// `2^(−r) |ln x|` to `v` places, for an `x` from `2^k` to `2^(k + 1)` (`up`) or from `2^(−k)` to `2^(1 − k)` that is `m` times a power
+/// of 2.
+#[total]
+fn ln_far_near(up: bool, k: &Natural, r: u64, m: &Natural, w: u64, v: u64) -> Natural
+    requires width { (1 ≤ w) × (w < 2 ^ 51) }
+    requires low { 2 ^ (w - 1) ≤ m.now }
+    requires high { m.now < 2 ^ w }
+    requires below { up ≡ false → 1 ≤ k.now }
+    requires k_bits { k.now < 2 ^ r }
+    requires r_small { r < 2 ^ 52 }
+    requires v_small { v < 2 ^ 52 }
+    ensures near {
+        (u : ℤ) → Reduced up k.now (pos w) u
+        → Near (Reals.◌*◌ (rat (pow2 (neg_ℤ (pos r)))) (abs_ln up (value m.now 1 u))) (2 ^ 33 + 1) (2 ^ 33 + 1) v result
+    }
+{
+    // `|ln x|` itself, to `p` places.
+    let p = v.saturating_sub(r) + 36;
+    let long = p + 64;
+    let turns = (ln_2_approx(long + r) * k) >> r;
+    let rest = ln_reduced(true, 0, m, &Natural::Small(1), w as i128, long);
+    let all = if up { turns + rest } else { turns.saturating_sub(rest) };
+    (all >> 64u64) >> (p + r - v)
+}
+
+/// The `k` of `ln_far_near` for the exponent `e`.
+#[total]
+fn binary_log(up: bool, e: &Integer) -> Natural
+    requires { up ≡ leb_ℤ (pos 0) e.now }
+    ensures { (w : ℕ) → 1 ≤ magnitude e.now → Reduced up result (pos w) (e.now -ℤ pos w) }
+    ensures size { (result + 1 ≡ magnitude e.now) ⊎ (result ≡ magnitude e.now + 1) ⊎ (magnitude e.now ≡ 0) }
+{
+    let a = e.unsigned_abs_ref();
+    if up { a.clone().saturating_sub(Natural::Small(1)) } else { a + &Natural::Small(1) }
+}
+
+/// The `k` with `x = m · 2^u = g^k`, for the root `g` of the base, if there is one. For a `u` this large, `g` is then 2.
+#[total]
+fn far_power(b: &Base, m: &Natural, w: u64, u: &Integer) -> Option<Integer>
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires width { w < 2 ^ 45 }
+    requires some { 1 ≤ m.now }
+    requires high { m.now < 2 ^ w }
+    requires far { 2 ^ 51 ≤ magnitude u.now }
+    ensures yes { (k : _) → result ≡ Some k → PowerOf b.now.root m.now 1 u.now k × (b.now.root ≡ 2) × (k ≡ u.now +ℤ pos (trailing_zeros m.now)) }
+    ensures no { result ≡ None → NoPower b.now.root m.now 1 u.now }
+{
+    if b.root != 2 {
+        return None;
+    }
+    let s = zeros(m);
+    let a = m >> s;
+    if a.significant_bits() != 1 {
+        return None;
+    }
+    Some(u + &Integer::from(s))
+}
+
+impl Float {
+    /// `ln x` for `x = m · 2^(e − w)`, or `ln (1 + x)` (`plus`), rounded to `prec` bits by `rm`.
+    ///
+    /// If a try would need about `2^52` bits (512 TiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn ln_far<level l>(plus: bool, m: &Natural, w: u64, e: &Integer, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires width { (1 ≤ w) × (w < 2 ^ 51) }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires far { 2 ^ 52 ≤ magnitude e.now }
+        requires large { plus ≡ true → pos 0 <ℤ e.now }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (ln (argument plus (placed m.now w e.now))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let up = e.sign();
+        let k = binary_log(up, e);
+        let bits = k.significant_bits();
+        if bits >= 1 << 52 {
+            out_of_memory();
+        }
+        let r = bits as u64;
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= 1 << 51 {
+                out_of_memory();
+            }
+            let v = long as u64;
+            let x = ln_far_near(up, &k, r, m, w, v);
+            if let Some(z) = Float::core_settle_firm(up, &x, guard, -(r as i128), prec, rm) {
+                return z;
+            }
+            tries += 1;
+        }
+    }
+
+    /// The logarithm of `x` or `1 + x` with base `b` (`turn`) or `1 / b`, for an `x` that is no power of the root of the base.
+    fn log_far_loop<level l>(turn: bool, b: &Base, plus: bool, m: &Natural, w: u64, e: &Integer, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires width { (1 ≤ w) × (w < 2 ^ 51) }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires far { 2 ^ 52 ≤ magnitude e.now }
+        requires large { plus ≡ true → pos 0 <ℤ e.now }
+        requires other { NoPower b.now.root m.now 1 (e.now -ℤ pos w) }
+        requires prec_pos { 1 ≤ prec }
+        requires inexact { rm ≡ Exact → ⊥ }
+        ensures {
+            BigLift.RoundsVal {R = ℝ} prec rm (some (fin (signed turn (log_root b.now.root b.now.degree (argument plus (placed m.now w e.now)))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let up = e.sign();
+        let k = binary_log(up, e);
+        let bits = k.significant_bits();
+        if bits >= 1 << 52 {
+            out_of_memory();
+        }
+        let r = bits as u64;
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= 1 << 51 {
+                out_of_memory();
+            }
+            let v = long as u64;
+            let y = ln_far_near(up, &k, r, m, w, v);
+            let x = over_base(b, y, v);
+            if let Some(z) = Float::core_settle_firm(up == turn, &x, guard, b.size as i128 - r as i128, prec, rm) {
+                return z;
+            }
+            tries += 1;
+        }
+    }
+
+    /// The logarithm of `1 + x` (`sign`) or `1 − x` with base `b` (`turn`) or `1 / b`, for `x = m · 2^(−e − w)` and any `e ≥ 2^52`, times
+    /// `2^e`: as the cell that it is in, which is the same for all of them.
+    ///
+    /// If a try would need about `2^51` bits (256 TiB) or more, the function aborts as a failed allocation does, and returns nothing.
+    pub fn log_beside_one<level l>(turn: bool, b: &Base, sign: bool, m: &Natural, w: u64, prec: u64) -> Found
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires width { 1 ≤ w }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires prec_pos { 1 ≤ prec }
+        ensures {
+            (e : ℕ) → far_place ≤ e
+            → specs.Ziv.Finds prec (Reals.◌*◌ (rat (pow2 (pos e))) (signed turn (log_root b.now.root b.now.degree (beside_one sign m.now w e)))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            let long = prec as u128 + 3 + guard as u128;
+            if long >= 1 << 51 {
+                out_of_memory();
+            }
+            let v = long as u64;
+            let y = if v <= w { m >> (w - v) } else { m << (v - w) };
+            let x = over_base(b, y, v);
+            if let Some(z) = Float::find_firm(sign == turn, &x, guard, b.size as i128, prec) {
+                return z;
+            }
+            tries += 1;
+        }
+    }
+
+    /// The logarithm of `x = m · 2^(e − w)` or of `1 + x` (`plus`) with base `b` (`turn`) or `1 / b`, rounded to `prec` bits by `rm`.
+    ///
+    /// If a try would need about `2^52` bits (512 TiB) or more, or if `m` or the result has `2^45` bits (4 TiB) or more, the function
+    /// aborts as a failed allocation does, and returns nothing.
+    pub fn log_far<level l>(turn: bool, b: &Base, plus: bool, m: &Natural, w: u64, e: &Integer, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires based { Based b.now.root b.now.degree b.now.size }
+        requires width { 1 ≤ w }
+        requires low { 2 ^ (w - 1) ≤ m.now }
+        requires high { m.now < 2 ^ w }
+        requires far { 2 ^ 52 ≤ magnitude e.now }
+        requires large { plus ≡ true → pos 0 <ℤ e.now }
+        requires prec_pos { 1 ≤ prec }
+        requires plus_inexact { plus ≡ true → rm ≡ Exact → ⊥ }
+        requires exact { BigConvert.allows_float prec rm (some (fin (signed turn (log_root b.now.root b.now.degree (argument plus (placed m.now w e.now)))))) }
+        ensures {
+            BigLift.RoundsVal {R = ℝ} prec rm (some (fin (signed turn (log_root b.now.root b.now.degree (argument plus (placed m.now w e.now)))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if w >= 1 << 45 || prec >= 1 << 45 {
+            out_of_memory();
+        }
+        if let Some(k) = far_power(b, m, w, &(e - &Integer::from(w))) {
+            if plus {
+                return Float::log_1_plus_power(turn, b, k.unsigned_abs_ref(), prec, rm);
+            }
+            return Float::core_ratio(k.sign() == turn, k.unsigned_abs_ref(), &Natural::Small(b.degree), 0, prec, rm);
+        }
+        Float::log_far_loop(turn, b, plus, m, w, e, prec, rm)
+    }
+}

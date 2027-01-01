@@ -1,0 +1,364 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The logarithms (`specs/Ln.antt`, `specs/LnOnePlus.antt`, `specs/LogBase.antt`). For exponents below `2^53` in size they come from the same
+//! cores as `Float`'s, and beyond from those of `float/src/ln_far.rt`, which take the exponent as an integer.
+
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use float::Float;
+use float::log_base::Base;
+use float::ziv::out_of_memory;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+use crate::cells::{round_beside, round_found};
+use crate::near::View;
+use crate::places::rounded;
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Ln use logarithm };
+ghost { from Rattle.big_exponent_float.specs.LnOnePlus use ln_1_plus };
+ghost { from Rattle.big_exponent_float.specs.LogBase use float_root_logarithm, root_logarithm_1_plus };
+ghost { from Rattle.float.specs.Lemmas.LogRoot use Based };
+ghost { from Rattle.float.specs.Ln use ln, rational_logarithm, signed };
+ghost { from Rattle.float.specs.LogBase use log_root, root_logarithm };
+ghost { from Rattle.float_core.specs.Convert use allows_float };
+ghost { from Rattle.float_core.specs.Lift use RoundsVal };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from RattleIntegers.Integer use ◌<ℤ◌, magnitude, negsuc, pos };
+ghost { use native.Rat as Q };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+
+/// `e`, if it is below `2^53` in size.
+#[total]
+fn near_place(e: &Integer) -> Option<i64>
+    ensures near { (z : _) → result ≡ Some z → (z ≡ e.now) × (negsuc (2 ^ 53) <ℤ z) × (z <ℤ pos (2 ^ 53)) }
+    ensures far { result ≡ None → 2 ^ 52 ≤ magnitude e.now }
+{
+    if let Some(z) = i64::checked_from(e) {
+        if z < 1 << 53 && z > -(1 << 53) {
+            return Some(z);
+        }
+    }
+    None
+}
+
+/// The bits of the limbs of a number of `p` bits.
+#[total]
+fn log_width(p: u64) -> u64
+    ensures { result ≡ Big.width p }
+    ensures small { result < 2 ^ 51 }
+{
+    let w = p as u128 + ((64 - p % 64) % 64) as u128;
+    if w >= 1 << 51 {
+        out_of_memory();
+    }
+    w as u64
+}
+
+// ---- natural logarithms
+/// `ln x` for a finite `x > 0`.
+fn ln_finite<level l>(e: &Integer, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires aligned { Big.Aligned p m.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (ln (Big.finite_value true e.now p m.now)))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (ln (Big.finite_value true e.now p m.now)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let w = log_width(p);
+    match near_place(e) {
+        Some(z) => return rounded(Float::ln_ratio(m, &Natural::Small(1), z as i128 - w as i128, prec, rm)),
+        None => return rounded(Float::ln_far(false, m, w, e, prec, rm)),
+    }
+}
+
+/// `ln x` for every float.
+pub(crate) fn ln_of_float<level l>(x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (logarithm x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (logarithm x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => {
+            if s {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::nan(), Ordering::Equal);
+        }
+        View::Zero => return (BigExponentFloat::negative_infinity(), Ordering::Equal),
+        View::Finite { sign, exponent: e, precision: p, significand: m, .. } => {
+            if sign {
+                return ln_finite(&e, p, m, prec, rm);
+            }
+            return (BigExponentFloat::nan(), Ordering::Equal);
+        }
+    }
+}
+
+/// `ln q` for every rational number.
+pub(crate) fn ln_of_rational<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_logarithm q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_logarithm q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (s, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        return (BigExponentFloat::negative_infinity(), Ordering::Equal);
+    }
+    if !s {
+        return (BigExponentFloat::nan(), Ordering::Equal);
+    }
+    rounded(Float::ln_ratio(n, d, 0, prec, rm))
+}
+
+/// `ln (1 + x)` for a finite `x` other than 0, of an exponent of `2^52` or more in size.
+fn ln_1_plus_distant<level l>(sign: bool, e: &Integer, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires aligned { Big.Aligned p m.now }
+    requires far { 2 ^ 52 ≤ magnitude e.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if e.sign() {
+        if !sign {
+            // `x ≤ −2`
+            return (BigExponentFloat::nan(), Ordering::Equal);
+        }
+        return rounded(Float::ln_far(true, m, log_width(p), e, prec, rm));
+    }
+    match round_beside(sign, sign, e, p, m, prec, rm) {
+        Some(r) => return r,
+        None => out_of_memory(),
+    }
+}
+
+/// `ln (1 + x)` for a finite `x` other than 0.
+fn ln_1_plus_any<level l>(sign: bool, e: &Integer, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires aligned { Big.Aligned p m.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match near_place(e) {
+        Some(z) => return rounded(Float::ln_1_plus_finite(sign, z, p, m, prec, rm)),
+        None => return ln_1_plus_distant(sign, e, p, m, prec, rm),
+    }
+}
+
+/// `ln (1 + x)` for every float.
+pub(crate) fn ln_1_plus_of_float<level l>(x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (ln_1_plus x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (ln_1_plus x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => {
+            if s {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::nan(), Ordering::Equal);
+        }
+        View::Zero => return (BigExponentFloat::zero(), Ordering::Equal),
+        View::Finite { sign, exponent: e, precision: p, significand: m, .. } => return ln_1_plus_any(sign, &e, p, m, prec, rm),
+    }
+}
+
+/// `ln (1 + q)` for every rational number.
+pub(crate) fn ln_1_plus_of_rational<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 q.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 q.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (s, n, d) = q.sign_and_parts_ref();
+    rounded(Float::ln_1_plus_ratio(s, n, d, 0, prec, rm))
+}
+
+// ---- with a base
+/// The logarithm of a finite `x > 0` with base `b` (`up`) or `1 / b`.
+fn log_finite<level l>(up: bool, b: &Base, e: &Integer, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires aligned { Big.Aligned p m.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (signed up (log_root b.now.root b.now.degree (Big.finite_value true e.now p m.now))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (signed up (log_root b.now.root b.now.degree (Big.finite_value true e.now p m.now))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let w = log_width(p);
+    match near_place(e) {
+        Some(z) => return rounded(Float::log_turned(up, b, m, &Natural::Small(1), z as i128 - w as i128, prec, rm)),
+        None => return rounded(Float::log_far(up, b, false, m, w, e, prec, rm)),
+    }
+}
+
+/// The logarithm of every float with base `b` (`up`) or `1 / b`.
+pub(crate) fn log_of_float<level l>(x: &BigExponentFloat, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (float_root_logarithm up b.now.root b.now.degree x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (float_root_logarithm up b.now.root b.now.degree x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => {
+            if !s {
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            if up {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::negative_infinity(), Ordering::Equal);
+        }
+        View::Zero => {
+            if up {
+                return (BigExponentFloat::negative_infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::infinity(), Ordering::Equal);
+        }
+        View::Finite { sign, exponent: e, precision: p, significand: m, .. } => {
+            if sign {
+                return log_finite(up, b, &e, p, m, prec, rm);
+            }
+            return (BigExponentFloat::nan(), Ordering::Equal);
+        }
+    }
+}
+
+/// The logarithm of every rational number with base `b` (`up`) or `1 / b`.
+pub(crate) fn log_of_rational<level l>(q: &Rational, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (root_logarithm up b.now.root b.now.degree q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (root_logarithm up b.now.root b.now.degree q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (s, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        if up {
+            return (BigExponentFloat::negative_infinity(), Ordering::Equal);
+        }
+        return (BigExponentFloat::infinity(), Ordering::Equal);
+    }
+    if !s {
+        return (BigExponentFloat::nan(), Ordering::Equal);
+    }
+    rounded(Float::log_turned(up, b, n, d, 0, prec, rm))
+}
+
+/// The logarithm of `1 + x` for a finite `x` other than 0, of an exponent of `2^52` or more in size.
+fn log_1_plus_distant<level l>(up: bool, b: &Base, sign: bool, e: &Integer, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires aligned { Big.Aligned p m.now }
+    requires far { 2 ^ 52 ≤ magnitude e.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) }
+    ensures { RoundsVal {R = ℝ} prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let w = log_width(p);
+    if e.sign() {
+        if !sign {
+            // `x ≤ −2`
+            return (BigExponentFloat::nan(), Ordering::Equal);
+        }
+        match rm {
+            // Whether the result is exact would take the sum itself.
+            RoundingMode::Exact => out_of_memory(),
+            _ => return rounded(Float::log_far(up, b, true, m, w, e, prec, rm)),
+        }
+    }
+    round_found(Float::log_beside_one(up, b, sign, m, w, prec), e.clone(), prec, rm)
+}
+
+/// The logarithm of `1 + x` for a finite `x` other than 0.
+fn log_1_plus_any<level l>(up: bool, b: &Base, sign: bool, e: &Integer, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires aligned { Big.Aligned p m.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) }
+    ensures { RoundsVal {R = ℝ} prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 (Big.finite_value sign e.now p m.now))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match near_place(e) {
+        Some(z) => return rounded(Float::log_1_plus_finite(up, b, sign, z, p, m, prec, rm)),
+        None => return log_1_plus_distant(up, b, sign, e, p, m, prec, rm),
+    }
+}
+
+/// The logarithm of 1 plus every float with base `b` (`up`) or `1 / b`.
+pub(crate) fn log_1_plus_of_float<level l>(x: &BigExponentFloat, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (root_logarithm_1_plus up b.now.root b.now.degree x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (root_logarithm_1_plus up b.now.root b.now.degree x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => {
+            if !s {
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            if up {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::negative_infinity(), Ordering::Equal);
+        }
+        View::Zero => return (BigExponentFloat::zero(), Ordering::Equal),
+        View::Finite { sign, exponent: e, precision: p, significand: m, .. } => return log_1_plus_any(up, b, sign, &e, p, m, prec, rm),
+    }
+}
+
+/// The logarithm of 1 plus every rational number with base `b` (`up`) or `1 / b`.
+pub(crate) fn log_1_plus_of_rational<level l>(q: &Rational, up: bool, b: &Base, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires based { Based b.now.root b.now.degree b.now.size }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 q.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (root_logarithm up b.now.root b.now.degree (Q.◌+◌ Q.𝟙 q.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (s, n, d) = q.sign_and_parts_ref();
+    rounded(Float::log_1_plus_ratio(up, b, s, n, d, 0, prec, rm))
+}

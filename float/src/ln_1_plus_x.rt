@@ -17,16 +17,19 @@ use base::rounding::RoundingMode;
 use natural::Natural;
 use rational::Rational;
 
+use float_core::CoreFloat;
 use crate::Float;
 use crate::ln::ln_by_exp;
 use crate::ziv::{TOO_MANY_BITS, out_of_memory};
 
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.base.types use Exact, Nearest };
 ghost { use Rattle.float_core.specs.Value as Big };
 ghost { from Rattle.float.specs.AgmRational use value };
 ghost { from Rattle.float.specs.Ln use ln, rational_logarithm };
-ghost { from RattleIntegers.Integer use ◌+ℤ◌, ◌-ℤ◌, neg_ℤ, pos };
+ghost { from RattleIntegers.Integer use ◌+ℤ◌, ◌-ℤ◌, neg_ℤ, negsuc, pos, ◌<ℤ◌ };
 ghost { use native.Rat as Q };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
@@ -36,7 +39,7 @@ impl Float {
     /// `ln (1 + x)` for `x = m · 2^(e + 1 − w)`, from `2^e` to `2^(e + 1)`, rounded to `prec` bits by `rm`, by one try with `ln x`,
     /// which is less by at most `2^(−e)`. `None` if that doesn't settle the rounding.
     #[total]
-    fn ln_1_plus_large<level l>(e: u64, m: &Natural, w: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    fn ln_1_plus_large<level l>(e: u64, m: &Natural, w: u64, prec: u64, rm: RoundingMode) -> Option<(CoreFloat, Ordering)>
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
         requires inexact { rm ≡ Exact → ⊥ }
@@ -44,19 +47,43 @@ impl Float {
         requires low { 2 ^ (w - 1) ≤ m.now }
         requires high { m.now < 2 ^ w }
         requires large { prec + 66 ≤ e }
-        requires e_small { e ≤ 2 ^ 30 }
+        requires e_small { e ≤ 2 ^ 53 }
         ensures {
-            (zs : Bool) (r : _) → result ≡ Some r
-            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (ln (Q.◌+◌ Q.𝟙 (value m.now 1 (pos e +ℤ pos 1 -ℤ pos w)))))) r
+            (r : _) → result ≡ Some r
+            → BigLift.RoundsVal {R = ℝ} prec rm (some (fin (ln (Q.◌+◌ Q.𝟙 (value m.now 1 (pos e +ℤ pos 1 -ℤ pos w)))))) r
         }
     {
         let drop = (64 - e.leading_zeros()) as u64;
         let x = ln_by_exp(true, e, m, &Natural::Small(1), w as i128, prec + 66 - drop);
-        Float::settle(true, &x, 63, -(drop as i128), prec, rm)
+        Float::core_settle(true, &x, 63, -(drop as i128), prec, rm)
     }
 
     /// `ln (1 + x)` for `x = ± (n / d) 2^(−k)`, rounded to `prec` bits by `rm`, from the exact sum. That of 1 is `+0`.
-    fn ln_1_plus_ratio<level l>(sign: bool, n: &Natural, d: &Natural, k: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    pub fn ln_1_plus_ratio<level l>(sign: bool, n: &Natural, d: &Natural, k: u64, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires den_pos { 0 < d.now }
+        requires k_small { k < 2 ^ 57 }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.signed sign (value n.now d.now (neg_ℤ (pos k)))))) }
+        ensures {
+            BigLift.RoundsVal {R = ℝ} prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.signed sign (value n.now d.now (neg_ℤ (pos k)))))) result
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let one = d << k as u128;
+        if sign {
+            return Float::ln_ratio(&(one + n), d, -(k as i128), prec, rm);
+        }
+        match one.cmp(n) {
+            Ordering::Less => (CoreFloat::NaN, Ordering::Equal),
+            Ordering::Equal => (CoreFloat::Infinity(false), Ordering::Equal),
+            Ordering::Greater => Float::ln_ratio(&(&one).saturating_sub(n), d, -(k as i128), prec, rm),
+        }
+    }
+
+    /// `ln_1_plus_ratio` in `Float`'s range.
+    fn fit_ln_1_plus_ratio<level l>(sign: bool, n: &Natural, d: &Natural, k: u64, prec: u64, rm: RoundingMode) -> (Float, Ordering)
         where l >= 1, logic l
         requires den_pos { 0 < d.now }
         requires k_small { k < 2 ^ 57 }
@@ -68,25 +95,18 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        let one = d << k as u128;
-        if sign {
-            return Float::ln_ratio(&(one + n), d, -(k as i128), prec, rm);
-        }
-        match one.cmp(n) {
-            Ordering::Less => (Float::NaN, Ordering::Equal),
-            Ordering::Equal => (Float::Infinity(false), Ordering::Equal),
-            Ordering::Greater => Float::ln_ratio(&(&one).saturating_sub(n), d, -(k as i128), prec, rm),
-        }
+        let (x, o) = Float::ln_1_plus_ratio(sign, n, d, k, prec, rm);
+        Float::from_core(x, o, true, prec, rm)
     }
 
     /// The same for a finite float other than 0.
-    fn ln_1_plus_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    pub fn ln_1_plus_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
         where l >= 1, logic l
-        requires range { specs.Value.InRange e }
+        requires range { (negsuc (2 ^ 53) <ℤ e) × (e <ℤ pos (2 ^ 53)) }
         requires aligned { Big.Aligned p m.now }
         requires prec_pos { 1 ≤ prec }
-        requires exact { specs.Range.allows_exact prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) }
-        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) result }
+        requires exact { BigConvert.allows_float prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -97,12 +117,12 @@ impl Float {
         let w = width as u64;
         let long = width + (prec as u128 + 2).saturating_sub(width);
         if (e as i128) + long as i128 + 1 <= 0 {
-            return Float::round_next_to(sign, sign, m, w, e as i128 - width as i128, prec, rm);
+            return Float::core_next_to(sign, sign, m, w, e as i128 - width as i128, prec, rm);
         }
         if e > 1 {
             if !sign {
                 // `x ≤ −2`
-                return (Float::NaN, Ordering::Equal);
+                return (CoreFloat::NaN, Ordering::Equal);
             }
             let g = (e - 1) as u64;
             if g as u128 >= prec as u128 + 66 {
@@ -117,6 +137,21 @@ impl Float {
         } else {
             Float::ln_1_plus_ratio(sign, m, &Natural::Small(1), (-t) as u64, prec, rm)
         }
+    }
+
+    /// `ln_1_plus_finite` in `Float`'s range.
+    fn fit_ln_1_plus_finite<level l>(sign: bool, e: i64, p: u64, m: &Natural, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+        where l >= 1, logic l
+        requires range { specs.Value.InRange e }
+        requires aligned { Big.Aligned p m.now }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Range.allows_exact prec rm (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) }
+        ensures { specs.Range.FitsVal {R = ℝ} prec rm true (rational_logarithm (Q.◌+◌ Q.𝟙 (Big.finite_value sign e p m.now))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (x, o) = Float::ln_1_plus_finite(sign, e, p, m, prec, rm);
+        Float::from_core(x, o, true, prec, rm)
     }
 
     /// The natural logarithm of `1 + self`, rounded to `prec` bits by `rm`, and how the result compares with the exact value
@@ -139,7 +174,7 @@ impl Float {
                 if *s { (Float::Infinity(true), Ordering::Equal) } else { (Float::NaN, Ordering::Equal) }
             }
             Float::Zero(s) => (Float::Zero(*s), Ordering::Equal),
-            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::ln_1_plus_finite(*sign, *e, *p, m, prec, rm),
+            Float::Finite { sign, exponent: e, precision: p, significand: m, .. } => Float::fit_ln_1_plus_finite(*sign, *e, *p, m, prec, rm),
         }
     }
 
@@ -303,7 +338,7 @@ impl Float {
         total_if { ⊤ }
     {
         let (s, n, d) = q.sign_and_parts_ref();
-        Float::ln_1_plus_ratio(s, n, d, 0, prec, rm)
+        Float::fit_ln_1_plus_ratio(s, n, d, 0, prec, rm)
     }
 
     /// The natural logarithm of 1 plus a rational number, rounded to `prec` bits by `rm`, taking the rational number by value.

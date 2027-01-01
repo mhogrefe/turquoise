@@ -1,53 +1,60 @@
 // Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! `e^(±y)` and `10^(±y)` for a `y` of any size (`specs/ExpFar.antt`), as a correctly rounded number from 1 to 3 and a power of 2 whose
-//! exponent is a `Natural`. `BigExponentFloat` has such results; no `Float` does.
+//! Functions of a power with an exponent of any size (`specs/PowerFar.antt`): `b^(±q)` and `b^q − 1` for the bases `e`, 2 and 10, and the
+//! hyperbolic sine, cosine, secant and cosecant, as the cell of a number from 1/8 to 16 and a power of 2 whose exponent is a `Natural`.
+//! `BigExponentFloat` has such results; no `Float` does.
 //!
-//! `y = n / D`, where `D` is `2^f` (`dyadic`) or `d`, times `ln` of the base. `k` comes from the first try's `y` and `ln 2`, and then
-//! `r = ±(y − k ln 2)` is from 0 to 3/4 (`lemmas/ExpFar.antt`). All tries approximate the one number `exp r`. For a `y` of `e` bits
-//! before the point, `y` and `ln 2` have `e + 64` places more than `r` needs.
-
-use core::cmp::Ordering;
+//! `y` is `q = n / D`, where `D` is `2^f` (`dyadic`) or `d`, times `ln` of the base. `k` comes from the first try's `y` and `ln 2`, and then
+//! `r = ±(y − k ln 2)` is from 0 to 3/4 (`lemmas/ExpFar.antt`). All tries approximate the one number made of `exp r` and `k`
+//! (`exp_shape.rt`). For a `y` of `e` bits before the point, `y` and `ln 2` have `e + 64` places more than `r` needs.
 
 use base::arithmetic::SaturatingSub;
-use base::rounding::RoundingMode;
 use natural::Natural;
 
 use crate::Float;
 use crate::exp_fixed::exp_small;
+use crate::exp_shape::{Shape, shape_near};
 use crate::exp_x_minus_1::cut;
 use crate::ln_2::ln_2_approx;
 use crate::log_base::ln_base_near;
-use crate::ziv::{TOO_MANY_BITS, cell, out_of_memory};
+use crate::ziv::{Found, TOO_MANY_BITS, out_of_memory};
 
-ghost { from Rattle.base.specs.RoundingTarget use fin };
-ghost { from Rattle.base.types use Exact };
 ghost { from Rattle.float.specs.Constants use ln_2 };
-ghost { from Rattle.float.specs.ExpFar use Close, Fine, Kept, Reduced, places, rest, size, size_of };
+ghost { from Rattle.float.specs.ExpFar use Close, Fine, Kept, Reduced, is_whole, places, rest, size, size_of };
 ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.ExpShape use Shaped, is_plain };
 ghost { from Rattle.float.specs.Lemmas.Settles use Apart, Near };
+ghost { from Rattle.float.specs.Ln use signed };
+ghost { from Rattle.float.specs.PowerFar use Suits, scaled_shape };
 ghost { from native.Rat use ◌//◌ };
 ghost { from reals.Analysis.Exp use exp };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
-ghost { from std.Option use some };
+
+/// The base of a power.
+#[derive(Clone, Copy)]
+pub enum Base {
+    Euler,
+    Two,
+    Ten,
+}
 
 /// `2^c y` within 2 units.
 #[total]
-fn size_near(ten: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, c: u64) -> Natural
+fn size_near(base: Base, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, c: u64) -> Natural
     requires den_pos { 1 ≤ d.now }
     requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
     requires e_small { e < 2 ^ 53 }
     requires c_small { c < 2 ^ 54 }
-    ensures near { Near (size ten (n.now // bottom dyadic f d.now)) 2 2 c result }
+    ensures near { Near (size base (n.now // bottom dyadic f d.now)) 2 2 c result }
 {
-    if !ten {
-        return cut(n, d, f, dyadic, c);
-    }
     let len = (c + e + 40) / 64 + 2;
-    let b = ln_base_near(true, len);
-    cut(&(&b * n), d, f, dyadic, 0) >> (64 * len - c)
+    match base {
+        Base::Euler => return cut(n, d, f, dyadic, c),
+        Base::Two => return cut(&(&ln_base_near(false, len) * n), d, f, dyadic, 0) >> (64 * len - c),
+        Base::Ten => return cut(&(&ln_base_near(true, len) * n), d, f, dyadic, 0) >> (64 * len - c),
+    }
 }
 
 /// The `k` for `y`, from `y` and `ln 2` at one scale.
@@ -76,65 +83,67 @@ fn far_places(w: u64) -> u64
 }
 
 impl Float {
-    /// One try with `guard` bits below the `prec` that decide the rounding of `exp r`, from `x` and `l` near `y` and `ln 2`. `None` if it
-    /// doesn't settle.
+    /// One try with `guard` bits below the `prec + 3` that decide the cell of the number `v` of this shape, from `x` and `l` near `y` and
+    /// `ln 2`. `None` if it doesn't settle.
     #[total]
-    fn far_try<level l>(positive: bool, x: &Natural, l: &Natural, k: &Natural, e: u64, guard: u64, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    fn far_try<level l>(sign: bool, shape: Shape, positive: bool, x: &Natural, l: &Natural, k: &Natural, e: u64, guard: u64, prec: u64) -> Option<Found>
         where l >= 1, logic l
-        requires short { prec + guard < 2 ^ 53 }
+        requires short { prec + guard + 7 < 2 ^ 53 }
         requires long { 64 ≤ prec + guard }
         requires e_small { e < 2 ^ 53 }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        requires close { (y : ℝ) × Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now × Apart (exp (rest positive y k.now)) }
+        requires turned { is_plain shape ≡ false → 1 ≤ k.now }
+        requires close {
+            (y : ℝ) × Close positive y k.now e (places (prec + 3 + guard + 4) + e + 64) x.now l.now × (v : ℝ) × Shaped shape (rest positive y k.now) k.now v × Apart v
+        }
         ensures yes {
-            (y : ℝ) (zs : Bool) (r : _) → Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now → Apart (exp (rest positive y k.now))
-            → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (exp (rest positive y k.now)))) r
+            (y v : ℝ) (r : _) → Close positive y k.now e (places (prec + 3 + guard + 4) + e + 64) x.now l.now → Shaped shape (rest positive y k.now) k.now v → Apart v
+            → result ≡ Some r → specs.Ziv.Holds prec r.sign r.c r.k (signed sign v)
         }
         ensures no {
-            (y : ℝ) → Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now → result ≡ None
-            → (n : ℕ) × Near (exp (rest positive y k.now)) (2 ^ 31) (2 ^ 31) (prec + guard) n × (specs.Ziv.settled (2 ^ 31) (2 ^ 31) n guard ≡ false)
+            (y v : ℝ) → Close positive y k.now e (places (prec + 3 + guard + 4) + e + 64) x.now l.now → Shaped shape (rest positive y k.now) k.now v → result ≡ None
+            → (n : ℕ) × Near v (2 ^ 34) (2 ^ 34) (prec + 3 + guard) n × (specs.Ziv.settled (2 ^ 34) (2 ^ 34) n guard ≡ false)
         }
     {
-        let w = prec + guard;
+        let u = prec + 3 + guard;
+        let w = u + 4;
         let v = far_places(w);
         let t = k * l;
         let r = if positive { x.clone().saturating_sub(t) } else { t.saturating_sub(x.clone()) };
         prove! { r ≡ cond positive (x.now - k.now * l.now) (k.now * l.now - x.now) };
         let n = exp_small(&(r >> (e + 64)), v) >> (v - w);
-        prove! { (y : ℝ) → Close positive y k.now e (places (prec + guard) + e + 64) x.now l.now → Near (exp (rest positive y k.now)) (2 ^ 31) (2 ^ 31) (prec + guard) n };
-        match cell(&n, guard, 1 << 31, 1 << 31) {
-            None => return None,
-            Some(c) => return Some(Float::round_cell(c, -(prec as i128), prec, rm)),
-        }
+        prove! { (y : ℝ) → Close positive y k.now e (places (prec + 3 + guard + 4) + e + 64) x.now l.now → Near (exp (rest positive y k.now)) (2 ^ 31) (2 ^ 31) (u + 4) n };
+        let m = shape_near(shape, n, k, u);
+        Float::find(sign, &m, guard, 0, prec)
     }
 
-    /// `e^(±y)` or `10^(±y)` as `z · 2^(±k)`, with `z` rounded to `prec` bits by `rm`, for a `y` of at most `2^e`.
+    /// A function of a power, or its negative (`sign` is false), as a number in a cell times a power of 2, which is that of `shape_turn`, for a
+    /// `q = n / D` of at most `2^e`.
     ///
     /// If a try would need about `2^53` bits (1 PiB) or more, the function aborts as a failed allocation does, and returns nothing.
     pub fn exp_far<level l>(
-        ten: bool,
+        sign: bool,
+        shape: Shape,
         positive: bool,
+        base: Base,
         n: &Natural,
         d: &Natural,
         f: u64,
         dyadic: bool,
         e: u64,
         prec: u64,
-        rm: RoundingMode,
-    ) -> (Float, Natural, Ordering)
+    ) -> (Found, Natural)
         where l >= 1, logic l
         requires den_pos { 1 ≤ d.now }
         requires some { 1 ≤ n.now }
         requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
         requires e_small { e < 2 ^ 52 }
-        requires broken { ten ≡ true → n.now % bottom dyadic f d.now ≡ 0 → ⊥ }
+        requires broken { is_whole base ≡ true → n.now % bottom dyadic f d.now ≡ 0 → ⊥ }
+        requires suits { Suits shape positive base n.now (bottom dyadic f d.now) }
         requires prec_pos { 1 ≤ prec }
-        requires inexact { rm ≡ Exact → ⊥ }
-        ensures reduced { Reduced (rest positive (size ten (n.now // bottom dyadic f d.now)) result.1) }
-        ensures value {
-            (zs : Bool)
-            → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (exp (rest positive (size ten (n.now // bottom dyadic f d.now)) result.1)))) (result.0, result.2)
+        ensures {
+            specs.Ziv.Holds prec result.0.sign result.0.c result.0.k
+              (signed sign (scaled_shape shape positive base (n.now // bottom dyadic f d.now) result.1))
         }
         panics_only_if { ⊥ }
         total_if { ⊤ }
@@ -144,13 +153,13 @@ impl Float {
         }
         // `ln 10 < 4`.
         let r = e + 2;
-        let c = far_places(prec + 63) + r + 64;
-        let x = size_near(ten, n, d, f, dyadic, e, c);
+        let c = far_places(prec + 70) + r + 64;
+        let x = size_near(base, n, d, f, dyadic, e, c);
         let l = ln_2_approx(c);
         let k = far_turns(positive, &x, &l);
-        prove! { Reduced (rest positive (size_of ten n.now (bottom dyadic f d.now)) k) × Kept r k };
-        if let Some(z) = Float::far_try(positive, &x, &l, &k, r, 63, prec, rm) {
-            return (z.0, k, z.1);
+        prove! { Reduced (rest positive (size_of base n.now (bottom dyadic f d.now)) k) × Kept r k };
+        if let Some(z) = Float::far_try(sign, shape, positive, &x, &l, &k, r, 63, prec) {
+            return (z, k);
         }
         let mut tries: u64 = 1;
         'attempt: loop {
@@ -158,14 +167,14 @@ impl Float {
                 out_of_memory();
             }
             let guard = (64u64 << tries) - 1;
-            if prec as u128 + guard as u128 >= TOO_MANY_BITS / 8 {
+            if prec as u128 + guard as u128 >= TOO_MANY_BITS / 16 {
                 out_of_memory();
             }
-            let c = far_places(prec + guard) + r + 64;
-            let x = size_near(ten, n, d, f, dyadic, e, c);
+            let c = far_places(prec + guard + 7) + r + 64;
+            let x = size_near(base, n, d, f, dyadic, e, c);
             let l = ln_2_approx(c);
-            if let Some(z) = Float::far_try(positive, &x, &l, &k, r, guard, prec, rm) {
-                return (z.0, k, z.1);
+            if let Some(z) = Float::far_try(sign, shape, positive, &x, &l, &k, r, guard, prec) {
+                return (z, k);
             }
             tries += 1;
         }

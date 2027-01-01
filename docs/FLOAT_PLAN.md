@@ -730,12 +730,16 @@ of Rattle's logic (`reals`, constructive). What each function needs:
 Done in January 2027, each function in all of `Float`'s forms and with its variants for rational numbers: sums, differences, products,
 squares, quotients, reciprocals, roots, the fused operations, comparisons with every number type and the total order, `max` and `min`,
 rounding to integers (with either rule for ties, and then to a precision), fractional parts, conversions to `Integer` and `Natural`,
-powers of 2 and the other simple constants, and the exponential.
+powers of 2 and the other simple constants, `exp` and `exp_x_minus_1`, the logarithms (also of `1 + x`, and to every base that `Float`
+has), and the trigonometric, inverse trigonometric, hyperbolic and inverse hyperbolic functions, with those in turns (`_pi`,
+`_with_period`).
 
-Next: the other special functions, in the order exponentials, logarithms, powers, AGM, trigonometric, inverse trigonometric, hyperbolic
-and inverse hyperbolic functions, and the constants. They run `Float`'s function where no exponent is near the end of its range. What is left is
-tiny arguments, whose results are next to a simple number, huge results, whose exponent is an integer part that is
-computed apart, and arguments too large for any memory, which stop as a failed allocation does.
+Next: powers, AGM and the constants.
+
+The special functions share `Float`'s cores. A core returns its result before any range is applied, as a cell or as a `CoreFloat`, and
+each type rounds it in its own way. What is left for `BigExponentFloat` is tiny arguments, whose results are next to a simple number, huge
+results, whose exponent is an integer part that is computed apart (`exp_far`), and arguments too large for any memory, which stop
+as a failed allocation does.
 
 Not planned, since the range has no ends: `min_positive_value`, `max_finite_value`, `increment`, `decrement`, `ulp`, `is_normal`, and
 anything about a negative zero.

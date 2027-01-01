@@ -1,0 +1,241 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The hyperbolic functions (`specs/Hyperbolic.antt`), by the same cores as `Float`'s: `float/src/hyperbolic.rt`, which finds the cell of a
+//! result for an operand below `2^30`, and `float/src/exp_far.rt` for larger ones, whose results `Float` can't hold.
+
+use base::rounding::RoundingMode;
+use core::cmp::Ordering;
+use float::Float;
+use float::exp_far::Base;
+use float::exp_shape::Shape;
+use float::exp_x_minus_1::is_far;
+use float::hyperbolic::{is_quotient_of, sign_out};
+use float::trig::Wave;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+use crate::near::View;
+use crate::places::rounded;
+use crate::power_parts::{fraction_parts, is_huge, power_by_parts, ratio_size};
+use crate::trig::trig_zero;
+
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Lemmas.Shapes use shape_at };
+ghost { from Rattle.big_exponent_float.specs.Hyperbolic use hyperbolic as hyper_of, rational_hyperbolic };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.Hyperbolic use hyper, hyper_infinity, is_quotient };
+ghost { from Rattle.float.types use Cosine, Sine };
+ghost { from Rattle.float_core.specs.Convert use allows_float };
+ghost { from Rattle.float_core.specs.Lift use RoundsVal };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+
+/// The function of two exponentials that `Float::exp_far` computes.
+#[total]
+fn shape_of(wave: Wave) -> Shape
+    requires simple { is_quotient wave ≡ false }
+    ensures { result ≡ shape_at wave }
+{
+    match wave {
+        Wave::Sine => return Shape::Difference,
+        Wave::Cosine => return Shape::Sum,
+        Wave::Cosecant => return Shape::InverseDifference,
+        Wave::Secant => return Shape::InverseSum,
+        _ => return Shape::InverseSum,
+    }
+}
+
+/// The function of `x = ± n / D` other than 0, where `D` is `2^f` (`dyadic`) or `d`, and `n / D` is at most `2^e`.
+fn hyper_parts<level l>(wave: Wave, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
+    requires e_small { e < 2 ^ 52 }
+    requires places { f < 2 ^ 62 }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (hyper wave (Big.signed positive (n.now // bottom dyadic f d.now))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (hyper wave (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if !is_quotient_of(wave) {
+        if is_far(n, d, f, dyadic) {
+            return power_by_parts(sign_out(positive, wave), shape_of(wave), true, Base::Euler, n, d, f, dyadic, e, prec, rm);
+        }
+    }
+    rounded(Float::core_found(Float::hyper_cell(wave, positive, n, d, f, dyadic, prec), prec, rm))
+}
+
+/// The function of `±∞`.
+fn hyper_of_infinity<level l>(wave: Wave, s: bool, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    ensures { RoundsVal {R = ℝ} prec rm (some (hyper_infinity wave s)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match wave {
+        Wave::Sine => {
+            if s {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::negative_infinity(), Ordering::Equal);
+        }
+        Wave::Cosine => return (BigExponentFloat::infinity(), Ordering::Equal),
+        Wave::Tangent => return rounded(Float::turn_power(s, 1, prec)),
+        Wave::Cotangent => return rounded(Float::turn_power(s, 1, prec)),
+        Wave::Secant => return (BigExponentFloat::zero(), Ordering::Equal),
+        Wave::Cosecant => return (BigExponentFloat::zero(), Ordering::Equal),
+    }
+}
+
+/// The function of a finite number other than 0.
+fn hyper_finite<level l>(wave: Wave, sign: bool, exponent: &Integer, precision: u64, significand: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires aligned { Big.Aligned precision significand.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (hyper wave (Big.finite_value sign exponent.now precision significand.now)))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (hyper wave (Big.finite_value sign exponent.now precision significand.now)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if is_quotient_of(wave) {
+        if is_huge(exponent) {
+            return rounded(Float::core_found(Float::hyper_flat(wave, sign, prec), prec, rm));
+        }
+    }
+    let (n, f, e) = fraction_parts(exponent, precision, significand);
+    hyper_parts(wave, sign, &n, &Natural::Small(1), f, true, e, prec, rm)
+}
+
+/// The function of every float.
+pub(crate) fn hyper_of_float<level l>(wave: Wave, x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (hyper_of wave x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (hyper_of wave x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => return hyper_of_infinity(wave, s, prec, rm),
+        View::Zero => return rounded(trig_zero(wave, prec, rm)),
+        View::Finite { sign, exponent, precision, significand, .. } => return hyper_finite(wave, sign, &exponent, precision, significand, prec, rm),
+    }
+}
+
+/// `z`, if `d` is `2^z`.
+#[total]
+fn power_of_2(d: &Natural) -> Option<u64>
+    requires den_pos { 1 ≤ d.now }
+    ensures { (z : ℕ) → result ≡ Some z → (d.now ≡ 2 ^ z) × (z < 2 ^ 62) }
+{
+    let bits = d.significant_bits();
+    if bits <= 1 << 60 {
+        if let Some(zeros) = d.trailing_zeros() {
+            if zeros == bits - 1 {
+                return Some(zeros as u64);
+            }
+        }
+    }
+    None
+}
+
+/// The function of every rational number.
+pub(crate) fn hyper_of_rational<level l>(wave: Wave, q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_hyperbolic wave q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_hyperbolic wave q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (positive, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        return rounded(trig_zero(wave, prec, rm));
+    }
+    let e = ratio_size(n, d);
+    if let Some(zeros) = power_of_2(d) {
+        return hyper_parts(wave, positive, n, &Natural::Small(1), zeros, true, e, prec, rm);
+    }
+    hyper_parts(wave, positive, n, d, 0, false, e, prec, rm)
+}
+
+/// The sine and the cosine of `x = ± n / D` other than 0, as in `hyper_parts`.
+fn both_parts<level l>(positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, BigExponentFloat, Ordering, Ordering)
+    where l >= 1, logic l
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
+    requires e_small { e < 2 ^ 52 }
+    requires places { f < 2 ^ 62 }
+    requires prec_pos { 1 ≤ prec }
+    requires exact_sine { allows_float prec rm (some (fin (hyper Sine (Big.signed positive (n.now // bottom dyadic f d.now))))) }
+    requires exact_cosine { allows_float prec rm (some (fin (hyper Cosine (Big.signed positive (n.now // bottom dyadic f d.now))))) }
+    ensures sine { RoundsVal {R = ℝ} prec rm (some (fin (hyper Sine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.0, result.2) }
+    ensures cosine { RoundsVal {R = ℝ} prec rm (some (fin (hyper Cosine (Big.signed positive (n.now // bottom dyadic f d.now))))) (result.1, result.3) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if is_far(n, d, f, dyadic) {
+        let (s, a) = hyper_parts(Wave::Sine, positive, n, d, f, dyadic, e, prec, rm);
+        let (c, b) = hyper_parts(Wave::Cosine, positive, n, d, f, dyadic, e, prec, rm);
+        return (s, c, a, b);
+    }
+    let (s, c) = Float::hyper_cells(positive, n, d, f, dyadic, prec);
+    let (s, a) = rounded(Float::core_found(s, prec, rm));
+    let (c, b) = rounded(Float::core_found(c, prec, rm));
+    (s, c, a, b)
+}
+
+/// The sine and the cosine of every float.
+pub(crate) fn hyper_both_of_float<level l>(x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, BigExponentFloat, Ordering, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact_sine { allows_float prec rm (hyper_of Sine x.now) }
+    requires exact_cosine { allows_float prec rm (hyper_of Cosine x.now) }
+    ensures sine { RoundsVal {R = ℝ} prec rm (hyper_of Sine x.now) (result.0, result.2) }
+    ensures cosine { RoundsVal {R = ℝ} prec rm (hyper_of Cosine x.now) (result.1, result.3) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let View::Finite { sign, exponent, precision, significand, .. } = x.view() {
+        let (n, f, e) = fraction_parts(&exponent, precision, significand);
+        return both_parts(sign, &n, &Natural::Small(1), f, true, e, prec, rm);
+    }
+    let (s, a) = hyper_of_float(Wave::Sine, x, prec, rm);
+    let (c, b) = hyper_of_float(Wave::Cosine, x, prec, rm);
+    (s, c, a, b)
+}
+
+/// The sine and the cosine of every rational number.
+pub(crate) fn hyper_both_of_rational<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, BigExponentFloat, Ordering, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact_sine { allows_float prec rm (rational_hyperbolic Sine q.now) }
+    requires exact_cosine { allows_float prec rm (rational_hyperbolic Cosine q.now) }
+    ensures sine { RoundsVal {R = ℝ} prec rm (rational_hyperbolic Sine q.now) (result.0, result.2) }
+    ensures cosine { RoundsVal {R = ℝ} prec rm (rational_hyperbolic Cosine q.now) (result.1, result.3) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (positive, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        let (s, a) = rounded(trig_zero(Wave::Sine, prec, rm));
+        let (c, b) = rounded(trig_zero(Wave::Cosine, prec, rm));
+        return (s, c, a, b);
+    }
+    let e = ratio_size(n, d);
+    if let Some(zeros) = power_of_2(d) {
+        return both_parts(positive, n, &Natural::Small(1), zeros, true, e, prec, rm);
+    }
+    both_parts(positive, n, d, 0, false, e, prec, rm)
+}

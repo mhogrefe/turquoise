@@ -1,24 +1,29 @@
 // Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! What the functions with exponentials share for operands or results outside `Float`'s range: an operand as a fraction, `e^(±y)` and
-//! `10^(±y)` by `Float::exp_far`, and results next to 1, for which nothing is computed.
+//! What the functions with exponentials share for operands or results outside `Float`'s range: an operand as a fraction, functions of
+//! powers by `Float::exp_far`, and results next to 1, for which nothing is computed.
 
 use core::cmp::Ordering;
 
 use base::conversion::CheckedFrom;
 use base::rounding::RoundingMode;
 use float::Float;
+use float::exp_far::Base;
+use float::exp_shape::Shape;
 use float::ziv::{TOO_MANY_BITS, out_of_memory};
 use integer::Integer;
 use natural::Natural;
 
-use crate::near::{join, near_mode};
+use crate::cells::round_found;
+use crate::near::near_mode;
 use crate::BigExponentFloat;
 
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.big_exponent_float.specs.Lemmas.PowerParts use beside_one, beside_place };
-ghost { from Rattle.float.specs.ExpFar use signed, size };
+ghost { from Rattle.float.specs.ExpFar use is_whole };
+ghost { from Rattle.float.specs.Ln use signed };
+ghost { from Rattle.float.specs.PowerFar use Suits, shape_turn, shape_value };
 ghost { from Rattle.float.specs.ExpMinusOne use bottom };
 ghost { use Rattle.float_core.specs.Convert as BigConvert };
 ghost { from Rattle.float_core.specs.Lemmas.Cell use InCell };
@@ -26,7 +31,6 @@ ghost { use Rattle.float_core.specs.Lift as BigLift };
 ghost { use Rattle.float_core.specs.Value as Big };
 ghost { from RattleIntegers.Integer use neg_ℤ };
 ghost { from native.Rat use ◌//◌ };
-ghost { from reals.Analysis.Exp use exp };
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
 ghost { from std.Option use some };
@@ -40,6 +44,7 @@ pub(crate) fn fraction_parts(exponent: &Integer, precision: u64, significand: &N
     ensures some { 1 ≤ result.0 }
     ensures below { result.0 ≤ 2 ^ result.1 * 2 ^ result.2 }
     ensures small { result.2 < 2 ^ 52 }
+    ensures places { result.1 < 2 ^ 62 }
 {
     let w = precision as u128 + ((64 - precision % 64) % 64) as u128;
     let e = match i64::checked_from(exponent) {
@@ -68,6 +73,17 @@ pub(crate) fn is_tiny(exponent: &Integer, places: u64) -> bool
     }
 }
 
+/// Whether a number with this exponent is `2^64` or more.
+#[total]
+pub(crate) fn is_huge(exponent: &Integer) -> bool
+    ensures { result ≡ true → pos 64 <ℤ exponent.now }
+{
+    match exponent.cmp(&Integer::from(64u64)) {
+        Ordering::Greater => return true,
+        _ => return false,
+    }
+}
+
 /// An `e` with `n / d ≤ 2^e`. If that is `2^52` or more, the function aborts as a failed allocation does.
 #[total]
 pub(crate) fn ratio_size(n: &Natural, d: &Natural) -> u64
@@ -87,10 +103,33 @@ pub(crate) fn ratio_size(n: &Natural, d: &Natural) -> u64
     e as u64
 }
 
-/// `e^(±y)` or `10^(±y)` (`ten`) rounded to `prec` bits by `rm`, for a `y = n / D` of at most `2^e`, where `D` is `2^f` (`dyadic`) or `d`.
+/// The power of 2 that `Float::exp_far` takes out.
+#[total]
+fn shape_shift(shape: Shape, positive: bool, k: Natural) -> Integer
+    ensures { result ≡ shape_turn shape positive k }
+{
+    match shape {
+        Shape::Plain => {
+            if positive {
+                return Integer::from(k);
+            }
+            return -Integer::from(k);
+        }
+        Shape::LessOne => return Integer::from(k),
+        Shape::Sum => return Integer::from(k) - Integer::from(1u64),
+        Shape::Difference => return Integer::from(k) - Integer::from(1u64),
+        Shape::InverseSum => return Integer::from(1u64) - Integer::from(k),
+        Shape::InverseDifference => return Integer::from(1u64) - Integer::from(k),
+    }
+}
+
+/// A function of a power (`specs/PowerFar.antt` of `float`), or its negative (`sign` is false), rounded to `prec` bits by `rm`, for a `q = n / D` of
+/// at most `2^e`, where `D` is `2^f` (`dyadic`) or `d`.
 pub(crate) fn power_by_parts<level l>(
-    ten: bool,
+    sign: bool,
+    shape: Shape,
     positive: bool,
+    base: Base,
     n: &Natural,
     d: &Natural,
     f: u64,
@@ -104,18 +143,16 @@ pub(crate) fn power_by_parts<level l>(
     requires some { 1 ≤ n.now }
     requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
     requires e_small { e < 2 ^ 52 }
-    requires broken { ten ≡ true → n.now % bottom dyadic f d.now ≡ 0 → ⊥ }
+    requires broken { is_whole base ≡ true → n.now % bottom dyadic f d.now ≡ 0 → ⊥ }
+    requires suits { Suits shape positive base n.now (bottom dyadic f d.now) }
     requires prec_pos { 1 ≤ prec }
-    requires exact { BigConvert.allows_float prec rm (some (fin (exp (signed positive (size ten (n.now // bottom dyadic f d.now)))))) }
-    ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (exp (signed positive (size ten (n.now // bottom dyadic f d.now)))))) result }
+    requires exact { BigConvert.allows_float prec rm (some (fin (signed sign (shape_value shape positive base (n.now // bottom dyadic f d.now))))) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (signed sign (shape_value shape positive base (n.now // bottom dyadic f d.now))))) result }
     panics_only_if { ⊥ }
     total_if { ⊤ }
 {
-    let (z, k, o) = Float::exp_far(ten, positive, n, d, f, dyadic, e, prec, near_mode(rm));
-    if positive {
-        return (join(z, Integer::from(k)), o);
-    }
-    (join(z, -Integer::from(k)), o)
+    let (found, k) = Float::exp_far(sign, shape, positive, base, n, d, f, dyadic, e, prec);
+    round_found(found, shape_shift(shape, positive, k), prec, rm)
 }
 
 /// A number next to 1, above (`above`) or below it, rounded to `prec` bits by `rm`.

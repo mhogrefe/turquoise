@@ -1,0 +1,100 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The results of `Float`'s retry loops as `BigExponentFloat`s. A loop finds a cell of the real line (`float::ziv::Found`), which doesn't
+//! depend on the range of a type's exponents, so here the same loops serve results of any size.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use float::Float;
+use float::ziv::{Found, TOO_MANY_BITS, out_of_memory};
+use integer::Integer;
+use natural::Natural;
+
+use crate::near::{join, near_mode};
+use crate::BigExponentFloat;
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.float.specs.Lemmas.NextTo use NextTo };
+ghost { from Rattle.float.specs.Lemmas.Settles use Apart };
+ghost { from Rattle.float.specs.Ln use signed };
+ghost { from Rattle.float.specs.Ziv use Holds, InBits };
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { use reals.Field.CompleteField as Reals };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Option use some };
+
+/// A number in the cell that a retry loop found, times `2^shift`, rounded to `prec` bits by `rm`.
+pub(crate) fn round_found<level l>(found: Found, shift: Integer, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires bits { InBits prec found.c found.k }
+    ensures {
+        (x v : ℝ) → Holds prec found.sign found.c found.k x → v ≡ Reals.◌*◌ x (rat (Big.pow2 shift)) → BigConvert.allows_float prec rm (some (fin v))
+        → BigLift.RoundsVal {R = ℝ} prec rm (some (fin v)) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let places = found.k + prec as i128;
+    let (z, o) = Float::round_found(Found { sign: found.sign, c: found.c, k: -(prec as i128) }, prec, near_mode(rm));
+    (join(z, shift + Integer::from(places)), o)
+}
+
+/// A number in the cell that a retry loop found, rounded to `prec` bits by `rm`.
+pub(crate) fn round_here<level l>(found: Found, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires bits { InBits prec found.c found.k }
+    ensures {
+        (v : ℝ) → Holds prec found.sign found.c found.k v → BigConvert.allows_float prec rm (some (fin v)) → BigLift.RoundsVal {R = ℝ} prec rm (some (fin v)) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    round_found(found, Integer::from(0u64), prec, rm)
+}
+
+/// A number (`sign`), or its negative, that is next to `a`, the positive number with these parts, and below or above it, rounded to `prec` bits
+/// by `rm`, if `a` is so small that this decides the rounding.
+pub(crate) fn round_beside<level l>(
+    sign: bool,
+    below: bool,
+    exponent: &Integer,
+    precision: u64,
+    significand: &Natural,
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(BigExponentFloat, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires aligned { Big.Aligned precision significand.now }
+    ensures small { (r : _) → result ≡ Some r → Reals.◌≤◌ {R = ℝ} (rat (Big.finite_value true exponent.now precision significand.now)) (rat (1 // 8)) }
+    ensures value {
+        (r : _) (y : ℝ) → result ≡ Some r → Apart y → NextTo below (rat (Big.finite_value true exponent.now precision significand.now)) y
+        → BigConvert.allows_float prec rm (some (fin (signed sign y))) → BigLift.RoundsVal {R = ℝ} prec rm (some (fin (signed sign y))) r
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let w = precision as u128 + ((64 - precision % 64) % 64) as u128;
+    if w >= TOO_MANY_BITS || prec as u128 >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    let w = w as u64;
+    let long = if w < prec + 2 { prec + 2 } else { w };
+    let shift = exponent + &Integer::from(long + 1);
+    match shift.cmp(&Integer::from(0u64)) {
+        Ordering::Greater => return None,
+        _ => {
+            let found = Float::next_cell(sign, below, significand, w, -((w + long + 1) as i128), prec);
+            return Some(round_found(found, shift, prec, rm));
+        }
+    }
+}

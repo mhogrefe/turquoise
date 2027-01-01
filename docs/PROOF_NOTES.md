@@ -3002,3 +3002,17 @@ the Toom-3 notes:
   on). Name it by an abbreviation of the crate's specs.
 - **Three facts stated in the body paid for a whole function.** `far_try` and `exp_far` state by `prove!` what the remainder is, that a
   try is near the value, and that `k` leaves a reduced remainder. The other dozen goals are then one or two lines each.
+- **Return the result before the range is applied.** `Float`'s special functions used to end in `Float`'s own rounding, so a second type
+  could use them only where nothing overflows. Now a core returns a cell or a `CoreFloat`, with a contract that has no range in it, and the
+  rounding is one call in the entry function. The proofs became shorter, since the two cases of `FitsVal` (in range or not) are met in
+  one lemma and no longer in each function.
+- **Ask for a bound instead of testing it again.** The two-valued cores tested for a huge operand inside. With that as a `requires`, `Float`
+  tests and overflows, `BigExponentFloat` tests and takes another path, and one proof serves both.
+- **Zero without a sign moves the poles.** `csc(πn)` in turns has an infinity whose sign is that of the zero it divides by. Without a
+  sign there is no such value, so the model is `none` at a pole. One lemma (`at-pole`, `at-other`, `big_exponent_float/lemmas/Poles.antt`)
+  splits on that, and `Float`'s proof covers the rest.
+- **One cell for all far exponents.** `log_b (1 + x)` for `|x| < 2^(−2^52)` is `x / ln b` but for less than any try can see. Stated as "one
+  cell holds `2^e · log_b (1 ± m · 2^(−e − w))` for every `e` from `2^52` on", the loop needs no exponent, and ends because `m / ln b` is
+  apart from every rational number.
+- **`_` in `RoundsVal` is not inferred.** It unfolds to a match on the value. A helper whose implicits come from two equations
+  (`through p rm (v ≡ w) (x ≡ y)`) moves a result along both without writing the types.

@@ -14,12 +14,15 @@ use base::arithmetic::{Ln, LnAssign, SaturatingSub};
 use base::rounding::RoundingMode;
 use natural::Natural;
 
+use float_core::CoreFloat;
 use crate::Float;
 use crate::agm_rational::{binade, leading};
 use crate::ln_2::ln_2_approx;
 use crate::ln_fixed::{first, ln_fixed, log_series};
 use crate::ziv::{TOO_MANY_BITS, out_of_memory};
 
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
 ghost { from Rattle.base.specs.RoundingTarget use fin };
 ghost { from Rattle.base.types use Nearest };
 ghost { from Rattle.float_core.specs.Value use pow2 };
@@ -37,7 +40,7 @@ ghost { from std.Option use some };
 /// `|ln x|` within `2^33` units of `2^(−v)`, for `x = (n / d) 2^u = 2^e U` (`up`) or `2^(−e) U`, with `U` from 1 to 2 and `e` of at
 /// most 31 bits. `n / d` is in the binade `b`, and that says what `u` is.
 #[total]
-fn ln_reduced(up: bool, e: u64, n: &Natural, d: &Natural, b: i128, v: u64) -> Natural
+pub(crate) fn ln_reduced(up: bool, e: u64, n: &Natural, d: &Natural, b: i128, v: u64) -> Natural
     requires num_pos { 0 < n.now }
     requires den_pos { 0 < d.now }
     requires in_binade { InBinade (n.now // d.now) b }
@@ -161,12 +164,12 @@ pub(crate) fn ln_near(s: &Shape, n: &Natural, d: &Natural, w: u64) -> Natural
 
 impl Float {
     /// `ln ((n / d) 2^u)`, for a number of the shape `s`, rounded to `prec` bits by `rm`.
-    fn ln_loop<level l>(s: &Shape, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    fn ln_loop<level l>(s: &Shape, n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
         where l >= 1, logic l
         requires shaped { Shaped s.now.up s.now.e s.now.b s.now.num s.now.den s.now.lift s.now.drop n.now d.now u }
         requires prec_pos { 1 ≤ prec }
-        requires exact { specs.Range.allows_exact prec rm (some (fin (ln (value n.now d.now u)))) }
-        ensures { (zs : Bool) → specs.Range.FitsVal {R = ℝ} prec rm zs (some (fin (ln (value n.now d.now u)))) result }
+        requires exact { BigConvert.allows_float prec rm (some (fin (ln (value n.now d.now u)))) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (ln (value n.now d.now u)))) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
@@ -181,7 +184,7 @@ impl Float {
                 out_of_memory();
             }
             let x = ln_near(s, n, d, w as u64);
-            if let Some(r) = Float::settle(s.up, &x, guard, s.lift as i128 - s.drop as i128, prec, rm) {
+            if let Some(r) = Float::core_settle(s.up, &x, guard, s.lift as i128 - s.drop as i128, prec, rm) {
                 return r;
             }
             tries += 1;
@@ -189,7 +192,25 @@ impl Float {
     }
 
     /// `ln ((n / d) 2^u)`, for a positive number, rounded to `prec` bits by `rm`. That of 1 is `+0`.
-    pub(crate) fn ln_ratio<level l>(n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
+    pub fn ln_ratio<level l>(n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires num_pos { 0 < n.now }
+        requires den_pos { 0 < d.now }
+        requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+        requires prec_pos { 1 ≤ prec }
+        requires exact { BigConvert.allows_float prec rm (some (fin (ln (value n.now d.now u)))) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (ln (value n.now d.now u)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        match shape(n, d, u) {
+            None => (CoreFloat::Zero, Ordering::Equal),
+            Some(s) => Float::ln_loop(&s, n, d, u, prec, rm),
+        }
+    }
+
+    /// `ln_ratio` in `Float`'s range.
+    pub(crate) fn fit_ln_ratio<level l>(n: &Natural, d: &Natural, u: i128, prec: u64, rm: RoundingMode) -> (Float, Ordering)
         where l >= 1, logic l
         requires num_pos { 0 < n.now }
         requires den_pos { 0 < d.now }
@@ -200,10 +221,8 @@ impl Float {
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        match shape(n, d, u) {
-            None => (Float::Zero(true), Ordering::Equal),
-            Some(s) => Float::ln_loop(&s, n, d, u, prec, rm),
-        }
+        let (x, o) = Float::ln_ratio(n, d, u, prec, rm);
+        Float::from_core(x, o, true, prec, rm)
     }
 
     /// The natural logarithm of `self`, rounded to `prec` bits by `rm`, and how the result compares with the exact value
@@ -234,7 +253,7 @@ impl Float {
                 if w >= 1 << 56 {
                     out_of_memory();
                 }
-                Float::ln_ratio(m, &Natural::Small(1), *e as i128 - w, prec, rm)
+                Float::fit_ln_ratio(m, &Natural::Small(1), *e as i128 - w, prec, rm)
             }
         }
     }
