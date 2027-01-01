@@ -1,0 +1,86 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `sub_mul_1` in x86-64: `acc[at..at+n] -= xs * y` in one pass with two carry chains.
+--
+-- `add_mul_1`'s code with another chain B, which takes the words of chain A from `acc`, its borrow
+-- kept in rbp as 0 or 1 between blocks. `sbb` subtracts from its first operand, so each limb of
+-- `acc` is loaded into rax, which is free once A's last high word is in rbx.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌
+from RattleAssembly.Body use Body
+from RattleAssembly.Notation use
+    Instruction, at, dec, equal, imm, indexed, jcc, label, lea, mem, mov, neg, not_equal, r12, r13,
+    r14, r15, r8, r9, rax, rbp, rbx, rcx, rdi, rdx, reg, rsi, sbb, shr, size64, store, test, test_imm,
+    vmovq, vmovq_out
+from Rattle.limbs_asm.specs.AddMul1 use a_from, after_one, blocks, finish, fold, one, save, tail, temp, two
+from std.List use List, [], ◌∷◌
+
+-- Chain B for limb `k`: take the word from `acc`.
+abbrev pub b_limb : ℕ → List Instruction → List Instruction
+b_limb k rest =
+    mov rax (mem (at rdi (8 * k)))
+    ∷ sbb rax (reg (temp k))
+    ∷ store size64 (at rdi (8 * k)) rax
+    ∷ rest
+
+abbrev pub b_from : ℕ → ℕ → List Instruction → List Instruction
+b_from k zero rest = rest
+b_from k (suc count) rest = b_limb k (b_from (suc k) count rest)
+
+-- Chain B: `neg` sets the carry exactly when rbp is 1.
+abbrev pub b_part : ℕ → List Instruction → List Instruction
+b_part b rest = neg rbp ∷ b_from 0 b (save b rest)
+
+abbrev pub block : ℕ → List Instruction → List Instruction
+block b rest = a_from 0 b (fold b (b_part b rest))
+
+abbrev pub after_two : List Instruction
+after_two =
+    label one
+    ∷ test_imm size64 (reg rcx) 1
+    ∷ jcc equal finish
+    ∷ block 1 after_one
+
+abbrev pub after_four : List Instruction
+after_four =
+    label two
+    ∷ test_imm size64 (reg rcx) 2
+    ∷ jcc equal one
+    ∷ block 2 after_two
+
+-- After a block of eight: count the blocks, then take 4, 2 and 1 limbs by the bits of `n`.
+abbrev pub after_eight : List Instruction
+after_eight =
+    dec rcx
+    ∷ jcc not_equal blocks
+    ∷ label tail
+    ∷ vmovq_out rcx 6
+    ∷ test_imm size64 (reg rcx) 4
+    ∷ jcc equal two
+    ∷ block 4 after_four
+
+-- The registers are `add_mul_1`'s.
+abbrev pub code : List Instruction
+code =
+    vmovq 0 rbx
+    ∷ vmovq 1 rbp
+    ∷ vmovq 2 r12
+    ∷ vmovq 3 r13
+    ∷ vmovq 4 r14
+    ∷ vmovq 5 r15
+    ∷ vmovq 6 r8
+    ∷ lea rdi (indexed rdi rdx size64 0)
+    ∷ mov rsi (reg rcx)
+    ∷ mov rdx (reg r9)
+    ∷ mov rcx (reg r8)
+    ∷ shr rcx 3
+    ∷ mov rbx (imm 0)
+    ∷ mov rbp (imm 0)
+    ∷ test rcx rcx
+    ∷ jcc equal tail
+    ∷ label blocks
+    ∷ block 8 after_eight
+
+abbrev pub body : Body
+body = record { code = code; Claims = Unit }

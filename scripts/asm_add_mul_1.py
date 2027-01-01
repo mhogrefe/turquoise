@@ -1,6 +1,8 @@
 # Copyright 2026 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
-"""Writes limbs/asm/proofs/AddMul1.antt, the proof that `add_mul_1`'s machine code meets its contract.
+"""Writes limbs/asm/proofs/AddMul1.antt and SubMul1.antt, the proofs that the machine code of `add_mul_1`
+and `sub_mul_1` meets its contract. The two differ in chain B and in the arithmetic of a limb: the
+second is the first with the replacements of `SUB`.
 
 Each limb of a block keeps its words in its own registers, so a lemma for limb `k` that left `k`
 a variable would get stuck on which register is meant. The lemmas are written out for each `k`
@@ -343,7 +345,53 @@ def a_lemma(k):
 """
 
 
+def b_lemma_sub(k):
+    T = TEMP[k]
+    idx = at("base", k)
+    nxt = at("base", k + 1)
+    return f"""
+    -- Chain B, limb {k}: {T} is taken from `acc` at `idx`, and the row's limb is stored there.
+    b{k} : (rest : List Instruction) (base idx idx' e e' : ℕ) (s : Registers) (c : Contents) (g : Bool)
+        → s.flags.carry ≡ some g
+        → s.general rdi ≡ entry.general rdi + 8 * (at + base)
+        → idx ≡ at + base + {k}
+        → idx + 1 ≡ idx'
+        → {idx} < length xs
+        → s.general {T} < 2 ^ 64
+        → s.general {T} + 2 ^ 64 * e' ≡ y * get_or xs ({idx}) 0 + e
+        → e + cond g 1 0 ≡ carry_at acc at xs y ({idx})
+        → IsFilled idx (λ j. get_or acc j 0) (wanted acc at xs y) (c 0)
+        → ((r : ℕ) (g' : Bool) → e' + cond g' 1 0 ≡ carry_at acc at xs y ({nxt})
+            → IsFilled idx' (λ j. get_or acc j 0) (wanted acc at xs y) (stored size64 idx 1 r (c 0))
+            → Block this rest (give_to rax r g' (set_general rax (c 0 idx) s)) (with_area 0 (stored size64 idx 1 r (c 0)) c))
+        → Block this (b_limb {k} rest) s c
+    b{k} rest base idx idx' e e' s c g has rdi_is idx_is is_next fits tf rel inv filled next =
+        let v = c 0 idx in
+        let idx_at : idx ≡ at + ({idx}) = omega idx_is in
+        let v_is : v ≡ get_or acc (at + ({idx})) 0 =
+            filled.above idx omega ∙ ap (λ j. get_or acc j 0) idx_at in
+        let v_lt : v < 2 ^ 64 = omega (v_is, af (at + ({idx}))) in
+        let N = s.general {T} + cond g 1 0 in
+        let both = b-step (s.general {T}) v e e' (y * get_or xs ({idx}) 0) (carry_at acc at xs y ({idx}))
+            (get_or acc (at + ({idx})) 0) g rel inv v_is tf v_lt in
+        let next_is : {nxt} ≡ {idx} + 1 = omega in
+        let carry_next = ap (carry_at acc at xs y) next_is ∙ carry_at-next acc at xs y ({idx}) in
+        let in_row = wanted-in acc at xs y ({idx}) fits in
+        with_flag s g has (λ q. Block this (b_limb {k} rest) q c)
+          (within 0 idx omega (within 0 idx omega
+            (next ((v + 2 ^ 64 - N) % 2 ^ 64) (ltb v N) (both.1 ∙ sym carry_next)
+              (fills-to filled
+                (λ i is_in.
+                    let first : idx + i ≡ at + ({idx}) = omega (idx_is, is_in) in
+                    rw (lane-first size64 i _ is_in, ap (wanted acc at xs y) first, in_row)
+                      (omega both.0))
+                is_next))))
+"""
+
+
 def b_lemma(k):
+    if SUBTRACT:
+        return b_lemma_sub(k)
     T = TEMP[k]
     idx = at("base", k)
     nxt = at("base", k + 1)
@@ -453,11 +501,13 @@ def block_lemma(b):
         g = "(ltb 0 b_in)" if k == 0 else f"g{k}"
         inv = "g0_is" if k == 0 else f"carry{k}"
         filled = "now.filled" if k == 0 else f"filled{k}"
+        given = (f"give_to rax r{k} g{k + 1} (set_general rax ({cont} 0 {idx}) {st})" if SUBTRACT
+                 else f"give_to {TEMP[k]} r{k} g{k + 1} {st}")
         lines.append(f"""        b{k} ({b_tail(k)}) base {idx} {idx2} {e} {e2} {st} {cont} {g} refl now.rdi_is
           (omega) (omega) (omega) t{k}_lt rel{k} {inv} {filled}
           λ r{k} g{k + 1} carry{k + 1} filled{k + 1}.
         let c{k + 1} = with_area 0 (stored size64 {idx} 1 r{k} ({cont} 0)) {cont} in
-        let sB{k + 1} = give_to {TEMP[k]} r{k} g{k + 1} {st} in""")
+        let sB{k + 1} = {given} in""")
         st, cont = f"sB{k + 1}", f"c{k + 1}"
     rec = mid_copy("now", 10, f"base + {b}",
                    rdi="omega (now.rdi_is, bounds.1, fits, bounds.0)",
@@ -699,8 +749,129 @@ IMPLEMENTS = r'''
 '''
 
 
-def main():
-    out = [HEADER]
+# What `sub_mul_1`'s proof has instead, in `HEADER` and `IMPLEMENTS`: each text occurs there once.
+SUB = [
+    ("-- `add_mul_1`'s code meets", "-- `sub_mul_1`'s code meets"),
+    ("specs.AddMul1 use\n    a_from, a_limb, after_eight, after_four, after_one, after_two, b_from, b_limb, b_part, block,\n"
+     "    blocks, body, code, finish, fold, one, save, tail, two\n",
+     "specs.AddMul1 use a_from, a_limb, after_one, blocks, finish, fold, one, save, tail, two\n"
+     "from Rattle.limbs_asm.specs.SubMul1 use after_eight, after_four, after_two, b_from, b_limb, b_part, block, body, code\n"
+     "from Rattle.limbs_asm.crate.proofs.SubFrom use diff-split\n"),
+    ("-- The carry into limb `at + i` of `acc + 2", "-- What is owed at limb `at + i` of `acc - 2"),
+    ("""    (get_or acc (at + i) 0 + y * get_or xs i 0 + carry_at acc at xs y i) / 2 ^ 64
+
+pub carry_at-zero""", """    (y * get_or xs i 0 + carry_at acc at xs y i + (2 ^ 64 - 1 - get_or acc (at + i) 0)) / 2 ^ 64
+
+pub carry_at-zero"""),
+    ("""      ≡ (get_or acc (at + i) 0 + y * get_or xs i 0 + carry_at acc at xs y i) / 2 ^ 64
+""", """      ≡ (y * get_or xs i 0 + carry_at acc at xs y i + (2 ^ 64 - 1 - get_or acc (at + i) 0)) / 2 ^ 64
+"""),
+    ("sum_limb acc at xs y i = (get_or acc (at + i) 0 + y * get_or xs i 0 + carry_at acc at xs y i) % 2 ^ 64\n",
+     """sum_limb acc at xs y i = row_limb (get_or acc (at + i) 0) (y * get_or xs i 0 + carry_at acc at xs y i)
+
+-- A limb of the row, and what it owes above.
+limb-split : (a S : ℕ) → a < 2 ^ 64 → row_limb a S + S ≡ a + 2 ^ 64 * ((S + (2 ^ 64 - 1 - a)) / 2 ^ 64)
+limb-split a S small =
+    let u = (S + (2 ^ 64 - 1 - a)) / 2 ^ 64 in
+    let split = mod-add-div (S + (2 ^ 64 - 1 - a)) (2 ^ 64) in
+    let low : S ≤ a + 2 ^ 64 * u = omega (split, small) in
+    let high : a + 2 ^ 64 * u - S < 2 ^ 64 = omega (split, small) in
+    omega (mod-eq_of_lt high, low)
+"""),
+    ("abbrev pub sum_limb :", """-- `a - S` with what it borrows, a multiple of `2 ^ 64`.
+abbrev pub row_limb : ℕ → ℕ → ℕ
+row_limb a S = (a + 2 ^ 64 * ((S + (2 ^ 64 - 1 - a)) / 2 ^ 64) - S) % 2 ^ 64
+
+abbrev pub sum_limb :"""),
+    ("from native.Nat use add-mul, mod-add-div,", "from native.Nat use add-mul, mod-add-div, mod-eq_of_lt,"),
+    ("omega (step, below, p, af (at + i))", "omega (step, below, p)"),
+    ("(fits : at + length xs ≤ length acc) where", "(fits : at + length xs ≤ length acc) (af : Fit acc) where"),
+    ("""      → value (take (at + i) T) + 2 ^ (64 * (at + i)) * carry_at acc at xs y i
+        ≡ value (take (at + i) acc) + 2 ^ (64 * at) * (value (take i xs) * y)
+""", """      → value (take (at + i) T) + 2 ^ (64 * at) * (value (take i xs) * y)
+        ≡ value (take (at + i) acc) + 2 ^ (64 * (at + i)) * carry_at acc at xs y i
+"""),
+    ("""      let s = a + y * x + c in
+""", """      let S = y * x + c in
+      let u = (S + (2 ^ 64 - 1 - a)) / 2 ^ 64 in
+      let r = row_limb a S in
+"""),
+    ("get_or T k 0 ≡ s % 2 ^ 64 =", "get_or T k 0 ≡ r ="),
+    ("carry_at acc at xs y (suc i) ≡ s / 2 ^ 64 =", "carry_at acc at xs y (suc i) ≡ u ="),
+    ("""      let split : s % 2 ^ 64 + 2 ^ 64 * (s / 2 ^ 64) ≡ s = mod-add-div s (2 ^ 64) in
+      let e1 : W * (s % 2 ^ 64) + W * (2 ^ 64 * (s / 2 ^ 64)) ≡ W * s =
+          sym (mul-add W (s % 2 ^ 64) (2 ^ 64 * (s / 2 ^ 64))) ∙ ap (λ t. W * t) split in
+      let e2 : W * s ≡ W * a + W * (y * x) + W * c =
+          mul-add W (a + y * x) c ∙ ap (λ t. t + W * c) (mul-add W a (y * x)) in
+      let e3 : 2 ^ 64 * W * (s / 2 ^ 64) ≡ W * (2 ^ 64 * (s / 2 ^ 64)) =
+          ap (λ t. t * (s / 2 ^ 64)) (mul_comm (2 ^ 64) W) ∙ mul_assoc W (2 ^ 64) (s / 2 ^ 64) in
+""", """      let e1 : W * r + W * S ≡ W * a + W * (2 ^ 64 * u) =
+          sym (mul-add W r S) ∙ ap (λ t. W * t) (limb-split a S (af k)) ∙ mul-add W a (2 ^ 64 * u) in
+      let e2 : W * S ≡ W * (y * x) + W * c = mul-add W (y * x) c in
+      let e3 : 2 ^ 64 * W * u ≡ W * (2 ^ 64 * u) =
+          ap (λ t. t * u) (mul_comm (2 ^ 64) W) ∙ mul_assoc W (2 ^ 64) u in
+"""),
+    ("""      → value (take (at + length xs + j) T) + 2 ^ (64 * (at + length xs)) * carry_at acc at xs y (length xs)
+        ≡ value (take (at + length xs + j) acc) + 2 ^ (64 * at) * (value xs * y)
+""", """      → value (take (at + length xs + j) T) + 2 ^ (64 * at) * (value xs * y)
+        ≡ value (take (at + length xs + j) acc) + 2 ^ (64 * (at + length xs)) * carry_at acc at xs y (length xs)
+"""),
+    ("""  pub whole : value T + 2 ^ (64 * (at + length xs)) * carry_at acc at xs y (length xs)
+      ≡ value acc + 2 ^ (64 * at) * (value xs * y)
+""", """  pub whole : value T + 2 ^ (64 * at) * (value xs * y)
+      ≡ value acc + 2 ^ (64 * (at + length xs)) * carry_at acc at xs y (length xs)
+"""),
+    ("-- One limb of B: the word from A, the limb of `acc` and the carry make the row's limb, and the\n"
+     "-- two chains' carries out make the row's next carry.\n",
+     "-- One limb of B: the limb of `acc` less the word from A and the borrow is the row's limb, and A's\n"
+     "-- carry and B's borrow make what is owed next.\n"),
+    ("""    → (t + (v + cond g 1 0)) % 2 ^ 64 + 2 ^ 64 * cond (leb (2 ^ 64) (t + (v + cond g 1 0))) 1 0
+      ≡ t + (v + cond g 1 0)
+    → ((t + (v + cond g 1 0)) % 2 ^ 64 ≡ (a + P + C) % 2 ^ 64)
+      × (e' + cond (leb (2 ^ 64) (t + (v + cond g 1 0))) 1 0 ≡ (a + P + C) / 2 ^ 64)
+b-step t v e e' P C a g rel inv v_is step = (omega, omega)
+""", """    → t < 2 ^ 64 → v < 2 ^ 64
+    → ((v + 2 ^ 64 - (t + cond g 1 0)) % 2 ^ 64 ≡ row_limb a (P + C))
+      × (e' + cond (ltb v (t + cond g 1 0)) 1 0 ≡ (P + C + (2 ^ 64 - 1 - a)) / 2 ^ 64)
+b-step t v e e' P C a g rel inv v_is ht hv =
+    let b = cond g 1 0 in
+    let b' = cond (ltb v (t + b)) 1 0 in
+    let r = (v + 2 ^ 64 - (t + b)) % 2 ^ 64 in
+    let r_lt : r < 2 ^ 64 = omega in
+    let step : r + (t + b) ≡ v + 2 ^ 64 * b' = diff-split v t b hv ht (cond-le g) in
+    let u = (P + C + (2 ^ 64 - 1 - a)) / 2 ^ 64 in
+    let same : P + C + (2 ^ 64 - 1 - a) ≡ 2 ^ 64 * (e' + b') + (2 ^ 64 - 1 - r) = omega (rel, inv, v_is, hv, step, r_lt) in
+    let u_is : e' + b' ≡ u = omega (same, r_lt) in
+    let row = limb-split a (P + C) (omega (v_is, hv)) in
+    (omega (row, rel, inv, v_is, step, ap (λ t. 2 ^ 64 * t) u_is), u_is)
+"""),
+    ("""      (value left.0 + 2 ^ (64 * (at + length xs)) * r ≡ value acc + 2 ^ (64 * at) * (value xs * y))
+""", """      (value left.0 + 2 ^ (64 * at) * (value xs * y) ≡ value acc + 2 ^ (64 * (at + length xs)) * r)
+"""),
+    ("is_allowed = into _ _ (whole acc at xs y fits, sums-above fits);", "is_allowed = into _ _ (whole acc at xs y fits af, sums-above fits);"),
+    ("""        let both = only-above acc (at + length xs) others.0 sums (carry_at acc at xs y (length xs)) other
+            valid.1.0.0 lm fo fm allows.1 (sums-above fits) (allows.0 ∙ sym (whole acc at xs y fits)) fits in
+        (both.0, λ i. (both.1 i, tt));
+""", """        let Wp = 2 ^ (64 * (at + length xs)) in
+        let c = carry_at acc at xs y (length xs) in
+        let same : value others.0 + Wp * c ≡ value sums + Wp * other = omega (allows.0, whole acc at xs y fits af) in
+        let both = only-above acc (at + length xs) others.0 sums other (carry_at acc at xs y (length xs))
+            valid.1.0.0 lm fo fm allows.1 (sums-above fits) same fits in
+        (sym both.0, λ i. (both.1 i, tt));
+"""),
+]
+
+
+def main(sub):
+    global SUBTRACT
+    SUBTRACT = sub
+    header, implements = HEADER, IMPLEMENTS
+    if sub:
+        for old, new in SUB:
+            assert header.count(old) + implements.count(old) == 1, old
+            header, implements = header.replace(old, new), implements.replace(old, new)
+        header = header.replace("sum_limb", "diff_limb")
+    out = [header]
     for k in range(8):
         out.append(a_lemma(k))
     for k in range(8):
@@ -708,10 +879,11 @@ def main():
     for b in (1, 2, 4, 8):
         out.append(block_lemma(b))
     out.append(loops())
-    out.append(IMPLEMENTS)
-    with open("limbs/asm/proofs/AddMul1.antt", "w") as f:
+    out.append(implements)
+    with open(f"limbs/asm/proofs/{'Sub' if sub else 'Add'}Mul1.antt", "w") as f:
         f.write("".join(out))
 
 
 if __name__ == "__main__":
-    main()
+    main(False)
+    main(True)
