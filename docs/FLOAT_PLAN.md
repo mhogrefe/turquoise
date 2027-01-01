@@ -670,8 +670,8 @@ order:
   operand's own where it is owned: at 257 bits 51, 38 and 15 (about 17 without the copy), at 1024
   59, 52 and 25. Products and squares of up to 1024 bits are formed on the stack (`src/long_product.rt`) by faster limb
   products at 4 to 8 limbs (`limbs_mul::mul`): at 257 bits 66, 50 and 35, at 512 about 105, 79 and 61; squares 62, 48 and 31.
-  The fused operations of up to 1024 bits work there too (`src/long_fused.rt`): `x ± y·z` at 257 bits about 145, 73 and 56, at
-  1024 310, 247 and 223; `x·y ± z·w` about 200, 93 and 86, then 469, 407 and 417.
+  The fused operations of up to 1024 bits work there too (`src/long_fused.rt`): `x ± y·z` at 257 bits about 145, 75 and 56, at
+  1024 310, 252 and 223; `x·y ± z·w` about 200, 93 and 86, then 469, 407 and 417.
   The other operations still take the general way there.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
   and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
