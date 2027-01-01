@@ -1,0 +1,345 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `div_short_in_place`: long division whose rows leave out what is below `B ^ (n - 2)`. The rows' sum is
+-- kept with what they left out, `S`, which grows by less than `B ^ (c - 1)` a row; at the end a
+-- remainder above all of it decides the quotient.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Short ⦃this_target : ThisTarget⦄ where
+
+from Rattle.limbs_div.crate.needs use div_short_in_place-prove-goal, div_short_in_place-loop-i-init-goal,
+    div_short_in_place-div_step-q-requires-clause-fits-goal, div_short_in_place-loop-i-preserved-goal,
+    div_short_in_place-returns-clause-decided-goal
+from Rattle.limbs_div.crate.proofs.Schoolbook use drop-more, limbs-drop, read, split-two, take-more, take-of-lt, weight-one, window-split
+from Rattle.limbs_div.specs use Within
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, limbs-take, value-lt, value-take-drop, value-take-lt
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Bits use two-pow-pos
+from native.List use drop, drop-append_of_le, drop_of_length-le, get_or, get_or-drop, get_or-take, length, length-drop, length-take, set, take, take-append_of_le, take_of_length-le
+from native.Nat use div-add-mod, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul_comm, pow-add
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+weight-sum : (a b c : ℕ) → c ≡ a + b → 2 ^ (64 * c) ≡ 2 ^ (64 * a) * 2 ^ (64 * b)
+weight-sum a b c e = ap (λ t. 2 ^ t) (omega e) ∙ pow-add 2 (64 * a) (64 * b)
+
+-- A number lies between its top two limbs, and those and one more, at their weight.
+two-tops : (l : List ℕ) (k hi lo : ℕ) → AreLimbs l → length l ≡ suc (suc k) → get_or l (suc k) 0 ≡ hi → get_or l k 0 ≡ lo
+    → (2 ^ (64 * k) * (hi * 2 ^ 64 + lo) ≤ value l) × (value l < 2 ^ (64 * k) * (hi * 2 ^ 64 + lo + 1))
+two-tops l k hi lo limbs long hi-is lo-is =
+    let P = 2 ^ (64 * k) in
+    let split : value l ≡ value (take k l) + P * (hi * 2 ^ 64 + lo) =
+        split-two l k long ∙ ap (λ t. value (take k l) + P * (t * 2 ^ 64 + get_or l k 0)) hi-is
+        ∙ ap (λ t. value (take k l) + P * (hi * 2 ^ 64 + t)) lo-is in
+    let low = value-take-lt k l limbs in
+    (omega split, omega (split, low))
+
+-- ---- Before the loop
+
+short-start : (X l h r q D B G Z : ℕ) → X ≡ l + B * h → h ≡ D * q + r → Z ≡ B * G → X * G + 0 ≡ (l + B * r) * G + q * Z * D
+short-start X l h r q D B G Z x-is h-is z-is =
+    let e : X ≡ l + B * (D * q + r) = x-is ∙ ap (λ t. l + B * t) h-is in
+    rw (e, z-is) omega
+
+pub div_short_in_place-prove {𝓁} : div_short_in_place-prove-goal {𝓁}
+div_short_in_place-prove known =
+    let b = known.args.b.now in
+    let n = known.len-n.result in
+    let c = known.if-n-len.c in
+    let n-is = known.len-n.ensures.value in
+    let d-is = known.split_at-d.ensures.rest in
+    let fits : (c ≤ n) × (2 ≤ c) = elim known.if-n-len.branch [
+        inl w ↦ omega (w.c-is, n-is, known.requires.two)
+      | inr w ↦ omega (w.c-is, w.c.is, w.if-n-len.is, known.len-len.ensures.value, known.requires.long)
+      ] in
+    let same : get_or (drop (n - c) b) (c - 1) 0 ≡ get_or b (length b - 1) 0 =
+        get_or-drop (n - c) b (c - 1) 0 ∙ ap (λ k. get_or b k 0) (omega (fits, n-is)) in
+    let at : get_or known.split_at-d.result.1.now (c - 1) 0 ≡ known.element-d.value = read _ (c - 1) _ known.element-d.is in
+    let top : 2 ^ 63 ≤ known.element-d.value = omega (at, ap (λ l. get_or l (c - 1) 0) d-is, same, known.requires.top) in
+    let long : length known.split_at-d.result.1.now ≡ c = ap length d-is ∙ length-drop (n - c) b ∙ omega (fits, n-is) in
+    (top, fits.0, fits.1, long)
+
+pub div_short_in_place-loop-i-init {𝓁} : div_short_in_place-loop-i-init-goal {𝓁}
+div_short_in_place-loop-i-init known =
+    let W = known.args.w.old in
+    let w1 = known.borrow-split_at_mut.new in
+    let sp = known.split_at_mut-high in
+    let l = sp.result.0.new in
+    let H = sp.result.1.old in
+    let H' = known.borrow-div_rows.new in
+    let c = known.if-n-len.c in
+    let len = known.len-len.result in
+    let d = known.split_at-d.result.1.now in
+    let D = value d in
+    let P = known.prove in
+    let top = known.div_rows-top.result in
+    let i-is = known.i.is in
+    let small : c ≤ len - 1 = elim known.if-n-len.branch [
+        inl w ↦ omega (w.c-is, w.if-n-len.is)
+      | inr w ↦ omega (w.c-is, w.c.is)
+      ] in
+    let len-is = known.len-len.ensures.value in
+    let l-is : l ≡ take 1 W = known.end-value-field-0 ∙ sp.ensures.front in
+    let l-long : length l ≡ 1 = ap length l-is ∙ length-take 1 W ∙ omega known.requires.long in
+    let H-long : length H ≡ len - 1 = ap length sp.ensures.rest ∙ length-drop 1 W ∙ omega len-is in
+    let w1-is : w1 ≡ l ++ H' = sp.ensures.writes_back ∙ ap (λ t. l ++ t) known.end-high in
+    let t1 : take 1 w1 ≡ l = ap (take 1) w1-is ∙ take-append_of_le 1 l H' (omega l-long) ∙ take_of_length-le l {i = 1} (omega l-long) in
+    let d1 : drop 1 w1 ≡ H' = ap (drop 1) w1-is ∙ drop-append_of_le 1 l H' (omega l-long) ∙ ap (λ t. t ++ H') (drop_of_length-le l {i = 1} (omega l-long)) in
+    let w1-long : length w1 ≡ length W = known.borrow-split_at_mut.length in
+    let up : known.i.result + 2 ≡ 1 + c = omega (i-is, P) in
+    let r = value (take c H') in
+    let m = len - (known.i.result + 2) in
+    let q = value (drop c H') + 2 ^ (64 * m) * top in
+    let low : value (take (known.i.result + 2) w1) ≡ value l + 2 ^ 64 * r =
+        ap (λ k. value (take k w1)) up ∙ take-more w1 1 c (omega (w1-long, known.requires.long))
+        ∙ ap (λ t. value t + 2 ^ 64 * value (take c (drop 1 w1))) t1 ∙ ap (λ t. value l + 2 ^ 64 * value (take c t)) d1 in
+    let high : drop (known.i.result + 2) w1 ≡ drop c H' = ap (λ k. drop k w1) up ∙ drop-more w1 1 c ∙ ap (drop c) d1 in
+    let x-is : value W ≡ value l + 2 ^ 64 * value H =
+        value-take-drop 1 W ∙ ap (λ t. value t + 2 ^ 64 * value (drop 1 W)) (sym l-is) ∙ ap (λ t. value l + 2 ^ 64 * value t) (sym sp.ensures.rest) in
+    let long = P.3 in
+    let rem : r ≡ value H % D = ap (λ k. value (take k H')) (sym long) ∙ known.div_rows-top.ensures.remainder in
+    let quo : q ≡ value H / D =
+        ap (λ k. value (drop k H') + 2 ^ (64 * m) * top) (sym long)
+        ∙ ap (λ k. value (drop (length d) H') + 2 ^ (64 * k) * top) (omega (long, H-long, i-is, P))
+        ∙ known.div_rows-top.ensures.quotient in
+    let h-is : value H ≡ D * q + r = sym (div-add-mod (value H) D) ∙ ap (λ t. D * t + value H % D) (sym quo) ∙ ap (λ t. D * q + t) (sym rem) in
+    let G = 2 ^ (64 * (c - 2)) in
+    let z-is : 2 ^ (64 * known.i.result) ≡ 2 ^ 64 * G = weight-one (c - 2) known.i.result (omega (i-is, P)) in
+    let sum = short-start (value W) (value l) (value H) r q D (2 ^ 64) G (2 ^ (64 * known.i.result)) x-is h-is z-is in
+    let Q = value (drop (known.i.result + 2) w1) + 2 ^ (64 * (length W - (known.i.result + 2))) * top in
+    let Q-is : Q ≡ q = ap (λ t. value t + 2 ^ (64 * (length W - (known.i.result + 2))) * top) high
+        ∙ ap (λ t. value (drop c H') + 2 ^ (64 * (t - (known.i.result + 2))) * top) (sym len-is) in
+    ( omega (i-is, P)
+    , w1-long
+    , (0, omega, sum ∙ ap (λ t. t * G + q * 2 ^ (64 * known.i.result) * D) (sym low) ∙ ap (λ t. value (take (known.i.result + 2) w1) * G + t * 2 ^ (64 * known.i.result) * D) (sym Q-is))
+    , λ more. absurd (omega (more, i-is))
+    )
+
+-- ---- A row
+
+-- A window whose top two limbs are below the divisor's is below the divisor a limb up.
+fits-below : (w d u2 u1 d1 d0 P P' : ℕ) → w < P' * (u2 * 2 ^ 64 + u1 + 1) → P * (d1 * 2 ^ 64 + d0) ≤ d → P' ≡ 2 ^ 64 * P
+    → u2 * 2 ^ 64 + u1 + 1 ≤ d1 * 2 ^ 64 + d0 → w < d * 2 ^ 64
+fits-below w d u2 u1 d1 d0 P P' above below up less =
+    let T = d1 * 2 ^ 64 + d0 in
+    let m : P' * (u2 * 2 ^ 64 + u1 + 1) ≤ P' * T = mul-le-mul_left P' less in
+    let e : P' * T ≡ 2 ^ 64 * (P * T) = ap (λ t. t * T) up ∙ omega in
+    omega (above, m, e, below)
+
+pub div_short_in_place-div_step-q-requires-clause-fits {𝓁} : div_short_in_place-div_step-q-requires-clause-fits-goal {𝓁}
+div_short_in_place-div_step-q-requires-clause-fits known =
+    let inv = known.loop-i.invariant in
+    let w = known.loop-i.w in
+    let d = known.split_at-d.result.1.now in
+    let win = known.split_at_mut-window.result.0.old in
+    let dj = known.split_at-dj.result.1.now in
+    let c = known.if-n-len.c in
+    let j = known.j.result in
+    let P = known.prove in
+    let small : c ≤ length known.args.w.old - 1 = elim known.if-n-len.branch [
+        inl v ↦ omega (v.c-is, v.if-n-len.is, known.len-len.ensures.value)
+      | inr v ↦ omega (v.c-is, v.c.is, known.len-len.ensures.value)
+      ] in
+    let j-small : j + 2 ≤ c = omega (inv.0, known.j.is, known.loop-i-test.is, P) in
+    let win-long : length win ≡ suc (suc (j + 1)) =
+        ap length known.split_at_mut-window.ensures.front ∙ length-take (j + 3) w ∙ omega (inv.1, small, j-small, known.requires.long) in
+    let dj-long : length dj ≡ suc (suc j) =
+        ap length known.split_at-dj.ensures.rest ∙ length-drop (c - 2 - j) d ∙ omega (P, j-small) in
+    let w-at : (k x : ℕ) → k < j + 3 → get_or w k 0 ≡ x → get_or win k 0 ≡ x =
+        λ k x lt is. ap (λ l. get_or l k 0) known.split_at_mut-window.ensures.front ∙ get_or-take (j + 3) w k 0 lt ∙ is in
+    let d-at : (k x : ℕ) → get_or d (c - 2 - j + k) 0 ≡ x → get_or dj k 0 ≡ x =
+        λ k x is. ap (λ l. get_or l k 0) known.split_at-dj.ensures.rest ∙ get_or-drop (c - 2 - j) d k 0 ∙ is in
+    let u2-at = w-at (suc (j + 1)) known.element-w.value omega (ap (λ k. get_or w k 0) omega ∙ read w (j + 2) _ known.element-w.is) in
+    let u1-at = w-at (j + 1) known.element-w-2.value omega (read w (j + 1) _ known.element-w-2.is) in
+    let d1-at = d-at (suc j) known.element-d.value (ap (λ k. get_or d k 0) (omega (j-small)) ∙ read d (c - 1) _ known.element-d.is) in
+    let d0-at = d-at j known.element-d-2.value (ap (λ k. get_or d k 0) (omega (j-small)) ∙ read d (c - 2) _ known.element-d-2.is) in
+    let T = two-tops win (j + 1) _ _ (limbs-of-items win known.split_at_mut-window.range-field-0-items) win-long u2-at u1-at in
+    let U = two-tops dj j _ _ (limbs-of-items dj known.split_at-dj.range-field-1-items) dj-long d1-at d0-at in
+    let less : known.element-w.value * 2 ^ 64 + known.element-w-2.value + 1 ≤ known.element-d.value * 2 ^ 64 + known.element-d-2.value =
+        elim known.not-then-u2-d1.branch [
+          inl v ↦ let ne : known.element-w.value < known.element-d.value = omega (v.if-u2-d1-else-u2-d1.is, known.if-u2-d1.is) in
+              omega (ne, known.ranges-u1.u1)
+        | inr v ↦ omega (v.if-u2-d1-else-u2-d1.is, v.if-u1-d0.is)
+        ] in
+    fits-below (value win) (value dj) known.element-w.value known.element-w-2.value known.element-d.value known.element-d-2.value
+        (2 ^ (64 * j)) (2 ^ (64 * (j + 1))) T.1 U.0 (weight-one j (j + 1) omega) less
+
+-- A row's arithmetic: `d = E + H D`, of which the row subtracts `H D`, at the weight `H P`.
+short-step : (X S R R' T M top q D E H P : ℕ) → R' + D * q ≡ R
+    → X * (H * P) + S ≡ R * (H * P) + (T + M * top) * (2 ^ 64 * P) * (E + H * D)
+    → X * (H * P) + (S + q * (P * E)) ≡ R' * (H * P) + (q + 2 ^ 64 * T + 2 ^ 64 * M * top) * P * (E + H * D)
+short-step X S R R' T M top q D E H P row sum =
+    let sum' : X * (H * P) + S ≡ (R' + D * q) * (H * P) + (T + M * top) * (2 ^ 64 * P) * (E + H * D) =
+        sum ∙ ap (λ t. t * (H * P) + (T + M * top) * (2 ^ 64 * P) * (E + H * D)) (sym row) in
+    omega sum'
+
+pub div_short_in_place-loop-i-preserved {𝓁} : div_short_in_place-loop-i-preserved-goal {𝓁}
+div_short_in_place-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let W = known.args.w.old in
+    let w = known.loop-i.w in
+    let w' = known.borrow-split_at_mut-2.new in
+    let d = known.split_at-d.result.1.now in
+    let s = known.split_at_mut-window in
+    let t = s.result.1.old in
+    let v = known.borrow-div_step.new in
+    let dj = known.split_at-dj.result.1.now in
+    let st = known.div_step-q.ensures in
+    let q = known.div_step-q.result in
+    let top = known.div_rows-top.result in
+    let c = known.if-n-len.c in
+    let i = known.loop-i.i in
+    let j = known.j.result in
+    let P = known.prove in
+    let up : i ≡ suc j = omega (known.j.is, known.loop-i-test.is) in
+    let small : c ≤ length W - 1 = elim known.if-n-len.branch [
+        inl v ↦ omega (v.c-is, v.if-n-len.is, known.len-len.ensures.value)
+      | inr v ↦ omega (v.c-is, v.c.is, known.len-len.ensures.value)
+      ] in
+    let j-small : j + 2 ≤ c = omega (inv.0, up) in
+    let g = c - 2 - j in
+    let win-long : length s.result.0.old ≡ j + 2 + 1 =
+        ap length s.ensures.front ∙ length-take (j + 3) w ∙ omega (inv.1, small, j-small, known.requires.long) in
+    let v-long : length v ≡ j + 2 + 1 = st.length ∙ win-long in
+    let w'-is : w' ≡ [] ++ (set v (j + 2) q ++ t) =
+        s.ensures.writes_back ∙ ap (λ x. x ++ s.result.1.new) known.end-window ∙ ap (λ x. set v (j + 2) q ++ x) known.end-value-field-1 in
+    let Sp = window-split w' [] v t 0 (j + 2) q w'-is refl v-long in
+    let dj-long : length dj ≡ j + 2 = ap length known.split_at-dj.ensures.rest ∙ length-drop g d ∙ omega (P, j-small) in
+    let dj-lt : value dj < 2 ^ (64 * (j + 2)) =
+        subst (λ k. value dj < 2 ^ (64 * k)) dj-long (value-lt dj (limbs-of-items dj known.split_at-dj.range-field-1-items)) in
+    let z : 0 + (j + 2) ≡ j + 2 = omega in
+    let R' : value (take (j + 2) w') ≡ value v =
+        ap (λ k. value (take k w')) (sym z) ∙ Sp.0 ∙ omega (take-of-lt v (j + 2) (omega (st.small, dj-lt))) in
+    let T' : value (drop (j + 2) w') ≡ q + 2 ^ 64 * value t = ap (λ k. value (drop k w')) (sym z) ∙ Sp.1 in
+    let ie : i + 2 ≡ j + 3 = omega up in
+    let R-is : value (take (i + 2) w) ≡ value s.result.0.old = ap (λ k. value (take k w)) ie ∙ ap value (sym s.ensures.front) in
+    let T-is : value (drop (i + 2) w) ≡ value t = ap (λ k. value (drop k w)) ie ∙ ap value (sym s.ensures.rest) in
+    let H = 2 ^ (64 * g) in
+    let Pj = 2 ^ (64 * j) in
+    let E = value (take g d) in
+    let D = value dj in
+    let d-is : value d ≡ E + H * D = value-take-drop g d ∙ ap (λ l. E + H * value l) (sym known.split_at-dj.ensures.rest) in
+    let E-lt : E < H = value-take-lt g d (limbs-of-items d known.split_at-d.range-field-1-items) in
+    let G-is : 2 ^ (64 * (c - 2)) ≡ H * Pj = weight-sum g j (c - 2) (omega j-small) in
+    let Pi-is : 2 ^ (64 * i) ≡ 2 ^ 64 * Pj = weight-one j i up in
+    let M = 2 ^ (64 * (length W - (i + 2))) in
+    let M-is : 2 ^ (64 * (length W - (j + 2))) ≡ 2 ^ 64 * M = weight-one (length W - (i + 2)) (length W - (j + 2)) (omega (up, small, j-small, known.requires.long)) in
+    let S = inv.2.0 in
+    let Zc = 2 ^ (64 * (c - 1)) in
+    let X = value W in
+    let old : X * (H * Pj) + S ≡ value s.result.0.old * (H * Pj) + (value t + M * top) * (2 ^ 64 * Pj) * (E + H * D) =
+        ap (λ x. X * x + S) (sym G-is) ∙ inv.2.2
+        ∙ ap (λ x. value (take (i + 2) w) * x + (value (drop (i + 2) w) + M * top) * 2 ^ (64 * i) * value d) G-is
+        ∙ ap (λ x. x * (H * Pj) + (value (drop (i + 2) w) + M * top) * 2 ^ (64 * i) * value d) R-is
+        ∙ ap (λ x. value s.result.0.old * (H * Pj) + (x + M * top) * 2 ^ (64 * i) * value d) T-is
+        ∙ ap (λ x. value s.result.0.old * (H * Pj) + (value t + M * top) * x * value d) Pi-is
+        ∙ ap (λ x. value s.result.0.old * (H * Pj) + (value t + M * top) * (2 ^ 64 * Pj) * x) d-is in
+    let new = short-step X S (value s.result.0.old) (value v) (value t) M top q D E H Pj st.sum old in
+    let S' = S + q * (Pj * E) in
+    let sum : X * 2 ^ (64 * (c - 2)) + S' ≡ value (take (j + 2) w') * 2 ^ (64 * (c - 2)) + (value (drop (j + 2) w') + 2 ^ (64 * (length W - (j + 2))) * top) * Pj * value d =
+        ap (λ x. X * x + S') G-is ∙ new
+        ∙ ap (λ x. value v * (H * Pj) + (x + 2 ^ 64 * M * top) * Pj * (E + H * D)) (sym T')
+        ∙ ap (λ x. value v * (H * Pj) + (value (drop (j + 2) w') + x * top) * Pj * (E + H * D)) (sym M-is)
+        ∙ ap (λ x. value v * (H * Pj) + (value (drop (j + 2) w') + 2 ^ (64 * (length W - (j + 2))) * top) * Pj * x) (sym d-is)
+        ∙ ap (λ x. x * (H * Pj) + (value (drop (j + 2) w') + 2 ^ (64 * (length W - (j + 2))) * top) * Pj * value d) (sym R')
+        ∙ ap (λ x. value (take (j + 2) w') * x + (value (drop (j + 2) w') + 2 ^ (64 * (length W - (j + 2))) * top) * Pj * value d) (sym G-is) in
+    let left : q * (Pj * E) ≤ 2 ^ 64 * (Pj * H) = mul-le-mul {n₁ = q} {m₁ = Pj * E} {n₂ = 2 ^ 64} {m₂ = Pj * H} (omega known.div_step-q.range) (mul-le-mul_left Pj (omega E-lt)) in
+    let Zc-is : Zc ≡ 2 ^ 64 * (Pj * H) = weight-one (c - 2) (c - 1) (omega j-small) ∙ ap (λ x. 2 ^ 64 * x) (G-is ∙ mul_comm H Pj) in
+    let grow : (c - 1 - j) * Zc ≡ (c - 1 - i) * Zc + Zc = ap (λ x. x * Zc) {y = (c - 1 - i) + 1} (omega (up, j-small)) ∙ omega in
+    ( omega (j-small)
+    , known.borrow-split_at_mut-2.length ∙ inv.1
+    , (S', omega (inv.2.1, left, Zc-is, grow), sum)
+    , λ _. omega (R', st.small, ap value known.split_at-dj.ensures.rest)
+    )
+
+-- ---- The end
+
+-- `a = X G H + l` and `b = F + H d`, for what the rows make of `X G` and `d`.
+short-end : (X G H S r Q d F l Z k w : ℕ) → X * G + S ≡ r * G + Q * d → S ≤ k * Z → Q * F ≤ 2 * (Z * H) → l < G * H → F < H
+    → (r + 1) * G ≤ d → Z ≡ 2 ^ 64 * G → w * 2 ^ 64 ≤ r → k + 3 ≤ w → 0 < G
+    → (Q * (F + H * d) < X * (G * H) + l) × (X * (G * H) + l < (Q + 1) * (F + H * d))
+short-end X G H S r Q d F l Z k w sum S-le QF-le l-lt F-lt r-lt z-is r-big w-big G-pos =
+    let GH = G * H in
+    let all : X * GH + S * H ≡ r * GH + Q * (H * d) =
+        let e = ap (λ t. t * H) sum in omega e in
+    let sh : S * H ≤ k * (Z * H) = let m = mul-le-mul_right H S-le in omega m in
+    let zh : Z * H ≡ 2 ^ 64 * GH = ap (λ t. t * H) z-is ∙ omega in
+    let kz : k * (Z * H) ≡ k * (2 ^ 64 * GH) = ap (λ t. k * t) zh in
+    let r1 : (k + 3) * (2 ^ 64 * GH) ≤ w * (2 ^ 64 * GH) = mul-le-mul_right (2 ^ 64 * GH) w-big in
+    let r2 : w * 2 ^ 64 * GH ≤ r * GH = mul-le-mul_right GH r-big in
+    let gh : 0 < GH = omega l-lt in
+    let top : (r + 1) * G * H ≤ d * H = mul-le-mul_right H r-lt in
+    ( omega (all, sh, kz, zh, r1, r2, QF-le, gh)
+    , omega (all, top, l-lt)
+    )
+
+pub div_short_in_place-returns-clause-decided {𝓁} : div_short_in_place-returns-clause-decided-goal {𝓁}
+div_short_in_place-returns-clause-decided known decided l l-lt =
+    let inv = known.loop-i.invariant in
+    let W = known.args.w.old in
+    let w = known.loop-i.w in
+    let b = known.args.b.now in
+    let d = known.split_at-d.result.1.now in
+    let n = known.len-n.result in
+    let c = known.if-n-len.c in
+    let i = known.loop-i.i in
+    let P = known.prove in
+    let top = known.div_rows-top.result in
+    let n-is = known.len-n.ensures.value in
+    let len-is = known.len-len.ensures.value in
+    let i0 : i ≡ 0 = omega known.loop-i-test.is in
+    let i2 : i + 2 ≡ 2 = omega i0 in
+    let small : (c ≤ length W - 1) × ((n ≡ c) ⊎ (c ≡ length W - 1)) = elim known.if-n-len.branch [
+        inl v ↦ (omega (v.c-is, v.if-n-len.is, len-is), inl (sym v.c-is))
+      | inr v ↦ (omega (v.c-is, v.c.is, len-is), inr (omega (v.c-is, v.c.is, len-is)))
+      ] in
+    let G = 2 ^ (64 * (c - 2)) in
+    let H = 2 ^ (64 * (n - c)) in
+    let Z = 2 ^ (64 * (c - 1)) in
+    let F = value (take (n - c) b) in
+    let M = 2 ^ (64 * (length W - 2)) in
+    let Q = value (drop 2 w) + M * top in
+    let r = value (take 2 w) in
+    let w-limbs = limbs-of-items w known.ranges-loop-i.w-items in
+    let r-is : value (take (i + 2) w) ≡ r = ap (λ k. value (take k w)) i2 in
+    let Q-is : value (drop (i + 2) w) + 2 ^ (64 * (length W - (i + 2))) * top ≡ Q = ap (λ k. value (drop k w) + 2 ^ (64 * (length W - k)) * top) i2 in
+    let sum : value W * G + inv.2.0 ≡ r * G + Q * value d =
+        inv.2.2 ∙ ap (λ x. x * G + (value (drop (i + 2) w) + 2 ^ (64 * (length W - (i + 2))) * top) * 2 ^ (64 * i) * value d) r-is
+        ∙ ap (λ x. r * G + x * 2 ^ (64 * i) * value d) Q-is ∙ ap (λ x. r * G + Q * 2 ^ (64 * x) * value d) i0 ∙ omega in
+    let b-is : value b ≡ F + H * value d = value-take-drop (n - c) b ∙ ap (λ x. F + H * value x) (sym known.split_at-d.ensures.rest) in
+    let F-lt : F < H = value-take-lt (n - c) b (limbs-of-items b known.ranges.b-items) in
+    let GH : 2 ^ (64 * (length b - 2)) ≡ G * H = weight-sum (c - 2) (n - c) (length b - 2) (omega (n-is, P)) in
+    let high-lt : value (drop 2 w) < M =
+        subst (λ k. value (drop 2 w) < 2 ^ (64 * k)) (length-drop 2 w ∙ ap (λ k. k - 2) inv.1) (value-lt (drop 2 w) (limbs-drop 2 w w-limbs)) in
+    let Q-lt : Q ≤ 2 * M = elim (let cases : (top ≡ 0) ⊎ (top ≡ 1) = omega known.div_rows-top.ensures.small in cases) [
+        inl z ↦ omega (high-lt, ap (λ t. M * t) z)
+      | inr o ↦ omega (high-lt, ap (λ t. M * t) o)
+      ] in
+    let QF : Q * F ≤ 2 * (Z * H) = elim small.1 [
+        inl same ↦
+          let one : H ≡ 1 = ap (λ k. 2 ^ (64 * k)) {y = 0} (omega same) in
+          let none : F ≡ 0 = omega (F-lt, one) in
+          omega (ap (λ t. Q * t) none)
+      | inr short ↦
+          let m : M ≡ Z = ap (λ k. 2 ^ (64 * k)) (omega short) in
+          let e = mul-le-mul {n₁ = Q} {m₁ = F} {n₂ = 2 * M} {m₂ = H} Q-lt (omega F-lt) in
+          omega (e, ap (λ t. t * H) m)
+      ] in
+    let last = inv.3 (omega (i0, P)) in
+    let tail : value d ≡ value (take (c - 2) d) + G * value (drop (c - 2) d) = value-take-drop (c - 2) d in
+    let r-lt : r < value (drop (c - 2) d) = omega (last, r-is, ap (λ k. value (drop k d)) {x = c - 2 - i} {y = c - 2} (omega i0)) in
+    let under : (r + 1) * G ≤ value d = let e = mul-le-mul_left G r-lt in omega (tail, e) in
+    let x = known.element-w.value in
+    let pair-long : length (take 2 w) ≡ 2 = length-take 2 w ∙ omega (inv.1, known.requires.long) in
+    let x-at : get_or (take 2 w) 1 0 ≡ x = get_or-take 2 w 1 0 omega ∙ read w 1 x known.element-w.is in
+    let tops = two-tops (take 2 w) 0 x _ (limbs-take 2 w w-limbs) pair-long x-at refl in
+    let r-big : x * 2 ^ 64 ≤ r = omega tops.0 in
+    let x-big : c - 1 + 3 ≤ x = let t : length W < x = grind (decided, len-is) in omega (t, small.0, P) in
+    let S-le : inv.2.0 ≤ (c - 1) * Z = omega (inv.2.1, ap (λ k. k * Z) {x = c - 1 - i} {y = c - 1} (omega i0)) in
+    let l-lt' : l < G * H = omega (l-lt, GH) in
+    let R = short-end (value W) G H inv.2.0 r Q (value d) F l Z (c - 1) x sum S-le QF l-lt' F-lt under
+        (weight-one (c - 2) (c - 1) (omega P)) r-big x-big (two-pow-pos (64 * (c - 2))) in
+    rw (ap (λ u. value (drop 2 u)) known.end-w, b-is, GH) R

@@ -675,6 +675,10 @@ order:
   The other operations still take the general way there.
 - **A quotient to half the precision** was once up to 4.7× behind; with the truncated division
   and the division in place it is 1.1× to 1.7× from 2 to 16 limbs and 1.8× to 2.0× above.
+- **A quotient to the operands' precision** above 256 bits is level with MPFR or ahead up to 16384
+  bits, but for 1.1× at 257 to 512, since the division leaves out what can't reach the quotient
+  (`limbs_div::div_short_in_place`, 2027-01-01; to 900 limbs). Behind it again above: 1.2× at 32768
+  bits and 1.4× at 65536, where a divide-and-conquer division of that kind is missing.
 - **A square root** is level with MPFR to 8 limbs with its allocation counted, and 1.2× to 1.8×
   behind from 32. Turquoise forms the whole remainder of the integer root to round it, and an
   approximate root with a few spare bits would nearly always do.

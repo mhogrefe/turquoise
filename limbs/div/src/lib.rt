@@ -365,9 +365,7 @@ fn div_step(w: &mut [u64], d: &[u64], d1: u64, d0: u64, v: u64) -> u64
 /// Granlund's division of three limbs by two for each quotient limb, after Azurite's
 /// `schoolbookDivModLimbs`, by `b` of `n ≥ 2` limbs with its top bit set: the
 /// remainder is left in `a`'s low `n` limbs, the quotient's limbs above it, and the quotient's top
-/// limb, 0 or 1, is returned. Nothing is allocated. The top limb is a comparison with `a`'s top
-/// `n` limbs. Then, from the top down, `div_step` divides a window of `n + 1` limbs, whose top limb
-/// it leaves zero, and the quotient limb goes there.
+/// limb, 0 or 1, is returned. Nothing is allocated. `div_rows` does it, given the reciprocal.
 #[total]
 pub fn div_mod_in_place(a: &mut [u64], b: &[u64]) -> u64
     requires two { 2 ≤ length b.now }
@@ -381,10 +379,34 @@ pub fn div_mod_in_place(a: &mut [u64], b: &[u64]) -> u64
     ensures small { result ≤ 1 }
 {
     let n = b.len();
-    let m = a.len() - n;
     let d1 = b[n - 1];
     let d0 = b[n - 2];
     let v = reciprocal_3_by_2(d1, d0);
+    div_rows(a, b, d1, d0, v)
+}
+
+/// `div_mod_in_place`, given the divisor's top two limbs and their `reciprocal_3_by_2`. The top
+/// limb is a comparison with `a`'s top `n` limbs. Then, from the top down, `div_step` divides a
+/// window of `n + 1` limbs, whose top limb it leaves zero, and the quotient limb goes there.
+#[total]
+#[inline(always)]
+fn div_rows(a: &mut [u64], b: &[u64], d1: u64, d0: u64, v: u64) -> u64
+    requires two { 2 ≤ length b.now }
+    requires longer { length b.now ≤ length a.old }
+    requires top { 2 ^ 63 ≤ d1 }
+    requires d1_is { get_or b.now (length b.now - 1) 0 ≡ d1 }
+    requires d0_is { get_or b.now (length b.now - 2) 0 ≡ d0 }
+    requires below { (2 ^ 64 + v) * (d1 * 2 ^ 64 + d0) < 2 ^ 192 }
+    requires above { 2 ^ 192 ≤ (2 ^ 64 + v + 1) * (d1 * 2 ^ 64 + d0) }
+    ensures remainder { value (take (length b.now) a.new) ≡ value a.old % value b.now }
+    ensures quotient {
+        value (drop (length b.now) a.new) + 2 ^ (64 * (length a.old - length b.now)) * result ≡ value a.old / value b.now
+    }
+    ensures length { length a.new ≡ length a.old }
+    ensures small { result ≤ 1 }
+{
+    let n = b.len();
+    let m = a.len() - n;
     let (_, high) = a.split_at_mut(m);
     let top = if let Ordering::Less = limbs_cmp::cmp_same_length(high, b) {
         0
@@ -402,6 +424,61 @@ pub fn div_mod_in_place(a: &mut [u64], b: &[u64]) -> u64
         i = j;
     }
     top
+}
+
+/// **A division that leaves out what can't matter** (after the short division of Mulders 2000 and of
+/// Brent and Zimmermann, *Modern Computer Arithmetic*, §1.4 and §3.4; the rows, the bound and the test
+/// are derived here). With `B = 2^64`, `b` of `n` limbs with its top bit set, and a dividend
+/// `a = w·B^(n-2) + l` of which only `w` is given, `l` being anything below `B^(n-2)`: if the result is
+/// `true`, the quotient `⌊a / b⌋` is in `w` from limb 2 up, with its top limb returned, and the
+/// division is not exact.
+///
+/// The row of quotient limb `q_j` is `q_j·b·B^j`, and of that only what reaches `B^(n-2)` is
+/// subtracted: `q_j` times the top `j + 2` limbs of `b`. What a row leaves out is below `B^(n-1)`, so
+/// all of them together, at most `w.len()` rows, are below `w.len()·B^(n-1)`. If what is left at the
+/// end is above that, the remainder is positive, and it is below `b` since the shortened one
+/// is. Where a shortened remainder is too large for the next row, or the one at the end is too small,
+/// the result is `false`: for random operands, about once in `2^58` divisions.
+///
+/// Rows that `b` is too short for (`w` longer than `n + 1`) are whole ones, by `div_rows`, and of a `b`
+/// longer than `w` only the top `w.len() - 1` limbs are read.
+#[total]
+pub fn div_short_in_place(w: &mut [u64], b: &[u64]) -> (bool, u64)
+    requires two { 2 ≤ length b.now }
+    requires long { 3 ≤ length w.old }
+    requires top { 2 ^ 63 ≤ get_or b.now (length b.now - 1) 0 }
+    ensures decided {
+        result.0 ≡ true → (l : ℕ) → l < 2 ^ (64 * (length b.now - 2)) → specs.Within
+            (value w.old * 2 ^ (64 * (length b.now - 2)) + l)
+            (value (drop 2 w.new) + 2 ^ (64 * (length w.old - 2)) * result.1) (value b.now)
+    }
+    ensures length { length w.new ≡ length w.old }
+{
+    let n = b.len();
+    let len = w.len();
+    let c = if n < len - 1 { n } else { len - 1 };
+    let (_, d) = b.split_at(n - c);
+    let d1 = d[c - 1];
+    let d0 = d[c - 2];
+    prove! { (2 ^ 63 ≤ d1) × (c ≤ n) × (2 ≤ c) × (length d.now ≡ c) };
+    let v = reciprocal_3_by_2(d1, d0);
+    let (_, high) = w.split_at_mut(1);
+    let top = div_rows(high, d, d1, d0, v);
+    let mut i = c - 1;
+    while i > 0 {
+        let j = i - 1;
+        let u2 = w[j + 2];
+        let u1 = w[j + 1];
+        if u2 > d1 || (u2 == d1 && u1 >= d0) {
+            return (false, top);
+        }
+        let (window, _) = w.split_at_mut(j + 3);
+        let (_, dj) = d.split_at(c - 2 - j);
+        let q = div_step(window, dj, d1, d0, v);
+        window[j + 2] = q;
+        i = j;
+    }
+    (w[1] > len as u64, top)
 }
 
 /// The quotient and remainder of a number by one with at least two limbs and a nonzero top limb:

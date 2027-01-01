@@ -802,12 +802,70 @@ fn quotient_high(xs: &[u64], ys: &[u64], z: usize, k: usize) -> (bool, Vec<u64>)
     (false, a)
 }
 
+/// Up to this many limbs, of the divisor or the quotient, `quotient_short` beats dividing and conquering.
+const SHORT_ROWS_LIMIT: usize = 900;
+
+/// **The division with shortened rows**: `⌊x·2^(64z) / y⌋` by `limbs_div::div_short_in_place`, for a `y` of at
+/// least two limbs with its top bit set. The numerator's lowest `y.len() - 2` limbs, most of them
+/// zeros, aren't even formed. If the result is `true`, the quotient is the limbs from 2 up, and the
+/// division is inexact.
+#[total]
+#[inline(always)]
+fn quotient_short(xs: &[u64], ys: &[u64], z: usize) -> (bool, Vec<u64>)
+    requires two { 2 ≤ length ys.now }
+    requires y_top { 2 ^ 63 ≤ get_or ys.now (length ys.now - 1) 0 }
+    requires long { length ys.now < z + length xs.now }
+    requires z_small { z < 2 ^ 62 }
+    ensures decided {
+        result.0 ≡ true → (value (drop 2 result.1) ≡ value xs.now * 2 ^ (64 * z) / value ys.now)
+            × (eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0 ≡ false)
+    }
+    ensures inside { 2 ≤ length result.1 }
+{
+    let b = ys.len() - 2;
+    let (from, above) = if b <= z { (0, z - b) } else { (b - z, 0) };
+    let mut num = above_zeros(&xs[from..], above);
+    let (decided, top) = limbs_div::div_short_in_place(&mut num, ys);
+    num.push(top);
+    (decided, num)
+}
+
+/// `⌊x·2^(64z) / y⌋`, of at most `k` limbs, by a division that leaves something out, if one of them
+/// is likely to be the fastest and decides: `quotient_short`, or for long operands
+/// `quotient_high`. If the result is `true`, the quotient is the limbs from the index returned up,
+/// and the division is inexact.
+#[total]
+#[inline(always)]
+fn quotient_cut(xs: &[u64], ys: &[u64], z: usize, k: usize) -> (bool, Vec<u64>, usize)
+    requires y_top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    requires two { 2 ≤ length ys.now }
+    requires k_two { 2 ≤ k }
+    requires k_is { k + length ys.now ≡ z + length xs.now + 1 }
+    requires z_small { z < 2 ^ 62 }
+    ensures decided {
+        result.0 ≡ true → (value (drop result.2 result.1) ≡ value xs.now * 2 ^ (64 * z) / value ys.now)
+            × (eqb (value xs.now * 2 ^ (64 * z) % value ys.now) 0 ≡ false)
+    }
+    ensures inside { result.2 ≤ length result.1 }
+{
+    let n = ys.len();
+    let short = if k < n { k < SHORT_ROWS_LIMIT } else { n < SHORT_ROWS_LIMIT && k - n < 48 };
+    if short && ys[n - 1] >= 0x8000_0000_0000_0000 {
+        let (decided, a) = quotient_short(xs, ys, z);
+        (decided, a, 2)
+    } else if k < n {
+        let (decided, a) = quotient_high(xs, ys, z, k);
+        (decided, a, k)
+    } else {
+        (false, Vec::new(), 0)
+    }
+}
+
 /// **A quotient with a sticky bit**, for rounding `x·2^(64z) / y`: with `q = ⌊x·2^(64z) / y⌋`, the
 /// limbs of `q` above the lowest, and the lowest with its lowest bit set if the division left a
 /// remainder. That is `q` made odd when inexact, which rounds as the exact quotient does whenever
-/// at least two of its bits are dropped. When `q` has fewer limbs than `y`, as for a precision
-/// below the operands', `quotient_high` divides by as many top limbs of `y` as `q` has: the
-/// remainder is then nearly always above `q`, which decides. Otherwise `quotient_full`.
+/// at least two of its bits are dropped. `quotient_cut` leaves out what nearly never matters, and
+/// where that doesn't decide, as for an exact quotient, `quotient_full` divides.
 /// For a `y` with its top bit set the dividend's buffer is the only one: it is divided in place, and
 /// the limbs of `q` above the lowest are moved down to its start.
 #[total]
@@ -822,9 +880,9 @@ pub fn quotient_split(xs: &[u64], ys: &[u64], z: usize) -> (Vec<u64>, u64)
     }
 {
     let k = z + xs.len() - ys.len() + 1;
-    let (mut a, n, exact) = if k >= 2 && k < ys.len() {
-        let (decided, a) = quotient_high(xs, ys, z, k);
-        if decided { (a, k, false) } else { quotient_full(xs, ys, z) }
+    let (mut a, n, exact) = if k >= 2 && ys.len() >= 2 {
+        let (decided, a, s) = quotient_cut(xs, ys, z, k);
+        if decided { (a, s, false) } else { quotient_full(xs, ys, z) }
     } else {
         quotient_full(xs, ys, z)
     };
