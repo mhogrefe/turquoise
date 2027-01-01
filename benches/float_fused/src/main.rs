@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Runs `x + y·z` and `x − y·z` on `Float`s: hashes the results over special values, small numbers, random

@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Groups the public functions into operations: forms that differ only in taking arguments by value or by reference, in working in place,
 or in being given a precision and a rounding mode are one operation."""

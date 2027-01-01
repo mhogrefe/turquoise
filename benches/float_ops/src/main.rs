@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `Float` addition, multiplication, squaring and division side by side, ns to the nearest,

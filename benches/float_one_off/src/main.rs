@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! `ln (1 + x)` and `exp x − 1` of floats: hashes `ln_1_plus_x_prec_round_ref` and `exp_x_minus_1_prec_round_ref` in five rounding

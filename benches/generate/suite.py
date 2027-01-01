@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """The benchmark suite's operations: `suite()` gives `(group, name, Turquoise's expression, counterpart, functions covered)` for each, and `skipped()` the
 public functions that no operation covers, with the reason."""

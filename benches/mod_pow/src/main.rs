@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `Modulus::pow`, `Modulus::mul`, `Modulus::square` (each checked against the product reduced) and `Modulus::inverse` (checked by a product; once on the base, averaged over 16 bases, and on many new bases each inverted once; with a third argument, only the last, untimed, for a profiler) with an odd modulus of `n` limbs, and base, factors and

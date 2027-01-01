@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! What the programs of the benchmark suite share: the operands, the timing loop, and a hash of each result, which has to be the

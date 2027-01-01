@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 
 # Prepares a fresh x86-64 Debian or Ubuntu machine for Turquoise: installs what Rattle's bootstrap

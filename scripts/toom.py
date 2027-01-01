@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Toom-Cook point sets and interpolation sequences, derived and checked here with exact
 arithmetic (no other library's code is consulted).

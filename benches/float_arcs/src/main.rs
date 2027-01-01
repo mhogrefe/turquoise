@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! The inverse trigonometric functions of floats and rational numbers, in radians, in parts of a turn and in multiples of π: hashes the

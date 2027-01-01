@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Writes `benches/results/coverage.csv`: every public function of the library, and the operation that times it or why none does."""
 import csv, os

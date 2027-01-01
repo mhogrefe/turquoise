@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! The trigonometric functions of floats and rational numbers for parts of a turn and for multiples of π: hashes the `prec_round` forms in

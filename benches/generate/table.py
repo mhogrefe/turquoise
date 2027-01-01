@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """What the functions' types don't tell: which operands an operation gets, and how GMP or MPFR computes the same.
 

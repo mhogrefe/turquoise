@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `Modulus` and exact division. Each operand has its own loop, since only a check of it gives the preconditions.

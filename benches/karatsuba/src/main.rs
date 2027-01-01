@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Checks `limbs_product::mul` and `limbs_product::square` against schoolbook (`limbs_mul::mul`) on

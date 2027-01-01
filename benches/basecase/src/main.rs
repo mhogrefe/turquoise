@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `n` by `m` limb products, schoolbook: `limbs_mul::mul`, whose rows from 4 limbs on are the

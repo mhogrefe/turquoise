@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Times the suite: `run.py OUT.json SIZE... [--with NAME=PROGRAM] [--programs PREFIX] [--only NAMES]`.
 

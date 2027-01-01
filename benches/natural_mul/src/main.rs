@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `&x * &y` and `(&x).square()` on pseudo-random `Natural`s of `n` limbs each, for several

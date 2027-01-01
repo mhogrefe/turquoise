@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Powers `x^y` of floats, rationals and words, with exponents of each of those kinds and whole ones: hashes the `prec_round`

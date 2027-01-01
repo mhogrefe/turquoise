@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Logarithms and powers with base 2, 10 and others of floats, the same of `1 + x`, and powers less 1: hashes the

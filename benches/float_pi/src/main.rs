@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! `π` as a float: hashes `pi_prec_round` in five rounding modes at every precision up to 1,500 and at some up to

@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Fused products of floats and a rational number, `x ± y·q` and `x·y ± z·q`: hashes them in five rounding modes, for comparison

@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Writes `benches/results/` from what `run.py` measured: `results.py FORMS.json MAIN.json...`."""
 import csv, json, math, os, sys

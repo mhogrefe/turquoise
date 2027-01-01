@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! The small helpers of `Float`: hashes the results of `ulp`, `increment`, `decrement`, `max`, `min`, powers of 2

@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Writes the programs of the benchmark suite: `benches/suite/*` in Rattle's Rust dialect, and `benches/suite/peers/src/main.rs`, which calls GMP and
 MPFR as black boxes through their documented functions."""
@@ -8,7 +8,7 @@ from suite import forms, suite
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SUITE = os.path.join(os.path.dirname(HERE), "suite")
-HEAD = "// Copyright 2026 Mikhail Hogrefe\n// SPDX-License-Identifier: Apache-2.0\n\n// Written by benches/generate/gen.py.\n\n"
+HEAD = "// Copyright 2027 Mikhail Hogrefe\n// SPDX-License-Identifier: Apache-2.0\n\n// Written by benches/generate/gen.py.\n\n"
 DEPS = ["//base", "//benches/suite/common", "//benches/suite/guards", "//big_exponent_float", "//float", "//integer", "//natural", "//rational", "@rattle//library/std"]
 
 
@@ -124,7 +124,7 @@ def modular():
 
 
 def build(g, deps):
-    write(f"{SUITE}/{g}/BUILD.bazel", "# Copyright 2026 Mikhail Hogrefe\n# SPDX-License-Identifier: Apache-2.0\n\nload(\"@rattle//bazel:rules.bzl\", \"rattle_binary\")\n\n"
+    write(f"{SUITE}/{g}/BUILD.bazel", "# Copyright 2027 Mikhail Hogrefe\n# SPDX-License-Identifier: Apache-2.0\n\nload(\"@rattle//bazel:rules.bzl\", \"rattle_binary\")\n\n"
           f"# Part of the benchmark suite; see benches/README.md.\nrattle_binary(\n    name = \"{g}\",\n    o3 = True,\n    deps = [\n" + "".join(f"        \"{d}\",\n" for d in deps) + "    ],\n)\n")
     write(f"{SUITE}/{g}/proofs/Lib.antt", open(f"{SUITE}/common/proofs/Lib.antt").read())
 

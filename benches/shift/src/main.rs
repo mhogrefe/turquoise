@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Times `limbs_shift::shr` of an `n`-limb number by `64k` bits (whole limbs) and by `64k + 7`,

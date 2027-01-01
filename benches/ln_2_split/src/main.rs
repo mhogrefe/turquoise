@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! Hashes `⌊2^w · ln 2⌋` for many `w`, and times it, from `natural::splitting::ln_2_split` and one division. The hash is

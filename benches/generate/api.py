@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Reads the public functions of Turquoise's crates from their sources: `functions()` gives one entry for each, with the types and names of
 its parameters. Macro-made functions are not seen."""

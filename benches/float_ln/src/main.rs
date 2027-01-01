@@ -1,4 +1,4 @@
-// Copyright 2026 Mikhail Hogrefe
+// Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
 //! The natural logarithm of floats: hashes `ln_prec_round_ref` in five rounding modes, for comparison with other libraries:

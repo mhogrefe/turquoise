@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Writes limbs/asm/proofs/AddMul1.antt and SubMul1.antt, the proofs that the machine code of `add_mul_1`
 and `sub_mul_1` meets its contract. The two differ in chain B and in the arithmetic of a limb: the
@@ -27,7 +27,7 @@ def at(base, k):
     return base if k == 0 else f"{base} + {k}"
 
 
-HEADER = r'''-- Copyright 2026 Mikhail Hogrefe
+HEADER = r'''-- Copyright 2027 Mikhail Hogrefe
 -- SPDX-License-Identifier: Apache-2.0
 
 -- `add_mul_1`'s code meets its contract. Written by scripts/asm_add_mul_1.py: edit that, not this.

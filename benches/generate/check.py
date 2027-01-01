@@ -1,4 +1,4 @@
-# Copyright 2026 Mikhail Hogrefe
+# Copyright 2027 Mikhail Hogrefe
 # SPDX-License-Identifier: Apache-2.0
 """Compares the hashes of the suite's results: `check.py OUT...` with one library's output in each file, or a directory for several files."""
 import glob, os, sys
