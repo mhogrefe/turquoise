@@ -1,0 +1,290 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Whole powers by repeated squaring over words.
+//!
+//! If 128 or 256 bits are enough, they are one or two `u128`s, whose top bit is set. Otherwise the words are in two buffers on the stack. After every product the lowest words go, if there are more than `room`. Nothing is shifted: a number of `room` words has at least
+//! `64 (room − 1) + 1` bits, and the error is counted for that many (`lemmas/PowNear.antt`).
+
+use natural::Natural;
+
+use crate::product_four_words::{mul_halves, mul_to_eight_words};
+
+ghost { from Rattle.float.specs.AgmRational use value as fraction };
+ghost { from Rattle.float.specs.Pow use Under };
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from RattleIntegers.Integer use negsuc, pos };
+ghost { from native.List use drop, take };
+ghost { from std.Bool use cond };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_field };
+ghost { from reals.Field.CompleteField use rat, 𝟘, ◌≤◌ as ◌≤ᵣ◌ };
+ghost { from reals.Field.Size use ◌^◌ as ◌^ᵣ◌ };
+
+/// The most words that are kept.
+pub(crate) const WORDS: usize = 20;
+
+/// `m = m · f`, or `m²` if `square`, without the lowest words if it has more than `m` has room for. `m` has `len` words before. How many
+/// it has after, and how many went.
+#[total]
+#[inline(always)]
+fn times(m: &mut [u64], len: usize, p: &mut [u64], f: &[u64], square: bool) -> (usize, usize)
+    requires used { (1 ≤ len) × (len ≤ length m.old) }
+    requires used_f { (1 ≤ length f.now) × (length f.now ≤ length m.old) }
+    requires space { 2 * length m.old ≤ length p.old }
+    requires small { length p.old ≤ 1024 }
+    requires below { value m.old < 2 ^ (64 * len) }
+    requires top { 2 ^ (64 * (len - 1)) ≤ value m.old }
+    requires top_f { 2 ^ (64 * (length f.now - 1)) ≤ value f.now }
+    ensures value { value m.new ≡ value m.old * cond square (value m.old) (value f.now) / 2 ^ (64 * result.1) }
+    ensures used { (1 ≤ result.0) × (result.0 ≤ length m.old) }
+    ensures below { value m.new < 2 ^ (64 * result.0) }
+    ensures top { 2 ^ (64 * (result.0 - 1)) ≤ value m.new }
+    ensures full { (result.1 ≡ 0) ⊎ (result.0 ≡ length m.old) }
+    ensures few { result.1 ≤ 1024 }
+    ensures length { length m.new ≡ length m.old }
+    ensures length_p { length p.new ≡ length p.old }
+{
+    let room = m.len();
+    let other = if square { len } else { f.len() };
+    let all = len + other;
+    let q = &mut p[..all];
+    if square {
+        limbs_mul::square_into(q, &m[..len]);
+    } else {
+        limbs_mul::mul_into(q, &m[..len], f);
+    }
+    let all = if q[all - 1] == 0 { all - 1 } else { all };
+    let gone = if all > room { all - room } else { 0 };
+    prove! {
+        (value (take (all - gone) (drop gone q.old)) ≡ value m.old * cond square (value m.old) (value f.now) / 2 ^ (64 * gone))
+            × (value m.old * cond square (value m.old) (value f.now) / 2 ^ (64 * gone) < 2 ^ (64 * (all - gone)))
+            × (2 ^ (64 * (all - gone - 1)) ≤ value m.old * cond square (value m.old) (value f.now) / 2 ^ (64 * gone)) × (gone < all)
+    };
+    limbs_product::copy_into(m, &q[gone..all]);
+    (all - gone, gone)
+}
+
+/// `(f 2^scale)^a` as `m 2^e`, where `m` has `room` words at most.
+#[total]
+fn powered<level l>(f: &[u64], scale: i128, a: u64, room: usize) -> (Natural, i128)
+    where l >= 1, logic l
+    requires room { (2 ≤ room) × (room ≤ 20) }
+    requires used { (1 ≤ length f.now) × (length f.now ≤ room) }
+    requires top { 2 ^ (64 * (length f.now - 1)) ≤ value f.now }
+    requires scale_small { (negsuc (2 ^ 59) <ℤ scale) × (scale <ℤ pos (2 ^ 59)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    ensures under {
+        (X : ℝ) → 𝟘 ≤ᵣ X → Under (2 ^ (64 * (room - 1) + 1)) 2 X (value f.now) scale → Under (2 ^ (64 * (room - 1) + 1)) (4 * a) (X ^ᵣ a) result.0 result.1
+    }
+    ensures some { 1 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    let mut kept = [0u64; WORDS];
+    let m = &mut kept[..room];
+    let mut product = [0u64; 2 * WORDS];
+    limbs_product::copy_into(m, f);
+    let mut len = f.len();
+    let mut e = scale;
+    let mut i = 63 - a.leading_zeros();
+    while i > 0 {
+        i -= 1;
+        let (n, gone) = times(m, len, &mut product, f, true);
+        len = n;
+        e = e + e + 64 * gone as i128;
+        if (a >> i) % 2 == 1 {
+            let (n, gone) = times(m, len, &mut product, f, false);
+            len = n;
+            e = e + scale + 64 * gone as i128;
+        }
+    }
+    (Natural::from_owned_limbs_asc(m[..len].to_vec()), e)
+}
+
+/// The same for a number.
+#[total]
+#[inline(always)]
+fn powered_number<level l>(f: &Natural, scale: i128, a: u64, room: usize) -> (Natural, i128)
+    where l >= 1, logic l
+    requires room { (2 ≤ room) × (room ≤ 20) }
+    requires some { 1 ≤ f.now }
+    requires fits { f.now < 2 ^ (64 * room) }
+    requires scale_small { (negsuc (2 ^ 59) <ℤ scale) × (scale <ℤ pos (2 ^ 59)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    ensures under {
+        (X : ℝ) → 𝟘 ≤ᵣ X → Under (2 ^ (64 * (room - 1) + 1)) 2 X f.now scale → Under (2 ^ (64 * (room - 1) + 1)) (4 * a) (X ^ᵣ a) result.0 result.1
+    }
+    ensures some { 1 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    match f {
+        Natural::Small(x) => powered(core::slice::from_ref(x), scale, a, room),
+        Natural::Large { limbs, .. } => powered(limbs, scale, a, room),
+    }
+}
+
+// ---- two words
+/// The first 128 bits of `x · y`, and how many bits go.
+#[total]
+#[inline(always)]
+fn leading_product(x: u128, y: u128) -> (u128, u64)
+    requires x_top { 2 ^ 127 ≤ x }
+    requires y_top { 2 ^ 127 ≤ y }
+    ensures value { result.0 ≡ x * y / 2 ^ result.1 }
+    ensures top { 2 ^ 127 ≤ result.0 }
+    ensures few { result.1 ≤ 128 }
+{
+    let (h, l) = mul_halves(x, y);
+    if h >> 127 != 0 { (h, 128) } else { ((h << 1) + (l >> 127), 127) }
+}
+
+/// `(f 2^scale)^a` as `m 2^e` for an `m` of 128 bits.
+#[total]
+fn powered_two<level l>(f: u128, scale: i128, a: u64) -> (u128, i128)
+    where l >= 1, logic l
+    requires top { 2 ^ 127 ≤ f }
+    requires scale_small { (negsuc (2 ^ 59) <ℤ scale) × (scale <ℤ pos (2 ^ 59)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    ensures under { (X : ℝ) → 𝟘 ≤ᵣ X → Under (2 ^ 128) 2 X f scale → Under (2 ^ 128) (4 * a) (X ^ᵣ a) result.0 result.1 }
+    ensures top { 2 ^ 127 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    let mut m = f;
+    let mut e = scale;
+    let mut i = 63 - a.leading_zeros();
+    while i > 0 {
+        i -= 1;
+        let (q, gone) = leading_product(m, m);
+        m = q;
+        e = e + e + gone as i128;
+        if (a >> i) % 2 == 1 {
+            let (q, gone) = leading_product(m, f);
+            m = q;
+            e = e + scale + gone as i128;
+        }
+    }
+    (m, e)
+}
+
+// ---- four words
+/// The first 256 bits of `x · y`, and how many bits go.
+#[total]
+#[inline(always)]
+fn leading_product_four(xh: u128, xl: u128, yh: u128, yl: u128, square: bool) -> (u128, u128, u64)
+    requires { square ≡ true → (xh ≡ yh) × (xl ≡ yl) }
+    requires x_top { 2 ^ 127 ≤ xh }
+    requires y_top { 2 ^ 127 ≤ yh }
+    ensures value { result.0 * 2 ^ 128 + result.1 ≡ (xh * 2 ^ 128 + xl) * (yh * 2 ^ 128 + yl) / 2 ^ result.2 }
+    ensures top { 2 ^ 127 ≤ result.0 }
+    ensures few { result.2 ≤ 256 }
+{
+    let (h, l, m, _) = mul_to_eight_words(xh, xl, yh, yl, square);
+    if h >> 127 != 0 { (h, l, 256) } else { ((h << 1) + (l >> 127), (l << 1) + (m >> 127), 255) }
+}
+
+/// `((fh 2^128 + fl) 2^scale)^a` as `m 2^e` for an `m` of 256 bits, in halves.
+#[total]
+fn powered_four<level l>(fh: u128, fl: u128, scale: i128, a: u64) -> (u128, u128, i128)
+    where l >= 1, logic l
+    requires top { 2 ^ 127 ≤ fh }
+    requires scale_small { (negsuc (2 ^ 59) <ℤ scale) × (scale <ℤ pos (2 ^ 59)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    ensures under {
+        (X : ℝ) → 𝟘 ≤ᵣ X → Under (2 ^ 256) 2 X (fh * 2 ^ 128 + fl) scale → Under (2 ^ 256) (4 * a) (X ^ᵣ a) (result.0 * 2 ^ 128 + result.1) result.2
+    }
+    ensures top { 2 ^ 127 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.2) × (result.2 <ℤ pos (2 ^ 94)) }
+{
+    let mut mh = fh;
+    let mut ml = fl;
+    let mut e = scale;
+    let mut i = 63 - a.leading_zeros();
+    while i > 0 {
+        i -= 1;
+        let (h, l, gone) = leading_product_four(mh, ml, mh, ml, true);
+        mh = h;
+        ml = l;
+        e = e + e + gone as i128;
+        if (a >> i) % 2 == 1 {
+            let (h, l, gone) = leading_product_four(mh, ml, fh, fl, false);
+            mh = h;
+            ml = l;
+            e = e + scale + gone as i128;
+        }
+    }
+    (mh, ml, e)
+}
+
+/// `(f 2^scale)^a` as `m 2^e` for an `m` of 256 bits, if `four`, or 128, of which `f` has no more.
+#[total]
+#[inline(always)]
+fn powered_short<level l>(f: &Natural, scale: i128, a: u64, four: bool) -> (Natural, i128)
+    where l >= 1, logic l
+    requires some { 1 ≤ f.now }
+    requires fits { f.now < 2 ^ cond four 256 128 }
+    requires scale_small { (negsuc (2 ^ 58 + 2 ^ 57) <ℤ scale) × (scale <ℤ pos (2 ^ 58 + 2 ^ 57)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    ensures under { (X : ℝ) → 𝟘 ≤ᵣ X → Under (2 ^ cond four 256 128) 2 X f.now scale → Under (2 ^ cond four 256 128) (4 * a) (X ^ᵣ a) result.0 result.1 }
+    ensures some { 1 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    if four {
+        let z = 256 - f.significant_bits() as u64;
+        let (fh, fl) = (f << z).high_four_words();
+        prove! { (fh * 2 ^ 128 + fl ≡ f.now * 2 ^ z) × (2 ^ 127 ≤ fh) };
+        let (mh, ml, e) = powered_four(fh, fl, scale - z as i128, a);
+        return (Natural::from_high_words(mh, ml, true), e);
+    }
+    let low = f.low_u128().0;
+    let z = low.leading_zeros();
+    let (m, e) = powered_two(low << z, scale - z as i128, a);
+    (Natural::from(m), e)
+}
+
+/// `((n / d) 2^u)^a` as `m 2^e` for an `m` of 256 bits, if `four`, or 128.
+#[total]
+pub(crate) fn power_in_registers<level l>(n: &Natural, d: &Natural, u: i128, a: u64, four: bool) -> (Natural, i128)
+    where l >= 1, logic l
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    ensures under { Under (2 ^ cond four 256 128) (4 * a) (rat (fraction n.now d.now u) ^ᵣ a) result.0 result.1 }
+    ensures some { 1 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    let len = if four { 256 } else { 128 };
+    if d.significant_bits() == 1 && n.significant_bits() <= len as u128 {
+        return powered_short(n, u, a, four);
+    }
+    let (f, scale) = crate::pow_near::lead(n, d, u, len);
+    powered_short(&f, scale, a, four)
+}
+
+// ---- up to 20 words
+/// `((n / d) 2^u)^a` as `m 2^e`, where `m` has `room` words at most.
+#[total]
+pub(crate) fn power_in_words<level l>(n: &Natural, d: &Natural, u: i128, a: u64, room: usize) -> (Natural, i128)
+    where l >= 1, logic l
+    requires room { (2 ≤ room) × (room ≤ 20) }
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    ensures under { Under (2 ^ (64 * (room - 1) + 1)) (4 * a) (rat (fraction n.now d.now u) ^ᵣ a) result.0 result.1 }
+    ensures some { 1 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    if d.significant_bits() == 1 && n.significant_bits() <= 64 * room as u128 {
+        return powered_number(n, u, a, room);
+    }
+    let (f, scale) = crate::pow_near::lead(n, d, u, 64 * room as u64);
+    powered_number(&f, scale, a, room)
+}

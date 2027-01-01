@@ -4,7 +4,7 @@
 //! The approximations that powers `x^y` are rounded from (`pow_core.rt`), for `x = (n / d) 2^u` and `y = a / b`, both positive.
 //!
 //! * `by_squaring`, for a whole `y` below `2^32`: repeated squaring that keeps the leading bits. What each step drops makes the result
-//!   too small, by less than `4 y` parts in `2^len` in the end.
+//!   too small, by less than `4 y` parts in `2^len` in the end. Up to 20 words it works in two buffers (`pow_words.rt`).
 //!
 //! * `power_near`, for any `y`: `x^y = 2^(±k) exp r` with `r = ±(y |ln x| − k ln 2)` between 0 and 3/4. `|ln x|` comes from `ln_near`
 //!   (`ln.rt`), with as many more bits as `y |ln x|` has before its point, and what `exp_fixed` does after its own reduction gives `exp r`.
@@ -19,6 +19,7 @@ use crate::exp_fixed::{exp_small, turns};
 use crate::exp_x_minus_1::cut;
 use crate::ln::{Shape, ln_near};
 use crate::log_base::ln_base_near;
+use crate::pow_words::{WORDS, power_in_registers, power_in_words};
 use crate::ziv::{TOO_MANY_BITS, out_of_memory};
 
 ghost { from Rattle.big_exponent_float.specs.Value use pow2 };
@@ -36,7 +37,7 @@ ghost { from reals.Field.Size use ◌^◌ as ◌^ᵣ◌ };
 
 /// The first `len` bits of `x`, or `x` if it is a short whole number.
 #[total]
-fn lead(n: &Natural, d: &Natural, u: i128, len: u64) -> (Natural, i128)
+pub(crate) fn lead(n: &Natural, d: &Natural, u: i128, len: u64) -> (Natural, i128)
     requires num_pos { 0 < n.now }
     requires den_pos { 0 < d.now }
     requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
@@ -45,13 +46,34 @@ fn lead(n: &Natural, d: &Natural, u: i128, len: u64) -> (Natural, i128)
     ensures under { Under (2 ^ len) 2 (rat (value n.now d.now u)) result.0 result.1 }
     ensures some { 1 ≤ result.0 }
     ensures short { result.0 < 2 ^ len }
-    ensures small { (negsuc (2 ^ 59) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 59)) }
+    ensures small { (negsuc (2 ^ 58 + 2 ^ 57) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 58 + 2 ^ 57)) }
 {
     if d.significant_bits() == 1 && n.significant_bits() <= len as u128 {
         return (n.clone(), u);
     }
     let s = len as i128 - binade(n, d);
     (leading(n, d, s), u - s)
+}
+
+/// `m / 2^k` and `k`, for the `k` that leaves `len` bits, or 0 if `m` is shorter.
+#[total]
+#[inline(always)]
+fn shortened(m: Natural, len: u64) -> (Natural, u128)
+    requires some { 1 ≤ m }
+    requires len_low { 1 ≤ len }
+    requires length { m < 2 ^ len * 2 ^ len }
+    ensures value { result.0 ≡ m / 2 ^ result.1 }
+    ensures short { result.0 < 2 ^ len }
+    ensures full { (result.1 ≡ 0) ⊎ (2 ^ len ≤ 2 * result.0) }
+    ensures few { result.1 ≤ len }
+{
+    let bits = m.significant_bits();
+    if bits <= len as u128 {
+        return (m, 0);
+    }
+    let k = bits - len as u128;
+    prove! { (m / 2 ^ k < 2 ^ len) × (2 ^ len ≤ 2 * (m / 2 ^ k)) × (k ≤ len) };
+    (m >> k, k)
 }
 
 /// `x^a`, as `m 2^e`.
@@ -74,25 +96,52 @@ fn by_squaring(n: &Natural, d: &Natural, u: i128, a: u64, len: u64) -> (Natural,
     let mut e = scale;
     while i > 0 {
         i -= 1;
-        m = (&m).square();
-        e = e + e;
+        // The square is cut before it is multiplied, so that no factor is longer than `len`.
+        let (square, k) = shortened((&m).square(), len);
+        m = square;
+        e = e + e + k as i128;
         if (a >> i) % 2 == 1 {
-            m = &m * &first;
-            e = e + scale;
-        }
-        let bits = m.significant_bits();
-        if bits > len as u128 {
-            let k = bits - len as u128;
-            m = m >> k;
-            e = e + k as i128;
+            let (product, k) = shortened(&m * &first, len);
+            m = product;
+            e = e + scale + k as i128;
         }
     }
     (m, e)
 }
 
+/// `x^a` as `m 2^e`, close enough to be taken to `w` bits: it may be off by `2^31` units there, so 28 bits fewer than that seems to need
+/// are enough, and how many words there are matters for short numbers.
+#[total]
+fn whole_power<level l>(n: &Natural, d: &Natural, u: i128, a: u64, w: u64) -> (Natural, i128)
+    where l >= 1, logic l
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
+    requires some_exponent { 1 ≤ a }
+    requires a_small { a < 2 ^ 32 }
+    requires w_low { 1 ≤ w }
+    requires w_high { w < 2 ^ 54 }
+    ensures under {
+        (len : ℕ) × (Under (2 ^ len) (4 * a) (rat (value n.now d.now u) ^ᵣ a) result.0 result.1) × (4 * a * 2 ^ (w + 1) ≤ 2 ^ len * 2 ^ 28) × (16 * a ≤ 2 ^ len)
+    }
+    ensures some { 1 ≤ result.0 }
+    ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
+{
+    let turns = (64 - a.leading_zeros()) as u64;
+    if w + turns <= 281 {
+        return power_in_registers(n, d, u, a, w + turns > 153);
+    }
+    let room = (w + turns + 37) / 64 + 1;
+    if w >= 64 && room <= WORDS as u64 {
+        return power_in_words(n, d, u, a, room as usize);
+    }
+    by_squaring(n, d, u, a, w + turns + 3)
+}
+
 /// `x^a` for a whole `a`.
 #[total]
-pub(crate) fn whole_power_near(n: &Natural, d: &Natural, u: i128, a: u64, w: u64) -> (Natural, i128)
+pub(crate) fn whole_power_near<level l>(n: &Natural, d: &Natural, u: i128, a: u64, w: u64) -> (Natural, i128)
+    where l >= 1, logic l
     requires num_pos { 0 < n.now }
     requires den_pos { 0 < d.now }
     requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
@@ -103,8 +152,7 @@ pub(crate) fn whole_power_near(n: &Natural, d: &Natural, u: i128, a: u64, w: u64
     ensures near { Taken (raised n.now d.now u a 1) result.1 w result.0 }
     ensures small { (negsuc (2 ^ 96) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 96)) }
 {
-    let len = w + (64 - a.leading_zeros()) as u64 + 3;
-    let (m, e) = by_squaring(n, d, u, a, len);
+    let (m, e) = whole_power(n, d, u, a, w);
     let bits = m.significant_bits();
     if bits >= TOO_MANY_BITS {
         out_of_memory();
