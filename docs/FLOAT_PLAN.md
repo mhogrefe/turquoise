@@ -1,6 +1,6 @@
 # Plan: binary floating point
 
-Status: milestone 2 under way, 2026-12-25. Crates `big_exponent_float` and `float` have:
+Status, 2026-12-25 (milestone 2; what came later is below). Crates `float_core` (then called `big_exponent_float`) and `float` have:
 
 - the representation, the model and value, the special values, classification, negation and
   absolute value;
@@ -44,7 +44,7 @@ and the overflow and underflow rules, and Malachite's results are compared as a 
 | Real-valued results | square root now, the elementary functions later: the same `LiftsVal`, with `R` the Dedekind reals (`reals.Dedekind`). For square root, `RoundsVal` follows from integer facts: the floor of the scaled root, exactness and the midpoint test (Azurite's `roundFromFloor`). | No second shape of contract: Rattle's own IEEE semantics also rounds reals by a relation (`RattleFloats.Rounds`). |
 | `Float` | Azurite's `AzFloat` layering of specifications, with its overflow and underflow rules (Malachite's documented ones). `fit_range r p mode zero_sign` is Azurite's `fitRange`, a function on the model: an exponent above `2^30 − 1` gives `±∞` (Nearest, Up, and Ceiling or Floor toward the sign) or `±` the largest finite value of precision `p`; below `−(2^30 − 1)`, in a directed mode the smallest positive value (away from zero) or `±0`, and in Nearest the smallest positive value when `|r| > 2^(−2^30 − 1)`, or `= 2^(−2^30 − 1)` with the tag showing `|r|` below the exact magnitude, else `±0`; the tag is adjusted to match; an exact zero gets `zero_sign`. Each `Float` operation's contract is the big-float lift passed through it, as in Azurite's `addPrecRound_eq`: `LiftsValF2 f zs a b p mode result = (r : BigFloat × Ordering) × LiftsVal2 f (to_big a) (to_big b) p mode r × (result ≡ fit_range r p mode (zs a b mode))`, with Azurite's sign rules for exact zeros (`addZeroSign`: `−0` only for `(−0) + (−0)`, or for an exact cancellation in Floor; `x.signBit == y.signBit` for products). Azurite's `clampReal` (the same rules stated on the value) follows as a lemma: `clamp` and `to_val-fit` (`float/specs/Clamp.antt`, `float/lemmas/Clamp.antt`). | The overflow and underflow behaviour is part of every `Float` contract, in one place, and the big-float proofs carry over unchanged. |
 | `Exact` | a precondition, as elsewhere in Turquoise | Malachite panics on an inexact `Exact`; here the caller proves exactness, so nothing checks it. |
-| Layering | two crates, `float` and `big_exponent_float` (decided 2026-12-26), over a limb-level core in `limbs/float` that rounds and combines aligned significands and returns the new significand, a small exponent adjustment and the `Ordering`; `Float` keeps its exponent in an `i64` (decided 2026-12-26: fewer overflow checks inside an operation) and checks the range, `BigExponentFloat` keeps an `Integer` | Azurite builds `AzFloat` on `AzBigExpFloat`, so every `AzFloat` operation does `Integer` exponent arithmetic; with word exponents `Float` avoids that, and both types share every proof about significands. The core never sees an exponent, only gaps clamped to a word (a gap past `p + 2` is the far case of addition whatever its size). |
+| Layering | `float_core`, which has `CoreFloat` (called `big_exponent_float` until 2027-01-01), then `float`, then `big_exponent_float`, whose numbers are `Float`s except where the exponent is out of range; all over a limb-level core in `limbs/float` that rounds and combines aligned significands and returns the new significand, a small exponent adjustment and the `Ordering`; `Float` keeps its exponent in an `i64` (decided 2026-12-26: fewer overflow checks inside an operation) and checks the range, `BigExponentFloat` keeps an `Integer` | Azurite builds `AzFloat` on `AzBigExpFloat`, so every `AzFloat` operation does `Integer` exponent arithmetic; with word exponents `Float` avoids that, and both types share every proof about significands. The core never sees an exponent, only gaps clamped to a word (a gap past `p + 2` is the far case of addition whatever its size). |
 | Precision 0 | not a value: operations take `p ≥ 1` as a precondition | Azurite's `liftVal` takes `[NeZero p]`, and its operations give `NaN` at precision 0 outside the specification; a precondition matches the helpers and removes a case from every proof. |
 
 ## Milestones
@@ -181,7 +181,7 @@ Next, in order:
    (ALGORITHMS, `from_float_prec_round`): ahead for one-limb inputs to one word, 5–8 ns behind
    for longer ones, 2.3× behind at 256 limbs to 8199 bits and 15% behind at 1024. `Float`'s
    conversions from naturals, integers and floats have word-exponent paths (2026-12-26):
-   `BigExponentFloat::magnitude_parts` and `prec_round_parts` return the significand, a carry
+   `CoreFloat::magnitude_parts` and `prec_round_parts` return the significand, a carry
    flag and the ordering, with contracts that hold for every exponent (or name the bit length as
    a `u128`), so `Float` keeps an `i64` and calls `fit_range` only out of range. One limb to 53
    bits: 26 ns to 15 from a natural, 42 to 13 from a float. `BigExponentFloat`'s own conversions
@@ -264,7 +264,7 @@ Next, in order:
    and the traits `Sqrt` and `SqrtAssign`. A new crate, `limbs/sqrt`, takes integer roots in place
    on limbs, and `natural`'s roots go through it too. The spec is over ℝ, with `reals`' `sqrt`; a
    trait's claim about it is in `Type 1`, so the traits have a level. What rounds is not the root
-   but an integer cell around it (`big_exponent_float/lemmas/Cell.antt`), which any function with a
+   but an integer cell around it (`float_core/lemmas/Cell.antt`), which any function with a
    floor and a sticky bit can use. The same results as Malachite on 252,630 roots
    (`benches/float_sqrt`).
 13. **Done 2026-12-27**: the reciprocal square root (the rest of step 7),
@@ -297,7 +297,7 @@ Next, in order:
    at the least precision that holds the value, as in Malachite; `from_f64_prec_round` rounds; and
    `to_f64_round` rounds once to what an `f64` holds at that size, subnormal values, overflow and
    underflow included, and returns how the result compares. The contract is `RoundsIeee`
-   (`big_exponent_float/specs/Ieee.antt`): the rounding of the value to the format's set of numbers,
+   (`float_core/specs/Ieee.antt`): the rounding of the value to the format's set of numbers,
    as the `f64` of Rattle's own IEEE model that has it. `ieee-unique` proves that it has one
    answer, and `ieee-back` that every `f64` but NaN comes back from `Float` as it was, in every mode
    and with the sign of a zero. The same results as Malachite on 40,050 bit patterns and 60,005
@@ -306,7 +306,7 @@ Next, in order:
 18. **Done 2026-12-27**: decimal input, for both float types. `from_decimal_string_prec_round` rounds
    the number in a text once, to any precision and in any mode; `from_decimal_string` and `FromStr`
    follow Malachite's rules for the precision (`0.1#53`, or by the number of digits). What a text
-   denotes is Rattle's own grammar of an `f64`'s text (`big_exponent_float/specs/Decimal.antt`), and
+   denotes is Rattle's own grammar of an `f64`'s text (`float_core/specs/Decimal.antt`), and
    `None` means that it denotes nothing. The same results as Malachite on 60,000 texts and as MPFR
    on 160,000 in five modes, ties and the ends of the range among them (`benches/float_dec`).
    An exponent beyond an `i64` is read, where Malachite gives `None`.
@@ -315,7 +315,7 @@ Next, in order:
    correctly rounded, a tie to the even digit, zeros at the end kept (`0.10000000000000001`,
    `1.0000000000000000`); `{:#}` and `to_decimal_string_with_precision` add the precision
    (`0.10000000000000001#53`), as Malachite's `ComparableFloat` does. The text is Malachite's on
-   60,008 floats. The contract is `Digits` in `big_exponent_float/specs/Rounded.antt`.
+   60,008 floats. The contract is `Digits` in `float_core/specs/Rounded.antt`.
    `to_shortest_string` instead writes the shortest decimal that rounds to the float, the nearest of
    several, and the greater on a tie (`IsShortest` in `specs/Shortest.antt`): Rust's digits for an
    `f64` at 53 bits. Azurite's differs at ties, which go to even. `decimal-round-trip` and
@@ -683,7 +683,7 @@ order:
   0.94×), since its last step no longer forms the remainder (`limbs_sqrt::root_split`) and a root of two
   limbs in registers ends the recursion.
 - **A rational number to a float**, and sums, products and quotients of a float and a rational number, take the
-  quotient's division since 2027-01-01 (`BigExponentFloat::ratio_sticky`): the conversion is at 0.73× to 0.94× to 16384 bits, and a
+  quotient's division since 2027-01-01 (`CoreFloat::ratio_sticky`): the conversion is at 0.73× to 0.94× to 16384 bits, and a
   sum with a rational number ahead to 256 bits and 1.14× to 1.4× above.
 - **Roots and reciprocal roots of rational numbers** take the leading bits of the quotient first (2027-01-01): 0.69× to 1.03× and
   0.56× to 0.67× from 53 to 4096 bits.

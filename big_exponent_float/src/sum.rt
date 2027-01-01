@@ -1,0 +1,174 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Ratios and sums of ratios, times a power of 2 of any size, rounded once: the far paths of the arithmetic functions end here.
+//! The method is that of `float/src/add_rational.rt`, with `Integer` exponents.
+
+use core::cmp::Ordering;
+
+use base::conversion::CheckedFrom;
+use base::rounding::RoundingMode;
+use float::ziv::{out_of_memory, TOO_MANY_BITS};
+use float_core::CoreFloat;
+use integer::Integer;
+use natural::Natural;
+
+use crate::BigExponentFloat;
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from Rattle.float_core.specs.Value use pow2, signed };
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { use Rattle.float.specs.Lemmas.Beside as RationalLemmas };
+ghost { from Rattle.float.specs.Add use combine };
+ghost { from Rattle.rational.specs.Value use signed_fraction };
+ghost { from RattleIntegers.Integer use negsuc, pos, ◌-ℤ◌ };
+ghost { from native.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌<◌ as ◌<ℚ◌ };
+ghost { use native.Rat as Q };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Bool use Bool };
+ghost { from std.Option use some };
+
+/// `±(n / d) · 2^u`, rounded to `prec` bits by `rm`. `n / d` need not be in lowest terms.
+pub(crate) fn round_ratio<level l>(sign: bool, n: &Natural, d: &Natural, u: Integer, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires exact { BigConvert.allows_float prec rm (some (fin (rat (signed_fraction sign n.now d.now *ℚ pow2 u)))) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (rat (signed_fraction sign n.now d.now *ℚ pow2 u)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec as u128 >= TOO_MANY_BITS || n.significant_bits() >= TOO_MANY_BITS || d.significant_bits() >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    let (e, m, o) = CoreFloat::ratio_parts(sign, n, d, prec, rm);
+    (BigExponentFloat::from_parts(sign, Integer::from(e) + u, prec, m), o)
+}
+
+/// `(±a / d ± c / d) · 2^v`, rounded to `prec` bits by `rm`.
+fn round_sum<level l>(s: bool, a: &Natural, t: bool, c: &Natural, d: &Natural, v: Integer, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires a_pos { 0 < a.now }
+    requires c_pos { 0 < c.now }
+    requires den_pos { 0 < d.now }
+    requires exact { BigConvert.allows_float prec rm (some (fin (rat ((signed_fraction s a.now d.now +ℚ signed_fraction t c.now d.now) *ℚ pow2 v)))) }
+    ensures {
+        BigLift.RoundsVal {R = ℝ} prec rm (some (fin (rat ((signed_fraction s a.now d.now +ℚ signed_fraction t c.now d.now) *ℚ pow2 v)))) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if s == t {
+        return round_ratio(s, &(a + c), d, v, prec, rm);
+    }
+    match a.cmp(c) {
+        Ordering::Greater => round_ratio(s, &(a - c), d, v, prec, rm),
+        Ordering::Less => round_ratio(t, &(c - a), d, v, prec, rm),
+        Ordering::Equal => (BigExponentFloat::zero(), Ordering::Equal),
+    }
+}
+
+/// `±(n / d ± y) · 2^u` rounded, for every `y > 0` too small to matter: with `h` the bits that `n / d` lacks to have
+/// `prec + 1`, every `y < 1 / (d · 2^h)`. See `round_beside` in `float/src/add_rational.rt`.
+fn round_beside<level l>(sign: bool, up: bool, n: &Natural, bn: u128, d: &Natural, bd: u128, u: Integer, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires num_bits { (1 ≤ bn) × (bn < 2 ^ 57) × (2 ^ (bn - 1) ≤ n.now) × (n.now < 2 ^ bn) }
+    requires den_bits { (1 ≤ bd) × (bd < 2 ^ 57) × (2 ^ (bd - 1) ≤ d.now) × (d.now < 2 ^ bd) }
+    requires prec_small { prec < 2 ^ 57 }
+    requires inexact_mode { rm ≡ Exact → ⊥ }
+    ensures {
+        (y : ℚ) → Q.𝟘 <ℚ y → y *ℚ nat (d.now * 2 ^ (prec + 1 + bd - bn)) <ℚ Q.𝟙
+            → BigLift.RoundsVal {R = ℝ} prec rm (some (fin (rat (signed sign (combine up (n.now // d.now) y *ℚ pow2 u))))) result
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let want = prec as u128 + 1 + bd;
+    let one = bd == 1;
+    let (c, k) = if want >= bn {
+        let h = want - bn;
+        let x = n << h;
+        let x = if up { x } else { x - Natural::Small(1) };
+        let c = if one { x } else { &x / d };
+        (c, 1 - h as i128)
+    } else {
+        let h = bn - want;
+        let c = if up {
+            if one { n >> h } else { n / &(d << h) }
+        } else {
+            let x = n - &Natural::Small(1);
+            if one { x >> h } else { &x / &(d << h) }
+        };
+        (c, 1 + h as i128)
+    };
+    prove! { RationalLemmas.Floor up n.now d.now bn bd prec c × (k ≡ pos 0 +ℤ pos 1 -ℤ pos (prec + 1 + bd - bn) +ℤ pos (bn - (prec + 1 + bd))) };
+    let (e, m, o) = CoreFloat::round_guarded(sign, c, true, k, prec, rm);
+    (BigExponentFloat::from_parts(sign, Integer::from(e) + u, prec, m), o)
+}
+
+/// Beyond every distance that matters between two terms.
+const FAR: i128 = 1 << 80;
+
+/// `u`, or if it is beyond `±FAR`, that.
+#[total]
+fn clamped(u: &Integer) -> i128
+    ensures inside { (negsuc (2 ^ 80 - 1) <ℤ result) → (result <ℤ pos (2 ^ 80)) → result ≡ u.now }
+    ensures below { pos 0 ≤ℤ result → result ≤ℤ u.now }
+    ensures above { result ≤ℤ pos 0 → u.now ≤ℤ result }
+{
+    if let Some(x) = i128::checked_from(u) {
+        if x > -FAR && x < FAR {
+            return x;
+        }
+    }
+    if u.sign() { FAR } else { -FAR }
+}
+
+/// `(±m · 2^u ± n / d) · 2^v`, for positive `m`, `n` and `d`, rounded to `prec` bits by `rm`. If one of the two terms is too
+/// small to matter for the other, only its sign is read, so the cost does not grow with the distance between them.
+pub(crate) fn add_scaled<level l>(s: bool, m: &Natural, u: Integer, t: bool, n: &Natural, d: &Natural, v: Integer, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires m_pos { 0 < m.now }
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    requires exact { BigConvert.allows_float prec rm (some (fin (rat ((signed s (nat m.now *ℚ pow2 u) +ℚ signed_fraction t n.now d.now) *ℚ pow2 v)))) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (some (fin (rat ((signed s (nat m.now *ℚ pow2 u) +ℚ signed_fraction t n.now d.now) *ℚ pow2 v)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let w = m.significant_bits();
+    let bn = n.significant_bits();
+    let bd = d.significant_bits();
+    if prec as u128 >= TOO_MANY_BITS || w >= TOO_MANY_BITS || bn >= TOO_MANY_BITS || bd >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    let near = clamped(&u);
+    let want = prec as u128 + 1;
+    // `n / d < 2^(bn − bd + 1)`.
+    let h = if want + 1 > w { want + 1 - w } else { 0 };
+    if bn as i128 - bd as i128 + 1 + h as i128 <= near {
+        return round_beside(s, s == t, m, w, &Natural::Small(1), 1, u + v, prec, rm);
+    }
+    // `m · 2^u < 2^e`.
+    let e = near + w as i128;
+    let h = if want + bd > bn { want + bd - bn } else { 0 };
+    if e + bd as i128 + h as i128 <= 0 {
+        return round_beside(t, s == t, n, bn, d, bd, v, prec, rm);
+    }
+    prove! { near ≡ u };
+    let a = m * d;
+    if near >= 0 {
+        round_sum(s, &(a << near as u128), t, n, d, v, prec, rm)
+    } else {
+        round_sum(s, &a, t, &(n << (-near) as u128), d, u + v, prec, rm)
+    }
+}

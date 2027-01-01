@@ -1,0 +1,299 @@
+-- Copyright 2027 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- **Every float is read back from its own hexadecimal text** (`hex-round-trip`), in either case.
+
+from Prim.Native.Nat use suc, zero as nzero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use leb_ℤ, neg_ℤ, negative_part, negsuc, pos, positive_part, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use eq_of_parts, negative_part-add, negative_part-mul, negative_part-neg, one_part_zero, positive_part-add, positive_part-mul, positive_part-neg
+use native.Rat as Q
+from native.Rat use nat, nat-mul, ℚ, ◌*◌ as ◌*ℚ◌
+from Rattle.core.specs.Numbers.Decimal use IsNumeral, of_natural
+from Rattle.core.specs.Lemmas.Numbers.Decimal use is_numeral
+from Rattle.base.specs.Digits use digits_value
+from Rattle.base.specs.Lemmas.Digits use digits_value-append
+from Rattle.base.specs.Strings use char_digit, reads_in_base, text_in
+from Rattle.base.specs.Lemmas.Strings use Shows, shows-snoc, text_in-least
+from Rattle.float_core.specs.Hex use IsExactly, IsExponent, IsMantissa, IsNumber, ReadsHex, hex_body, hex_number, hex_text, later_digits, layout, lead_bits, letter, minus_unless, or_zero, plain, point_after, prefix, scientific, top_place, with_sign
+from Rattle.float_core.specs.Value use Aligned, BigFloat, Valid, finite, finite_value, infinity, nan, pow2, signed, width, zero
+from Rattle.float_core.specs.Lemmas.Dyadic use pow2-add
+from Rattle.float_core.specs.Lemmas.Hex use digits-bits, digits-nonempty, digits-show, place-splits
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Bool use leb, ltb
+from native.List use drop, drop-length, length, length-drop, length-map, length-replicate, lengths, replicate, take, take-append-drop, take-length
+from native.Nat use div-add-mod', mul-le-mul_left, mul-le-mul_right, mul_assoc, mul_comm, mul-div_cancel, pow-add, pow-suc, pow-zero
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌, append-nil, append_assoc, map, reverse, reverse-cons
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The digits' number
+
+-- `4 · (E - a)`: the scale of the last digit, for `a` digits after the first.
+abbrev scale_of : ℤ → ℕ → ℤ
+scale_of place a = (place -ℤ pos a) *ℤ pos 4
+
+-- Nothing is lost: the division in `hex_number` is exact.
+number-exact : (e : ℤ) (p m : ℕ) → Aligned p m
+    → hex_number e p m * 2 ^ width p ≡ m * 2 ^ (4 * later_digits p (lead_bits e) + lead_bits e)
+number-exact e p m al =
+    let s = place-splits e in
+    let l = lead_bits e in
+    let W = width p in
+    let q = digits-bits p l s.0 s.1 al.0 in
+    let B = 4 * later_digits p l + l in
+    let c = m / 2 ^ (W - p) in
+    let mc : m ≡ c * 2 ^ (W - p) = omega (div-add-mod' m (2 ^ (W - p)), al.3) in
+    let ex : (W - p) + B ≡ (B - p) + W = omega (q.0, al.0) in
+    let whole : m * 2 ^ B ≡ c * 2 ^ (B - p) * 2 ^ W =
+        ap (λ x. x * 2 ^ B) mc ∙ mul_assoc c (2 ^ (W - p)) (2 ^ B) ∙ ap (λ x. c * x) (sym (pow-add 2 (W - p) B) ∙ ap (λ i. 2 ^ i) ex ∙ pow-add 2 (B - p) W)
+          ∙ sym (mul_assoc c (2 ^ (B - p)) (2 ^ W)) in
+    ap (λ x. x / 2 ^ W * 2 ^ W) whole ∙ ap (λ x. x * 2 ^ W) (mul-div_cancel (c * 2 ^ (B - p)) (two-pow-pos W)) ∙ sym whole
+
+sixteen : (k : ℕ) → 16 ^ k ≡ 2 ^ (4 * k)
+sixteen nzero = refl
+sixteen (suc k) =
+    let i : 4 * suc k ≡ 4 * k + 4 = omega in
+    pow-suc 16 k ∙ ap (λ x. x * 16) (sixteen k) ∙ sym (ap (λ j. 2 ^ j) i ∙ pow-add 2 (4 * k) 4)
+
+-- There is one digit before the later ones.
+digit-count : (upper : Bool) (e : ℤ) (p m : ℕ) → Aligned p m
+    → (length (map (letter upper) (text_in 16 (hex_number e p m))) ≡ later_digits p (lead_bits e) + 1) × (0 < hex_number e p m)
+digit-count upper e p m al =
+    let s = place-splits e in
+    let l = lead_bits e in
+    let a = later_digits p l in
+    let W = width p in
+    let N = hex_number e p m in
+    let ne = number-exact e p m al in
+    let D = length (text_in 16 N) in
+    let ln = length-map (text_in 16 N) (letter upper) in
+    let hi1 : N * 2 ^ W < 2 ^ (4 * a + l) * 2 ^ W =
+        subst (λ x. x < 2 ^ (4 * a + l) * 2 ^ W) (sym ne)
+          (subst (λ x. m * 2 ^ (4 * a + l) < x) (mul_comm (2 ^ W) (2 ^ (4 * a + l))) (native.Nat.mul-lt-mul_of_pos_right al.2 (two-pow-pos (4 * a + l)))) in
+    let hi : N < 2 ^ (4 * a + l) = native.Nat.lt_of_mul-lt-mul_right (2 ^ W) hi1 in
+    let w1 : (W - 1) + (4 * a + l) ≡ (4 * a + l - 1) + W = omega (s.0, al.0) in
+    let lo1 : 2 ^ (4 * a + l - 1) * 2 ^ W ≤ N * 2 ^ W =
+        subst (λ x. 2 ^ (4 * a + l - 1) * 2 ^ W ≤ x) (sym ne)
+          (subst (λ x. x ≤ m * 2 ^ (4 * a + l)) (sym (pow-add 2 (W - 1) (4 * a + l)) ∙ ap (λ i. 2 ^ i) w1 ∙ pow-add 2 (4 * a + l - 1) W) (mul-le-mul_right (2 ^ (4 * a + l)) al.1)) in
+    let lo : 2 ^ (4 * a + l - 1) ≤ N = native.Nat.le_of_mul-le-mul_right lo1 (two-pow-pos W) in
+    let np : 0 < N = omega (lo, two-pow-pos (4 * a + l - 1)) in
+    let least = text_in-least 16 N omega np in
+    let most : N < 16 ^ D = subst (λ k. N < 16 ^ k) ln (digits-show upper N).2 in
+    -- `2 ^ (4 (D - 1)) ≤ N < 2 ^ (4 a + l)` and `2 ^ (4 a + l - 1) ≤ N < 2 ^ (4 D)`
+    let c1 : 4 * (D - 1) < 4 * a + l = below (4 * (D - 1)) (4 * a + l) N (subst (λ x. x ≤ N) (sixteen (D - 1)) least.1) hi in
+    let c2 : 4 * a + l - 1 < 4 * D = below (4 * a + l - 1) (4 * D) N lo (subst (λ x. N < x) (sixteen D) most) in
+    (omega (ln, c1, c2, s.0, s.1, least.0), np)
+  where
+    below : (i j n : ℕ) → 2 ^ i ≤ n → n < 2 ^ j → i < j
+    below i j n lo hi =
+        let cases : (i < j) ⊎ (j ≤ i) = omega in
+        elim cases [ inl h ↦ h | inr h ↦ absurd (omega (two-pow-le-two-pow j i h, lo, hi)) ]
+
+-- **The value**, from the digits' number.
+digits-value : (e : ℤ) (p m : ℕ) → Aligned p m
+    → nat m *ℚ pow2 (e -ℤ pos (width p)) ≡ nat (hex_number e p m) *ℚ pow2 (scale_of (top_place e) (later_digits p (lead_bits e)))
+digits-value e p m al =
+    let s = place-splits e in
+    let l = lead_bits e in
+    let a = later_digits p l in
+    let W = width p in
+    let N = hex_number e p m in
+    let B = 4 * a + l in
+    let K = scale_of (top_place e) a in
+    let t = top_place e in
+    let u = t -ℤ pos a in
+    let pu = positive_part-add t (neg_ℤ (pos a)) in
+    let nu = negative_part-add t (neg_ℤ (pos a)) in
+    let pa = positive_part-neg (pos a) in
+    let na = negative_part-neg (pos a) in
+    let pk = positive_part-mul u (pos 4) in
+    let nk = negative_part-mul u (pos 4) in
+    let pe = positive_part-add e (neg_ℤ (pos W)) in
+    let ne = negative_part-add e (neg_ℤ (pos W)) in
+    let pw = positive_part-neg (pos W) in
+    let nw = negative_part-neg (pos W) in
+    let r = K -ℤ pos W in
+    let pr = positive_part-add K (neg_ℤ (pos W)) in
+    let nr = negative_part-add K (neg_ℤ (pos W)) in
+    let pb = positive_part-add (pos B) r in
+    let nb = negative_part-add (pos B) r in
+    let pc = positive_part-add (pos W) r in
+    let nc = negative_part-add (pos W) r in
+    let ua : positive_part u + negative_part t + a ≡ negative_part u + positive_part t = omega (pu, nu, pa, na, one_part_zero t, one_part_zero e, one_part_zero u, one_part_zero K, one_part_zero r) in
+    let ka : positive_part K + 4 * negative_part u ≡ negative_part K + 4 * positive_part u = omega (pk, nk) in
+    let ra : positive_part r + negative_part K + W ≡ negative_part r + positive_part K = omega (pr, nr, pw, nw, one_part_zero t, one_part_zero e, one_part_zero u, one_part_zero K, one_part_zero r) in
+    let x1 : e -ℤ pos W ≡ pos B +ℤ r = eq_of_parts (e -ℤ pos W) (pos B +ℤ r) (omega (ua, ka, ra, s.3, pe, ne, pw, nw, pb, nb, one_part_zero t, one_part_zero e, one_part_zero u, one_part_zero K, one_part_zero r)) in
+    let x2 : pos W +ℤ r ≡ K = eq_of_parts (pos W +ℤ r) K (omega (ra, pc, nc, one_part_zero t, one_part_zero e, one_part_zero u, one_part_zero K, one_part_zero r)) in
+    let nm : nat m *ℚ nat (2 ^ B) ≡ nat N *ℚ nat (2 ^ W) = sym (nat-mul m (2 ^ B)) ∙ ap nat (sym (number-exact e p m al)) ∙ nat-mul N (2 ^ W) in
+    ap (λ z. nat m *ℚ pow2 z) x1 ∙ ap (λ z. nat m *ℚ z) (pow2-add (pos B) r) ∙ sym (Q.mul_assoc (nat m) (pow2 (pos B)) (pow2 r))
+      ∙ ap (λ z. z *ℚ pow2 r) nm ∙ Q.mul_assoc (nat N) (pow2 (pos W)) (pow2 r)
+      ∙ ap (λ z. nat N *ℚ z) (sym (pow2-add (pos W) r)) ∙ ap (λ z. nat N *ℚ pow2 z) x2
+
+-- ---- The layout as a mantissa
+
+-- What the text of `ds`, reading as `n`, has to be for a first digit at `place`.
+abbrev Lays : (text ds : List ℕ) (n : ℕ) (place : ℤ) → Type 0
+Lays text ds n place = (j : ℕ) × (k : ℤ) × IsMantissa text j k × (nat j *ℚ pow2 k ≡ nat n *ℚ pow2 (scale_of place (length ds - 1)))
+
+-- Another zero, and the scale of its place.
+more-zero : (n : ℕ) (k : ℤ) → nat (0 + 16 * n) *ℚ pow2 (k -ℤ pos 4) ≡ nat n *ℚ pow2 k
+more-zero n k =
+    let r = k -ℤ pos 4 in
+    let a = positive_part-add k (negsuc 3) in
+    let b = negative_part-add k (negsuc 3) in
+    let c = positive_part-add (pos 4) r in
+    let d = negative_part-add (pos 4) r in
+    let z : pos 4 +ℤ r ≡ k = eq_of_parts (pos 4 +ℤ r) k (omega (a, b, c, d, one_part_zero k)) in
+    let q : 0 + 16 * n ≡ n * 2 ^ 4 = omega in
+    ap (λ x. nat x *ℚ pow2 r) q ∙ ap (λ x. x *ℚ pow2 r) (nat-mul n (2 ^ 4)) ∙ Q.mul_assoc (nat n) (pow2 (pos 4)) (pow2 r)
+      ∙ ap (λ x. nat n *ℚ x) (sym (pow2-add (pos 4) r) ∙ ap pow2 z)
+
+-- Moving the point by `i` digits: `4 (E' - (D - i)) = 4 (E - (D - 1))` when `E + 1 = E' + i`.
+scale-same : (place other : ℤ) (D i : ℕ) → 1 ≤ i → i ≤ D → positive_part place + negative_part other + 1 ≡ negative_part place + positive_part other + i
+    → scale_of other (D - i) ≡ scale_of place (D - 1)
+scale-same place other D i one le e =
+    ap (λ z. z *ℤ pos 4) (eq_of_parts (other -ℤ pos (D - i)) (place -ℤ pos (D - 1)) (omega (e, one, le, positive_part-add other (neg_ℤ (pos (D - i))), negative_part-add other (neg_ℤ (pos (D - i))),
+      positive_part-add place (neg_ℤ (pos (D - 1))), negative_part-add place (neg_ℤ (pos (D - 1))), positive_part-neg (pos (D - i)), negative_part-neg (pos (D - i)),
+      positive_part-neg (pos (D - 1)), negative_part-neg (pos (D - 1)), one_part_zero place, one_part_zero other)))
+
+one-digit : (place : ℤ) → scale_of place 1 ≡ scale_of place 0 -ℤ pos 4
+one-digit place = eq_of_parts (scale_of place 1) (scale_of place 0 -ℤ pos 4) (omega (
+    positive_part-mul (place -ℤ pos 1) (pos 4), negative_part-mul (place -ℤ pos 1) (pos 4), positive_part-mul (place -ℤ pos 0) (pos 4), negative_part-mul (place -ℤ pos 0) (pos 4),
+    positive_part-add place (negsuc 0), negative_part-add place (negsuc 0), positive_part-add place (pos 0), negative_part-add place (pos 0),
+    positive_part-add (scale_of place 0) (negsuc 3), negative_part-add (scale_of place 0) (negsuc 3), one_part_zero place, one_part_zero (scale_of place 0)))
+
+reads-of : (t : List ℕ) (n : ℕ) → 1 ≤ length t → Shows 16 t n → reads_in_base 16 t n
+reads-of [] n l s = absurd (omega l)
+reads-of (c ∷ t) n l s = ((λ e. absurd (cc e)), s.0, s.1)
+
+take-some : (i : ℕ) (ds : List ℕ) → 1 ≤ i → 1 ≤ length ds → take i ds ≢ []
+take-some nzero ds a b e = absurd (omega a)
+take-some (suc i) [] a b e = absurd (omega b)
+take-some (suc i) (d ∷ ds) a b e = absurd (cc e)
+
+or_zero-some : (xs : List ℕ) → 1 ≤ length xs → (or_zero xs ≡ xs) × (xs ≢ [])
+or_zero-some [] h = absurd (omega h)
+or_zero-some (x ∷ xs) h = (refl, λ e. absurd (cc e))
+
+-- The point after the first `i` digits, and an exponent.
+point-lays : (ds tail : List ℕ) (n i : ℕ) (place other : ℤ) → 1 ≤ i → i ≤ length ds → Shows 16 ds n → IsExponent tail other
+    → positive_part place + negative_part other + 1 ≡ negative_part place + positive_part other + i
+    → Lays (point_after i ds ++ tail) ds n place
+point-lays ds tail n i place other one le sh ex pl =
+    let cases : (i < length ds) ⊎ (i ≡ length ds) = omega in
+    elim cases [
+      inl lt ↦
+        let ld : length (drop i ds) ≡ length ds - i = length-drop i ds in
+        let oz = or_zero-some (drop i ds) (omega (ld, lt)) in
+        let sc = scale-same place other (length ds) i one le pl in
+        ( n, scale_of place (length ds - 1)
+        , ( take i ds, drop i ds, tail, other
+          , ap (λ t. (take i ds ++ 46 ∷ t) ++ tail) oz.0
+          , take-some i ds one (omega (one, le)), oz.1
+          , subst (λ t. reads_in_base 16 t n) (sym (take-append-drop i ds)) (reads-of ds n (omega (one, le)) sh)
+          , ex, sym sc ∙ ap (scale_of other) (sym ld) )
+        , refl )
+    | inr eq ↦
+        let te : take i ds ≡ ds = ap (λ j. take j ds) eq ∙ take-length ds in
+        let de : drop i ds ≡ [] = ap (λ j. drop j ds) eq ∙ drop-length ds in
+        let z = shows-snoc 16 ds n 48 0 omega sh omega (grind) in
+        let sl : 1 ≤ length (ds ++ [ 48 ]) = grind (lengths) in
+        let zd : length ds - i ≡ 0 = omega eq in
+        let sc : scale_of other 0 ≡ scale_of place (length ds - 1) = ap (scale_of other) (sym zd) ∙ scale-same place other (length ds) i one le pl in
+        ( 0 + 16 * n, scale_of other 1
+        , ( ds, [ 48 ], tail, other
+          , ap (λ t. (t ++ 46 ∷ or_zero (drop i ds)) ++ tail) te ∙ ap (λ t. (ds ++ 46 ∷ or_zero t) ++ tail) de
+          , some-digits ds (omega (one, le)), (λ e. absurd (cc e))
+          , reads-of (ds ++ [ 48 ]) (0 + 16 * n) sl z, ex, refl )
+        , ap (λ k. nat (0 + 16 * n) *ℚ pow2 k) (one-digit other ∙ ap (λ k. k -ℤ pos 4) sc) ∙ more-zero n (scale_of place (length ds - 1)) )
+    ]
+  where
+    some-digits : (ds : List ℕ) → 1 ≤ length ds → ds ≢ []
+    some-digits [] h e = absurd (omega h)
+    some-digits (d ∷ ds) h e = absurd (cc e)
+
+-- Leading zeros change nothing.
+zero-first : (t : List ℕ) (n : ℕ) → 1 ≤ length t → Shows 16 t n → Shows 16 (48 ∷ t) n
+zero-first t n l s =
+    let f = char_digit 16 in
+    let r = reverse (map f t) in
+    let c0 : f 48 ≡ 0 = grind in
+    ( (omega c0, s.0)
+    , ap (digits_value 16) (reverse-cons (f 48) (map f t)) ∙ digits_value-append 16 r [ f 48 ]
+        ∙ ap (λ v. digits_value 16 r + 16 ^ length r * (v + 16 * 0)) c0 ∙ ap (λ v. digits_value 16 r + v) (native.Nat.mul-zero (16 ^ length r)) ∙ omega (s.1)
+    , omega (s.2, pow-suc 16 (length t)) )
+
+zeros-first : (j : ℕ) (t : List ℕ) (n : ℕ) → 1 ≤ length t → Shows 16 t n → Shows 16 (replicate j 48 ++ t) n × (length (replicate j 48 ++ t) ≡ j + length t)
+unfolding replicate
+zeros-first nzero t n l s = (s, omega)
+zeros-first (suc j) t n l s =
+    let h = zeros-first j t n l s in
+    (zero-first (replicate j 48 ++ t) n (omega (h.1, l)) h.0, omega (h.1))
+
+sign-exponent : (z : ℤ) → IsExponent (69 ∷ with_sign z) z
+sign-exponent (pos n) = inr (69, 43, of_natural n, n, refl, inl refl, is_numeral n, inl (refl, refl))
+sign-exponent (negsuc n) =
+    let e : n + 1 ≡ suc n = omega in
+    inr (69, 45, of_natural (n + 1), n + 1, refl, inl refl, is_numeral (n + 1), inr (refl, sym (ap (λ i. neg_ℤ (pos i)) e)))
+
+layout-lays : (ds : List ℕ) (n : ℕ) (place : ℤ) → 1 ≤ length ds → Shows 16 ds n → Lays (layout ds place) ds n place
+layout-lays ds n place l sh = go (leb_ℤ place (negsuc 5) || leb_ℤ (pos (length ds)) place) refl
+  where
+    none-after : (t : List ℕ) → t ++ [] ≡ t
+    none-after = append-nil
+    short : (place : ℤ) → leb_ℤ place (negsuc 5) || leb_ℤ (pos (length ds)) place ≡ false → Lays (plain ds place) ds n place
+    short (pos t) e =
+        let lt : t + 1 ≤ length ds = grind (e) in
+        subst (λ x. Lays x ds n (pos t)) (append-nil (point_after (t + 1) ds))
+          (point-lays ds [] n (t + 1) (pos t) (pos 0) omega lt sh (inl (refl, refl)) omega)
+    short (negsuc t) e =
+        let z = zeros-first t ds n l sh in
+        let w = zero-first (replicate t 48 ++ ds) n (omega (z.1, l)) z.0 in
+        ( n, scale_of (negsuc t) (length ds - 1)
+        , ( [ 48 ], replicate t 48 ++ ds, [], pos 0
+          , sym (append-nil (48 ∷ 46 ∷ (replicate t 48 ++ ds)))
+          , (λ q. absurd (cc q)), (λ q. absurd (omega (ap length q, z.1, l)))
+          , reads-of (48 ∷ (replicate t 48 ++ ds)) n omega w
+          , inl (refl, refl)
+          , sym (ap (λ q. q *ℤ pos 4) (eq_of_parts (pos 0 -ℤ pos (length (replicate t 48 ++ ds))) (negsuc t -ℤ pos (length ds - 1))
+              (omega (z.1, l, positive_part-add (pos 0) (neg_ℤ (pos (length (replicate t 48 ++ ds)))), negative_part-add (pos 0) (neg_ℤ (pos (length (replicate t 48 ++ ds)))),
+                positive_part-add (negsuc t) (neg_ℤ (pos (length ds - 1))), negative_part-add (negsuc t) (neg_ℤ (pos (length ds - 1))),
+                positive_part-neg (pos (length (replicate t 48 ++ ds))), negative_part-neg (pos (length (replicate t 48 ++ ds))),
+                positive_part-neg (pos (length ds - 1)), negative_part-neg (pos (length ds - 1)))))) )
+        , refl )
+    go : (c : Bool) → leb_ℤ place (negsuc 5) || leb_ℤ (pos (length ds)) place ≡ c → Lays (layout ds place) ds n place
+    go true e = subst (λ c. Lays (cond c (scientific ds place) (plain ds place)) ds n place) (sym e)
+        (point-lays ds (69 ∷ with_sign place) n 1 place place omega l sh (sign-exponent place) omega)
+    go false e = subst (λ c. Lays (cond c (scientific ds place) (plain ds place)) ds n place) (sym e) (short place e)
+
+-- ---- The theorem
+
+-- A float of a program has a precision below `2^64`.
+abbrev pub InWord : BigFloat → Type 0
+InWord (finite _ _ p _) = p < 2 ^ 64
+InWord _ = Unit {0}
+
+-- **`from_hex_string` reads `x` from the text that `to_hex_string` writes for it**, and by
+-- `from_hex_string`'s contract it reads nothing else from it.
+pub hex-round-trip : (upper : Bool) (x : BigFloat) → Valid x → InWord x → ReadsHex (hex_text true upper x) x
+hex-round-trip upper nan v w = refl
+hex-round-trip upper (infinity s) v w = refl
+hex-round-trip upper zero v w = refl
+hex-round-trip upper (finite s e p m) al w =
+    let N = hex_number e p m in
+    let ds = map (letter upper) (text_in 16 N) in
+    let E = top_place e in
+    let L = layout-lays ds N E (digits-nonempty upper N) (digits-show upper N) in
+    let dc = digit-count upper e p m al in
+    let a : length ds - 1 ≡ later_digits p (lead_bits e) = omega (dc.0) in
+    let val : nat L.0 *ℚ pow2 L.1 ≡ nat m *ℚ pow2 (e -ℤ pos (width p)) =
+        L.3 ∙ ap (λ i. nat N *ℚ pow2 (scale_of E i)) a ∙ sym (digits-value e p m al) in
+    let M = layout ds E in
+    ( L.0, L.1
+    , ( M, of_natural p, text-is s M (of_natural p), L.2, is_numeral p, w )
+    , (e, m, refl, al, ap (signed s) (sym val)) )
+  where
+    text-is : (s : Bool) (M t : List ℕ) → minus_unless s ++ [ 48, 120 ] ++ (M ++ 35 ∷ t) ≡ minus_unless s ++ 48 ∷ 120 ∷ M ++ 35 ∷ t
+    text-is true M t = refl
+    text-is false M t = refl

@@ -1,108 +1,105 @@
 // Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Arbitrary-precision binary floats with an unbounded exponent, after Azurite's `AzBigExpFloat`
-//! and with the layout of Malachite's `BigExponentFloat`. Contracts see a `specs.Value.BigFloat`,
-//! and its value through `specs.Value.to_val`.
+//! Arbitrary-precision binary floats with an unbounded exponent, after Azurite's `AzBigExpFloat` and with the interface of
+//! Malachite's `BigExponentFloat`. Contracts see a `BigFloat` of `float_core`, and its value through `to_val`.
+//!
+//! A number whose exponent is in `Float`'s range is kept as a `Float`, and the functions run `Float`'s code on it. If a result
+//! may have left the range, they start again from the parts, with an exponent of any size.
 
 #![targets("x86_64-linux")]
 
-pub mod conversion;
-pub mod hex;
-pub mod decimal;
-pub mod decimal_string;
-pub mod decimal_text;
-mod fraction;
-pub mod ieee;
-pub mod precision;
-pub mod quotient;
-pub mod shift;
-pub mod rounded;
-mod shortest;
-mod twice;
-mod whole;
+mod add;
+mod conversion;
+mod decimal;
+mod hex;
+mod ieee;
+mod mul;
+mod near;
+mod parts;
+mod shift;
+mod square;
+mod sum;
+mod terms;
 
 use core::ops::Neg;
 use std::marker::Model;
 
+use float::Float;
+use float_core::CoreFloat;
 use integer::Integer;
 use natural::Natural;
 
-ghost { from Prim.Native.Nat use log2 };
-ghost { from RattleIntegers.Integer use magnitude };
-ghost { from std.Option use none, some };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { use Rattle.float.specs.Value as FloatValue };
 
-/// A binary float: `NaN`, an infinity, zero, or a finite nonzero value `±m · 2^(e - w)`, where the
-/// significand `m` has `w` bits, a whole number of limbs, its top bit is set, and only its highest
-/// `precision` bits may be nonzero. There is no negative zero.
+/// A binary float: `NaN`, an infinity, zero, or a finite nonzero value `±m · 2^(e - w)`, where the significand `m` has `w`
+/// bits, a whole number of limbs, its top bit is set, and only its highest `precision` bits may be nonzero. The exponent `e`
+/// is any integer, and there is no negative zero.
 #[derive(Drop)]
 pub enum BigExponentFloat {
-    NaN,
-    /// `true` for positive infinity.
-    Infinity(bool),
-    Zero,
-    Finite {
+    /// Any value that a `Float` can have, but for `-0`.
+    Small {
+        float: Float,
+        ghost unsigned: { specs.Value.Unsigned float },
+    },
+    /// A finite nonzero value whose exponent no `Float` has.
+    Large {
         /// `true` for positive.
         sign: bool,
         exponent: Integer,
         precision: u64,
         significand: Natural,
-        ghost aligned: { specs.Value.Aligned precision significand },
+        ghost far: { specs.Value.Far exponent },
+        ghost aligned: { Big.Aligned precision significand },
     },
 }
 
 impl Model for BigExponentFloat {
-    ghost Value = { specs.Value.BigFloat };
-    ghost NaN = { specs.Value.nan };
-    ghost Infinity = { λ s. specs.Value.infinity s };
-    ghost Zero = { specs.Value.zero };
-    ghost Finite = { λ sign exponent precision significand. specs.Value.finite sign exponent precision significand };
+    ghost Value = { Big.BigFloat };
+    ghost Small = { λ float. FloatValue.to_big float };
+    ghost Large = { λ sign exponent precision significand. Big.finite sign exponent precision significand };
 }
 
 impl BigExponentFloat {
     /// Not a number.
     #[total]
     pub fn nan() -> BigExponentFloat
-        ensures { result ≡ specs.Value.nan }
+        ensures { result ≡ Big.nan }
     {
-        BigExponentFloat::NaN
+        BigExponentFloat::Small { float: Float::NaN }
     }
 
     /// Positive infinity.
     #[total]
     pub fn infinity() -> BigExponentFloat
-        ensures { result ≡ specs.Value.infinity true }
+        ensures { result ≡ Big.infinity true }
     {
-        BigExponentFloat::Infinity(true)
+        BigExponentFloat::Small { float: Float::Infinity(true) }
     }
 
     /// Negative infinity.
     #[total]
     pub fn negative_infinity() -> BigExponentFloat
-        ensures { result ≡ specs.Value.infinity false }
+        ensures { result ≡ Big.infinity false }
     {
-        BigExponentFloat::Infinity(false)
+        BigExponentFloat::Small { float: Float::Infinity(false) }
     }
 
     /// Zero.
     #[total]
     pub fn zero() -> BigExponentFloat
-        ensures { result ≡ specs.Value.zero }
+        ensures { result ≡ Big.zero }
     {
-        BigExponentFloat::Zero
+        BigExponentFloat::Small { float: Float::Zero(true) }
     }
 
     /// One, at precision 1.
     #[total]
     pub fn one() -> BigExponentFloat
-        ensures { result ≡ specs.Value.finite true (pos 1) 1 (2 ^ 63) }
+        ensures { result ≡ Big.finite true (pos 1) 1 (2 ^ 63) }
     {
-        BigExponentFloat::Finite {
-            sign: true,
-            exponent: Integer::from(1u64),
-            precision: 1,
-            significand: Natural::Small(1 << 63),
-        }
+        BigExponentFloat::Small { float: Float::one() }
     }
 }
 
@@ -110,56 +107,64 @@ impl BigExponentFloat {
     /// Whether this is `NaN`.
     #[total]
     pub fn is_nan(&self) -> bool
-        ensures { (result ≡ true) ↔ (self.now ≡ specs.Value.nan) }
+        ensures { (result ≡ true) ↔ (self.now ≡ Big.nan) }
     {
         match self {
-            BigExponentFloat::NaN => true,
-            _ => false,
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::NaN => true,
+                _ => false,
+            },
+            BigExponentFloat::Large { .. } => false,
         }
     }
 
     /// Whether this is an infinity.
     #[total]
     pub fn is_infinite(&self) -> bool
-        ensures { (result ≡ true) ↔ ((s : Bool) × (self.now ≡ specs.Value.infinity s)) }
+        ensures { (result ≡ true) ↔ ((s : Bool) × (self.now ≡ Big.infinity s)) }
     {
         match self {
-            BigExponentFloat::Infinity(_) => true,
-            _ => false,
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::Infinity(_) => true,
+                _ => false,
+            },
+            BigExponentFloat::Large { .. } => false,
         }
     }
 
     /// Whether this is zero.
     #[total]
     pub fn is_zero(&self) -> bool
-        ensures { (result ≡ true) ↔ (self.now ≡ specs.Value.zero) }
+        ensures { (result ≡ true) ↔ (self.now ≡ Big.zero) }
     {
         match self {
-            BigExponentFloat::Zero => true,
-            _ => false,
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::Zero(_) => true,
+                _ => false,
+            },
+            BigExponentFloat::Large { .. } => false,
         }
     }
 
     /// Whether this is neither `NaN` nor an infinity.
     #[total]
     pub fn is_finite(&self) -> bool
-        ensures { (result ≡ true) ↔ (specs.Value.IsFinite self.now) }
+        ensures { (result ≡ true) ↔ (Big.IsFinite self.now) }
     {
         match self {
-            BigExponentFloat::Zero => true,
-            BigExponentFloat::Finite { .. } => true,
-            _ => false,
+            BigExponentFloat::Small { float, .. } => float.is_finite(),
+            BigExponentFloat::Large { .. } => true,
         }
     }
 
     /// The precision of a finite nonzero float; `None` for the others.
     #[total]
     pub fn get_prec(&self) -> Option<u64>
-        ensures { result ≡ specs.Value.precision self.now }
+        ensures { result ≡ Big.precision self.now }
     {
         match self {
-            BigExponentFloat::Finite { precision, .. } => Some(*precision),
-            _ => None,
+            BigExponentFloat::Small { float, .. } => float.get_prec(),
+            BigExponentFloat::Large { precision, .. } => Some(*precision),
         }
     }
 
@@ -167,11 +172,14 @@ impl BigExponentFloat {
     /// others.
     #[total]
     pub fn get_exponent(&self) -> Option<Integer>
-        ensures { result ≡ specs.Value.exponent self.now }
+        ensures { result ≡ Big.exponent self.now }
     {
         match self {
-            BigExponentFloat::Finite { exponent, .. } => Some(exponent.clone()),
-            _ => None,
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::Finite { exponent, .. } => Some(Integer::from(*exponent)),
+                _ => None,
+            },
+            BigExponentFloat::Large { exponent, .. } => Some(exponent.clone()),
         }
     }
 }
@@ -180,60 +188,14 @@ impl BigExponentFloat {
     /// The absolute value.
     #[total]
     pub fn abs(self) -> BigExponentFloat
-        ensures { result ≡ specs.Value.absolute self }
+        ensures { result ≡ Big.absolute self }
     {
         match self {
-            BigExponentFloat::Infinity(_) => BigExponentFloat::Infinity(true),
-            BigExponentFloat::Finite { exponent, precision, significand, .. } => {
-                BigExponentFloat::Finite { sign: true, exponent, precision, significand }
+            BigExponentFloat::Small { float, .. } => BigExponentFloat::Small { float: float.abs() },
+            BigExponentFloat::Large { exponent, precision, significand, .. } => {
+                BigExponentFloat::Large { sign: true, exponent, precision, significand }
             }
-            x => x,
         }
-    }
-
-    /// A natural number, exactly, at the least precision that holds it: its bit length less its
-    /// trailing zeros (Malachite's `Float::from(Natural)`). Panics if that is `2 ^ 64` bits or more,
-    /// which no number in memory has.
-    pub fn from_natural(n: Natural) -> BigExponentFloat
-        ensures { result ≡ specs.Value.of_nat n }
-        panics_only_if { 2 ^ 64 ≤ specs.Value.min_prec n }
-        total_if { ⊤ }
-    {
-        let bits = n.significant_bits();
-        if bits == 0 {
-            return BigExponentFloat::Zero;
-        }
-        let zeros = match n.trailing_zeros() {
-            Some(t) => t,
-            None => return BigExponentFloat::Zero,
-        };
-        let p = bits - zeros;
-        if p >= 1u128 << 64 {
-            panic!("a precision of 2 ^ 64 bits or more");
-        }
-        let precision = p as u64;
-        let pad = (64 - precision % 64) % 64;
-        let significand = (n >> zeros) << pad;
-        BigExponentFloat::Finite {
-            sign: true,
-            exponent: Integer::from(bits),
-            precision,
-            significand,
-        }
-    }
-}
-
-impl BigExponentFloat {
-    /// An integer, exactly, at the least precision that holds it (Malachite's `Float::from(Integer)`).
-    /// Panics if that is `2 ^ 64` bits or more, which no number in memory has.
-    pub fn from_integer(z: Integer) -> BigExponentFloat
-        ensures { result ≡ specs.Value.of_int z }
-        panics_only_if { 2 ^ 64 ≤ specs.Value.min_prec (magnitude z) }
-        total_if { ⊤ }
-    {
-        let sign = z.sign();
-        let x = BigExponentFloat::from_natural(z.into_unsigned_abs());
-        if sign { x } else { -x }
     }
 }
 
@@ -243,10 +205,8 @@ impl Clone for BigExponentFloat {
     #[total]
     fn clone(&self) -> BigExponentFloat {
         match self {
-            BigExponentFloat::NaN => BigExponentFloat::NaN,
-            BigExponentFloat::Infinity(sign) => BigExponentFloat::Infinity(*sign),
-            BigExponentFloat::Zero => BigExponentFloat::Zero,
-            BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => BigExponentFloat::Finite {
+            BigExponentFloat::Small { float, .. } => BigExponentFloat::Small { float: float.clone() },
+            BigExponentFloat::Large { sign, exponent, precision, significand, .. } => BigExponentFloat::Large {
                 sign: *sign,
                 exponent: exponent.clone(),
                 precision: *precision,
@@ -259,16 +219,18 @@ impl Clone for BigExponentFloat {
 impl Neg for BigExponentFloat {
     type Output = BigExponentFloat;
 
-    ghost gives = { λ a result. result ≡ specs.Value.negate a };
+    ghost gives = { λ a result. result ≡ Big.negate a };
 
     #[total]
     fn neg(self) -> BigExponentFloat {
         match self {
-            BigExponentFloat::Infinity(s) => BigExponentFloat::Infinity(!s),
-            BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => {
-                BigExponentFloat::Finite { sign: !sign, exponent, precision, significand }
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::Zero(s) => BigExponentFloat::Small { float: Float::Zero(s) },
+                x => BigExponentFloat::Small { float: -x },
+            },
+            BigExponentFloat::Large { sign, exponent, precision, significand, .. } => {
+                BigExponentFloat::Large { sign: !sign, exponent, precision, significand }
             }
-            x => x,
         }
     }
 }

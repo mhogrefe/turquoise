@@ -96,6 +96,10 @@ pub struct Pool {
     /// `x` and `t` with any exponent.
     pub e: Vec<BigExponentFloat>,
     pub et: Vec<BigExponentFloat>,
+    pub ey: Vec<BigExponentFloat>,
+    pub ez: Vec<BigExponentFloat>,
+    pub ew: Vec<BigExponentFloat>,
+    pub ef: Vec<BigExponentFloat>,
     /// `a` in decimal, its digits, and `x` in decimal and in hexadecimal.
     pub sa: Vec<String>,
     pub si: Vec<String>,
@@ -128,7 +132,7 @@ pub fn pool(s: u64, count: usize, light: bool) -> Pool {
         i: Vec::new(), j: Vec::new(), k: Vec::new(), ij: Vec::new(), ia: Vec::new(), i2: Vec::new(), l: Vec::new(), hi: Vec::new(), lo: Vec::new(), a2: Vec::new(),
         p: Vec::new(), q: Vec::new(), g: Vec::new(), h: Vec::new(), p2: Vec::new(), px: Vec::new(),
         x: Vec::new(), y: Vec::new(), z: Vec::new(), w: Vec::new(), f: Vec::new(), t: Vec::new(), n: Vec::new(), x2: Vec::new(),
-        e: Vec::new(), et: Vec::new(),
+        e: Vec::new(), et: Vec::new(), ey: Vec::new(), ez: Vec::new(), ew: Vec::new(), ef: Vec::new(),
         sa: Vec::new(), si: Vec::new(), da: Vec::new(), sx: Vec::new(), hx: Vec::new(), fd: Vec::new(), ff: Vec::new(),
         la: Vec::new(), lb: Vec::new(), lc: Vec::new(), ld: Vec::new(), lm: Vec::new(), lab: Vec::new(), lz: Vec::new(),
     };
@@ -196,8 +200,12 @@ pub fn pool(s: u64, count: usize, light: bool) -> Pool {
         r.f.push(float_of(&a, e - 1));
         let t = float_of(&a, e + (s / 2) as i64);
         r.n.push(float_of(&a, 0));
-        r.e.push(float_of(&a, e).into_big_exponent_float());
-        r.et.push(t.clone().into_big_exponent_float());
+        r.e.push(BigExponentFloat::from_float(float_of(&a, e)));
+        r.et.push(BigExponentFloat::from_float(t.clone()));
+        r.ey.push(BigExponentFloat::from_float(r.y[r.y.len() - 1].clone()));
+        r.ez.push(BigExponentFloat::from_float(r.z[r.z.len() - 1].clone()));
+        r.ew.push(BigExponentFloat::from_float(r.w[r.w.len() - 1].clone()));
+        r.ef.push(BigExponentFloat::from_float(r.f[r.f.len() - 1].clone()));
         r.t.push(t);
         r.aa.push(&a * &a);
         r.ab.push(ab);
@@ -275,10 +283,8 @@ impl Code for Float {
 impl Code for BigExponentFloat {
     fn code(&self, h: u64) -> u64 {
         match self {
-            BigExponentFloat::NaN => mix(h, 1),
-            BigExponentFloat::Infinity(s) => mix(h, if *s { 2 } else { 3 }),
-            BigExponentFloat::Zero => mix(h, 4),
-            BigExponentFloat::Finite { sign, exponent, significand, .. } => {
+            BigExponentFloat::Small { float, .. } => float.code(h),
+            BigExponentFloat::Large { sign, exponent, significand, .. } => {
                 let (low, _) = exponent.unsigned_abs().low_u128();
                 let low = if exponent.is_negative() { (low as u64).wrapping_neg() } else { low as u64 };
                 significand.code(mix(mix(h, if *sign { 6 } else { 7 }), low))

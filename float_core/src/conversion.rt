@@ -1,0 +1,462 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Conversion from `Rational`, rounded to a precision by a mode (Azurite's `ofAzRatRound`,
+//! derived here from the binade lemmas). The magnitude `n / d` is scaled by a power of 2 into
+//! `[2^(p-1), 2^p)`, rounded to a natural number by one division, and the result is that natural
+//! times the power of 2 (`lemmas/Bridge.antt`).
+
+use core::cmp::Ordering;
+
+use base::arithmetic::DivMod;
+use base::rounding::{DivRound, RoundingMode, ShrRound};
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::CoreFloat;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from Rattle.base.specs.RoundingTarget use fin, negate };
+ghost { from Rattle.float_core.specs.Target use is-float as is_float };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+ghost { from RattleIntegers.Integer use negsuc, negative_part, positive_part };
+ghost { from Rattle.base.types use Exact };
+ghost { from native.Rat use nat };
+ghost { from Rattle.rational.specs.Value use signed_fraction };
+
+impl CoreFloat {
+    /// The rounding mode for the magnitude of a negative number: Floor and Ceiling swap.
+    #[total]
+    pub fn mirror(rm: RoundingMode) -> RoundingMode
+        ensures { result ≡ negate rm }
+    {
+        match rm {
+            RoundingMode::Floor => RoundingMode::Ceiling,
+            RoundingMode::Ceiling => RoundingMode::Floor,
+            other => other,
+        }
+    }
+
+    /// `±(num / den) · 2^k` rounded to `prec` bits by `rm`, for `num / den ∈ [2^(prec-1), 2^prec)`:
+    /// one rounded division of the magnitude, in the mode mirrored for a negative sign. Returns
+    /// the exponent (in a word), the significand and the ordering.
+    fn round_in_binade<level l>(sign: bool, num: &Natural, den: &Natural, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires low { 2 ^ (prec - 1) * den.now ≤ num.now }
+        requires high { num.now < 2 ^ prec * den.now }
+        requires k_small { (negsuc (2 ^ 100) <ℤ k) × (k <ℤ pos (2 ^ 100)) }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Convert.scaled_value sign num.now den.now k)))) }
+        ensures rounds {
+            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k))
+                (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        ensures exponent { (k ≤ℤ result.0) × (result.0 ≤ℤ k +ℤ pos (prec + 1)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { CoreFloat::mirror(rm) };
+        let (r, o) = num.div_round(den, y_rm);
+        let pad = (64 - prec % 64) % 64;
+        let carry = r.significant_bits() > prec as u128;
+        let o = if sign { o } else { o.reverse() };
+        if carry {
+            let significand = (r >> 1u64) << pad;
+            let exponent = k + prec as i128 + 1;
+            (exponent, significand, o)
+        } else {
+            let significand = r << pad;
+            let exponent = k + prec as i128;
+            (exponent, significand, o)
+        }
+    }
+
+    /// As `round_in_binade`, for `num / den ∈ [2^(prec-1), 2^(prec+1))`: one comparison decides
+    /// whether to halve the quotient.
+    pub(crate) fn round_scaled<level l>(sign: bool, num: &Natural, den: &Natural, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires low { 2 ^ (prec - 1) * den.now ≤ num.now }
+        requires high { num.now < 2 ^ (prec + 1) * den.now }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Convert.scaled_value sign num.now den.now k)))) }
+        ensures rounds {
+            specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign num.now den.now k))
+                (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        ensures exponent { (k ≤ℤ result.0) × (result.0 ≤ℤ k +ℤ pos (prec + 2)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let top = den << prec;
+        if num >= &top {
+            let doubled = den << 1u64;
+            CoreFloat::round_in_binade(sign, num, &doubled, k + 1, prec, rm)
+        } else {
+            CoreFloat::round_in_binade(sign, num, den, k, prec, rm)
+        }
+    }
+
+    /// `c = ⌊n' / d⌋` for `n' = n·2^-s`, by a division by the whole of `d`, and whether `n' / d` is
+    /// inexact (`brackets`).
+    #[total]
+    fn whole_quotient(n: &Natural, d: &Natural, s: i128) -> (Natural, bool)
+        requires den { 0 < d.now }
+        requires s_small { (negsuc (2 ^ 63) <ℤ s) × (s <ℤ pos (2 ^ 63)) }
+        ensures {
+            specs.Convert.brackets result.0 result.1 (n.now * 2 ^ negative_part s) (d.now * 2 ^ positive_part s)
+        }
+    {
+        let (top, exact_n) = if s >= 0 {
+            (n >> (s as u128), n.divisible_by_power_of_two(s as u128))
+        } else {
+            (n << ((-s) as u128), true)
+        };
+        let (q, r) = (&top).div_mod(d);
+        let inexact = !(exact_n && r == Natural::Small(0));
+        (q, inexact)
+    }
+
+    /// `c = ⌊n' / d'⌋` for `n' = n·2^-s` and `d' = d·2^-v`, and whether `n' / d'` is inexact
+    /// (`brackets`), from the top bits `top = ⌊n'⌋` and `den = ⌊d'⌋` and the quotient `q` and
+    /// remainder `r` of `top` by `den`. If `d`'s low `v` bits are zero, `c = q`, inexact unless `r`
+    /// and `n`'s dropped bits are 0. Otherwise `n' / d'` lies strictly between `top / (den + 1)`
+    /// and `(top + 1) / den`, which puts it strictly between `q` and `q + 1` when `q ≤ r`; and
+    /// `None` when `r < q`.
+    #[total]
+    fn guarded_quotient(n: &Natural, d: &Natural, s: i128, v: u128) -> Option<(Natural, bool)>
+        requires num { 0 < n.now }
+        requires den { 2 ^ v ≤ d.now }
+        requires s_small { (negsuc (2 ^ 63) <ℤ s) × (s <ℤ pos (2 ^ 63)) }
+        ensures some {
+            (c : ℕ) (i : Bool) → result ≡ Some (c, i)
+                → specs.Convert.brackets c i (n.now * 2 ^ negative_part s * 2 ^ v) (d.now * 2 ^ positive_part s)
+        }
+    {
+        let (top, exact_n) = if s >= 0 {
+            (n >> (s as u128), n.divisible_by_power_of_two(s as u128))
+        } else {
+            (n << ((-s) as u128), true)
+        };
+        let den = d >> v;
+        let exact_d = d.divisible_by_power_of_two(v);
+        let (q, r) = (&top).div_mod(&den);
+        if exact_d {
+            let inexact = !(exact_n && r == Natural::Small(0));
+            Some((q, inexact))
+        } else if r >= q {
+            Some((q, true))
+        } else {
+            None
+        }
+    }
+
+    /// `±x · 2^k` rounded to `prec` bits by `rm`, from `c = ⌊2x⌋ ∈ [2^prec, 2^(prec+2))` and whether
+    /// `2x` is inexact: `x/2` in place of `x` if `c ≥ 2^(prec+1)`, then `2c + inexact` shifted right
+    /// by 2 bits, rounded, which rounds as `x` does since no rounding boundary lies between them.
+    pub fn round_guarded<level l>(sign: bool, c: Natural, inexact: bool, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires low { 2 ^ prec ≤ c }
+        requires high { c < 2 ^ (prec + 2) }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        requires inexact_mode { rm ≡ Exact → ⊥ }
+        ensures rounds {
+            (N D : ℕ) → 0 < D → specs.Convert.brackets c inexact (2 * N) D
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D k))
+                    (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        ensures exponent { (k ≤ℤ result.0) × (result.0 ≤ℤ k +ℤ pos (prec + 2)) }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { CoreFloat::mirror(rm) };
+        let (c, inexact, k) = if c.significant_bits() > prec as u128 + 1 {
+            let odd = !c.divisible_by_power_of_two(1);
+            (c >> 1u64, inexact || odd, k + 1)
+        } else {
+            (c, inexact, k)
+        };
+        let m = if inexact { (c << 1u64) + Natural::Small(1) } else { c << 1u64 };
+        let (r, o) = m.shr_round(2u64, y_rm);
+        let pad = (64 - prec % 64) % 64;
+        let carry = r.significant_bits() > prec as u128;
+        let o = if sign { o } else { o.reverse() };
+        if carry {
+            let significand = (r >> 1u64) << pad;
+            (k + prec as i128 + 1, significand, o)
+        } else {
+            let significand = r << pad;
+            (k + prec as i128, significand, o)
+        }
+    }
+
+    /// `round_guarded` with an inexact flag for `c` the top `prec + 1` bits of `m`, a number of
+    /// `b ≥ prec` bits, without forming `c`: `⌊c/2⌋` is `m`'s top `prec` bits and `c`'s low bit is
+    /// bit `b - prec - 1` of `m`, so the rounding of `2c + 1` by two bits is those top bits plus an
+    /// increment the mode and that bit decide, and `round_fixed` writes them into the significand
+    /// in one shift of `m`.
+    pub fn round_above<level l>(sign: bool, m: &Natural, b: u128, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires at_least { prec ≤ b }
+        requires below { m.now < 2 ^ b }
+        requires needed { 2 ^ (b - 1) ≤ m.now }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        requires inexact_mode { rm ≡ Exact → ⊥ }
+        ensures rounds {
+            (N D : ℕ) → 0 < D → specs.Convert.brackets (specs.Convert.top_bits m.now b prec) true (2 * N) D
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D k))
+                    (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { CoreFloat::mirror(rm) };
+        let t = b - prec as u128;
+        let g = t != 0 && m.bit_at(t - 1);
+        let up = match y_rm {
+            RoundingMode::Nearest => g,
+            RoundingMode::Up => true,
+            RoundingMode::Ceiling => true,
+            _ => false,
+        };
+        let (limbs, carry) = match m {
+            Natural::Small(x) => {
+                let xs = [*x];
+                limbs_float::round_fixed(&xs, b, prec, up)
+            }
+            Natural::Large { limbs, .. } => limbs_float::round_fixed(limbs, b, prec, up),
+        };
+        let o = if up { Ordering::Greater } else { Ordering::Less };
+        let o = if sign { o } else { o.reverse() };
+        let significand = Natural::from_owned_limbs_asc(limbs);
+        if carry {
+            (k + prec as i128 + 1, significand, o)
+        } else {
+            (k + prec as i128, significand, o)
+        }
+    }
+
+    /// `round_guarded` to a precision of at most one word, with `c` in a `u128`: the significand is
+    /// a word, and nothing is allocated. After the same halving, `2c + inexact` is rounded by two
+    /// bits by `round_word`, whose carry raises the exponent.
+    pub fn round_guarded_word<level l>(sign: bool, c: u128, inexact: bool, k: i128, prec: u64, rm: RoundingMode)
+        -> (i128, u64, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires one_word { prec ≤ 64 }
+        requires low { 2 ^ prec ≤ c }
+        requires high { c < 2 ^ (prec + 2) }
+        requires k_small { (negsuc (2 ^ 99) <ℤ k) × (k <ℤ pos (2 ^ 99)) }
+        requires inexact_mode { rm ≡ Exact → ⊥ }
+        ensures rounds {
+            (N D : ℕ) → 0 < D → specs.Convert.brackets c inexact (2 * N) D
+                → specs.Lift.RoundsNum {R = ℝ} prec rm (rat (specs.Convert.scaled_value sign N D k))
+                    (specs.Value.finite sign result.0 prec result.1) result.2
+        }
+        ensures aligned { specs.Value.Aligned prec result.1 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let y_rm = if sign { rm } else { CoreFloat::mirror(rm) };
+        let (c, inexact, k) = if c >> (prec + 1) != 0 {
+            (c >> 1, inexact || c & 1 != 0, k + 1)
+        } else {
+            (c, inexact, k)
+        };
+        let m = if inexact { (c << 1) + 1 } else { c << 1 };
+        let (significand, carry, o) = limbs_float::round_double_word(m, prec as u128 + 2, prec, y_rm);
+        let o = if sign { o } else { o.reverse() };
+        if carry {
+            (k + prec as i128 + 1, significand, o)
+        } else {
+            (k + prec as i128, significand, o)
+        }
+    }
+
+    /// `±n / d` rounded to `prec` bits by `rm`, as parts: the exponent (in a word), the significand (0 for
+    /// zero) and how the result compares with the number. `n` and `d` need not be in lowest terms, so a
+    /// caller with a product or a quotient of rationals in hand pays for no GCD. Operands of lengths
+    /// that fit the precision go to `ratio_sticky`. Of much longer ones, with `x = (n / d) / 2^k`
+    /// in `[2^(prec-1), 2^(prec+1))`, `guarded_quotient` finds `⌊2x⌋` and whether `2x` is exact from the
+    /// top `prec + 64` bits of the denominator and the matching bits of the numerator, so the cost
+    /// does not grow with longer operands; in the rare case that those bits leave `⌊2x⌋` open, it
+    /// divides by the whole denominator. `round_guarded` rounds from there. `Exact`, where the
+    /// caller proves that the number is a float of precision `prec`, divides the scaled numerator exactly
+    /// by the scaled denominator. Panics if `prec` or the bit length of `n` or `d` is `2^62` or more.
+    pub fn ratio_parts<level l>(sign: bool, n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> (i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires den_pos { 0 < d.now }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (signed_fraction sign n.now d.now)))) }
+        ensures rounds {
+            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat (signed_fraction sign n.now d.now))))
+                (specs.Value.of_word_parts sign result.0 prec result.1, result.2)
+        }
+        ensures aligned { 0 < result.1 → specs.Value.Aligned prec result.1 }
+        ensures nonzero { 0 < n.now → 0 < result.1 }
+        ensures exponent { (negsuc (2 ^ 65) <ℤ result.0) × (result.0 <ℤ pos (2 ^ 65)) }
+        panics_only_if { specs.Convert.ratio_panics prec n.now d.now }
+        total_if { ⊤ }
+    {
+        let bn = n.significant_bits();
+        if bn == 0 {
+            return (0, Natural::Small(0), Ordering::Equal);
+        }
+        let bd = d.significant_bits();
+        if bn >= 1u128 << 62 || bd >= 1u128 << 62 || prec >= 1u64 << 62 {
+            panic!("a precision or a bit length of 2 ^ 62 or more");
+        }
+        let k = bn as i128 - bd as i128 - prec as i128;
+        if let RoundingMode::Exact = rm {
+        } else {
+            // Unless one of them is much longer than what matters of it.
+            if bn <= bd + prec as u128 + 128 && bd <= 8 * (prec as u128) + 128 {
+                return CoreFloat::ratio_sticky(sign, n, d, bn, bd, prec, rm);
+            }
+            let l = prec as u128 + 64;
+            let v = if bd > l { bd - l } else { 0 };
+            let g = match CoreFloat::guarded_quotient(n, d, k - 1 + v as i128, v) {
+                Some(g) => g,
+                None => CoreFloat::whole_quotient(n, d, k - 1),
+            };
+            let (e, m, o) = CoreFloat::round_guarded(sign, g.0, g.1, k, prec, rm);
+            return (e, m, o);
+        }
+        if k >= 0 {
+            let den = d << (k as u128);
+            let (e, m, o) = CoreFloat::round_scaled(sign, n, &den, k, prec, rm);
+            (e, m, o)
+        } else {
+            let num = n << ((-k) as u128);
+            let (e, m, o) = CoreFloat::round_scaled(sign, &num, d, k, prec, rm);
+            (e, m, o)
+        }
+    }
+
+
+    /// `q` rounded to `prec` bits by `rm`, as parts: `q`'s sign, the exponent (in a word), the
+    /// significand (0 for zero) and how the result compares with `q`: `ratio_parts` of `q`'s numerator
+    /// and denominator. Panics if `prec` or the bit length of `q`'s numerator or denominator is `2^62`
+    /// or more.
+    pub fn rational_parts<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (bool, i128, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat q.now))) }
+        ensures rounds {
+            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now)))
+                (specs.Value.of_word_parts result.0 result.1 prec result.2, result.3)
+        }
+        ensures aligned { 0 < result.2 → specs.Value.Aligned prec result.2 }
+        panics_only_if { specs.Convert.from_rational_panics prec q.now }
+        total_if { ⊤ }
+    {
+        let (sign, n, d) = q.sign_and_parts_ref();
+        let (e, m, o) = CoreFloat::ratio_parts(sign, n, d, prec, rm);
+        (sign, e, m, o)
+    }
+
+    /// `q` rounded to `prec` bits by `rm`, and how the result compares with `q`: `rational_parts`,
+    /// with the exponent as an `Integer`. Panics as `rational_parts` does.
+    pub fn from_rational_prec_round<level l>(q: &Rational, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat q.now))) }
+        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat q.now))) result }
+        panics_only_if { specs.Convert.from_rational_panics prec q.now }
+        total_if { ⊤ }
+    {
+        let (sign, e, significand, o) = CoreFloat::rational_parts(q, prec, rm);
+        if significand == Natural::Small(0) {
+            return (CoreFloat::Zero, o);
+        }
+        (CoreFloat::Finite { sign, exponent: Integer::from(e), precision: prec, significand }, o)
+    }
+
+    /// `±n` rounded to `prec` bits by `rm`, as parts: `n`'s bit length `b` (0 for zero), whether
+    /// the rounding carried (the exponent is `b + 1`), the significand and the ordering. Exactly by
+    /// one shift if `b ≤ prec`, else by one rounded shift of `b - prec` bits. The exponent stays a
+    /// word, for callers that keep it in one.
+    pub fn magnitude_parts<level l>(sign: bool, n: Natural, prec: u64, rm: RoundingMode) -> (u128, bool, Natural, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Value.signed sign (nat n))))) }
+        ensures rounds {
+            specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat (specs.Value.signed sign (nat n)))))
+                (specs.Value.of_parts sign result.0 result.1 prec result.2, result.3)
+        }
+        ensures aligned { 0 < result.0 → specs.Value.Aligned prec result.2 }
+        ensures nonzero { 0 < n → 0 < result.0 }
+        ensures bounded { result.0 ≤ 2 ^ 70 }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let bits = n.significant_bits();
+        if bits == 0 {
+            return (0, false, n, Ordering::Equal);
+        }
+        if bits <= prec as u128 {
+            let new_width = prec as u128 + ((64 - prec % 64) % 64) as u128;
+            let significand = n << (new_width - bits);
+            return (bits, false, significand, Ordering::Equal);
+        }
+        let (significand, carry, o) = CoreFloat::round_parts(sign, &n, bits - prec as u128, prec, rm);
+        (bits, carry, significand, o)
+    }
+
+    /// `±n` rounded to `prec` bits by `rm`: `magnitude_parts`, with the exponent as an `Integer`.
+    fn magnitude_prec_round<level l>(sign: bool, n: Natural, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Value.signed sign (nat n))))) }
+        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat (specs.Value.signed sign (nat n))))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let (bits, carry, significand, o) = CoreFloat::magnitude_parts(sign, n, prec, rm);
+        if bits == 0 {
+            return (CoreFloat::Zero, o);
+        }
+        let exponent = if carry { Integer::from(bits) + Integer::from(1u64) } else { Integer::from(bits) };
+        (CoreFloat::Finite { sign, exponent, precision: prec, significand }, o)
+    }
+
+    /// A natural number rounded to `prec` bits by `rm`, and how the result compares with it
+    /// (Malachite's `Float::from_natural_prec_round`).
+    pub fn from_natural_prec_round<level l>(n: Natural, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (nat n)))) }
+        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat (nat n)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        CoreFloat::magnitude_prec_round(true, n, prec, rm)
+    }
+
+    /// An integer rounded to `prec` bits by `rm`, and how the result compares with it
+    /// (Malachite's `Float::from_integer_prec_round`).
+    pub fn from_integer_prec_round<level l>(z: Integer, prec: u64, rm: RoundingMode) -> (CoreFloat, Ordering)
+        where l >= 1, logic l
+        requires prec_pos { 1 ≤ prec }
+        requires exact { specs.Convert.allows_float prec rm (some (fin (rat (specs.Convert.int_value z)))) }
+        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (some (fin (rat (specs.Convert.int_value z)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let sign = z.sign();
+        CoreFloat::magnitude_prec_round(sign, z.into_unsigned_abs(), prec, rm)
+    }
+}

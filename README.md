@@ -45,8 +45,8 @@ and machine model (see Rattle's threat model).
   `div`, `quotient`, `sqrt`, `redc`, `shift`, `logic`, `cmp`), with the machine-code kernels in
   `limbs/asm` and the value of a limb list in `limbs/value`.
 - `natural`, `integer`, `rational`, `modular`: the number types, on top of the limb crates.
-- `big_exponent_float`, `float`: binary floats with an unbounded exponent and with Malachite
-  `Float`'s range.
+- `float_core`, `float`, `big_exponent_float`: binary floats. `Float` has the exponents of Malachite's
+  `Float`, `BigExponentFloat` has any, and `float_core` holds what they share.
 - `solver`: a copy of the ring and ideal solvers of AnTT's `solver` library, by Anthropic, for the proof of
   Schneider's theorem in `float/lemmas/Schneider` ([docs/SCHNEIDER.md](docs/SCHNEIDER.md)).
 - `base`: traits and conversions shared by the number types (arithmetic, bits, conversions,

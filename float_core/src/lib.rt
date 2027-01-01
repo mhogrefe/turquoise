@@ -1,0 +1,274 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Arbitrary-precision binary floats with an unbounded exponent, after Azurite's `AzBigExpFloat`,
+//! the core that the crates `float` and `big_exponent_float` share: significands, rounding, text. Contracts
+//! see a `specs.Value.BigFloat`, and its value through `specs.Value.to_val`.
+
+#![targets("x86_64-linux")]
+
+pub mod conversion;
+pub mod hex;
+pub mod decimal;
+pub mod decimal_string;
+pub mod decimal_text;
+mod fraction;
+pub mod ieee;
+pub mod precision;
+pub mod quotient;
+pub mod shift;
+pub mod rounded;
+mod shortest;
+mod twice;
+mod whole;
+
+use core::ops::Neg;
+use std::marker::Model;
+
+use integer::Integer;
+use natural::Natural;
+
+ghost { from Prim.Native.Nat use log2 };
+ghost { from RattleIntegers.Integer use magnitude };
+ghost { from std.Option use none, some };
+
+/// A binary float: `NaN`, an infinity, zero, or a finite nonzero value `±m · 2^(e - w)`, where the
+/// significand `m` has `w` bits, a whole number of limbs, its top bit is set, and only its highest
+/// `precision` bits may be nonzero. There is no negative zero.
+#[derive(Drop)]
+pub enum CoreFloat {
+    NaN,
+    /// `true` for positive infinity.
+    Infinity(bool),
+    Zero,
+    Finite {
+        /// `true` for positive.
+        sign: bool,
+        exponent: Integer,
+        precision: u64,
+        significand: Natural,
+        ghost aligned: { specs.Value.Aligned precision significand },
+    },
+}
+
+impl Model for CoreFloat {
+    ghost Value = { specs.Value.BigFloat };
+    ghost NaN = { specs.Value.nan };
+    ghost Infinity = { λ s. specs.Value.infinity s };
+    ghost Zero = { specs.Value.zero };
+    ghost Finite = { λ sign exponent precision significand. specs.Value.finite sign exponent precision significand };
+}
+
+impl CoreFloat {
+    /// Not a number.
+    #[total]
+    pub fn nan() -> CoreFloat
+        ensures { result ≡ specs.Value.nan }
+    {
+        CoreFloat::NaN
+    }
+
+    /// Positive infinity.
+    #[total]
+    pub fn infinity() -> CoreFloat
+        ensures { result ≡ specs.Value.infinity true }
+    {
+        CoreFloat::Infinity(true)
+    }
+
+    /// Negative infinity.
+    #[total]
+    pub fn negative_infinity() -> CoreFloat
+        ensures { result ≡ specs.Value.infinity false }
+    {
+        CoreFloat::Infinity(false)
+    }
+
+    /// Zero.
+    #[total]
+    pub fn zero() -> CoreFloat
+        ensures { result ≡ specs.Value.zero }
+    {
+        CoreFloat::Zero
+    }
+
+    /// One, at precision 1.
+    #[total]
+    pub fn one() -> CoreFloat
+        ensures { result ≡ specs.Value.finite true (pos 1) 1 (2 ^ 63) }
+    {
+        CoreFloat::Finite {
+            sign: true,
+            exponent: Integer::from(1u64),
+            precision: 1,
+            significand: Natural::Small(1 << 63),
+        }
+    }
+}
+
+impl CoreFloat {
+    /// Whether this is `NaN`.
+    #[total]
+    pub fn is_nan(&self) -> bool
+        ensures { (result ≡ true) ↔ (self.now ≡ specs.Value.nan) }
+    {
+        match self {
+            CoreFloat::NaN => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this is an infinity.
+    #[total]
+    pub fn is_infinite(&self) -> bool
+        ensures { (result ≡ true) ↔ ((s : Bool) × (self.now ≡ specs.Value.infinity s)) }
+    {
+        match self {
+            CoreFloat::Infinity(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this is zero.
+    #[total]
+    pub fn is_zero(&self) -> bool
+        ensures { (result ≡ true) ↔ (self.now ≡ specs.Value.zero) }
+    {
+        match self {
+            CoreFloat::Zero => true,
+            _ => false,
+        }
+    }
+
+    /// Whether this is neither `NaN` nor an infinity.
+    #[total]
+    pub fn is_finite(&self) -> bool
+        ensures { (result ≡ true) ↔ (specs.Value.IsFinite self.now) }
+    {
+        match self {
+            CoreFloat::Zero => true,
+            CoreFloat::Finite { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// The precision of a finite nonzero float; `None` for the others.
+    #[total]
+    pub fn get_prec(&self) -> Option<u64>
+        ensures { result ≡ specs.Value.precision self.now }
+    {
+        match self {
+            CoreFloat::Finite { precision, .. } => Some(*precision),
+            _ => None,
+        }
+    }
+
+    /// The exponent of a finite nonzero float, `e` with `2^(e - 1) ≤ |x| < 2^e`; `None` for the
+    /// others.
+    #[total]
+    pub fn get_exponent(&self) -> Option<Integer>
+        ensures { result ≡ specs.Value.exponent self.now }
+    {
+        match self {
+            CoreFloat::Finite { exponent, .. } => Some(exponent.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl CoreFloat {
+    /// The absolute value.
+    #[total]
+    pub fn abs(self) -> CoreFloat
+        ensures { result ≡ specs.Value.absolute self }
+    {
+        match self {
+            CoreFloat::Infinity(_) => CoreFloat::Infinity(true),
+            CoreFloat::Finite { exponent, precision, significand, .. } => {
+                CoreFloat::Finite { sign: true, exponent, precision, significand }
+            }
+            x => x,
+        }
+    }
+
+    /// A natural number, exactly, at the least precision that holds it: its bit length less its
+    /// trailing zeros (Malachite's `Float::from(Natural)`). Panics if that is `2 ^ 64` bits or more,
+    /// which no number in memory has.
+    pub fn from_natural(n: Natural) -> CoreFloat
+        ensures { result ≡ specs.Value.of_nat n }
+        panics_only_if { 2 ^ 64 ≤ specs.Value.min_prec n }
+        total_if { ⊤ }
+    {
+        let bits = n.significant_bits();
+        if bits == 0 {
+            return CoreFloat::Zero;
+        }
+        let zeros = match n.trailing_zeros() {
+            Some(t) => t,
+            None => return CoreFloat::Zero,
+        };
+        let p = bits - zeros;
+        if p >= 1u128 << 64 {
+            panic!("a precision of 2 ^ 64 bits or more");
+        }
+        let precision = p as u64;
+        let pad = (64 - precision % 64) % 64;
+        let significand = (n >> zeros) << pad;
+        CoreFloat::Finite {
+            sign: true,
+            exponent: Integer::from(bits),
+            precision,
+            significand,
+        }
+    }
+}
+
+impl CoreFloat {
+    /// An integer, exactly, at the least precision that holds it (Malachite's `Float::from(Integer)`).
+    /// Panics if that is `2 ^ 64` bits or more, which no number in memory has.
+    pub fn from_integer(z: Integer) -> CoreFloat
+        ensures { result ≡ specs.Value.of_int z }
+        panics_only_if { 2 ^ 64 ≤ specs.Value.min_prec (magnitude z) }
+        total_if { ⊤ }
+    {
+        let sign = z.sign();
+        let x = CoreFloat::from_natural(z.into_unsigned_abs());
+        if sign { x } else { -x }
+    }
+}
+
+impl Clone for CoreFloat {
+    ghost is_clone = { λ original copy. copy ≡ original };
+
+    #[total]
+    fn clone(&self) -> CoreFloat {
+        match self {
+            CoreFloat::NaN => CoreFloat::NaN,
+            CoreFloat::Infinity(sign) => CoreFloat::Infinity(*sign),
+            CoreFloat::Zero => CoreFloat::Zero,
+            CoreFloat::Finite { sign, exponent, precision, significand, .. } => CoreFloat::Finite {
+                sign: *sign,
+                exponent: exponent.clone(),
+                precision: *precision,
+                significand: significand.clone(),
+            },
+        }
+    }
+}
+
+impl Neg for CoreFloat {
+    type Output = CoreFloat;
+
+    ghost gives = { λ a result. result ≡ specs.Value.negate a };
+
+    #[total]
+    fn neg(self) -> CoreFloat {
+        match self {
+            CoreFloat::Infinity(s) => CoreFloat::Infinity(!s),
+            CoreFloat::Finite { sign, exponent, precision, significand, .. } => {
+                CoreFloat::Finite { sign: !sign, exponent, precision, significand }
+            }
+            x => x,
+        }
+    }
+}

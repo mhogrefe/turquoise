@@ -117,7 +117,7 @@ FLOAT = {
     "round_to_integer_then": "f: mpfr_rint_roundeven(r, t, N)", "round_to_integer_ties_away_then": "f: mpfr_rint_round(r, t, N)",
     "to_integer": "zio: mpfr_get_z(rz, t, N)", "to_natural": "zno: mpfr_get_z(rz, t, N)",
     "increment": "~v: mpfr_set(r, x, N); mpfr_nextabove(r)", "decrement": "~v: mpfr_set(r, x, N); mpfr_nextbelow(r)", "ulp": "-MPFR has no function for it",
-    "into_big_exponent_float": "-the type is Turquoise's", "significand": "-the significand is read from the struct", "to_significand": "-the significand is read from the struct",
+    "into_core": "-the type is Turquoise's", "from_float": "-moves the value", "significand": "-the significand is read from the struct", "to_significand": "-the significand is read from the struct",
     "into_significand": "-the significand is read from the struct",
     "shl": "F: mpfr_mul_2ui(r, x, 37, N)", "shr": "F: mpfr_div_2ui(r, x, 37, N)", "shl_i64": "F: mpfr_mul_2si(r, x, -37, N)", "shr_i64": "F: mpfr_div_2si(r, x, -37, N)",
     "shl_round": "f: mpfr_mul_2ui(r, x, 37, N)", "shr_round": "f: mpfr_div_2ui(r, x, 37, N)",

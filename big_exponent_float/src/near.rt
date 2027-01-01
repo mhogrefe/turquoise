@@ -1,0 +1,133 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! How every function starts, and how the results far from `Float`'s range are put together.
+//!
+//! A function of floats that are kept as `Float`s first runs `Float`'s function, in `near_mode`. If the result is `settled`,
+//! then nothing overflowed or underflowed, and it is the correct rounding (`lemmas/Near.antt`).
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use float::Float;
+use integer::Integer;
+use natural::Natural;
+use std::marker::Model;
+
+use crate::parts::MAX_EXPONENT;
+use crate::BigExponentFloat;
+
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { use Rattle.float.specs.Value as FloatValue };
+
+/// The mode in which a `Float` function is tried: `Down` in place of `Exact`, in which the caller would have to know that the
+/// result is in range.
+#[total]
+#[inline(always)]
+pub(crate) fn near_mode(rm: RoundingMode) -> RoundingMode
+    ensures { result ≡ specs.Near.near_mode rm }
+{
+    match rm {
+        RoundingMode::Exact => RoundingMode::Down,
+        rm => rm,
+    }
+}
+
+/// Whether a `Float` function's result can't come from an overflow or an underflow.
+#[total]
+#[inline(always)]
+pub(crate) fn settled(x: &Float, o: Ordering) -> bool
+    ensures { result ≡ specs.Near.settled x.now o }
+{
+    match o {
+        Ordering::Equal => true,
+        _ => match x {
+            Float::Finite { exponent, .. } => *exponent > -MAX_EXPONENT && *exponent < MAX_EXPONENT,
+            _ => false,
+        },
+    }
+}
+
+/// `x · 2^k`.
+#[total]
+pub(crate) fn join(x: Float, k: Integer) -> BigExponentFloat
+    ensures { result ≡ Big.shift_by (FloatValue.to_big x) k }
+{
+    match x {
+        Float::Finite { sign, exponent, precision, significand, .. } => {
+            BigExponentFloat::from_parts(sign, Integer::from(exponent) + k, precision, significand)
+        }
+        x => BigExponentFloat::from_float(x),
+    }
+}
+
+/// A `BigExponentFloat` by its parts, whichever way it is kept.
+#[derive(Drop)]
+pub(crate) enum View<'a> {
+    NaN,
+    Infinity(bool),
+    Zero,
+    Finite {
+        sign: bool,
+        exponent: Integer,
+        precision: u64,
+        significand: &'a Natural,
+        ghost aligned: { Big.Aligned precision significand.now },
+    },
+}
+
+impl<'a> Model for View<'a> {
+    ghost Value = { Big.BigFloat };
+    ghost NaN = { Big.nan };
+    ghost Infinity = { λ s. Big.infinity s };
+    ghost Zero = { Big.zero };
+    ghost Finite = { λ sign exponent precision significand. Big.finite sign exponent precision significand.now };
+}
+
+impl BigExponentFloat {
+    /// The parts of `self`.
+    #[total]
+    pub(crate) fn view(&self) -> View<'_>
+        ensures { result ≡ self.now }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::NaN => View::NaN,
+                Float::Infinity(s) => View::Infinity(*s),
+                Float::Zero(_) => View::Zero,
+                Float::Finite { sign, exponent, precision, significand, .. } => {
+                    View::Finite { sign: *sign, exponent: Integer::from(*exponent), precision: *precision, significand }
+                }
+            },
+            BigExponentFloat::Large { sign, exponent, precision, significand, .. } => {
+                View::Finite { sign: *sign, exponent: exponent.clone(), precision: *precision, significand }
+            }
+        }
+    }
+}
+
+impl BigExponentFloat {
+    /// The precision of a finite nonzero float, else 1.
+    #[total]
+    pub(crate) fn prec_or_one(&self) -> u64
+        ensures value { result ≡ specs.Add.prec_or_one self.now }
+        ensures pos { 1 ≤ result }
+    {
+        match self {
+            BigExponentFloat::Small { float, .. } => match float {
+                Float::Finite { precision, .. } => *precision,
+                _ => 1,
+            },
+            BigExponentFloat::Large { precision, .. } => *precision,
+        }
+    }
+}
+
+/// The larger of two precisions.
+#[inline]
+#[total]
+pub(crate) fn larger(p: u64, q: u64) -> u64
+    ensures { result ≡ cond (leb q p) p q }
+{
+    if p >= q { p } else { q }
+}

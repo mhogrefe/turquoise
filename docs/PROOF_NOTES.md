@@ -1414,7 +1414,7 @@ the Toom-3 notes:
   integers, that the parts of `a + b` balance, is `grind` on each pair of constructors; `≤ℤ` is
   already stated by parts (`by_parts`), so `pow2-le` needs no case split.
 - **Lemmas that another crate needs go in `lemmas/`.** `bits-log2`, `aligned-shift` and
-  `nonzero-facts` (`big_exponent_float/lemmas/Significand.antt`) take only numbers, no `known`
+  `nonzero-facts` (`float_core/lemmas/Significand.antt`) take only numbers, no `known`
   record, so `float` answers its `from_natural` with the same three lemmas.
 - **The binade is a hypothesis, and rounding in it reduces to the naturals.** A real has no
   `⌊log₂ x⌋` constructively, so `rounds-binade` (`lemmas/Binade.antt`) takes
@@ -1692,7 +1692,7 @@ the Toom-3 notes:
   the significand as `cond carry (r / 2^1 · 2^pad) (r · 2^pad)`, the forms `code-carry` and
   `code-plain` were written for `shr_round`'s code, so `round_shifted`'s three answers kept their
   structure; only the facts feeding them changed (`b = p + shift` by one `prove!`).
-- **Back up files under distinct names.** Saving `big_exponent_float/proofs/Lib.antt` and
+- **Back up files under distinct names.** Saving `float_core/proofs/Lib.antt` and
   `limbs/float/proofs/Lib.antt` into one folder kept only the second; the "restore" then checked
   with `cmp` against the same overwritten copy and passed. Name backups by path, and compare a
   restore with `git diff` as well.
@@ -2694,7 +2694,7 @@ the Toom-3 notes:
 - **A retry loop ends without knowing its result as a function.** The older `Tries.antt` takes the tries' numbers from a spec; the invariant of
   `ln_loop` says only that *for each earlier try there was some number* near the real value that didn't settle (`Failed` in
   `TriesNear.antt`). Since the value is apart from every rational, only so many can fail, whatever they were.
-- **The sign of the result**: `cell-rounds-neg` (`big_exponent_float/lemmas/CellBelow.antt`) rounds `−x` from a cell of `x`, by
+- **The sign of the result**: `cell-rounds-neg` (`float_core/lemmas/CellBelow.antt`) rounds `−x` from a cell of `x`, by
   duality of the modes; `round_signed_cell` in `ziv.rt` uses it. Work with `|ln x|` everywhere else.
 - **`x` next to 1** needs `v = w + lift` bits, for `|ln x| ≈ 2^(−lift)`; far from 1, `v = w − drop`. One scale `2^(lift − drop)` puts `|ln x|`
   between 1/8 and 16, and one lemma (`rescaled`) moves the bound over.
@@ -2982,3 +2982,12 @@ the Toom-3 notes:
 - **Check what the contract needs against what the code supplies.** `Near` allows `2^31` units, and the squarings were 30 bits better than that. Below a word's worth it is the difference between two words and three.
 - **Slice only what fixes the length.** `rows_5` called `rows(&mut r[..5], &y[..5], …, &m[..5])`, and its goals about the two written slices stayed open from 5 limbs on. In a proved build nothing checks the indices, so only `m`, whose length drives the loops, needs to be sliced, and the goals close by themselves.
 - **Two passes can be both faster and easier to prove than one.** With the product's row and the reduction's in one loop, four limbs spilled registers. As two helpers, the first is the row of `limbs_mul::strip` with its proof, and the second is a variant of it.
+- **A second type over the same functions needs few proofs.** `BigExponentFloat` runs `Float`'s function and takes its result unless
+  the exponent is at the end of the range. One lemma (`near-by`, `big_exponent_float/lemmas/Near.antt`) turns `Float`'s contract into
+  the new one, for every function. The forms and their proofs are generated from `Float`'s source, so only what happens with
+  exponents out of range is written by hand.
+- **Give the far path terms, not floats.** `Term` is NaN, an infinity, 0 or `±m · 2^u`, with a model in `Option (Ext ℚ)`. Sums of
+  floats, products and rational numbers in any combination are then one function with one proof, and the specs over ℝ come from
+  those over ℚ by the lemmas that the operators already needed (`float/lemmas/Transfer.antt`).
+- **`match` arms that `return` have goals of their own,** and the default tactic closes those of NaN and the infinities. A `match` used
+  as a value leaves one goal with all the cases in it.

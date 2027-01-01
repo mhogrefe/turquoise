@@ -1,0 +1,147 @@
+-- Copyright 2027 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Floats read from decimal text. A text of the form that Rust's `f64` reads, `-12.5e-3`, denotes
+-- exactly one rational (`number`, in Rattle's `FloatText`), which is rounded once. `NaN`,
+-- `Infinity` and `-Infinity` denote themselves, as Malachite writes them and in no other case.
+
+from Prim.Native.Nat use log2, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleIntegers.Integer use negative_part, pos, positive_part, ℤ, ◌-ℤ◌
+from Rattle.core.specs.Numbers.Decimal use AreDigits, ReadsAs, minus, value_after
+from Rattle.core.specs.Numbers.FloatText use Number, begins, exponent, number, without_sign
+from Rattle.core.specs.Traits.Cmp use Equal, Ordering
+from Rattle.base.specs.RoundingTarget use Ext, bot, fin, top
+from Rattle.base.types use Nearest, rounding-RoundingMode
+from Rattle.float_core.specs.Convert use scaled_value
+from Rattle.float_core.specs.Hex use infinity_text, minus_unless, nan_text
+from Rattle.float_core.specs.Lift use RoundsNum
+from Rattle.float_core.specs.Value use Aligned, BigFloat, finite, infinity, nan, signed, width, zero
+from native.Rat use ℚ, ◌//◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.RealField use ℝ_field
+from reals.Field.CompleteField use rat
+from reals.Field.RatField use ℚ_field
+from std.Bool use Bool, cond, false, not
+from std.List use List, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- What a text denotes
+
+-- `digits · 10^up / 10^down`
+abbrev pub number_value : Number → ℚ
+number_value n = (n.digits * 10 ^ n.up) // (10 ^ n.down)
+
+-- `text` is a number: `s` is false after a `-`, and `n` is what follows the sign.
+abbrev pub IsNumberText : List ℕ → Bool → Number → Type 0
+IsNumberText text s n = (s ≡ not (begins minus text)) × (number (without_sign text) ≡ some n)
+
+-- **`text` denotes the value `v`**, which is `none` for NaN.
+abbrev pub Denotes : List ℕ → Option (Ext ℝ) → Type 1
+Denotes text v =
+    ((text ≡ nan_text) × (v ≡ none))
+      ⊎ ((s : Bool) × (text ≡ minus_unless s ++ infinity_text) × (v ≡ some (cond s top bot)))
+      ⊎ ((s : Bool) × (n : Number) × IsNumberText text s n × (v ≡ some (fin (rat (signed s (number_value n))))))
+
+-- ---- The number that code computes with
+
+-- `±d · 10^e`, as a fraction `N / D · 2^e` that has only the powers of 5 in it.
+abbrev pub fives : ℕ → ℤ → ℕ
+fives d e = d * 5 ^ positive_part e
+
+abbrev pub ten_value : Bool → ℕ → ℤ → ℚ
+ten_value s d e = scaled_value s (fives d e) (5 ^ negative_part e) e
+
+-- The one exponent of a number.
+abbrev pub ten_place : Number → ℤ
+ten_place n = pos n.up -ℤ pos n.down
+
+-- `m · 2^t` is at or below `x`, by at most `c · 2^t`.
+abbrev pub Under : (m t c x : ℕ) → Type 0
+Under m t c x = (m * 2 ^ t ≤ x) × (x ≤ (m + c) * 2 ^ t)
+
+-- By how much a power of 5 whose exponent has `b` bits may be above its bracket's floor, in units
+-- of the last bit kept: nothing if no bits were dropped.
+abbrev pub slack : Bool → ℕ → ℕ
+slack inexact b = cond inexact (2 ^ (b + 2)) 0
+
+-- `a / b` is less than one unit `2^g` below `u · 2^g`, and less than two above it.
+abbrev pub Near : (u g a b : ℕ) → Type 0
+Near u g a b = (u * 2 ^ g * b < a + 2 ^ g * b) × (a < (u + 2) * 2 ^ g * b)
+
+-- `n` is `d` without its last digits, of which there are `log₁₀ z`: all of `d` unless `tail`.
+abbrev pub Leading : (n d z : ℕ) → Bool → Type 0
+Leading n d z tail = (0 < z) × (n * z ≤ d) × (d < (n + 1) * z) × (tail ≡ false → d ≡ n * z)
+
+-- The bits of `u` after its first `p + 1` are neither all 0 nor all 1, so that no number that is
+-- `Near` it has other first bits, or is a number of `p + 1` bits itself.
+abbrev pub Settled : (u b p : ℕ) → Type 0
+Settled u b p =
+    (p + 2 < b) × (0 < u % 2 ^ (b - (p + 1))) × (u % 2 ^ (b - (p + 1)) + 1 < 2 ^ (b - (p + 1)))
+
+-- The same with the count `k` of the digits that are left out.
+abbrev pub LeadingDigits : (n d k : ℕ) → Bool → Type 0
+LeadingDigits n d k tail = (n * 10 ^ k ≤ d) × (d < (n + 1) * 10 ^ k) × (tail ≡ false → k ≡ 0)
+
+-- `(e, m, o)` is `±d · 10^place` rounded: the exponent, the significand and the ordering.
+abbrev pub RoundsTen : ℕ → rounding-RoundingMode → Bool → ℕ → ℤ → (e : ℤ) (m : ℕ) → Ordering → Type 1
+RoundsTen p rm s d place e m o = RoundsNum {R = ℝ} p rm (rat (ten_value s d place)) (finite s e p m) o × Aligned p m
+
+-- ---- The parts of a text
+
+-- `text` writes the power of ten `e`.
+abbrev pub IsPower : List ℕ → ℤ → Type 0
+IsPower text e = (up : ℕ) × (down : ℕ) × (exponent text ≡ some (up, down)) × (e ≡ pos up -ℤ pos down)
+
+-- `text` is a number with the sign `s`, the digits `ds` and the power of ten `e` after them all.
+abbrev pub IsNumberParts : List ℕ → Bool → List ℕ → ℤ → Type 0
+IsNumberParts text s ds e =
+    (n : Number) × IsNumberText text s n × AreDigits ds × (n.digits ≡ value_after 0 ds) × (e ≡ ten_place n)
+
+-- ---- A text that says its precision
+
+-- `body#p`: `p` is a decimal number with or without a `+`, from 1 and below `2^64`.
+abbrev pub SaysPrecision : (text body : List ℕ) → ℕ → Type 0
+SaysPrecision text body p =
+    (digits : List ℕ) × (text ≡ body ++ 35 ∷ digits) × ReadsAs digits p × (1 ≤ p) × (p < 2 ^ 64)
+
+-- `k` is how many digits `n` has: 0 for 0.
+abbrev pub HasDigits : (n k : ℕ) → Type 0
+HasDigits n k = (n < 10 ^ k) × (0 < k → 10 ^ (k - 1) ≤ n)
+
+-- The precision of a text that says none: enough for any number of as many digits, which is the
+-- bit length of `10^k` for `k` digits.
+abbrev pub digits_precision : ℕ → ℕ
+digits_precision k = log2 (10 ^ k) + 1
+
+-- `x` is the float of significand `m`, with the exponent `e` and the precision `q`, at the least
+-- precision that holds it: the last of its bits is 1.
+abbrev pub Shortest : Bool → ℤ → ℕ → ℕ → BigFloat → Type 0
+Shortest s e q m x =
+    (p : ℕ) × (l : ℕ) × (x ≡ finite s e p l) × Aligned p l × (l * 2 ^ width q ≡ m * 2 ^ width p)
+      × (l / 2 ^ (width p - p) % 2 ≡ 1)
+
+-- `RoundsTen` to nearest, stated over the rationals: a trait's claim must be in `Type 0`, and the
+-- reals are in `Type 1`. The value is rational, and the rounding is the same (`lemmas/Transfer.antt`).
+abbrev pub ReadsTen : ℕ → Bool → ℕ → ℤ → (e : ℤ) (m : ℕ) → Ordering → Type 0
+ReadsTen p s d place e m o = RoundsNum {R = ℚ} p Nearest (ten_value s d place) (finite s e p m) o × Aligned p m
+
+-- `±d · 10^place`, nonzero, is read as `x`: rounded to the nearest float of its digits' precision,
+-- and if that is exact, at the least precision. `o` is how the rounding compares with the number.
+abbrev pub ReadsPlain : Bool → ℕ → ℤ → BigFloat → Ordering → Type 0
+ReadsPlain s d place x o =
+    (k : ℕ) × HasDigits d k × (digits_precision k < 2 ^ 64) × (e : ℤ) × (m : ℕ)
+      × ReadsTen (digits_precision k) s d place e m o
+      × (((o ≡ Equal) × Shortest s e (digits_precision k) m x) ⊎ ((o ≢ Equal) × (x ≡ finite s e (digits_precision k) m)))
+
+-- **`text` is read as `x`**, which compares with the number in it as `o`: Malachite's
+-- `Float::from_str`.
+abbrev pub ReadsDecimal : List ℕ → BigFloat → Ordering → Type 0
+ReadsDecimal text x o =
+    ((text ≡ nan_text) × (x ≡ nan) × (o ≡ Equal))
+      ⊎ ((s : Bool) × (text ≡ minus_unless s ++ infinity_text) × (x ≡ infinity s) × (o ≡ Equal))
+      ⊎ ((s : Bool) × (n : Number) × IsNumberText text s n
+          × (((n.digits ≡ 0) × (x ≡ zero) × (o ≡ Equal)) ⊎ ((0 < n.digits) × ReadsPlain s n.digits (ten_place n) x o)))
+      ⊎ ((s : Bool) × (n : Number) × (body : List ℕ) × (p : ℕ) × SaysPrecision text body p × IsNumberText body s n
+          × (0 < n.digits) × (e : ℤ) × (m : ℕ) × ReadsTen p s n.digits (ten_place n) e m o × (x ≡ finite s e p m))

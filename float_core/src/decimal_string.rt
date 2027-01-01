@@ -1,0 +1,215 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Floats as decimal text. `{}` rounds the float to `1 + ⌈p log₁₀ 2⌉` significant digits, for `p` its
+//! precision, and keeps zeros at the end, as Malachite does (`specs/Rounded.antt`). `{:#}` adds the
+//! precision after a `#`, as in `0.10000000000000001#53`, so that `from_decimal_string` reads the same
+//! float back.
+//!
+//! `to_shortest_string` writes instead the shortest decimal that rounds to the float at its precision,
+//! and of those the nearest to it, as Rust writes an `f64` (`specs/Shortest.antt`).
+
+use std::fmt::{self, Display, Formatter};
+use std::string::String;
+
+use integer::Integer;
+use natural::Natural;
+use natural::strings::ascii_string;
+
+use crate::CoreFloat;
+use crate::hex::push_digits;
+use crate::rounded::rounded_digits;
+use crate::shortest::shortest_digits;
+
+ghost { from native.List use length };
+ghost { from std.List use List, ◌++◌ };
+ghost { from Rattle.core.specs.Numbers.Decimal use of_natural };
+ghost { from Rattle.std.specs.Fmt use WritesSome };
+
+/// Drops the zeros at the end.
+#[total]
+fn drop_zeros(digits: &mut Vec<u8>)
+    ensures {
+        (c : ℕ) → digits.old ≡ of_natural c → 0 < c
+          → (d : ℕ) × (j : ℕ) × (c ≡ d * 10 ^ j) × (d % 10 ≢ 0) × (digits.new ≡ of_natural d)
+    }
+{
+    let mut i = digits.len();
+    while i > 0 && digits[i - 1] == 48 {
+        i -= 1;
+    }
+    digits.truncate(i);
+}
+
+/// Appends the digits, of which the first is at `place`, with a point and, for a number far from
+/// 1, a power of ten.
+#[total]
+fn push_decimal(out: &mut Vec<u8>, digits: &[u8], place: &Integer)
+    requires { 1 ≤ length digits.now }
+    ensures { out.new ≡ out.old ++ specs.Shortest.decimal_layout digits.now place.now }
+{
+    if push_digits(out, digits, place) {
+        out.push(101);
+        if place.is_negative() {
+            out.push(45);
+        }
+        out.extend_from_slice(place.unsigned_abs().decimal_string().as_bytes());
+    }
+}
+
+/// A sign, digits of which the first is at `place`, and the precision if `shown`.
+#[total]
+fn written(sign: bool, shown: bool, precision: u64, digits: &[u8], place: &Integer) -> String
+    requires { 1 ≤ length digits.now }
+    requires digits { (d : ℕ) × (digits.now ≡ of_natural d) }
+    ensures {
+        result ≡ specs.Hex.minus_unless sign
+          ++ (specs.Shortest.decimal_layout digits.now place.now ++ specs.Shortest.precision_text shown precision)
+    }
+{
+    let mut out = Vec::with_capacity(digits.len() + 48);
+    if !sign {
+        out.push(45);
+    }
+    push_decimal(&mut out, digits, place);
+    if shown {
+        out.push(35);
+        out.extend_from_slice(Natural::from(precision).decimal_string().as_bytes());
+    }
+    prove! {
+        out ≡ specs.Hex.minus_unless sign ++ specs.Shortest.decimal_layout digits.now place.now
+          ++ specs.Shortest.precision_text shown precision
+    };
+    ascii_string(out)
+}
+
+/// The text of a finite nonzero float, with a `-` unless `sign`, and with the precision if `shown`.
+#[total]
+pub fn finite_decimal(sign: bool, shown: bool, exponent: &Integer, precision: u64, significand: &Natural) -> String
+    requires { specs.Value.Aligned precision significand.now }
+    ensures {
+        (body : List ℕ) × specs.Rounded.ShowsMagnitude shown exponent.now precision significand.now body
+          × (result ≡ specs.Hex.minus_unless sign ++ body)
+    }
+{
+    let n = significand >> ((64 - precision % 64) % 64);
+    let (number, last) = rounded_digits(&n, precision, &(exponent - &Integer::from(precision)));
+    let digits = number.decimal_bytes();
+    let place = last + Integer::from(digits.len() as u64 - 1);
+    written(sign, shown, precision, &digits, &place)
+}
+
+/// The shortest text of a finite nonzero float, with a `-` unless `sign`, and with the precision if
+/// `shown`.
+#[total]
+pub fn finite_shortest(sign: bool, shown: bool, exponent: &Integer, precision: u64, significand: &Natural) -> String
+    requires { specs.Value.Aligned precision significand.now }
+    ensures {
+        (body : List ℕ)
+          × ((s : Bool) → specs.Shortest.ShortestMagnitude shown s exponent.now precision significand.now body)
+          × (result ≡ specs.Hex.minus_unless sign ++ body)
+    }
+{
+    let n = significand >> ((64 - precision % 64) % 64);
+    // The next float below is half as far as the next above if only the top bit is set.
+    let narrow = match n.trailing_zeros() {
+        Some(zeros) => zeros == precision as u128 - 1,
+        None => false,
+    };
+    prove! { narrow ≡ true ↔ n ≡ 2 ^ (precision - 1) };
+    let (number, last) = shortest_digits(&n, narrow, precision, &(exponent - &Integer::from(precision)));
+    let mut digits = number.decimal_bytes();
+    let place = last + Integer::from(digits.len() as u64 - 1);
+    drop_zeros(&mut digits);
+    written(sign, shown, precision, &digits, &place)
+}
+
+impl CoreFloat {
+    /// The text of `self`, with the precision or without.
+    #[total]
+    fn decimal_string(&self, shown: bool) -> String
+        ensures { specs.Rounded.ShowsDecimal shown self.now result }
+    {
+        match self {
+            CoreFloat::NaN => String::from("NaN"),
+            CoreFloat::Infinity(true) => String::from("Infinity"),
+            CoreFloat::Infinity(false) => String::from("-Infinity"),
+            CoreFloat::Zero => String::from("0.0"),
+            CoreFloat::Finite { sign, exponent, precision, significand, .. } => {
+                finite_decimal(*sign, shown, exponent, *precision, significand)
+            }
+        }
+    }
+
+    /// The shortest text of `self`, with the precision or without.
+    #[total]
+    fn shortest_string(&self, shown: bool) -> String
+        ensures { specs.Shortest.ShowsShortest shown self.now result }
+    {
+        match self {
+            CoreFloat::NaN => String::from("NaN"),
+            CoreFloat::Infinity(true) => String::from("Infinity"),
+            CoreFloat::Infinity(false) => String::from("-Infinity"),
+            CoreFloat::Zero => String::from("0.0"),
+            CoreFloat::Finite { sign, exponent, precision, significand, .. } => {
+                finite_shortest(*sign, shown, exponent, *precision, significand)
+            }
+        }
+    }
+
+    /// `self` rounded to `1 + ⌈p log₁₀ 2⌉` significant digits, for `p` its precision: what `{}` writes.
+    /// It has zeros at the end if need be, as in `1.0000000000000000` for 53 bits, and an exponent if
+    /// the number is large or small, as in `1.5000000000000000e-7`. A tie goes to an even last digit.
+    #[total]
+    pub fn to_decimal_string(&self) -> String
+        ensures { specs.Rounded.ShowsDecimal false self.now result }
+    {
+        self.decimal_string(false)
+    }
+
+    /// `to_decimal_string` and the precision, as `0.10000000000000001#53`: what `{:#}` writes.
+    /// `from_decimal_string` reads it back as the same float.
+    #[total]
+    pub fn to_decimal_string_with_precision(&self) -> String
+        ensures { specs.Rounded.ShowsDecimal true self.now result }
+    {
+        self.decimal_string(true)
+    }
+
+    /// The shortest decimal that rounds to `self` at its precision, as `0.1` or `1.5e-7`. Of several,
+    /// the nearest to `self`, and on a tie the greater in magnitude. A float of 53 bits gets the
+    /// digits that Rust writes for an `f64` of the same value.
+    #[total]
+    pub fn to_shortest_string(&self) -> String
+        ensures { specs.Shortest.ShowsShortest false self.now result }
+    {
+        self.shortest_string(false)
+    }
+
+    /// `to_shortest_string` and the precision, as `0.1#53`. `from_decimal_string` reads it back as the
+    /// same float.
+    #[total]
+    pub fn to_shortest_string_with_precision(&self) -> String
+        ensures { specs.Shortest.ShowsShortest true self.now result }
+    {
+        self.shortest_string(true)
+    }
+}
+
+/// `{}` writes `to_decimal_string`'s text, and `{:#}` `to_decimal_string_with_precision`'s.
+impl Display for CoreFloat {
+    ghost shows = { λ x. Some (specs.Rounded.ShowsDecimal false x) };
+
+    #[total]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            CoreFloat::Zero => f.pad_integral(true, "", "0.0"),
+            CoreFloat::Finite { sign, exponent, precision, significand, .. } => {
+                let text = finite_decimal(true, f.alternate(), exponent, *precision, significand);
+                f.pad_integral(*sign, "", text.as_str())
+            }
+            CoreFloat::Infinity(sign) => f.pad_integral(*sign, "", "Infinity"),
+            CoreFloat::NaN => f.pad_integral(true, "", "NaN"),
+        }
+    }
+}

@@ -1,0 +1,178 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The far paths of sums: the exact values of the terms, as `±m · 2^u` with an `Integer` `u`, and the sum of two of them, the
+//! second over a denominator, rounded once (`specs/Terms.antt`).
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::near::View;
+use crate::sum::{add_scaled, round_ratio};
+use crate::{BigExponentFloat, Model};
+
+ghost { from Rattle.base.specs.RoundingTarget use bot, fin, top };
+ghost { from Rattle.float.specs.Add use flipped };
+ghost { use Rattle.float.specs.Mul as FloatMul };
+ghost { use Rattle.float.specs.Rational as FloatRational };
+ghost { use Rattle.float.specs.Value as FloatValue };
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { use native.Rat as Q };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.RatField use ℚ_field };
+ghost { from std.Bool use cond };
+ghost { from std.Option use none, some };
+
+/// The exact value of a term: `±significand · 2^exponent` if it is finite and nonzero.
+#[derive(Drop)]
+pub(crate) enum Term {
+    NaN,
+    Infinity(bool),
+    Zero,
+    Finite { sign: bool, exponent: Integer, significand: Natural, ghost positive: { 0 < significand } },
+}
+
+impl Model for Term {
+    ghost Value = { specs.Terms.Term };
+    ghost NaN = { none };
+    ghost Infinity = { λ s. some (cond s top bot) };
+    ghost Zero = { some (fin Q.𝟘) };
+    ghost Finite = { λ sign exponent significand. specs.Terms.scaled sign exponent significand };
+}
+
+/// The width of a significand of precision `p`.
+#[total]
+fn width(p: u64) -> Integer
+    ensures { result ≡ pos (Big.width p) }
+{
+    Integer::from(p as u128 + ((64 - p % 64) % 64) as u128)
+}
+
+/// `x`, or `−x` if `negate`.
+#[total]
+pub(crate) fn term(x: &BigExponentFloat, negate: bool) -> Term
+    ensures { result ≡ FloatValue.to_val {R = Q.ℚ} (flipped negate (FloatValue.of_big x.now)) }
+{
+    match x.view() {
+        View::NaN => return Term::NaN,
+        View::Infinity(s) => return Term::Infinity(s != negate),
+        View::Zero => return Term::Zero,
+        View::Finite { sign, exponent, precision, significand, .. } => {
+            return Term::Finite { sign: sign != negate, exponent: exponent - width(precision), significand: significand.clone() };
+        }
+    }
+}
+
+/// `x · y`, or `−x · y` if `negate`.
+#[total]
+pub(crate) fn product_term(x: &BigExponentFloat, negate: bool, y: &BigExponentFloat) -> Term
+    ensures { result ≡ FloatMul.product {R = Q.ℚ} (flipped negate (FloatValue.of_big x.now)) (FloatValue.of_big y.now) }
+{
+    match x.view() {
+        View::NaN => return Term::NaN,
+        View::Infinity(a) => match y.view() {
+            View::NaN => return Term::NaN,
+            View::Infinity(b) => return Term::Infinity((a != negate) == b),
+            View::Zero => return Term::NaN,
+            View::Finite { sign, .. } => return Term::Infinity((a != negate) == sign),
+        },
+        View::Zero => match y.view() {
+            View::NaN => return Term::NaN,
+            View::Infinity(_) => return Term::NaN,
+            View::Zero => return Term::Zero,
+            View::Finite { .. } => return Term::Zero,
+        },
+        View::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } => match y.view() {
+            View::NaN => return Term::NaN,
+            View::Infinity(b) => return Term::Infinity((sx != negate) == b),
+            View::Zero => return Term::Zero,
+            View::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } => {
+                return Term::Finite { sign: (sx != negate) == sy, exponent: (ex - width(px)) + (ey - width(py)), significand: mx * my };
+            }
+        },
+    }
+}
+
+/// `q` times its denominator.
+#[total]
+pub(crate) fn rational_term(q: &Rational, negate: bool) -> (Term, &Natural)
+    ensures value { specs.Terms.over result.1.now result.0 ≡ some (fin (cond negate (Q.neg q.now) q.now)) }
+    ensures den_pos { 0 < result.1.now }
+{
+    let (t, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        return (Term::Zero, d);
+    }
+    (Term::Finite { sign: t != negate, exponent: Integer::from(0u64), significand: n.clone() }, d)
+}
+
+/// `x · q`, or `−x · q` if `negate`, times the denominator of `q`.
+#[total]
+pub(crate) fn rational_product_term<'a>(x: &BigExponentFloat, negate: bool, q: &'a Rational) -> (Term, &'a Natural)
+    ensures value { specs.Terms.over result.1.now result.0 ≡ FloatRational.product {R = Q.ℚ} (flipped negate (FloatValue.of_big x.now)) q.now }
+    ensures den_pos { 0 < result.1.now }
+{
+    let (t, n, d) = q.sign_and_parts_ref();
+    let none = n.significant_bits() == 0;
+    match x.view() {
+        View::NaN => return (Term::NaN, d),
+        View::Infinity(s) => {
+            if none {
+                return (Term::NaN, d);
+            }
+            return (Term::Infinity((s != negate) == t), d);
+        }
+        View::Zero => return (Term::Zero, d),
+        View::Finite { sign, exponent, precision, significand, .. } => {
+            if none {
+                return (Term::Zero, d);
+            }
+            return (Term::Finite { sign: (sign != negate) == t, exponent: exponent - width(precision), significand: significand * n }, d);
+        }
+    }
+}
+
+/// `a + b / d`, rounded to `prec` bits by `rm`.
+pub(crate) fn sum_terms<level l>(a: Term, b: Term, d: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires den_pos { 0 < d.now }
+    requires exact { BigConvert.allows_float prec rm (specs.Terms.real (specs.Terms.total a (specs.Terms.over d.now b))) }
+    ensures { BigLift.RoundsVal {R = ℝ} prec rm (specs.Terms.real (specs.Terms.total a (specs.Terms.over d.now b))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match a {
+        Term::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        Term::Infinity(s) => match b {
+            Term::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+            Term::Infinity(t) => {
+                if s == t {
+                    return (BigExponentFloat::signed_infinity(s), Ordering::Equal);
+                }
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            Term::Zero => return (BigExponentFloat::signed_infinity(s), Ordering::Equal),
+            Term::Finite { .. } => return (BigExponentFloat::signed_infinity(s), Ordering::Equal),
+        },
+        Term::Zero => match b {
+            Term::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+            Term::Infinity(t) => return (BigExponentFloat::signed_infinity(t), Ordering::Equal),
+            Term::Zero => return (BigExponentFloat::zero(), Ordering::Equal),
+            Term::Finite { sign, exponent, significand, .. } => return round_ratio(sign, &significand, d, exponent, prec, rm),
+        },
+        Term::Finite { sign: s, exponent: u, significand: m, .. } => match b {
+            Term::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+            Term::Infinity(t) => return (BigExponentFloat::signed_infinity(t), Ordering::Equal),
+            Term::Zero => return round_ratio(s, &m, &Natural::Small(1), u, prec, rm),
+            Term::Finite { sign: t, exponent: v, significand: n, .. } => return add_scaled(s, &m, u - &v, t, &n, d, v, prec, rm),
+        },
+    }
+}

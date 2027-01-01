@@ -1,0 +1,230 @@
+-- Copyright 2027 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Reading hexadecimal text (`specs/Hex.antt`): where a byte first is, where the digits at the end
+-- start, and that the parts of a text are determined by it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use pos, ℤ
+from Rattle.core.specs.Numbers.Decimal use AreDigits, IsNumeral
+from Rattle.base.specs.Digits use all_below
+from Rattle.base.specs.Lemmas.Digits use all_below-left, all_below-right
+from Rattle.base.specs.Strings use char_digit, reads_in_base
+from Rattle.float_core.specs.Hex use AreHexDigits, Free, IsExponent, NoDigit, minus_unless
+from native.Bool use leb, ltb
+from native.List use drop, drop-eq-get_or-cons, drop_left, get_elem?, get_elem?-eq-get_or, get_or, length, take, take-append-drop, take-take, take_left
+from Prim.Native.Nat use min
+from native.Nat use min-eq_left
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌, append-nil, append_assoc, map, map-append
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub element-of : (xs : List ℕ) (i v : ℕ) → i < length xs → get_elem? xs i ≡ some v → v ≡ get_or xs i 0
+element-of xs i v h e = cc (e, get_elem?-eq-get_or xs 0 {n = i} h)
+
+-- ---- A byte between two lists
+
+pub middle-get : (a b : List ℕ) (c : ℕ) → get_or (a ++ c ∷ b) (length a) 0 ≡ c
+middle-get [] b c = refl
+middle-get (x ∷ a) b c = middle-get a b c
+
+pub middle-below : (a b : List ℕ) (c : ℕ) → length a < length (a ++ c ∷ b)
+middle-below [] b c = omega
+middle-below (x ∷ a) b c = omega (middle-below a b c)
+
+pub middle-after : (a b : List ℕ) (c : ℕ) → drop (suc (length a)) (a ++ c ∷ b) ≡ b
+middle-after [] b c = refl
+middle-after (x ∷ a) b c = middle-after a b c
+
+-- The list around its element `i`.
+pub around : (xs : List ℕ) (i c : ℕ) → i < length xs → get_or xs i 0 ≡ c → xs ≡ take i xs ++ c ∷ drop (suc i) xs
+around xs i c lt e = sym (take-append-drop i xs) ∙ ap (λ t. take i xs ++ t) (drop-eq-get_or-cons xs i 0 lt)
+    ∙ ap (λ v. take i xs ++ v ∷ drop (suc i) xs) e
+
+-- ---- The first `c`
+
+pub free-step : (c : ℕ) (xs : List ℕ) (i : ℕ) → i < length xs → Free c (take i xs) → get_or xs i 0 ≢ c → Free c (take (suc i) xs)
+free-step c [] i lt f n = absurd (omega lt)
+free-step c (x ∷ xs) zero lt f n = (n, tt)
+free-step c (x ∷ xs) (suc i) lt f n = (f.0, free-step c xs i (omega lt) f.1 n)
+
+pub first-is : (c : ℕ) (a b : List ℕ) (i : ℕ) → Free c a → Free c (take i (a ++ c ∷ b)) → get_or (a ++ c ∷ b) i 0 ≡ c
+    → i < length (a ++ c ∷ b) → i ≡ length a
+first-is c [] b zero fa ft e lt = refl
+first-is c [] b (suc i) fa ft e lt = absurd (ft.0 refl)
+first-is c (x ∷ a) b zero fa ft e lt = absurd (fa.0 e)
+first-is c (x ∷ a) b (suc i) fa ft e lt = ap suc (first-is c a b i fa.1 ft.1 e (omega lt))
+
+pub not-free : (c : ℕ) (a b : List ℕ) → Free c (a ++ c ∷ b) → ⊥
+not-free c [] b f = f.0 refl
+not-free c (x ∷ a) b f = not-free c a b f.1
+
+pub free-append : (c : ℕ) (a b : List ℕ) → Free c a → Free c b → Free c (a ++ b)
+free-append c [] b fa fb = fb
+free-append c (x ∷ a) b fa fb = (fa.0, free-append c a b fa.1 fb)
+
+-- ---- The digits at the end
+
+pub digits-get : (xs : List ℕ) (i : ℕ) → AreDigits xs → i < length xs → NoDigit (get_or xs i 0) → ⊥
+digits-get [] i d lt n = absurd (omega lt)
+digits-get (x ∷ xs) zero d lt n = absurd (omega (d.0.0, d.0.1, n))
+digits-get (x ∷ xs) (suc i) d lt n = digits-get xs i d.1 (omega lt) n
+
+digits-middle : (a b : List ℕ) (c : ℕ) → NoDigit c → AreDigits (a ++ c ∷ b) → ⊥
+digits-middle [] b c n d = absurd (omega (d.0.0, d.0.1, n))
+digits-middle (x ∷ a) b c n d = digits-middle a b c n d.1
+
+less-one : (i : ℕ) → suc (suc i) - 1 ≡ suc i
+less-one i = omega
+
+one-less : (i : ℕ) → suc i - 1 ≡ i
+one-less i = omega
+
+pub digits-start : (a b : List ℕ) (c i : ℕ) → NoDigit c → AreDigits b → AreDigits (drop i (a ++ c ∷ b))
+    → i ≤ length (a ++ c ∷ b) → (i ≡ 0) ⊎ NoDigit (get_or (a ++ c ∷ b) (i - 1) 0) → i ≡ length a + 1
+digits-start [] b c zero n db dd le e = absurd (omega (dd.0.0, dd.0.1, n))
+digits-start [] b c (suc zero) n db dd le e = refl
+digits-start [] b c (suc (suc i)) n db dd le (inl z) = absurd (omega z)
+digits-start [] b c (suc (suc i)) n db dd le (inr w) = absurd (digits-get b i db (omega le) (subst (λ j. NoDigit (get_or (c ∷ b) j 0)) (less-one i) w))
+digits-start (x ∷ a) b c zero n db dd le e = absurd (digits-middle (x ∷ a) b c n dd)
+digits-start (x ∷ a) b c (suc zero) n db dd le e = absurd (digits-middle a b c n dd)
+digits-start (x ∷ a) b c (suc (suc i)) n db dd le (inl z) = absurd (omega z)
+digits-start (x ∷ a) b c (suc (suc i)) n db dd le (inr w) =
+    omega (digits-start a b c (suc i) n db dd (omega le)
+      (inr (subst (λ j. NoDigit (get_or (a ++ c ∷ b) j 0)) (sym (one-less i)) (subst (λ j. NoDigit (get_or (x ∷ (a ++ c ∷ b)) j 0)) (less-one i) w))))
+
+-- ---- Hexadecimal digits
+
+pub hex-get : (xs : List ℕ) (i : ℕ) → AreHexDigits xs → i < length xs → char_digit 16 (get_or xs i 0) < 16
+hex-get [] i d lt = absurd (omega lt)
+hex-get (x ∷ xs) zero d lt = d.0
+hex-get (x ∷ xs) (suc i) d lt = hex-get xs i d.1 (omega lt)
+
+pub hex-free : (c : ℕ) (xs : List ℕ) → 16 ≤ char_digit 16 c → AreHexDigits xs → Free c xs
+hex-free c [] n d = tt
+hex-free c (x ∷ xs) n d = ((λ e. absurd (omega (subst (λ y. 16 ≤ char_digit 16 y) (sym e) n, d.0))), hex-free c xs n d.1)
+
+-- ---- An exponent, after hexadecimal digits: either there is none, or its parts are where the
+-- decimal digits at the end say
+
+-- The start of an exponent that isn't empty.
+abbrev pub ExponentAt : (text a : List ℕ) (place : ℤ) → (start : ℕ) → Type 0
+ExponentAt text a place start =
+    (start ≡ length a + 2) × (start ≤ length text) × ((get_or text (start - 2) 0 ≡ 69) ⊎ (get_or text (start - 2) 0 ≡ 101))
+      × (k : ℕ) × IsNumeral (drop start text) k
+      × (((get_or text (start - 1) 0 ≡ 43) × (place ≡ pos k)) ⊎ ((get_or text (start - 1) 0 ≡ 45) × (place ≡ RattleIntegers.Integer.neg_ℤ (pos k))))
+
+pub exponent-at : (text a b : List ℕ) (place : ℤ) (start : ℕ) → text ≡ a ++ b → IsExponent b place
+    → ((x y : List ℕ) (c : ℕ) → text ≡ x ++ c ∷ y → NoDigit c → AreDigits y → start ≡ length x + 1)
+    → ((b ≡ []) × (place ≡ pos 0) × (text ≡ a)) ⊎ ExponentAt text a place start
+exponent-at text a b place start e (inl n) longest = inl (n.0, n.1, e ∙ ap (λ t. a ++ t) n.0 ∙ append-nil a)
+exponent-at text a b place start e (inr (l, g, ds, k, be, le, num, sg)) longest =
+    let w : text ≡ a ++ l ∷ g ∷ ds = e ∙ ap (λ t. a ++ t) be in
+    let v : text ≡ (a ++ [ l ]) ++ g ∷ ds = w ∙ sym (append_assoc a [ l ] (g ∷ ds)) in
+    let ln : length (a ++ [ l ]) ≡ suc (length a) = snoc-length a l in
+    let ng : NoDigit g = elim sg [ inl h ↦ inl (omega (h.0)) | inr h ↦ inl (omega (h.0)) ] in
+    let st : start ≡ suc (suc (length a)) = omega (longest (a ++ [ l ]) ds g v ng num.1, ln) in
+    let i1 : start - 1 ≡ length (a ++ [ l ]) = omega (st, ln) in
+    let i2 : start - 2 ≡ length a = omega (st) in
+    let g1 : get_or text (start - 1) 0 ≡ g = ap (λ t. get_or t (start - 1) 0) v ∙ ap (λ i. get_or ((a ++ [ l ]) ++ g ∷ ds) i 0) i1 ∙ middle-get (a ++ [ l ]) ds g in
+    let g2 : get_or text (start - 2) 0 ≡ l = ap (λ t. get_or t (start - 2) 0) w ∙ ap (λ i. get_or (a ++ l ∷ g ∷ ds) i 0) i2 ∙ middle-get a (g ∷ ds) l in
+    let i3 : start ≡ suc (length (a ++ [ l ])) = omega (st, ln) in
+    let dr : drop start text ≡ ds = ap (λ t. drop start t) v ∙ ap (λ i. drop i ((a ++ [ l ]) ++ g ∷ ds)) i3 ∙ middle-after (a ++ [ l ]) ds g in
+    inr ( omega (st), omega (i3, middle-below (a ++ [ l ]) ds g, ap length v)
+      , elim le [ inl h ↦ inl (g2 ∙ h) | inr h ↦ inr (g2 ∙ h) ]
+      , k, subst (λ t. IsNumeral t k) (sym dr) num
+      , elim sg [ inl h ↦ inl (g1 ∙ h.0, h.1) | inr h ↦ inr (g1 ∙ h.0, h.1) ] )
+  where
+    snoc-length : (a : List ℕ) (l : ℕ) → length (a ++ [ l ]) ≡ suc (length a)
+    snoc-length a l = grind (native.List.lengths)
+
+pub numeral-same : (t : List ℕ) (n m : ℕ) → IsNumeral t n → IsNumeral t m → n ≡ m
+numeral-same t n m a b = sym a.2 ∙ b.2
+
+-- ---- The sign and `0x`
+
+abbrev tail_of : List ℕ → List ℕ
+tail_of [] = []
+tail_of (x ∷ xs) = xs
+
+abbrev head_of : List ℕ → ℕ
+head_of [] = 0
+head_of (x ∷ xs) = x
+
+pub head-same : (s t : Bool) (a b : List ℕ) → minus_unless s ++ 48 ∷ 120 ∷ a ≡ minus_unless t ++ 48 ∷ 120 ∷ b → (s ≡ t) × (a ≡ b)
+head-same true true a b e = (refl, ap (λ l. tail_of (tail_of l)) e)
+head-same false false a b e = (refl, ap (λ l. tail_of (tail_of (tail_of l))) e)
+head-same true false a b e = absurd (omega (ap head_of e))
+head-same false true a b e = absurd (omega (ap head_of e))
+
+-- ---- A mantissa's parts
+
+pub hex-left : (a b : List ℕ) → AreHexDigits (a ++ b) → AreHexDigits a
+hex-left a b h = all_below-left 16 (map (char_digit 16) a) (map (char_digit 16) b) (subst (all_below 16) (map-append (char_digit 16) a b) h)
+
+pub hex-right : (a b : List ℕ) → AreHexDigits (a ++ b) → AreHexDigits b
+hex-right a b h = all_below-right 16 (map (char_digit 16) a) (map (char_digit 16) b) (subst (all_below 16) (map-append (char_digit 16) a b) h)
+
+-- What code finds in the text of a mantissa: where the point is, and what is around it.
+pub mantissa-parts : (text whole fraction tail : List ℕ) (n : ℕ) → text ≡ whole ++ 46 ∷ fraction ++ tail
+    → reads_in_base 16 (whole ++ fraction) n
+    → (text ≡ whole ++ 46 ∷ (fraction ++ tail)) × Free 46 whole × AreHexDigits fraction
+      × (drop 1 (drop (length whole) text) ≡ fraction ++ tail) × (take (length whole) text ≡ whole)
+      × (take (length fraction) (fraction ++ tail) ≡ fraction)
+mantissa-parts text w f t n e r =
+    let e' : text ≡ w ++ 46 ∷ (f ++ t) = e ∙ append_assoc w (46 ∷ f) t in
+    ( e', hex-free 46 w (grind) (hex-left w f r.1), hex-right w f r.1
+    , ap (λ x. drop 1 (drop (length w) x)) e' ∙ ap (drop 1) (drop_left w (46 ∷ (f ++ t)))
+    , ap (take (length w)) e' ∙ take_left w (46 ∷ (f ++ t))
+    , take_left f t )
+
+pub nonempty-length : (xs : List ℕ) → xs ≢ [] → ¬ (length xs ≡ 0)
+nonempty-length [] n z = n refl
+nonempty-length (x ∷ xs) n z = absurd (omega z)
+
+pub length-nonempty : (xs : List ℕ) → ¬ (length xs ≡ 0) → xs ≢ []
+length-nonempty xs n e = n (ap length e)
+
+-- ---- The parts of a number's text
+
+-- After the sign and `0x`, `35` is just before the decimal digits at the end.
+pub number-parts : (text rest mantissa digits : List ℕ) (s t : Bool) (p start : ℕ)
+    → text ≡ minus_unless t ++ 48 ∷ 120 ∷ rest
+    → text ≡ minus_unless s ++ 48 ∷ 120 ∷ mantissa ++ 35 ∷ digits → IsNumeral digits p
+    → ((x y : List ℕ) (c : ℕ) → rest ≡ x ++ c ∷ y → NoDigit c → AreDigits y → start ≡ length x + 1)
+    → (t ≡ s) × (start ≡ length mantissa + 1) × (get_or rest (start - 1) 0 ≡ 35)
+      × (take (start - 1) (take start rest) ≡ mantissa) × (drop start rest ≡ digits)
+number-parts text rest m ds s t p start e f num longest =
+    let h = head-same t s rest (m ++ 35 ∷ ds) (sym e ∙ f ∙ append_assoc (minus_unless s) (48 ∷ 120 ∷ m) (35 ∷ ds)) in
+    let st = longest m ds 35 h.1 (inl omega) num.1 in
+    let i1 : start - 1 ≡ length m = omega st in
+    let i2 : start ≡ suc (length m) = omega st in
+    let sh : take (start - 1) (take start rest) ≡ take (start - 1) rest = take-take (start - 1) start rest ∙ ap (λ i. take i rest) (min-below start) in
+    ( h.0, st
+    , ap (λ i. get_or rest i 0) i1 ∙ ap (λ r. get_or r (length m) 0) h.1 ∙ middle-get m ds 35
+    , sh ∙ ap (λ i. take i rest) i1 ∙ ap (take (length m)) h.1 ∙ take_left m (35 ∷ ds)
+    , ap (λ i. drop i rest) i2 ∙ ap (drop (suc (length m))) h.1 ∙ middle-after m ds 35 )
+  where
+    min-below : (i : ℕ) → min (i - 1) i ≡ i - 1
+    min-below i = min-eq_left omega
+
+-- Text with its first byte.
+pub first-byte : (xs : List ℕ) (v : ℕ) → 0 < length xs → get_elem? xs 0 ≡ some v → xs ≡ v ∷ drop 1 xs
+first-byte [] v lt e = absurd (omega lt)
+first-byte (x ∷ xs) v lt e = ap (λ y. y ∷ xs) (sym (element-of (x ∷ xs) 0 v lt e))
+
+pub second-byte : (xs : List ℕ) (v w : ℕ) → 2 ≤ length xs → get_elem? xs 0 ≡ some v → get_elem? xs 1 ≡ some w → xs ≡ v ∷ w ∷ drop 2 xs
+second-byte [] v w lt e f = absurd (omega lt)
+second-byte (x ∷ []) v w lt e f = absurd (omega lt)
+second-byte (x ∷ (y ∷ xs)) v w lt e f =
+    ap (λ u. u ∷ y ∷ xs) (sym (element-of (x ∷ y ∷ xs) 0 v omega e)) ∙ ap (λ u. v ∷ u ∷ xs) (sym (element-of (x ∷ y ∷ xs) 1 w omega f))
+
+-- No number's text is `0x0.0` or `-0x0.0`, which have no `#`.
+pub zero-no-number : (text mantissa digits : List ℕ) (t s : Bool) → text ≡ minus_unless t ++ [ 48, 120, 48, 46, 48 ]
+    → text ≡ minus_unless s ++ 48 ∷ 120 ∷ mantissa ++ 35 ∷ digits → ⊥
+zero-no-number text m ds t s z e =
+    let h = head-same t s [ 48, 46, 48 ] (m ++ 35 ∷ ds) (sym z ∙ e ∙ append_assoc (minus_unless s) (48 ∷ 120 ∷ m) (35 ∷ ds)) in
+    let f : Free 35 [ 48, 46, 48 ] = (λ q. absurd (omega q), ((λ q. absurd (omega q)), ((λ q. absurd (omega q)), tt))) in
+    not-free 35 m ds (subst (Free 35) h.1 f)

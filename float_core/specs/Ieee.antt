@@ -1,0 +1,153 @@
+-- Copyright 2027 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Conversions from and to `f64` and `f32`. Rattle models both by one type of values, `Float` of
+-- `RattleIeee.Float`: `nan negative quiet payload`, `inf negative`, or `fin negative m e`, which is
+-- `±m · 2^e` with an odd `m` unless it is a zero, which keeps its sign. (Its signs are `true` for
+-- negative, ours `true` for positive.) A `Format` is `binary64` or `binary32`: `prec` is its
+-- precision, 53 or 24, its least positive value is `2^-low`, and its finite values lie below
+-- `2^(emax + 1)`.
+--
+-- * `ieee_val` is the value of an `f64` or `f32`, as `to_val` is that of a float.
+-- * `of_ieee` is the float of the same value at the least precision that holds it.
+-- * `RoundsIeee f mode zs v (x, o)` says that `x` is the value `v` rounded once to the format `f`,
+--   subnormal values included, and `o` how that compares with `v`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleIeee.Float use Float, Format, binary32, binary64, canonical_nan, emax, low, prec
+use RattleIeee.Float as Ieee
+from RattleIeee.Round use size
+from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌+ℤ◌
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Exact use HasValue
+from RattleTriples.Tests use T
+use native.Rat as Q
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌
+from native.Bool use ltb
+from Rattle.base.specs.RoundingTarget use Ext, Rounds, Target, bot, fin, top
+from Rattle.base.types use Ceiling, Down, Exact, Floor, Nearest, Up, rounding-RoundingMode
+from Rattle.float_core.specs.Lift use Compares
+from Rattle.float_core.specs.Target use Same, float-high
+from Rattle.float_core.specs.Value use BigFloat, finite, infinity, nan, pow2, signed, width, zero as bzero
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering
+from reals.Field.CompleteField use OrderedField, rat, 𝟘, ◌<◌ as ◌<ᵣ◌
+from std.Bool use Bool, cond, false, not, true
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The format that a conversion is to: `f64` for `true`.
+abbrev pub format_of : Bool → Format
+format_of true = binary64
+format_of false = binary32
+
+-- ---- Overflow
+
+-- Whether an overflow of sign `s` goes to infinity in `mode`: away from zero, or Nearest.
+abbrev pub overflows_to_infinity : Bool → rounding-RoundingMode → Bool
+overflows_to_infinity s Up = true
+overflows_to_infinity s Nearest = true
+overflows_to_infinity s Down = false
+overflows_to_infinity s Exact = false
+overflows_to_infinity s Ceiling = s
+overflows_to_infinity s Floor = not s
+
+-- Whether an `f64` or `f32` is `0.0` or `-0.0`.
+abbrev pub is_zero : Float → Bool
+is_zero (Ieee.fin _ zero _) = true
+is_zero _ = false
+
+-- The ordering of a result of sign `s` above (`up`) or below the exact magnitude.
+abbrev pub same_bool : Bool → Bool → Bool
+same_bool true b = b
+same_bool false b = not b
+
+abbrev pub tag_away : Bool → Bool → Ordering
+tag_away s up = cond (same_bool s up) Greater Less
+
+-- ---- From an `f64` or `f32`
+
+-- The float of the same value, at the least precision that holds it: the number of binary digits of
+-- the odd significand. A zero is 0, whatever its sign.
+abbrev pub of_ieee : Float → BigFloat
+of_ieee (Ieee.nan _ _ _) = nan
+of_ieee (Ieee.inf neg) = infinity (not neg)
+of_ieee (Ieee.fin neg zero e) = bzero
+of_ieee (Ieee.fin neg (suc n) e) =
+    let p = size (suc n) in finite (not neg) (e +ℤ pos p) p (suc n * 2 ^ (width p - p))
+
+-- ---- To an `f64` or `f32`
+
+-- `±M` times the least positive value of `f`.
+abbrev pub ieee_units : Format → Bool → ℕ → ℚ
+ieee_units f s M = signed s (nat M *ℚ pow2 (neg_ℤ (pos (low f))))
+
+-- The bound on the finite values of `f`, `2^(emax + 1)`, in the same unit.
+abbrev pub ieee_bound : Format → ℕ
+ieee_bound f = 2 ^ (low f + suc (emax f))
+
+-- The largest finite value.
+abbrev pub ieee_largest : Format → Bool → Float
+ieee_largest f neg = Ieee.fin neg (2 ^ prec f - 1) (pos (suc (emax f) - prec f))
+
+mod _ {ℓ} {R : Type ℓ} ⦃𝓕 : OrderedField R⦄ where
+  -- The value of an `f64` or `f32`: `none` for NaN.
+  abbrev pub ieee_val : Float → Option (Ext R)
+  ieee_val (Ieee.nan _ _ _) = none
+  ieee_val (Ieee.inf true) = some bot
+  ieee_val (Ieee.inf false) = some top
+  ieee_val (Ieee.fin neg m e) = some (fin (rat (signed (not neg) (nat m *ℚ pow2 e))))
+
+  -- `x` is `±m · 2^j` times the least positive value of `f`, where `m` has at most `prec f` bits.
+  abbrev pub is-ieee : Format → Ext R → Type 0
+  is-ieee f bot = Unit {0}
+  is-ieee f (fin x) =
+      (s : Bool) × (m : ℕ) × (j : ℕ) × (m < 2 ^ prec f) × Same x (rat (ieee_units f s (m * 2 ^ j)))
+  is-ieee f top = Unit {0}
+
+  -- The target that a conversion to `f` rounds to: the values of `f`, subnormal ones among them,
+  -- continued above the largest as if the exponent had no upper bound. Ties go to the even
+  -- neighbor, as for `float_set`.
+  abbrev pub ieee_set : Format → Target R
+  ieee_set f = record { member = is-ieee f; high = float-high }
+
+  -- `s` is the sign of `r`, or `zs` if `r` is 0.
+  abbrev pub SignOf : Bool → Bool → R → Type 0
+  SignOf zs s r = ((𝟘 <ᵣ r) → s ≡ true) × ((r <ᵣ 𝟘) → s ≡ false) × (Same r 𝟘 → s ≡ zs)
+
+  -- What stands for `±M` units, the rounding of `r`. Below the bound, `x` is that value, in the one
+  -- spelling that the format has for it (`fits`), and `o` compares it with `r`. Otherwise `x` is an
+  -- infinity or the largest finite value, by the mode.
+  abbrev pub FitsFormat : Format → rounding-RoundingMode → Bool → ℕ → R → Float × Ordering → Type 0
+  FitsFormat f mode s M r res =
+      cond (ltb M (ieee_bound f))
+        (T (fits f res.0) × HasValue res.0 (not s) M (2 ^ low f) × Compares res.1 (fin (rat (ieee_units f s M))) r)
+        ((res.0 ≡ cond (overflows_to_infinity s mode) (Ieee.inf (not s)) (ieee_largest f (not s)))
+          × (res.1 ≡ tag_away s (overflows_to_infinity s mode)) × Unit {0})
+
+  -- **The number `r` rounded to `f`**: rounding `r` to `ieee_set f` gives `±M` units, with the sign
+  -- of `r` also if `M` is 0.
+  abbrev pub RoundsIeeeNum : Format → rounding-RoundingMode → Bool → R → Float × Ordering → Type ℓ
+  RoundsIeeeNum f mode zs r res =
+      (s : Bool) × (M : ℕ) × Rounds (ieee_set f) mode r (fin (rat (ieee_units f s M))) × SignOf zs s r
+        × FitsFormat f mode s M r res
+
+  -- **The value `v` rounded to `f`**, where a zero takes the sign `zs`. NaN gives the NaN that
+  -- Rattle calls canonical, `f64::NAN`.
+  abbrev pub RoundsIeee : Format → rounding-RoundingMode → Bool → Option (Ext R) → Float × Ordering → Type ℓ
+  RoundsIeee f mode zs none res = (res.0 ≡ canonical_nan) × (res.1 ≡ Equal) × Unit {ℓ}
+  RoundsIeee f mode zs (some bot) res = (res.0 ≡ Ieee.inf true) × (res.1 ≡ Equal) × Unit {ℓ}
+  RoundsIeee f mode zs (some top) res = (res.0 ≡ Ieee.inf false) × (res.1 ≡ Equal) × Unit {ℓ}
+  RoundsIeee f mode zs (some (fin r)) res = RoundsIeeeNum f mode zs r res
+
+  -- `v` is a value of `f`: `±m · 2^j` units, below the bound. NaN and the infinities count.
+  abbrev pub IsIeeeVal : Format → Option (Ext R) → Type 0
+  IsIeeeVal f none = Unit {0}
+  IsIeeeVal f (some bot) = Unit {0}
+  IsIeeeVal f (some top) = Unit {0}
+  IsIeeeVal f (some (fin r)) =
+      (s : Bool) × (m : ℕ) × (j : ℕ) × (m < 2 ^ prec f) × (m * 2 ^ j < ieee_bound f)
+        × Same r (rat (ieee_units f s (m * 2 ^ j)))
+
+  -- What `Exact` asks of the caller: that `v` is a value of `f`. The other modes ask nothing.
+  abbrev pub allows_ieee : Format → rounding-RoundingMode → Option (Ext R) → Type 0
+  allows_ieee f mode v = mode ≡ Exact → IsIeeeVal f v

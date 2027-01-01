@@ -1,202 +1,40 @@
 // Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Conversions from and to `f64` and `f32`, on their bits. From one, the value is exact. To one, it
-//! is rounded once, at the last bit that the format has at that size, subnormal values included.
-//!
-//! One set of helpers serves both formats and `Float`: `double` says which format, and an exponent
-//! is an `i64`, which stands for any exponent beyond it (`specs.IeeeBits.Clamps`).
+//! Conversions from and to `f64` and `f32`.
 
 use core::cmp::Ordering;
 
-use base::conversion::CheckedFrom;
 use base::rounding::RoundingMode;
-use integer::Integer;
-use natural::Natural;
+use float_core::CoreFloat;
 
 use crate::BigExponentFloat;
 
 ghost { from reals.Dedekind use ℝ };
 ghost { from reals.Dedekind.RealField use ℝ_field };
-ghost { from reals.Field.CompleteField use rat };
-ghost { from Rattle.base.specs.RoundingTarget use fin };
-ghost { from std.Option use some };
-ghost { from Rattle.base.types use Exact };
-ghost { from RattleIeee.Bits use hid, of_bits, of_fields, ones, top };
 ghost { from RattleIeee.Float use binary32, binary64, emax, prec };
-ghost { from RattleIntegers.Integer use neg_ℤ };
-
-/// The precision of the format, and the largest exponent `emax` of its form `1.b · 2^emax`.
-#[total]
-#[inline(always)]
-fn format(double: bool) -> (u64, u64)
-    ensures {
-        result ≡ (prec (specs.Ieee.format_of double), emax (specs.Ieee.format_of double))
-    }
-{
-    if double { (53, 1023) } else { (24, 127) }
-}
-
-/// The bits, without the sign, of the value `m · 2^(e - width)` rounded to the format by `rm`, and
-/// how that compares with the value. With `a = e + low`, the value lies in `[2^(a-1), 2^a)` units of
-/// the format's least positive value, so its last bit counts `2^j` units for `j = a - prec`, or 1
-/// where that is negative; the bits above it lie in the top limb, and the mode adds 1 or nothing.
-/// `j` in the exponent's field and that count in the digits' add up to the bits, whatever the
-/// carries.
-#[total]
-#[inline(always)]
-fn magnitude_bits(m: &Natural, width: u128, e: i64, double: bool, rm: RoundingMode) -> (u64, Ordering)
-    requires wide { 64 ≤ width }
-    requires whole { width % 64 ≡ 0 }
-    requires low { 2 ^ (width - 1) ≤ m.now }
-    requires high { m.now < 2 ^ width }
-    ensures {
-        (x : ℤ) → specs.IeeeBits.Clamps x e
-            → specs.IeeeBits.MagnitudeBits (specs.Ieee.format_of double) rm m.now width x result.0 result.1
-    }
-{
-    let (prec, emax) = format(double);
-    let low = emax + prec - 2;
-    if e > emax as i64 + 1 {
-        let infinity = (2 * emax + 1) << (prec - 1);
-        return match rm {
-            RoundingMode::Up => (infinity, Ordering::Greater),
-            RoundingMode::Ceiling => (infinity, Ordering::Greater),
-            RoundingMode::Nearest => (infinity, Ordering::Greater),
-            _ => (infinity - 1, Ordering::Less),
-        };
-    }
-    if e < -(low as i64) {
-        // Below half of the least positive value.
-        return match rm {
-            RoundingMode::Up => (1, Ordering::Greater),
-            RoundingMode::Ceiling => (1, Ordering::Greater),
-            _ => (0, Ordering::Less),
-        };
-    }
-    let a = (e + low as i64) as u64;
-    let kept = if a > prec { prec } else { a };
-    let j = a - kept;
-    let (top, sticky) = match m {
-        Natural::Small(x) => (*x, false),
-        Natural::Large { limbs, .. } => limbs_float::top_limb(limbs),
-    };
-    let (q, exact, up) = limbs_float::round_top(top, sticky, kept, rm);
-    let bits = (j << (prec - 1)) + q + up as u64;
-    (bits, if up { Ordering::Greater } else if exact { Ordering::Equal } else { Ordering::Less })
-}
-
-/// The `f64` with these bits after its sign.
-#[total]
-#[inline(always)]
-pub fn f64_of_magnitude(negative: bool, bits: u64) -> f64
-    requires { bits < 2 ^ 63 }
-    ensures { result ≡ of_bits binary64 (cond negative (top binary64) 0 + bits) }
-{
-    f64::from_bits(if negative { (1 << 63) + bits } else { bits })
-}
-
-/// The `f32` with these bits after its sign.
-#[total]
-#[inline(always)]
-pub fn f32_of_magnitude(negative: bool, bits: u64) -> f32
-    requires { bits < 2 ^ 31 }
-    ensures { result ≡ of_bits binary32 (cond negative (top binary32) 0 + bits) }
-{
-    let bits = bits as u32;
-    f32::from_bits(if negative { (1 << 31) + bits } else { bits })
-}
-
-/// The fields of an `f64`: whether its sign bit is set, its exponent's and its digits' field.
-#[total]
-#[inline(always)]
-pub fn f64_fields(x: f64) -> (bool, u64, u64)
-    ensures value { x ≡ of_fields binary64 result.0 result.1 result.2 }
-    ensures exponent { result.1 ≤ ones binary64 }
-    ensures digits { result.2 < hid binary64 }
-{
-    let bits = x.to_bits();
-    (bits >> 63 == 1, bits % (1 << 63) >> 52, bits % (1 << 52))
-}
-
-/// The fields of an `f32`.
-#[total]
-#[inline(always)]
-pub fn f32_fields(x: f32) -> (bool, u64, u64)
-    ensures value { x ≡ of_fields binary32 result.0 result.1 result.2 }
-    ensures exponent { result.1 ≤ ones binary32 }
-    ensures digits { result.2 < hid binary32 }
-{
-    let bits = x.to_bits() as u64;
-    (bits >> 31 == 1, bits % (1 << 31) >> 23, bits % (1 << 23))
-}
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { use Rattle.float_core.specs.Convert as BigConvert };
+ghost { use Rattle.float_core.specs.Ieee as BigIeee };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
 
 impl BigExponentFloat {
-    /// The exponent, the precision and the one word of the significand of the float with the value of
-    /// the `f64` or `f32` that has these fields, finite and not zero, at the least precision that
-    /// holds it.
-    #[total]
-    #[inline(always)]
-    pub fn ieee_parts(negative: bool, field: u64, digits: u64, double: bool) -> (i64, u64, u64)
-        requires exponent { field < ones (specs.Ieee.format_of double) }
-        requires digits { digits < hid (specs.Ieee.format_of double) }
-        requires nonzero { field ≡ 0 → 0 < digits }
-        ensures value {
-            specs.Ieee.of_ieee (of_fields (specs.Ieee.format_of double) negative field digits)
-                ≡ specs.Value.finite (not negative) result.0 result.1 result.2
-        }
-        ensures aligned { specs.Value.Aligned result.1 result.2 }
-        ensures exponent { (neg_ℤ (pos 2000) ≤ℤ result.0) × (result.0 ≤ℤ pos 2000) }
-    {
-        let (prec, emax) = format(double);
-        let low = emax + prec - 2;
-        let (m, k) = if field == 0 { (digits, 0) } else { ((1 << (prec - 1)) + digits, field - 1) };
-        let above = m.leading_zeros() as u64;
-        let below = m.trailing_zeros() as u64;
-        ((64 - above + k) as i64 - low as i64, 64 - above - below, m << above)
-    }
-
-    /// The float with the value of the `f64` or `f32` that has these fields.
-    #[total]
-    fn from_ieee_fields(negative: bool, field: u64, digits: u64, double: bool) -> BigExponentFloat
-        requires exponent { field ≤ ones (specs.Ieee.format_of double) }
-        requires digits { digits < hid (specs.Ieee.format_of double) }
-        ensures { result ≡ specs.Ieee.of_ieee (of_fields (specs.Ieee.format_of double) negative field digits) }
-    {
-        let last = if double { 2047 } else { 255 };
-        if field == last {
-            if digits == 0 { BigExponentFloat::Infinity(!negative) } else { BigExponentFloat::NaN }
-        } else if field == 0 && digits == 0 {
-            BigExponentFloat::Zero
-        } else {
-            let (e, precision, m) = BigExponentFloat::ieee_parts(negative, field, digits, double);
-            BigExponentFloat::Finite {
-                sign: !negative,
-                exponent: Integer::from(e),
-                precision,
-                significand: Natural::Small(m),
-            }
-        }
-    }
-
     /// An `f64`, exactly, at the least precision that holds it (Malachite's `Float::from(f64)`). Both
     /// zeros give 0.
     #[total]
     pub fn from_f64(x: f64) -> BigExponentFloat
-        ensures { result ≡ specs.Ieee.of_ieee x }
+        ensures { result ≡ BigIeee.of_ieee x }
     {
-        let (negative, field, digits) = f64_fields(x);
-        BigExponentFloat::from_ieee_fields(negative, field, digits, true)
+        BigExponentFloat::from_core(CoreFloat::from_f64(x))
     }
 
     /// An `f32`, exactly, at the least precision that holds it (Malachite's `Float::from(f32)`). Both
     /// zeros give 0.
     #[total]
     pub fn from_f32(x: f32) -> BigExponentFloat
-        ensures { result ≡ specs.Ieee.of_ieee x }
+        ensures { result ≡ BigIeee.of_ieee x }
     {
-        let (negative, field, digits) = f32_fields(x);
-        BigExponentFloat::from_ieee_fields(negative, field, digits, false)
+        BigExponentFloat::from_core(CoreFloat::from_f32(x))
     }
 
     /// An `f64` rounded to `prec` bits by `rm`, and how the result compares with it (Malachite's
@@ -204,12 +42,13 @@ impl BigExponentFloat {
     pub fn from_f64_prec_round<level l>(x: f64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
-        requires exact { specs.Convert.allows_float prec rm (specs.Ieee.ieee_val {R = ℝ} x) }
-        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (specs.Ieee.ieee_val {R = ℝ} x) result }
+        requires exact { BigConvert.allows_float prec rm (BigIeee.ieee_val {R = ℝ} x) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (BigIeee.ieee_val {R = ℝ} x) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        BigExponentFloat::from_float_prec_round(BigExponentFloat::from_f64(x), prec, rm)
+        let (x, o) = CoreFloat::from_f64_prec_round(x, prec, rm);
+        (BigExponentFloat::from_core(x), o)
     }
 
     /// An `f32` rounded to `prec` bits by `rm`, and how the result compares with it (Malachite's
@@ -217,49 +56,13 @@ impl BigExponentFloat {
     pub fn from_f32_prec_round<level l>(x: f32, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
         where l >= 1, logic l
         requires prec_pos { 1 ≤ prec }
-        requires exact { specs.Convert.allows_float prec rm (specs.Ieee.ieee_val {R = ℝ} x) }
-        ensures { specs.Lift.RoundsVal {R = ℝ} prec rm (specs.Ieee.ieee_val {R = ℝ} x) result }
+        requires exact { BigConvert.allows_float prec rm (BigIeee.ieee_val {R = ℝ} x) }
+        ensures { BigLift.RoundsVal {R = ℝ} prec rm (BigIeee.ieee_val {R = ℝ} x) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        BigExponentFloat::from_float_prec_round(BigExponentFloat::from_f32(x), prec, rm)
-    }
-
-    /// The bits, without the sign, of a finite float rounded to `f64` or `f32` by `rm`, and how that
-    /// compares with the float: `magnitude_bits`, by the mode mirrored for a negative sign. The
-    /// contract holds for every exponent `x` that `e` stands for, and in `Exact` for a value that the
-    /// format has.
-    pub fn finite_to_ieee<level l>(sign: bool, e: i64, precision: u64, significand: &Natural, double: bool, rm: RoundingMode)
-        -> (u64, Ordering)
-        where l >= 1, logic l
-        requires aligned { specs.Value.Aligned precision significand.now }
-        ensures rounds {
-            (x : ℤ) (zero_sign : Bool) → specs.IeeeBits.Clamps x e
-                → specs.Ieee.allows_ieee {R = ℝ} (specs.Ieee.format_of double) rm
-                    (some (fin (rat (specs.Value.finite_value sign x precision significand.now))))
-                → specs.Ieee.RoundsIeeeNum {R = ℝ} (specs.Ieee.format_of double) rm zero_sign
-                    (rat (specs.Value.finite_value sign x precision significand.now))
-                    (of_bits (specs.Ieee.format_of double) (cond sign 0 (top (specs.Ieee.format_of double)) + result.0), result.1)
-        }
-        ensures bits { result.0 < top (specs.Ieee.format_of double) }
-        panics_only_if { ⊥ }
-        total_if { ⊤ }
-    {
-        let y_rm = if sign { rm } else { BigExponentFloat::mirror(rm) };
-        let width = precision as u128 + ((64 - precision % 64) % 64) as u128;
-        let (bits, o) = magnitude_bits(significand, width, e, double, y_rm);
-        (bits, if sign { o } else { o.reverse() })
-    }
-
-    /// The exponent as an `i64` that stands for it.
-    #[total]
-    fn clamp_exponent(e: &Integer) -> i64
-        ensures { specs.IeeeBits.Clamps e.now result }
-    {
-        match i64::checked_from(e) {
-            Some(c) => c,
-            None => if e.sign() { i64::MAX } else { i64::MIN },
-        }
+        let (x, o) = CoreFloat::from_f32_prec_round(x, prec, rm);
+        (BigExponentFloat::from_core(x), o)
     }
 
     /// This float rounded to an `f64` by `rm`, and how the result compares with it (Malachite's
@@ -269,40 +72,22 @@ impl BigExponentFloat {
     /// gives `+0`. In `Exact`, the caller proves that the value is one of an `f64`.
     pub fn to_f64_round<level l>(&self, rm: RoundingMode) -> (f64, Ordering)
         where l >= 1, logic l
-        requires exact { specs.Ieee.allows_ieee {R = ℝ} binary64 rm (specs.Value.to_val {R = ℝ} self.now) }
-        ensures { specs.Ieee.RoundsIeee {R = ℝ} binary64 rm true (specs.Value.to_val {R = ℝ} self.now) result }
+        requires exact { BigIeee.allows_ieee {R = ℝ} binary64 rm (Big.to_val {R = ℝ} self.now) }
+        ensures { BigIeee.RoundsIeee {R = ℝ} binary64 rm true (Big.to_val {R = ℝ} self.now) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        match self {
-            BigExponentFloat::NaN => (f64::from_bits(0x7ff8_0000_0000_0000), Ordering::Equal),
-            BigExponentFloat::Infinity(s) => (f64_of_magnitude(!*s, 0x7ff0_0000_0000_0000), Ordering::Equal),
-            BigExponentFloat::Zero => (f64_of_magnitude(false, 0), Ordering::Equal),
-            BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => {
-                let e = BigExponentFloat::clamp_exponent(exponent);
-                let (bits, o) = BigExponentFloat::finite_to_ieee(*sign, e, *precision, significand, true, rm);
-                (f64_of_magnitude(!*sign, bits), o)
-            }
-        }
+        self.clone().into_core().to_f64_round(rm)
     }
 
     /// `to_f64_round` for `f32`.
     pub fn to_f32_round<level l>(&self, rm: RoundingMode) -> (f32, Ordering)
         where l >= 1, logic l
-        requires exact { specs.Ieee.allows_ieee {R = ℝ} binary32 rm (specs.Value.to_val {R = ℝ} self.now) }
-        ensures { specs.Ieee.RoundsIeee {R = ℝ} binary32 rm true (specs.Value.to_val {R = ℝ} self.now) result }
+        requires exact { BigIeee.allows_ieee {R = ℝ} binary32 rm (Big.to_val {R = ℝ} self.now) }
+        ensures { BigIeee.RoundsIeee {R = ℝ} binary32 rm true (Big.to_val {R = ℝ} self.now) result }
         panics_only_if { ⊥ }
         total_if { ⊤ }
     {
-        match self {
-            BigExponentFloat::NaN => (f32::from_bits(0x7fc0_0000), Ordering::Equal),
-            BigExponentFloat::Infinity(s) => (f32_of_magnitude(!*s, 0x7f80_0000), Ordering::Equal),
-            BigExponentFloat::Zero => (f32_of_magnitude(false, 0), Ordering::Equal),
-            BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => {
-                let e = BigExponentFloat::clamp_exponent(exponent);
-                let (bits, o) = BigExponentFloat::finite_to_ieee(*sign, e, *precision, significand, false, rm);
-                (f32_of_magnitude(!*sign, bits), o)
-            }
-        }
+        self.clone().into_core().to_f32_round(rm)
     }
 }

@@ -1,15 +1,15 @@
 // Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Times `BigExponentFloat::from_natural_prec_round` and `Float::from_natural_prec_round` in
+//! Times `CoreFloat::from_natural_prec_round` and `Float::from_natural_prec_round` in
 //! Nearest on random numbers of `n` limbs, to precisions `64n/2 + 7` and 53, best of three, in
 //! nanoseconds per call, less the clone of the input that each call consumes (timed alone and
 //! subtracted). The last two columns time `from_float_prec_round` from a float of the input's
-//! full precision `64n` to the same precisions, for `BigExponentFloat` and `Float`: each round
+//! full precision `64n` to the same precisions, for `CoreFloat` and `Float`: each round
 //! makes that float from a clone of the input, and the time of making it alone is subtracted.
 
 use base::rounding::RoundingMode;
-use big_exponent_float::BigExponentFloat;
+use float_core::CoreFloat;
 use float::Float;
 use natural::Natural;
 use std::time::Instant;
@@ -67,7 +67,7 @@ fn main() {
                 }
                 let start = Instant::now();
                 for round in 0..rounds {
-                    let (f, o) = BigExponentFloat::from_natural_prec_round(pool[round % count].clone(), prec, RoundingMode::Nearest);
+                    let (f, o) = CoreFloat::from_natural_prec_round(pool[round % count].clone(), prec, RoundingMode::Nearest);
                     checksum = checksum.wrapping_add(o as u64);
                     drop(f);
                 }
@@ -91,9 +91,9 @@ fn main() {
                         for round in 0..rounds {
                             let x = pool[round % count].clone();
                             if which == 0 {
-                                let (f, _) = BigExponentFloat::from_natural_prec_round(x, full, RoundingMode::Nearest);
+                                let (f, _) = CoreFloat::from_natural_prec_round(x, full, RoundingMode::Nearest);
                                 if both {
-                                    let (g, o) = BigExponentFloat::from_float_prec_round(f, prec, RoundingMode::Nearest);
+                                    let (g, o) = CoreFloat::from_float_prec_round(f, prec, RoundingMode::Nearest);
                                     checksum = checksum.wrapping_add(o as u64);
                                     drop(g);
                                 } else {

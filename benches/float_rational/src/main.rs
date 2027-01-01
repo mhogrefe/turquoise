@@ -3,11 +3,11 @@
 
 //! Times `from_rational_prec_round` in Nearest on random rationals whose numerator and
 //! denominator have `n` limbs, to precisions 53 and `64n/2 + 7`, best of three, in nanoseconds
-//! per call: `BigExponentFloat`'s, `Float`'s, and `Float`'s former route, the big float fitted
+//! per call: `CoreFloat`'s, `Float`'s, and `Float`'s former route, the big float fitted
 //! into the range by `fit_range`.
 
 use base::rounding::RoundingMode;
-use big_exponent_float::BigExponentFloat;
+use float_core::CoreFloat;
 use float::Float;
 use natural::Natural;
 use rational::Rational;
@@ -58,7 +58,7 @@ fn main() {
                     for round in 0..rounds {
                         let q = &pool[round % count];
                         if which == 0 {
-                            let (f, o) = BigExponentFloat::from_rational_prec_round(q, prec, RoundingMode::Nearest);
+                            let (f, o) = CoreFloat::from_rational_prec_round(q, prec, RoundingMode::Nearest);
                             checksum = checksum.wrapping_add(o as u64);
                             drop(f);
                         } else if which == 1 {
@@ -67,7 +67,7 @@ fn main() {
                             drop(f);
                         } else {
                             let (f, o) = Float::fit_range(
-                                BigExponentFloat::from_rational_prec_round(q, prec, RoundingMode::Nearest),
+                                CoreFloat::from_rational_prec_round(q, prec, RoundingMode::Nearest),
                                 prec,
                                 RoundingMode::Nearest,
                                 true,

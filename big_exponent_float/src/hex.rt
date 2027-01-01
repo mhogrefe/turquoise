@@ -1,415 +1,67 @@
 // Copyright 2027 Mikhail Hogrefe
 // SPDX-License-Identifier: Apache-2.0
 
-//! Floats as hexadecimal text (`specs/Hex.antt`): the exact value and, after `#`, the precision,
-//! as in `0x1.8#2`, so that reading the text gives the same float back. `{:#x}` writes it, `{:x}`
-//! leaves out the `0x`, and `{:#X}` and `{:X}` have capital digits. The format is Malachite's.
-//!
-//! The significand is shifted once so that its bits fall into hexadecimal digits, and reading
-//! shifts it back, so both ways take linear time.
+//! Hexadecimal text, exact (the format of `float_core`).
 
-use core::cmp::Ordering;
 use std::fmt::{self, Formatter, LowerHex, UpperHex};
 use std::string::String;
 
-use base::conversion::{CheckedFrom, WrappingFrom};
-use base::rounding::RoundingMode;
-use integer::Integer;
-use natural::Natural;
-use natural::strings::ascii_string;
+use float_core::CoreFloat;
 
 use crate::BigExponentFloat;
 
-ghost { from native.List use drop, length, take };
-ghost { from std.List use List, [], ◌++◌, ◌∷◌, map };
-ghost { from Prim.Native.Nat use suc };
-ghost { from Rattle.base.specs.Strings use text_in };
-ghost { from Rattle.core.specs.Numbers.Decimal use AreDigits };
-ghost { from RattleIntegers.Integer use pos, ◌-ℤ◌, ◌*ℤ◌ };
 ghost { from Rattle.std.specs.Fmt use WritesSome, exactly };
-
-// ---- Writing
-
-/// Appends the digits with a point after the first `i`, and a `0` if none follow it.
-#[total]
-fn push_point(out: &mut Vec<u8>, digits: &[u8], i: usize)
-    requires { i ≤ length digits.now }
-    ensures { out.new ≡ out.old ++ specs.Hex.point_after i digits.now }
-{
-    let (before, after) = digits.split_at(i);
-    out.extend_from_slice(before);
-    out.push(46);
-    if after.len() == 0 {
-        out.push(48);
-    } else {
-        out.extend_from_slice(after);
-    }
-}
-
-/// Appends the digits, of which the first is at `place`, with a point, and says whether an exponent
-/// has to follow: for a number far from 1, the point is after the first digit.
-#[total]
-pub(crate) fn push_digits(out: &mut Vec<u8>, digits: &[u8], place: &Integer) -> bool
-    requires { 1 ≤ length digits.now }
-    ensures {
-        (result ≡ specs.Hex.far digits.now place.now)
-          × (out.new ≡ out.old
-            ++ cond result (specs.Hex.point_after 1 digits.now) (specs.Hex.plain digits.now place.now))
-    }
-{
-    let after_point = place.is_negative();
-    let near = match u64::checked_from(&place.unsigned_abs()) {
-        Some(k) => k,
-        None => u64::MAX,
-    };
-    if after_point && near < 6 {
-        out.push(48);
-        out.push(46);
-        let mut zeros = near;
-        while zeros > 1 {
-            zeros -= 1;
-            out.push(48);
-        }
-        out.extend_from_slice(digits);
-        false
-    } else if !after_point && near < digits.len() as u64 {
-        push_point(out, digits, near as usize + 1);
-        false
-    } else {
-        push_point(out, digits, 1);
-        true
-    }
-}
-
-/// Appends the digits, of which the first is at `place`, with a point and, for a number far from
-/// 1, an exponent.
-#[total]
-fn push_layout(out: &mut Vec<u8>, digits: &[u8], place: &Integer)
-    requires { 1 ≤ length digits.now }
-    ensures { out.new ≡ out.old ++ specs.Hex.layout digits.now place.now }
-{
-    if push_digits(out, digits, place) {
-        out.push(69);
-        out.push(if place.is_negative() { 45 } else { 43 });
-        out.extend_from_slice(place.unsigned_abs().decimal_string().as_bytes());
-    }
-}
-
-/// Makes the letters among digits capital.
-#[total]
-fn capitalize(digits: &mut Vec<u8>)
-    ensures { digits.new ≡ map (specs.Hex.letter true) digits.old }
-{
-    let mut i = 0;
-    while i < digits.len() {
-        let c = digits[i];
-        if c >= 97 {
-            digits[i] = c - 32;
-        }
-        i += 1;
-    }
-}
-
-/// The digits of a finite nonzero float.
-#[total]
-fn hex_digits(exponent: &Integer, place: &Integer, precision: u64, significand: &Natural, upper: bool) -> Vec<u8>
-    requires aligned { specs.Value.Aligned precision significand.now }
-    requires place { place.now ≡ specs.Hex.top_place exponent.now }
-    ensures {
-        result ≡ map (specs.Hex.letter upper)
-          (text_in 16 (specs.Hex.hex_number exponent.now precision significand.now))
-    }
-{
-    let lead = u64::wrapping_from(&(exponent - &(place << 2u64)));
-    // The bits of the digits that are beyond the precision, 0 through 3.
-    let beyond = if precision <= lead { lead - precision } else { (4 - (precision - lead) % 4) % 4 };
-    let pad = (64 - precision % 64) % 64;
-    let number = if beyond <= pad { significand >> (pad - beyond) } else { significand << (beyond - pad) };
-    let mut digits = number.in_base_bytes(16);
-    if upper {
-        capitalize(&mut digits);
-    }
-    digits
-}
-
-/// The text of a finite nonzero float, with `0x` if `prefixed`, and with a `-` unless `sign`.
-#[total]
-pub fn finite_hex(sign: bool, prefixed: bool, upper: bool, exponent: &Integer, precision: u64, significand: &Natural)
-    -> String
-    requires { specs.Value.Aligned precision significand.now }
-    ensures {
-        result ≡ specs.Hex.minus_unless sign ++ specs.Hex.prefix prefixed
-          ++ specs.Hex.hex_body upper exponent.now precision significand.now
-    }
-{
-    let place = (exponent - &Integer::from(1u64)) >> 2u64;
-    let digits = hex_digits(exponent, &place, precision, significand, upper);
-    let mut out = Vec::with_capacity(digits.len() + 48);
-    if !sign {
-        out.push(45);
-    }
-    if prefixed {
-        out.push(48);
-        out.push(120);
-    }
-    push_layout(&mut out, &digits, &place);
-    out.push(35);
-    out.extend_from_slice(Natural::from(precision).decimal_string().as_bytes());
-    prove! {
-        out ≡ specs.Hex.minus_unless sign ++ specs.Hex.prefix prefixed
-          ++ specs.Hex.hex_body upper exponent.now precision significand.now
-    };
-    ascii_string(out)
-}
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { use Rattle.float_core.specs.Hex as BigHex };
 
 impl BigExponentFloat {
-    /// The text of `self`, with or without `0x` and in either case.
-    #[total]
-    fn hex_string(&self, prefixed: bool, upper: bool) -> String
-        ensures { result ≡ specs.Hex.hex_text prefixed upper self.now }
-    {
-        match self {
-            BigExponentFloat::NaN => String::from("NaN"),
-            BigExponentFloat::Infinity(true) => String::from("Infinity"),
-            BigExponentFloat::Infinity(false) => String::from("-Infinity"),
-            BigExponentFloat::Zero => String::from(if prefixed { "0x0.0" } else { "0.0" }),
-            BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => {
-                finite_hex(*sign, prefixed, upper, exponent, *precision, significand)
-            }
-        }
-    }
-
     /// The exact value in hexadecimal and the precision, as `0x1.8#2`: what `{:#x}` writes.
     /// `from_hex_string` reads it back as the same float.
     #[total]
     pub fn to_hex_string(&self) -> String
-        ensures { result ≡ specs.Hex.hex_text true false self.now }
+        ensures { result ≡ BigHex.hex_text true false self.now }
     {
-        self.hex_string(true, false)
+        self.clone().into_core().to_hex_string()
     }
 
     /// `to_hex_string` with capital digits, as `0xFF.0#8`: what `{:#X}` writes.
     #[total]
     pub fn to_hex_string_upper(&self) -> String
-        ensures { result ≡ specs.Hex.hex_text true true self.now }
+        ensures { result ≡ BigHex.hex_text true true self.now }
     {
-        self.hex_string(true, true)
+        self.clone().into_core().to_hex_string_upper()
     }
 
+    /// Reads the text that `to_hex_string` writes, with digits in either case: every float is
+    /// read back from its own text. `None` for other text (`BigHex.ReadsHex`), such as one
+    /// with no precision, or whose value isn't a float of its precision.
     #[total]
-    fn fmt_hex(&self, f: &mut Formatter<'_>, upper: bool) -> fmt::Result
-        ensures {
-            WritesSome (λ it. Some it) (λ _. Some false)
-              (exactly (specs.Hex.hex_text false upper self.now)) f.old f.new result
-        }
+    pub fn from_hex_string(text: &str) -> Option<BigExponentFloat>
+        ensures { (x : Big.BigFloat) → (result ≡ Some x) ↔ BigHex.ReadsHex text.now x }
     {
-        match self {
-            BigExponentFloat::Zero => f.pad_integral(true, "0x", "0.0"),
-            BigExponentFloat::Finite { sign, exponent, precision, significand, .. } => {
-                let text = finite_hex(true, false, upper, exponent, *precision, significand);
-                f.pad_integral(*sign, "0x", text.as_str())
-            }
-            BigExponentFloat::Infinity(sign) => f.pad_integral(*sign, "", "Infinity"),
-            BigExponentFloat::NaN => f.pad_integral(true, "", "NaN"),
+        match CoreFloat::from_hex_string(text) {
+            Some(x) => Some(BigExponentFloat::from_core(x)),
+            None => None,
         }
     }
 }
 
 /// `{:#x}` writes `to_hex_string`'s text, and `{:x}` the same without `0x`.
 impl LowerHex for BigExponentFloat {
-    ghost shows = { λ x. Some (exactly (specs.Hex.hex_text false false x)) };
+    ghost shows = { λ x. Some (exactly (BigHex.hex_text false false x)) };
 
     #[total]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        self.fmt_hex(f, false)
+        LowerHex::fmt(&self.clone().into_core(), f)
     }
 }
 
 /// `{:#X}` writes `to_hex_string_upper`'s text, and `{:X}` the same without `0x`.
 impl UpperHex for BigExponentFloat {
-    ghost shows = { λ x. Some (exactly (specs.Hex.hex_text false true x)) };
+    ghost shows = { λ x. Some (exactly (BigHex.hex_text false true x)) };
 
     #[total]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        self.fmt_hex(f, true)
-    }
-}
-
-// ---- Reading
-
-/// The index of the first `c` in `text`.
-#[total]
-fn position(text: &[u8], c: u8) -> Option<usize>
-    ensures found { (i : ℕ) → result ≡ Some i → text.now ≡ take i text.now ++ c ∷ drop (suc i) text.now }
-    ensures first {
-        (a b : List ℕ) → text.now ≡ a ++ c ∷ b → specs.Hex.Free c a → result ≡ Some (length a)
-    }
-{
-    let mut i = 0;
-    while i < text.len() {
-        if text[i] == c {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Where the decimal digits at the end of `text` start.
-#[total]
-pub(crate) fn numeral_start(text: &[u8]) -> usize
-    ensures bound { result ≤ length text.now }
-    ensures digits { AreDigits (drop result text.now) }
-    ensures longest {
-        (a b : List ℕ) (c : ℕ) → text.now ≡ a ++ c ∷ b → specs.Hex.NoDigit c → AreDigits b → result ≡ length a + 1
-    }
-{
-    let mut i = text.len();
-    while i > 0 {
-        let c = text[i - 1];
-        if c < 48 || c > 57 {
-            break;
-        }
-        i -= 1;
-    }
-    i
-}
-
-/// Splits hexadecimal digits from an exponent after them: how many bytes come before the
-/// exponent, and its value, or `None` if a sign isn't part of an exponent.
-#[total]
-fn split_exponent(text: &[u8]) -> Option<(usize, Integer)>
-    ensures sound {
-        (i : ℕ) (place : ℤ) → result ≡ Some (i, place)
-          → (i ≤ length text.now) × specs.Hex.IsExponent (drop i text.now) place
-    }
-    ensures complete {
-        (a b : List ℕ) (place : ℤ) → text.now ≡ a ++ b → specs.Hex.AreHexDigits a
-          → specs.Hex.IsExponent b place → result ≡ Some (length a, place)
-    }
-{
-    // Looking from the end, only the digits of the exponent are passed.
-    let start = numeral_start(text);
-    if start == 0 {
-        return Some((text.len(), Integer::from(0u64)));
-    }
-    let sign = text[start - 1];
-    if sign != 43 && sign != 45 {
-        return Some((text.len(), Integer::from(0u64)));
-    }
-    if start == 1 {
-        return None;
-    }
-    let letter = text[start - 2];
-    if letter != 69 && letter != 101 {
-        return None;
-    }
-    match Natural::from_numeral(text.split_at(start).1) {
-        Some(k) => Some((start - 2, if sign == 43 { Integer::from(k) } else { -Integer::from(k) })),
-        None => None,
-    }
-}
-
-/// Reads `I.F` and an exponent as a number `n · 2^k`.
-#[total]
-fn read_mantissa(text: &[u8]) -> Option<(Natural, Integer)>
-    ensures { (n : ℕ) (k : ℤ) → (result ≡ Some (n, k)) ↔ specs.Hex.IsMantissa text.now n k }
-{
-    match position(text, 46) {
-        Some(point) => {
-            let (whole, after) = text.split_at(point);
-            let rest = after.split_at(1).1;
-            match split_exponent(rest) {
-                Some((count, place)) => {
-                    let fraction = rest.split_at(count).0;
-                    if whole.len() == 0 || count == 0 {
-                        return None;
-                    }
-                    let mut digits = Vec::with_capacity(whole.len() + count);
-                    digits.extend_from_slice(whole);
-                    digits.extend_from_slice(fraction);
-                    match Natural::from_base_bytes(16, &digits) {
-                        Some(n) => Some((n, (place - Integer::from(count)) << 2u64)),
-                        None => None,
-                    }
-                }
-                None => None,
-            }
-        }
-        None => None,
-    }
-}
-
-/// Reads the text of a number `±n · 2^k` and a precision.
-#[total]
-fn read_number(text: &[u8]) -> Option<(bool, Natural, Integer, u64)>
-    ensures {
-        (s : Bool) (n : ℕ) (k : ℤ) (p : ℕ) → (result ≡ Some (s, n, k, p)) ↔ specs.Hex.IsNumber text.now s n k p
-    }
-{
-    let sign = !(text.len() > 0 && text[0] == 45);
-    let body = if sign { text } else { text.split_at(1).1 };
-    if body.len() < 2 || body[0] != 48 || body[1] != 120 {
-        return None;
-    }
-    let rest = body.split_at(2).1;
-    prove! { text.now ≡ specs.Hex.minus_unless sign ++ 48 ∷ 120 ∷ rest.now };
-    let start = numeral_start(rest);
-    if start == 0 || rest[start - 1] != 35 {
-        return None;
-    }
-    let (before, digits) = rest.split_at(start);
-    match Natural::from_numeral(digits) {
-        Some(precision) => match u64::checked_from(&precision) {
-            Some(p) => match read_mantissa(before.split_at(start - 1).0) {
-                Some((n, k)) => Some((sign, n, k, p)),
-                None => None,
-            },
-            None => None,
-        },
-        None => None,
-    }
-}
-
-/// The float of precision `p` whose value is `±n · 2^k`, or `None` if there is none.
-#[total]
-fn exact_float(sign: bool, n: Natural, k: Integer, p: u64) -> Option<BigExponentFloat>
-    ensures { (x : specs.Value.BigFloat) → (result ≡ Some x) ↔ specs.Hex.IsExactly sign n k p x }
-{
-    if p == 0 {
-        return None;
-    }
-    match BigExponentFloat::from_natural_prec_round(n, p, RoundingMode::Down) {
-        (BigExponentFloat::Finite { exponent, precision, significand, .. }, Ordering::Equal) => {
-            Some(BigExponentFloat::Finite { sign, exponent: exponent + k, precision, significand })
-        }
-        _ => None,
-    }
-}
-
-impl BigExponentFloat {
-    /// Reads the text that `to_hex_string` writes, with digits in either case: every float is
-    /// read back from its own text. `None` for other text (`specs.Hex.ReadsHex`), such as one
-    /// with no precision, or whose value isn't a float of its precision.
-    #[total]
-    pub fn from_hex_string(text: &str) -> Option<BigExponentFloat>
-        ensures { (x : specs.Value.BigFloat) → (result ≡ Some x) ↔ specs.Hex.ReadsHex text.now x }
-    {
-        if text == "NaN" {
-            return Some(BigExponentFloat::NaN);
-        }
-        if text == "Infinity" {
-            return Some(BigExponentFloat::Infinity(true));
-        }
-        if text == "-Infinity" {
-            return Some(BigExponentFloat::Infinity(false));
-        }
-        if text == "0x0.0" {
-            return Some(BigExponentFloat::Zero);
-        }
-        match read_number(text.as_bytes()) {
-            Some((sign, n, k, p)) => exact_float(sign, n, k, p),
-            None => None,
-        }
+        UpperHex::fmt(&self.clone().into_core(), f)
     }
 }
