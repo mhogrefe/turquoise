@@ -2,17 +2,70 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Division of `Natural`s, rounding the quotient down, with the remainder. Every form ends in
-//! `div_rem_ref`, and each panics when the divisor is zero.
+//! `div_rem_ref`, `div_ref` or `rem_ref`, and each panics when the divisor is zero.
 
 use base::arithmetic::{DivAssignRem, DivMod, DivRem, Mod};
 use core::ops::{Div, DivAssign, Rem, RemAssign};
 
 use crate::Natural;
 
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
+
+/// The quotient and remainder of limbs by at least two limbs, the top one nonzero. A divisor of two limbs is divided by in registers.
+#[total]
+fn divided_limbs(xs: &[u64], ys: &[u64]) -> (Natural, Natural)
+    requires two { 2 ≤ length ys.now }
+    requires long { length ys.now ≤ length xs.now }
+    requires top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures quotient { result.0 ≡ value xs.now / value ys.now }
+    ensures remainder { result.1 ≡ value xs.now % value ys.now }
+{
+    if ys.len() == 2 {
+        let (q, r) = limbs_div::div_mod_pair(xs, ys[1], ys[0]);
+        (Natural::from_owned_limbs_asc(q), Natural::from_u128(r))
+    } else {
+        let (q, r) = limbs_quotient::div_mod(xs, ys);
+        (Natural::from_owned_limbs_asc(q), Natural::from_owned_limbs_asc(r))
+    }
+}
+
+/// The quotient alone, for the same operands.
+#[total]
+fn quotient_of_limbs(xs: &[u64], ys: &[u64]) -> Natural
+    requires two { 2 ≤ length ys.now }
+    requires long { length ys.now ≤ length xs.now }
+    requires top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures { result ≡ value xs.now / value ys.now }
+{
+    if ys.len() == 2 {
+        let (q, _) = limbs_div::div_mod_pair(xs, ys[1], ys[0]);
+        Natural::from_owned_limbs_asc(q)
+    } else {
+        Natural::from_owned_limbs_asc(limbs_quotient::quotient(xs, ys))
+    }
+}
+
+/// The remainder alone.
+#[total]
+fn remainder_of_limbs(xs: &[u64], ys: &[u64]) -> Natural
+    requires two { 2 ≤ length ys.now }
+    requires long { length ys.now ≤ length xs.now }
+    requires top { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures { result ≡ value xs.now % value ys.now }
+{
+    if ys.len() == 2 {
+        Natural::from_u128(limbs_div::rem_pair(xs, ys[1], ys[0]))
+    } else {
+        Natural::from_owned_limbs_asc(limbs_quotient::remainder(xs, ys))
+    }
+}
+
 impl Natural {
     /// The quotient and remainder by a nonzero `Natural`. A one-limb divisor goes to
-    /// `div_mod_limb`; a dividend with fewer limbs than the divisor is the remainder; otherwise
-    /// `limbs_quotient::div_mod`: schoolbook below its threshold, divide and conquer above.
+    /// `div_mod_limb`; a dividend with fewer limbs than the divisor is the remainder; a two-limb
+    /// divisor is divided by in registers; otherwise `limbs_quotient::div_mod`: schoolbook below its
+    /// threshold, divide and conquer above.
     #[total]
     pub(crate) fn div_rem_ref(&self, other: &Natural) -> (Natural, Natural)
         requires { 0 < other.now }
@@ -31,8 +84,54 @@ impl Natural {
                     if xs.len() < ys.len() {
                         (Natural::Small(0), self.clone())
                     } else {
-                        let (quotient, remainder) = limbs_quotient::div_mod(xs, ys);
-                        (Natural::from_owned_limbs_asc(quotient), Natural::from_owned_limbs_asc(remainder))
+                        divided_limbs(xs, ys)
+                    }
+                }
+            },
+        }
+    }
+
+    /// The quotient alone, for a nonzero divisor: no remainder is made, and for a long divisor the rows of the division leave out
+    /// what can't reach the quotient (`limbs_quotient::quotient`).
+    #[total]
+    pub(crate) fn div_ref(&self, other: &Natural) -> Natural
+        requires { 0 < other.now }
+        ensures { result ≡ self.now / other.now }
+    {
+        match other {
+            Natural::Small(y) => self.div_mod_limb(*y).0,
+            Natural::Large { limbs: ys, .. } => match self {
+                // A `Small` number is below every `Large` one.
+                Natural::Small(_x) => Natural::Small(0),
+                Natural::Large { limbs: xs, .. } => {
+                    if xs.len() < ys.len() {
+                        Natural::Small(0)
+                    } else {
+                        quotient_of_limbs(xs, ys)
+                    }
+                }
+            },
+        }
+    }
+
+    /// The remainder alone, for a nonzero divisor.
+    #[total]
+    pub(crate) fn rem_ref(&self, other: &Natural) -> Natural
+        requires { 0 < other.now }
+        ensures { result ≡ self.now % other.now }
+    {
+        match other {
+            Natural::Small(y) => match self {
+                Natural::Small(x) => Natural::Small(*x % *y),
+                Natural::Large { limbs: xs, .. } => Natural::Small(limbs_div::rem_limb(xs, *y)),
+            },
+            Natural::Large { limbs: ys, .. } => match self {
+                Natural::Small(x) => Natural::Small(*x),
+                Natural::Large { limbs: xs, .. } => {
+                    if xs.len() < ys.len() {
+                        self.clone()
+                    } else {
+                        remainder_of_limbs(xs, ys)
                     }
                 }
             },
@@ -52,7 +151,7 @@ impl<'a, 'b> Div<&'b Natural> for &'a Natural {
         if other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (self).div_rem_ref(other).0
+        (self).div_ref(other)
     }
 }
 
@@ -68,7 +167,7 @@ impl<'a, 'b> Rem<&'b Natural> for &'a Natural {
         if other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (self).div_rem_ref(other).1
+        (self).rem_ref(other)
     }
 }
 
@@ -101,7 +200,7 @@ impl Div<Natural> for Natural {
         if &other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (&self).div_rem_ref(&other).0
+        (&self).div_ref(&other)
     }
 }
 
@@ -117,7 +216,7 @@ impl Rem<Natural> for Natural {
         if &other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (&self).div_rem_ref(&other).1
+        (&self).rem_ref(&other)
     }
 }
 
@@ -150,7 +249,7 @@ impl<'a> Div<&'a Natural> for Natural {
         if other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (&self).div_rem_ref(other).0
+        (&self).div_ref(other)
     }
 }
 
@@ -166,7 +265,7 @@ impl<'a> Rem<&'a Natural> for Natural {
         if other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (&self).div_rem_ref(other).1
+        (&self).rem_ref(other)
     }
 }
 
@@ -199,7 +298,7 @@ impl<'a> Div<Natural> for &'a Natural {
         if &other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (self).div_rem_ref(&other).0
+        (self).div_ref(&other)
     }
 }
 
@@ -215,7 +314,7 @@ impl<'a> Rem<Natural> for &'a Natural {
         if &other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        (self).div_rem_ref(&other).1
+        (self).rem_ref(&other)
     }
 }
 
@@ -246,7 +345,7 @@ impl DivAssign<Natural> for Natural {
         if &other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        *self = self.div_rem_ref(&other).0;
+        *self = self.div_ref(&other);
     }
 }
 
@@ -260,7 +359,7 @@ impl RemAssign<Natural> for Natural {
         if &other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        *self = self.div_rem_ref(&other).1;
+        *self = self.rem_ref(&other);
     }
 }
 
@@ -292,7 +391,7 @@ impl<'a> DivAssign<&'a Natural> for Natural {
         if other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        *self = self.div_rem_ref(other).0;
+        *self = self.div_ref(other);
     }
 }
 
@@ -306,7 +405,7 @@ impl<'a> RemAssign<&'a Natural> for Natural {
         if other == &Natural::Small(0) {
             panic!("dividing a Natural by zero");
         }
-        *self = self.div_rem_ref(other).1;
+        *self = self.rem_ref(other);
     }
 }
 

@@ -1,0 +1,83 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Division by a number of two limbs, with the divisor and the remainder in registers.
+
+use crate::{div_3_by_2, reciprocal_3_by_2, split_shift};
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+
+/// `xs·2^k` by `d = d1·2^64 + d0`, whose top bit is set, from the top down, as `div_mod_limb_reciprocal` does it by one limb: each
+/// limb is shifted as it is read, and each step is a `div_3_by_2`. `xs`'s top two limbs, shifted, are below `d·2^64`, so the quotient
+/// has one limb fewer than `xs`. It goes to `out` if that has as many limbs, and the remainder is returned.
+#[total]
+#[inline(always)]
+fn divide(xs: &[u64], k: u64, d1: u64, d0: u64, out: &mut [u64]) -> (u64, u64)
+    requires two { 2 ≤ length xs.now }
+    requires small { k < 64 }
+    requires top { 2 ^ 63 ≤ d1 }
+    requires room { (length out.old ≡ 0) ⊎ (length out.old ≡ length xs.now - 1) }
+    ensures division {
+        (q : ℕ) × (value xs.now * 2 ^ k ≡ q * (d1 * 2 ^ 64 + d0) + (result.0 * 2 ^ 64 + result.1))
+          × (length out.old ≡ length xs.now - 1 → value out.new ≡ q)
+    }
+    ensures below { result.0 * 2 ^ 64 + result.1 < d1 * 2 ^ 64 + d0 }
+    ensures length { length out.new ≡ length out.old }
+{
+    let v = reciprocal_3_by_2(d1, d0);
+    let n = xs.len();
+    let (high, low) = split_shift(xs[n - 1], k);
+    let (carry, next) = split_shift(xs[n - 2], k);
+    let mut r1 = high;
+    let mut r0 = low + carry;
+    let mut pending = next;
+    let mut i = n - 2;
+    while i > 0 {
+        let (carry, next) = split_shift(xs[i - 1], k);
+        let (q, s1, s0) = div_3_by_2(r1, r0, pending + carry, d1, d0, v);
+        if i < out.len() {
+            out[i] = q;
+        }
+        r1 = s1;
+        r0 = s0;
+        pending = next;
+        i -= 1;
+    }
+    let (q, s1, s0) = div_3_by_2(r1, r0, pending, d1, d0, v);
+    if out.len() > 0 {
+        out[0] = q;
+    }
+    (s1, s0)
+}
+
+/// The quotient and remainder of a number of at least two limbs by `y1·2^64 + y0`, for a nonzero `y1`. Only the quotient is
+/// allocated.
+#[total]
+pub fn div_mod_pair(xs: &[u64], y1: u64, y0: u64) -> (Vec<u64>, u128)
+    requires { 2 ≤ length xs.now }
+    requires { 0 < y1 }
+    ensures quotient { value result.0 ≡ value xs.now / (y1 * 2 ^ 64 + y0) }
+    ensures remainder { result.1 ≡ value xs.now % (y1 * 2 ^ 64 + y0) }
+{
+    let k = y1.leading_zeros() as u64;
+    let (carry, d0) = split_shift(y0, k);
+    let d1 = (y1 << k) + carry;
+    let mut out = vec![0; xs.len() - 1];
+    let (r1, r0) = divide(xs, k, d1, d0, &mut out);
+    (out, (((r1 as u128) << 64) + r0 as u128) >> k)
+}
+
+/// The remainder alone. Nothing is allocated.
+#[total]
+pub fn rem_pair(xs: &[u64], y1: u64, y0: u64) -> u128
+    requires { 2 ≤ length xs.now }
+    requires { 0 < y1 }
+    ensures { result ≡ value xs.now % (y1 * 2 ^ 64 + y0) }
+{
+    let k = y1.leading_zeros() as u64;
+    let (carry, d0) = split_shift(y0, k);
+    let d1 = (y1 << k) + carry;
+    let mut none = [0u64; 0];
+    let (r1, r0) = divide(xs, k, d1, d0, &mut none);
+    (((r1 as u128) << 64) + r0 as u128) >> k
+}

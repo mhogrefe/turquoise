@@ -1,0 +1,278 @@
+-- Copyright 2026 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Divisions that keep only the quotient or only the remainder (`src/one_side.rt`).
+
+from RattleGenerated.Prelude use ThisTarget
+mod OneSide ⦃this_target : ThisTarget⦄ where
+
+from Rattle.limbs_quotient.crate.needs use
+    one_side-quotient_shifted-returns-then-decided-goal, one_side-quotient_shifted-returns-goal,
+    one_side-quotient-quotient_shifted-requires-clause-top-goal, one_side-quotient-quotient_shifted-else-n-le8-requires-clause-top-goal, one_side-quotient-returns-goal,
+    one_side-remainder-remainder_shifted-requires-clause-top-goal, one_side-remainder-remainder_shifted-else-n-le8-requires-clause-top-goal, one_side-remainder-returns-goal
+from Rattle.limbs_quotient.crate.proofs.Halves use drop-div, normalized, read-limb, scaled-divmod, shifted-divisor, split-top
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limbs_value.specs.Value use AreLimbs, value
+from Rattle.limbs_value.specs.Lemmas.Value use limbs-of-items, value-append, value-drop-suc, value-ge-top, value-lt, value-take-drop, value-take-lt
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from native.List use drop, drop-append_of_le, drop_of_length-le, get_elem?, get_or, length, length-append, length-drop, length-take_of_le, drop-append, take, take_left
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use add-mul, div-eq_of_lt, div-eq_of_lt-le, div-lt_iff_lt-mul, mod-lt, mul-le-mul_left, mul-le-mul_right, mul_assoc, pow-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- the shifted divisor
+
+record Divisor (ys d : List ℕ) (s : ℕ) : Type 0 where
+  worth : value d ≡ value ys * 2 ^ s
+  top : 2 ^ 63 ≤ get_or d (length d - 1) 0
+  below : s < 64
+  same : length d ≡ length ys
+
+-- `sh` is the divisor shifted, with a limb above for what goes out, which is nothing.
+divisor : (ys sh d : List ℕ) (n y s : ℕ) → AreLimbs ys → AreLimbs sh → n ≡ length ys → 2 ≤ length ys → 0 < get_or ys (length ys - 1) 0
+    → get_elem? ys (n - 1) ≡ some y → LeadingZeros 64 y s → value sh ≡ value ys * 2 ^ s → (s < 64 → length sh ≡ n + 1) → d ≡ take n sh → Divisor ys d s
+divisor ys sh d n y s lys lsh ne two nz at zeros vs ls dt =
+    let y-at : get_or ys (n - 1) 0 ≡ y = read-limb ys (n - 1) y at in
+    let yp : 0 < y = omega (y-at, ap (λ m. get_or ys (m - 1) 0) ne, nz) in
+    let Nm = normalized y s yp zeros in
+    let St = shifted-divisor ys sh d n (2 ^ s) lys lsh (sym ne) (omega (ne, two)) (subst (λ t. 2 ^ 63 ≤ t * 2 ^ s) (sym y-at) Nm.0)
+        (subst (λ t. (t + 1) * 2 ^ s ≤ 2 ^ 64) (sym y-at) Nm.3) vs (ls Nm.2) dt in
+    record { worth = St.0; top = subst (λ j. 2 ^ 63 ≤ get_or d (j - 1) 0) (sym St.1) St.2; below = Nm.2; same = St.1 ∙ ne }
+
+-- On the stack, with the limb that goes out apart.
+stacked : (ys d : List ℕ) (n y s r : ℕ) → AreLimbs ys → AreLimbs d → r < 2 ^ 64 → n ≡ length ys → 2 ≤ length ys → 0 < get_or ys (length ys - 1) 0
+    → get_elem? ys (n - 1) ≡ some y → LeadingZeros 64 y s → value d + 2 ^ (64 * length ys) * r ≡ value ys * 2 ^ s → length d ≡ length ys → Divisor ys d s
+stacked ys d n y s r lys ld rl ne two nz at zeros v l =
+    divisor ys (d ++ [ r ]) d n y s lys (joined d ld) ne two nz at zeros
+      (value-append d [ r ] ∙ ap (λ k. value d + 2 ^ (64 * k) * value [ r ]) l ∙ ap (λ t. value d + 2 ^ (64 * length ys) * t) (let o : value [ r ] ≡ r = omega in o) ∙ v)
+      (λ _. length-append d [ r ] ∙ omega (l, ne)) (sym (ap (λ k. take k (d ++ [ r ])) (ne ∙ sym l) ∙ take_left d [ r ]))
+  where
+    joined : (d : List ℕ) → AreLimbs d → AreLimbs (d ++ [ r ])
+    joined [] _ = (rl, tt)
+    joined (x ∷ d) h = (h.0, joined d h.1)
+
+divisor-pos : (ys : List ℕ) → 0 < get_or ys (length ys - 1) 0 → 0 < value ys
+divisor-pos ys nz = omega (value-ge-top ys (λ z. absurd (omega (z, nz))), two-pow-pos (64 * (length ys - 1)))
+
+-- ---- the quotient's top limb
+
+-- A dividend of `l` limbs shifted by less than a limb leaves nothing above `l + 1 - n` limbs of quotient.
+no-top : (xs d : List ℕ) (s n q t : ℕ) → AreLimbs xs → AreLimbs d → n ≡ length d → 2 ≤ n → n ≤ length xs → s < 64 → 2 ^ 63 ≤ get_or d (n - 1) 0
+    → q + 2 ^ (64 * (length xs + 1 - n)) * t ≡ value xs * 2 ^ s / value d → t ≡ 0
+no-top xs d s n q t lx ld ne two long sl top e =
+    let X = value xs in
+    let D = value d in
+    let P = 2 ^ (64 * (n - 1)) in
+    let G = 2 ^ (64 * (length xs + 1 - n)) in
+    let SD = split-top d (n - 1) ld (omega (ne, two)) in
+    let low : P * 2 ^ 63 ≤ D = omega (SD.0, mul-le-mul_left P top) in
+    let dp : 0 < D = omega (low, two-pow-pos (64 * (n - 1))) in
+    let s1 : X * 2 ^ s ≤ X * 2 ^ 63 = mul-le-mul_left X (two-pow-le-two-pow s 63 (omega sl)) in
+    let s2 : (X + 1) * 2 ^ 63 ≤ 2 ^ (64 * length xs) * 2 ^ 63 = mul-le-mul_right (2 ^ 63) (omega (value-lt xs lx)) in
+    let s3 : 2 ^ (64 * length xs) ≡ G * P = ap (λ k. 2 ^ k) {x = 64 * length xs} {y = 64 * (length xs + 1 - n) + 64 * (n - 1)} (omega (two, long)) ∙ pow-add 2 (64 * (length xs + 1 - n)) (64 * (n - 1)) in
+    let s4 : G * (P * 2 ^ 63) ≤ G * D = mul-le-mul_left G low in
+    let s5 : 2 ^ (64 * length xs) * 2 ^ 63 ≡ G * (P * 2 ^ 63) = ap (λ k. k * 2 ^ 63) s3 ∙ mul_assoc G P (2 ^ 63) in
+    let fits : X * 2 ^ s / D < G = (div-lt_iff_lt-mul dp).1 (omega (s1, s2, s4, s5)) in
+    let c : (t ≡ 0) ⊎ (1 ≤ t) = omega in
+    elim c [ inl z ↦ z | inr far ↦ let x : G * 1 ≤ G * t = mul-le-mul_left G far in absurd (omega (x, fits, e)) ]
+
+-- ---- the dividend's upper limbs
+
+-- What a shift leaves in the lowest limb, a multiple of `2^s`, has room for the `s` bits from below it.
+shifted-room : (V s w H : ℕ) → s < 64 → V * 2 ^ s ≡ w + 2 ^ 64 * H → w < 2 ^ 64 → w + 2 ^ s ≤ 2 ^ 64
+shifted-room V s w H sl e wl =
+    let T = 2 ^ (64 - s) in
+    let G = 2 ^ s in
+    let b : 2 ^ 64 ≡ T * G = ap (λ x. 2 ^ x) {x = 64} {y = 64 - s + s} (omega sl) ∙ pow-add 2 (64 - s) s in
+    let e1 : V * G ≡ w + H * T * G = omega (e, ap (λ x. x * H) b) in
+    let c : (V ≤ H * T) ⊎ (H * T + 1 ≤ V) = omega in
+    elim c [
+      inl le ↦ let x : V * G ≤ H * T * G = mul-le-mul_right G le in omega (x, e1, two-pow-pos s, b, mul-le-mul_right G (two-pow-pos (64 - s)))
+    | inr gt ↦
+        let j = V - H * T in
+        let x : w ≡ j * G = (let v : V ≡ H * T + j = omega gt in let y : V * G ≡ H * T * G + j * G = ap (λ t. t * G) v ∙ add-mul (H * T) j G in omega (y, e1)) in
+        let k : (j + 1 ≤ T) ⊎ (T ≤ j) = omega in
+        elim k [
+          inl ok ↦ let y : (j + 1) * G ≤ T * G = mul-le-mul_right G ok in omega (y, x, b, add-mul j 1 G)
+        | inr far ↦ let y : T * G ≤ j * G = mul-le-mul_right G far in absurd (omega (y, x, b, wl))
+        ]
+    ]
+
+-- The rest of the shifted dividend below its limbs from `n - 2` up.
+upper : (xs W : List ℕ) (n s : ℕ) → AreLimbs xs → AreLimbs W → 3 ≤ n → s < 64 → value W ≡ value (drop (n - 3) xs) * 2 ^ s
+    → (l : ℕ) × (l < 2 ^ (64 * (n - 2))) × (value (drop 1 W) * 2 ^ (64 * (n - 2)) + l ≡ value xs * 2 ^ s)
+upper xs W n s lx lw three sl vW =
+    let B = 2 ^ 64 in
+    let G = 2 ^ s in
+    let P = 2 ^ (64 * (n - 3)) in
+    let V = value (drop (n - 3) xs) in
+    let L = value (take (n - 3) xs) in
+    let w = value (take 1 W) in
+    let H = value (drop 1 W) in
+    let wl : w < B = value-take-lt 1 W lw in
+    let we : V * G ≡ w + B * H = sym vW ∙ value-take-drop 1 W in
+    let room = shifted-room V s w H sl we wl in
+    let xe : value xs ≡ L + P * V = value-take-drop (n - 3) xs in
+    let ll : L < P = value-take-lt (n - 3) xs lx in
+    let pe : 2 ^ (64 * (n - 2)) ≡ P * B = ap (λ x. 2 ^ x) {x = 64 * (n - 2)} {y = 64 * (n - 3) + 64} (omega three) ∙ pow-add 2 (64 * (n - 3)) 64 in
+    let a : L * G + G ≤ P * G = omega (mul-le-mul_right G ll, add-mul L 1 G) in
+    let b : P * (w + G) ≤ P * B = mul-le-mul_left P room in
+    let c : P * (w + G) ≡ P * w + P * G = omega in
+    let gp = two-pow-pos s in
+    let sum : value xs * G ≡ L * G + P * (V * G) = ap (λ t. t * G) xe ∙ omega in
+    let sum2 : P * (V * G) ≡ P * w + P * B * H = ap (λ t. P * t) we ∙ omega in
+    ( L * G + P * w
+    , omega (a, b, c, pe, gp)
+    , ap (λ t. H * t + (L * G + P * w)) pe ∙ omega (sum, sum2) )
+
+within-div : (a q b : ℕ) → (q * b < a) × (a < (q + 1) * b) → a / b ≡ q
+within-div a q b h = div-eq_of_lt-le b (omega (h.0)) (h.1)
+
+pub one_side-quotient_shifted-returns-then-decided {𝓁} : one_side-quotient_shifted-returns-then-decided-goal {𝓁}
+one_side-quotient_shifted-returns-then-decided known =
+    let a = known.args in
+    let xs = a.xs.now in
+    let d = a.d.now in
+    let s = a.s in
+    let n = length d in
+    let n-is : known.len-n.result ≡ n = known.len-n.ensures.value in
+    let n8 : 8 ≤ n = omega (n-is, known.if-n-ge8.is) in
+    let W = known.shl-w.result in
+    let M = known.deref_mut.result in
+    let K = known.div_short_in_place-decided in
+    let SP = known.split_at_mut-high.result in
+    let old = SP.1.old in
+    let new = known.borrow-div_short_in_place.new in
+    let top = K.result.1 in
+    let wm : W ≡ M.old = grind_qf (known.deref_mut.ensures.before) in
+    let mw : known.borrow-deref_mut.new ≡ M.new = grind_qf (known.deref_mut.ensures.after) in
+    let old-is : old ≡ drop 1 W = known.split_at_mut-high.ensures.rest ∙ ap (drop 1) (sym wm) in
+    let front-is : SP.0.new ≡ take 1 W = known.end-value-field-0 ∙ known.split_at_mut-high.ensures.front ∙ ap (take 1) (sym wm) in
+    let index-is : known.index.result.now ≡ drop (n - 3) xs =
+        known.index.ensures.value ∙ ap (λ k. drop (k - 3) xs) n-is in
+    let vW : value W ≡ value (drop (n - 3) xs) * 2 ^ s = known.shl-w.ensures.value ∙ ap (λ l. value l * 2 ^ s) index-is in
+    let U = upper xs W n s (limbs-of-items xs known.ranges.xs-items) (limbs-of-items W known.shl-w.range-facts.1) (omega n8) known.requires.small vW in
+    let q = value (drop 2 new) + 2 ^ (64 * (length old - 2)) * top in
+    let D = K.ensures.decided known.if-decided.is U.0 U.1 in
+    let old-v : value old * 2 ^ (64 * (n - 2)) + U.0 ≡ value xs * 2 ^ s = ap (λ l. value l * 2 ^ (64 * (n - 2)) + U.0) old-is ∙ U.2 in
+    let qe : value xs * 2 ^ s / value d ≡ q = within-div _ q (value d) (subst (λ t. (q * value d < t) × (t < (q + 1) * value d)) old-v D) in
+    let Wl : length W ≡ length xs - (n - 3) + 1 =
+        known.shl-w.ensures.length ∙ ap (λ l. s / 64 + length l + 1) index-is ∙ omega (length-drop (n - 3) xs, div-eq_of_lt known.requires.small) in
+    let ol : length old ≡ length xs - (n - 3) = ap length old-is ∙ length-drop 1 W ∙ omega Wl in
+    let nl : length new ≡ length old = K.ensures.length in
+    let F = take 1 W ++ new in
+    let whole-is : known.borrow-deref_mut.new ≡ F =
+        mw ∙ known.split_at_mut-high.ensures.writes_back ∙ ap (λ l. l ++ SP.1.new) front-is ∙ ap (λ l. take 1 W ++ l) known.end-high in
+    let front-long : length (take 1 W) ≡ 1 = length-take_of_le 1 W (omega Wl) in
+    let Fl : length F ≡ 1 + length new = length-append (take 1 W) new ∙ ap (λ k. k + length new) front-long in
+    let dF : drop 3 F ≡ drop 2 new =
+        drop-append 3 (take 1 W) new ∙ ap (λ l. l ++ drop (3 - length (take 1 W)) new) (drop_of_length-le (take 1 W) {i = 3} (omega front-long))
+          ∙ ap (λ k. drop k new) (let e : 3 - length (take 1 W) ≡ 2 = omega front-long in e) in
+    let lF : AreLimbs F = subst AreLimbs whole-is (limbs-of-items _ known.ranges-returned-w.w-facts.1) in
+    let qd : value (drop 2 new) + 2 ^ (64 * (length xs + 1 - n)) * top ≡ value xs * 2 ^ s / value d =
+        ap (λ k. value (drop 2 new) + 2 ^ (64 * k) * top) (let e : length xs + 1 - n ≡ length old - 2 = omega (ol, known.requires.longer, n8) in e) ∙ sym qe in
+    let t0 = no-top xs d s n (value (drop 2 new)) top (limbs-of-items xs known.ranges.xs-items) (limbs-of-items d known.ranges.d-items) refl (omega n8) known.requires.longer known.requires.small known.requires.top qd in
+    known.shr_in_place.ensures.value ∙ ap (λ l. value l / 2 ^ 192) whole-is ∙ sym (drop-div 3 F lF) ∙ ap value dF
+      ∙ omega (ap (λ t. 2 ^ (64 * (length xs + 1 - n)) * t) t0, qd)
+
+pub one_side-quotient_shifted-returns {𝓁} : one_side-quotient_shifted-returns-goal {𝓁}
+one_side-quotient_shifted-returns known =
+    let a = known.args in
+    let d = a.d.now in
+    let n = length d in
+    let n-is : known.len-n.result ≡ n = known.len-n.ensures.value in
+    let M = known.deref_mut-2.result in
+    let K = known.div_mod_in_place in
+    let uo : known.shl-u.result ≡ M.old = grind_qf (known.deref_mut-2.ensures.before) in
+    let un : known.borrow-deref_mut-2.new ≡ M.new = grind_qf (known.deref_mut-2.ensures.after) in
+    let R = known.borrow-deref_mut-2.new in
+    let long : length M.old ≡ length a.xs.now + 1 = ap length (sym uo) ∙ known.shl-u.ensures.length ∙ omega (div-eq_of_lt known.requires.small) in
+    let qd : value (drop n M.new) + 2 ^ (64 * (length a.xs.now + 1 - n)) * K.result ≡ value a.xs.now * 2 ^ a.s / value d =
+        ap (λ k. value (drop n M.new) + 2 ^ (64 * (k - n)) * K.result) (sym long)
+          ∙ K.ensures.quotient ∙ ap (λ l. value l / value d) (sym uo) ∙ ap (λ v. v / value d) known.shl-u.ensures.value in
+    let t0 = no-top a.xs.now d a.s n (value (drop n M.new)) K.result (limbs-of-items _ known.ranges.xs-items) (limbs-of-items d known.ranges.d-items) refl known.requires.two known.requires.longer known.requires.small known.requires.top qd in
+    known.shr_in_place-2.ensures.value ∙ ap (λ k. value R / 2 ^ (64 * k)) n-is ∙ sym (drop-div n R (limbs-of-items R known.ranges-returned-u.u-facts.1))
+      ∙ ap (λ l. value (drop n l)) un ∙ omega (ap (λ t. 2 ^ (64 * (length a.xs.now + 1 - n)) * t) t0, qd)
+
+pub one_side-quotient-quotient_shifted-requires-clause-top {𝓁} : one_side-quotient-quotient_shifted-requires-clause-top-goal {𝓁}
+one_side-quotient-quotient_shifted-requires-clause-top known =
+    let ys = known.args.ys.now in
+    let zeros : LeadingZeros 64 known.element-ys.value known.s.result = subst (λ c. LeadingZeros 64 known.element-ys.value c) (sym known.s.is) known.leading_zeros.ensures.value in
+    let D = stacked ys known.borrow-shl_bits_in_place.new known.len-n.result known.element-ys.value known.s.result known.shl_bits_in_place.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ known.ranges-returned-d-2.d-items)
+            known.shl_bits_in_place.range known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros
+            (ap (λ l. value known.borrow-shl_bits_in_place.new + 2 ^ (64 * length l) * known.shl_bits_in_place.result) (sym known.copy_from_slice.ensures.value) ∙ known.shl_bits_in_place.ensures.value ∙ ap (λ l. value l * 2 ^ known.s.result) known.copy_from_slice.ensures.value)
+            (known.shl_bits_in_place.ensures.length ∙ ap length known.copy_from_slice.ensures.value) in
+    D.top
+
+pub one_side-quotient-quotient_shifted-else-n-le8-requires-clause-top {𝓁} : one_side-quotient-quotient_shifted-else-n-le8-requires-clause-top-goal {𝓁}
+one_side-quotient-quotient_shifted-else-n-le8-requires-clause-top known =
+    let ys = known.args.ys.now in
+    let zeros : LeadingZeros 64 known.element-ys.value known.s.result = subst (λ c. LeadingZeros 64 known.element-ys.value c) (sym known.s.is) known.leading_zeros.ensures.value in
+    let D = divisor ys known.shl-d.result known.deref.result.now known.len-n.result known.element-ys.value known.s.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ known.shl-d.range-facts.1)
+            known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros known.shl-d.ensures.value
+            (λ h. known.shl-d.ensures.length ∙ omega (div-eq_of_lt h, known.len-n.ensures.value)) (sym (grind_qf (known.deref.ensures.value)) ∙ known.truncate.ensures.keeps) in
+    D.top
+
+pub one_side-quotient-returns {𝓁} : one_side-quotient-returns-goal {𝓁}
+one_side-quotient-returns known =
+    let ys = known.args.ys.now in
+    let zeros : LeadingZeros 64 known.element-ys.value known.s.result = subst (λ c. LeadingZeros 64 known.element-ys.value c) (sym known.s.is) known.leading_zeros.ensures.value in
+    let X = value known.args.xs.now in
+    let S = 2 ^ known.s.result in
+    let SD = scaled-divmod X (value ys) S (divisor-pos ys known.requires.unnamed-3) (two-pow-pos known.s.result) in
+    elim known.if-n-le8.branch [
+      inl w ↦
+        let D = stacked ys w.borrow-shl_bits_in_place.new known.len-n.result known.element-ys.value known.s.result w.shl_bits_in_place.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ w.ranges-returned-d-2.d-items)
+            w.shl_bits_in_place.range known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros
+            (ap (λ l. value w.borrow-shl_bits_in_place.new + 2 ^ (64 * length l) * w.shl_bits_in_place.result) (sym w.copy_from_slice.ensures.value) ∙ w.shl_bits_in_place.ensures.value ∙ ap (λ l. value l * 2 ^ known.s.result) w.copy_from_slice.ensures.value)
+            (w.shl_bits_in_place.ensures.length ∙ ap length w.copy_from_slice.ensures.value) in
+        ap value w.value-is ∙ w.quotient_shifted.ensures.value ∙ ap (λ v. X * S / v) D.worth ∙ SD.0
+    | inr w ↦
+        let D = divisor ys w.shl-d.result w.deref.result.now known.len-n.result known.element-ys.value known.s.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ w.shl-d.range-facts.1)
+            known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros w.shl-d.ensures.value
+            (λ h. w.shl-d.ensures.length ∙ omega (div-eq_of_lt h, known.len-n.ensures.value)) (sym (grind_qf (w.deref.ensures.value)) ∙ w.truncate.ensures.keeps) in
+        ap value w.value-is ∙ w.quotient_shifted-else-n-le8.ensures.value ∙ ap (λ v. X * S / v) D.worth ∙ SD.0
+    ]
+
+pub one_side-remainder-remainder_shifted-requires-clause-top {𝓁} : one_side-remainder-remainder_shifted-requires-clause-top-goal {𝓁}
+one_side-remainder-remainder_shifted-requires-clause-top known =
+    let ys = known.args.ys.now in
+    let zeros : LeadingZeros 64 known.element-ys.value known.s.result = subst (λ c. LeadingZeros 64 known.element-ys.value c) (sym known.s.is) known.leading_zeros.ensures.value in
+    let D = stacked ys known.borrow-shl_bits_in_place.new known.len-n.result known.element-ys.value known.s.result known.shl_bits_in_place.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ known.ranges-returned-d-2.d-items)
+            known.shl_bits_in_place.range known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros
+            (ap (λ l. value known.borrow-shl_bits_in_place.new + 2 ^ (64 * length l) * known.shl_bits_in_place.result) (sym known.copy_from_slice.ensures.value) ∙ known.shl_bits_in_place.ensures.value ∙ ap (λ l. value l * 2 ^ known.s.result) known.copy_from_slice.ensures.value)
+            (known.shl_bits_in_place.ensures.length ∙ ap length known.copy_from_slice.ensures.value) in
+    D.top
+
+pub one_side-remainder-remainder_shifted-else-n-le8-requires-clause-top {𝓁} : one_side-remainder-remainder_shifted-else-n-le8-requires-clause-top-goal {𝓁}
+one_side-remainder-remainder_shifted-else-n-le8-requires-clause-top known =
+    let ys = known.args.ys.now in
+    let zeros : LeadingZeros 64 known.element-ys.value known.s.result = subst (λ c. LeadingZeros 64 known.element-ys.value c) (sym known.s.is) known.leading_zeros.ensures.value in
+    let D = divisor ys known.shl-d.result known.deref.result.now known.len-n.result known.element-ys.value known.s.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ known.shl-d.range-facts.1)
+            known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros known.shl-d.ensures.value
+            (λ h. known.shl-d.ensures.length ∙ omega (div-eq_of_lt h, known.len-n.ensures.value)) (sym (grind_qf (known.deref.ensures.value)) ∙ known.truncate.ensures.keeps) in
+    D.top
+
+pub one_side-remainder-returns {𝓁} : one_side-remainder-returns-goal {𝓁}
+one_side-remainder-returns known =
+    let ys = known.args.ys.now in
+    let zeros : LeadingZeros 64 known.element-ys.value known.s.result = subst (λ c. LeadingZeros 64 known.element-ys.value c) (sym known.s.is) known.leading_zeros.ensures.value in
+    let X = value known.args.xs.now in
+    let S = 2 ^ known.s.result in
+    let SD = scaled-divmod X (value ys) S (divisor-pos ys known.requires.unnamed-3) (two-pow-pos known.s.result) in
+    elim known.if-n-le8.branch [
+      inl w ↦
+        let D = stacked ys w.borrow-shl_bits_in_place.new known.len-n.result known.element-ys.value known.s.result w.shl_bits_in_place.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ w.ranges-returned-d-2.d-items)
+            w.shl_bits_in_place.range known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros
+            (ap (λ l. value w.borrow-shl_bits_in_place.new + 2 ^ (64 * length l) * w.shl_bits_in_place.result) (sym w.copy_from_slice.ensures.value) ∙ w.shl_bits_in_place.ensures.value ∙ ap (λ l. value l * 2 ^ known.s.result) w.copy_from_slice.ensures.value)
+            (w.shl_bits_in_place.ensures.length ∙ ap length w.copy_from_slice.ensures.value) in
+        ap value w.value-is ∙ w.remainder_shifted.ensures.value ∙ ap (λ v. X * S % v / S) D.worth ∙ SD.1
+    | inr w ↦
+        let D = divisor ys w.shl-d.result w.deref.result.now known.len-n.result known.element-ys.value known.s.result (limbs-of-items ys known.ranges.ys-items) (limbs-of-items _ w.shl-d.range-facts.1)
+            known.len-n.ensures.value known.requires.unnamed-1 known.requires.unnamed-3 known.element-ys.is zeros w.shl-d.ensures.value
+            (λ h. w.shl-d.ensures.length ∙ omega (div-eq_of_lt h, known.len-n.ensures.value)) (sym (grind_qf (w.deref.ensures.value)) ∙ w.truncate.ensures.keeps) in
+        ap value w.value-is ∙ w.remainder_shifted-else-n-le8.ensures.value ∙ ap (λ v. X * S % v / S) D.worth ∙ SD.1
+    ]

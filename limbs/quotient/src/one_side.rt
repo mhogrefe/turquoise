@@ -1,0 +1,107 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Divisions of which only the quotient or only the remainder is wanted, without the buffers and the work for the other.
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use get_or };
+
+/// Divisors of up to this many limbs are shifted on the stack.
+const STACK_LIMBS: usize = 8;
+
+/// From this many limbs of the divisor, a quotient alone is found by `limbs_div::div_short_in_place`.
+const SHORT_FROM: usize = 8;
+
+/// Up to this many limbs, of the divisor or the quotient, rows that leave something out beat dividing and conquering.
+const SHORT_LIMIT: usize = 900;
+
+/// `⌊x·2^s / d⌋`, for `d` with its top bit set. The shifted dividend is below `2^63` in its top limb, so the limb that a division
+/// returns above its quotient is 0.
+#[total]
+fn quotient_shifted(xs: &[u64], d: &[u64], s: u64) -> Vec<u64>
+    requires two { 2 ≤ length d.now }
+    requires longer { length d.now ≤ length xs.now }
+    requires top { 2 ^ 63 ≤ get_or d.now (length d.now - 1) 0 }
+    requires small { s < 64 }
+    ensures { value result ≡ value xs.now * 2 ^ s / value d.now }
+{
+    let n = d.len();
+    let m = xs.len() - n + 1;
+    if n >= SHORT_FROM && (if m < n { m < SHORT_LIMIT } else { n < SHORT_LIMIT && m - n < 48 }) {
+        // The limbs from `n - 2` up of the shifted dividend, above one that only its shift needs.
+        let mut w = limbs_shift::shl(&xs[n - 3..], s);
+        let (_, high) = w.split_at_mut(1);
+        let (decided, _) = limbs_div::div_short_in_place(high, d);
+        if decided {
+            limbs_shift::shr_in_place(&mut w, 192);
+            return w;
+        }
+    }
+    let mut u = limbs_shift::shl(xs, s);
+    crate::div_mod_in_place(&mut u, d);
+    limbs_shift::shr_in_place(&mut u, 64 * n as u128);
+    u
+}
+
+/// `⌊(x·2^s mod d) / 2^s⌋`, for `d` with its top bit set.
+#[total]
+fn remainder_shifted(xs: &[u64], d: &[u64], s: u64) -> Vec<u64>
+    requires two { 2 ≤ length d.now }
+    requires longer { length d.now ≤ length xs.now }
+    requires top { 2 ^ 63 ≤ get_or d.now (length d.now - 1) 0 }
+    requires small { s < 64 }
+    ensures { value result ≡ value xs.now * 2 ^ s % value d.now / 2 ^ s }
+{
+    let mut u = limbs_shift::shl(xs, s);
+    crate::div_mod_in_place(&mut u, d);
+    u.truncate(d.len());
+    limbs_shift::shr_bits_in_place(&mut u, s);
+    u
+}
+
+/// The quotient of a number by one of at least two limbs with a nonzero top limb. The divisor is shifted left until its top bit
+/// is set, on the stack if it is short, and the dividend as much.
+#[total]
+pub fn quotient(xs: &[u64], ys: &[u64]) -> Vec<u64>
+    requires { 2 ≤ length ys.now }
+    requires { length ys.now ≤ length xs.now }
+    requires { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures { value result ≡ value xs.now / value ys.now }
+{
+    let n = ys.len();
+    let s = ys[n - 1].leading_zeros() as u64;
+    if n <= STACK_LIMBS {
+        let mut buffer = [0; STACK_LIMBS];
+        let (d, _) = buffer.split_at_mut(n);
+        d.copy_from_slice(ys);
+        limbs_shift::shl_bits_in_place(d, s);
+        quotient_shifted(xs, d, s)
+    } else {
+        let mut d = limbs_shift::shl(ys, s);
+        d.truncate(n);
+        quotient_shifted(xs, &d, s)
+    }
+}
+
+/// The remainder of a number by one of at least two limbs with a nonzero top limb, as `quotient` divides.
+#[total]
+pub fn remainder(xs: &[u64], ys: &[u64]) -> Vec<u64>
+    requires { 2 ≤ length ys.now }
+    requires { length ys.now ≤ length xs.now }
+    requires { 0 < get_or ys.now (length ys.now - 1) 0 }
+    ensures { value result ≡ value xs.now % value ys.now }
+{
+    let n = ys.len();
+    let s = ys[n - 1].leading_zeros() as u64;
+    if n <= STACK_LIMBS {
+        let mut buffer = [0; STACK_LIMBS];
+        let (d, _) = buffer.split_at_mut(n);
+        d.copy_from_slice(ys);
+        limbs_shift::shl_bits_in_place(d, s);
+        remainder_shifted(xs, d, s)
+    } else {
+        let mut d = limbs_shift::shl(ys, s);
+        d.truncate(n);
+        remainder_shifted(xs, &d, s)
+    }
+}
