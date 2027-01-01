@@ -1,0 +1,400 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `b^x` and `b^x − 1` for the bases 2 and 10 (`specs/PowerBase.antt`, `specs/PowerMinusOne.antt`). Most results come from `Float`'s functions.
+//! Otherwise the power of 2 is taken out of a power that isn't whole (`power_parts.rt`), and whole powers are 2 with its exponent, or come
+//! from the conversion of decimal numbers, `float_core/src/decimal.rt`.
+
+use core::cmp::Ordering;
+
+use base::arithmetic::{Pow, SaturatingSub};
+use base::rounding::RoundingMode;
+use float::Float;
+use float::exp_far::Base;
+use float::exp_shape::Shape;
+use float::exp_x_minus_1::is_far;
+use float::ziv::{Found, TOO_MANY_BITS, out_of_memory};
+use float_core::decimal::round_natural;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+use crate::cells::{round_found, round_here};
+use crate::hyperbolic::power_of_2;
+use crate::near::{View, near_mode, settled};
+use crate::places::rounded;
+use crate::power_parts::{fraction_parts, is_huge, is_tiny, power_by_parts, ratio_size, round_beside_one};
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.PowerBase use power_value };
+ghost { from Rattle.big_exponent_float.specs.PowerMinusOne use power_minus_1 };
+ghost { from Rattle.float.specs.ExpMinusOne use bottom };
+ghost { from Rattle.float.specs.LogBase use base };
+ghost { from Rattle.float.specs.PowerBase use power, rational_power };
+ghost { from Rattle.float.specs.PowerMinusOne use power_less_one, rational_power_minus_1 };
+ghost { from Rattle.float_core.specs.Convert use allows_float };
+ghost { from Rattle.float_core.specs.Lift use RoundsVal };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from std.Option use some };
+
+/// The base as `float/src/exp_far.rt` names it.
+#[total]
+fn base_name(ten: bool) -> Base
+    ensures { result ≡ specs.PowerBase.name ten }
+{
+    if ten {
+        return Base::Ten;
+    }
+    Base::Two
+}
+
+/// `b^(± q)` for a whole `q`.
+fn whole_power<level l>(ten: bool, positive: bool, q: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (power (base ten) (Big.signed positive (q.now // 1))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (power (base ten) (Big.signed positive (q.now // 1))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let place = if positive { Integer::from(q.clone()) } else { -Integer::from(q.clone()) };
+    if ten {
+        let (exponent, significand, o) = round_natural(true, &Natural::Small(1), &place, prec, rm);
+        return (BigExponentFloat::from_parts(true, exponent, prec, significand), o);
+    }
+    (BigExponentFloat::power_of_2_prec(place, prec), Ordering::Equal)
+}
+
+/// `b^x` for `x = ± n / D` other than 0, where `D` is `2^f` (`dyadic`) or `d`, and `n / D` is at most `2^e`. If `D` is `d`, `x` is not whole.
+fn power_of_parts<level l>(ten: bool, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
+    requires e_small { e < 2 ^ 52 }
+    requires places { f < 2 ^ 62 }
+    requires broken { dyadic ≡ false → n.now % d.now ≡ 0 → ⊥ }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (power (base ten) (Big.signed positive (n.now // bottom dyadic f d.now))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (power (base ten) (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if dyadic {
+        if let Some(zeros) = n.trailing_zeros() {
+            if zeros >= f as u128 {
+                return whole_power(ten, positive, &(n >> f), prec, rm);
+            }
+        }
+    }
+    power_by_parts(true, Shape::Plain, positive, base_name(ten), n, d, f, dyadic, e, prec, rm)
+}
+
+/// `b^x` for a finite number other than 0.
+fn power_finite<level l>(ten: bool, sign: bool, exponent: &Integer, precision: u64, significand: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires aligned { Big.Aligned precision significand.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (power (base ten) (Big.finite_value sign exponent.now precision significand.now)))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (power (base ten) (Big.finite_value sign exponent.now precision significand.now)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec as u128 >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    if is_tiny(exponent, prec + 3) {
+        // `|x| < 2^(−prec − 3)`
+        return round_beside_one(sign, prec, rm);
+    }
+    let (n, f, e) = fraction_parts(exponent, precision, significand);
+    power_of_parts(ten, sign, &n, &Natural::Small(1), f, true, e, prec, rm)
+}
+
+/// `b^x` for exponents of any size.
+#[inline(never)]
+fn power_far<level l>(ten: bool, x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (power_value (base ten) x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (power_value (base ten) x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => {
+            if s {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::zero(), Ordering::Equal);
+        }
+        View::Zero => return (BigExponentFloat::one_prec(prec), Ordering::Equal),
+        View::Finite { sign, exponent, precision, significand, .. } => return power_finite(ten, sign, &exponent, precision, significand, prec, rm),
+    }
+}
+
+/// `b^x` for every float.
+pub(crate) fn power_of_float<level l>(ten: bool, x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (power_value (base ten) x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (power_value (base ten) x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if ten {
+            let (z, o) = Float::power_of_10_of_float_prec_round_ref(a, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        } else {
+            let (z, o) = Float::power_of_2_of_float_prec_round_ref(a, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    power_far(ten, x, prec, rm)
+}
+
+/// `b^q` for exponents of any size.
+#[inline(never)]
+fn power_rational_far<level l>(ten: bool, q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_power (base ten) q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_power (base ten) q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (positive, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        return (BigExponentFloat::one_prec(prec), Ordering::Equal);
+    }
+    let e = ratio_size(n, d);
+    if let Some(zeros) = power_of_2(d) {
+        return power_of_parts(ten, positive, n, &Natural::Small(1), zeros, true, e, prec, rm);
+    }
+    power_of_parts(ten, positive, n, d, 0, false, e, prec, rm)
+}
+
+/// `b^q` for every rational number.
+pub(crate) fn power_of_rational<level l>(ten: bool, q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_power (base ten) q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_power (base ten) q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if ten {
+        let (z, o) = Float::power_of_10_rational_prec_round_ref(q, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    } else {
+        let (z, o) = Float::power_of_2_rational_prec_round_ref(q, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    }
+    power_rational_far(ten, q, prec, rm)
+}
+
+// ---- less 1
+/// `b^(± q) − 1` for a whole `q` other than 0, from the exact result.
+fn whole_less_one_exact<level l>(ten: bool, positive: bool, q: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires some { 1 ≤ q.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (power_less_one (base ten) (Big.signed positive (q.now // 1))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (power_less_one (base ten) (Big.signed positive (q.now // 1))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if q.significant_bits() > 57 {
+        // The exact result has `2^57` bits or more.
+        out_of_memory();
+    }
+    let q = q.low_u128().0 as u64;
+    let odd = if ten { Natural::Small(5).pow(q) } else { Natural::Small(1) };
+    let gap = (&odd << q).saturating_sub(Natural::Small(1));
+    if positive {
+        return rounded(Float::core_ratio(true, &gap, &Natural::Small(1), 0, prec, rm));
+    }
+    rounded(Float::core_ratio(false, &gap, &odd, -(q as i128), prec, rm))
+}
+
+/// `b^(± q) − 1` for a whole `q` other than 0.
+fn whole_less_one<level l>(ten: bool, positive: bool, q: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires some { 1 ≤ q.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (power_less_one (base ten) (Big.signed positive (q.now // 1))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (power_less_one (base ten) (Big.signed positive (q.now // 1))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if prec as u128 >= TOO_MANY_BITS {
+        out_of_memory();
+    }
+    match q.cmp(&Natural::from(prec + 1)) {
+        Ordering::Greater => {}
+        _ => return whole_less_one_exact(ten, positive, q, prec, rm),
+    }
+    if !positive {
+        return round_here(Float::power_less_one_under(ten, prec), prec, rm);
+    }
+    if ten {
+        match rm {
+            RoundingMode::Exact => return whole_less_one_exact(ten, positive, q, prec, rm),
+            // `10^q` and `10^q − 1` are rounded alike.
+            _ => return whole_power(true, true, q, prec, rm),
+        }
+    }
+    let places = prec + 1;
+    round_found(Found { sign: true, c: (Natural::Small(1) << places) - Natural::Small(1), k: -(places as i128) }, Integer::from(q.clone()), prec, rm)
+}
+
+/// `b^x − 1` for `x = ± n / D` other than 0, as in `power_of_parts`.
+fn less_one_of_parts<level l>(ten: bool, positive: bool, n: &Natural, d: &Natural, f: u64, dyadic: bool, e: u64, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires num_pos { 1 ≤ n.now }
+    requires den_pos { 1 ≤ d.now }
+    requires below { n.now ≤ bottom dyadic f d.now * 2 ^ e }
+    requires e_small { e < 2 ^ 52 }
+    requires places { f < 2 ^ 62 }
+    requires broken { dyadic ≡ false → n.now % d.now ≡ 0 → ⊥ }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (power_less_one (base ten) (Big.signed positive (n.now // bottom dyadic f d.now))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (power_less_one (base ten) (Big.signed positive (n.now // bottom dyadic f d.now))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if dyadic {
+        if let Some(zeros) = n.trailing_zeros() {
+            if zeros >= f as u128 {
+                return whole_less_one(ten, positive, &(n >> f), prec, rm);
+            }
+        }
+    }
+    if positive && is_far(n, d, f, dyadic) {
+        return power_by_parts(true, Shape::LessOne, true, base_name(ten), n, d, f, dyadic, e, prec, rm);
+    }
+    round_here(Float::power_less_one_broken(ten, positive, n, d, f, dyadic, prec), prec, rm)
+}
+
+/// `b^x − 1` for a finite number other than 0.
+fn less_one_finite<level l>(ten: bool, sign: bool, exponent: &Integer, precision: u64, significand: &Natural, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires aligned { Big.Aligned precision significand.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (power_less_one (base ten) (Big.finite_value sign exponent.now precision significand.now)))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (power_less_one (base ten) (Big.finite_value sign exponent.now precision significand.now)))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if !sign && is_huge(exponent) {
+        return round_here(Float::power_less_one_under(ten, prec), prec, rm);
+    }
+    let (n, f, e) = fraction_parts(exponent, precision, significand);
+    less_one_of_parts(ten, sign, &n, &Natural::Small(1), f, true, e, prec, rm)
+}
+
+/// `b^x − 1` for exponents of any size.
+#[inline(never)]
+fn less_one_far<level l>(ten: bool, x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (power_minus_1 (base ten) x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (power_minus_1 (base ten) x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x.view() {
+        View::NaN => return (BigExponentFloat::nan(), Ordering::Equal),
+        View::Infinity(s) => {
+            if s {
+                return (BigExponentFloat::infinity(), Ordering::Equal);
+            }
+            return (BigExponentFloat::negative_one_prec(prec), Ordering::Equal);
+        }
+        View::Zero => return (BigExponentFloat::zero(), Ordering::Equal),
+        View::Finite { sign, exponent, precision, significand, .. } => return less_one_finite(ten, sign, &exponent, precision, significand, prec, rm),
+    }
+}
+
+/// `b^x − 1` for every float.
+pub(crate) fn power_less_one_of_float<level l>(ten: bool, x: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (power_minus_1 (base ten) x.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (power_minus_1 (base ten) x.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if ten {
+            let (z, o) = a.power_of_10_x_minus_1_prec_round_ref(prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        } else {
+            let (z, o) = a.power_of_2_x_minus_1_prec_round_ref(prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    less_one_far(ten, x, prec, rm)
+}
+
+/// `b^q − 1` for exponents of any size.
+#[inline(never)]
+fn less_one_rational_far<level l>(ten: bool, q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_power_minus_1 (base ten) q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_power_minus_1 (base ten) q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (positive, n, d) = q.sign_and_parts_ref();
+    if n.significant_bits() == 0 {
+        return (BigExponentFloat::zero(), Ordering::Equal);
+    }
+    let e = ratio_size(n, d);
+    if let Some(zeros) = power_of_2(d) {
+        return less_one_of_parts(ten, positive, n, &Natural::Small(1), zeros, true, e, prec, rm);
+    }
+    less_one_of_parts(ten, positive, n, d, 0, false, e, prec, rm)
+}
+
+/// `b^q − 1` for every rational number.
+pub(crate) fn power_less_one_of_rational<level l>(ten: bool, q: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (rational_power_minus_1 (base ten) q.now) }
+    ensures { RoundsVal {R = ℝ} prec rm (rational_power_minus_1 (base ten) q.now) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if ten {
+        let (z, o) = Float::power_of_10_x_minus_1_rational_prec_round_ref(q, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    } else {
+        let (z, o) = Float::power_of_2_x_minus_1_rational_prec_round_ref(q, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    }
+    less_one_rational_far(ten, q, prec, rm)
+}
