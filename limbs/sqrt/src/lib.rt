@@ -414,13 +414,13 @@ fn cmp_with_carry(r: &[u64], q: &[u64]) -> Ordering
     limbs_cmp::cmp_same_length(&r[..k], q)
 }
 
-/// **The root for rounding**: of `4·M` for `M = xs·β^(2k) / (β^l·c)`, a fraction with `l` limbs in
+/// `root_split` by the whole root and its remainder: of `4·M` for `M = xs·β^(2k) / (β^l·c)`, a fraction with `l` limbs in
 /// `xs` and `c` 2 if `odd` and 1 otherwise. The result is `k` limbs `q`, a bit `g` and whether the
 /// root `Q = 2 q + g` is inexact: `Q² ≤ 4 M < (Q + 1)²`. Only the top `2k` limbs of `xs` make the
 /// root `q` and its remainder `r`; `g` is whether `r` is above `q`. When they are equal, and when
 /// the remainder is 0, the bits left out of `M` decide.
 #[total]
-pub fn root_split(xs: &[u64], k: usize, odd: bool) -> (Vec<u64>, bool, bool)
+fn root_whole(xs: &[u64], k: usize, odd: bool) -> (Vec<u64>, bool, bool)
     requires some { 1 ≤ length xs.now }
     requires top { 2 ^ 63 ≤ get_or xs.now (length xs.now - 1) 0 }
     requires limbs { 1 ≤ k }
@@ -460,6 +460,174 @@ pub fn root_split(xs: &[u64], k: usize, odd: bool) -> (Vec<u64>, bool, bool)
             (q, false, !exact)
         }
     }
+}
+
+/// The division of Zimmermann's step where only its quotient and the size of its remainder are asked
+/// for: as `root_quotient`, `X = Q·2s₁ + U`, with `q` receiving `Q`, by a division that leaves out what
+/// can't reach `Q`. If the first result is `true`, `U` is positive and below `2s₁`, and the second
+/// is `U` in units of `β^(h-1)`, less than 2 too small and at most `l + 2` too large.
+#[total]
+fn short_quotient(x: &mut [u64], s1: &[u64], q: &mut [u64], carry: bool) -> (bool, u128)
+    requires two { 2 ≤ length s1.now }
+    requires some { 1 ≤ length q.old }
+    requires long { length x.old ≡ length q.old + length s1.now }
+    requires top { 2 ^ 63 ≤ get_or s1.now (length s1.now - 1) 0 }
+    requires rest { value (drop (length q.old) x.old) + 2 ^ (64 * length s1.now) * cond carry 1 0 ≤ 2 * value s1.now }
+    ensures step {
+        result.0 ≡ true → specs.Short (value x.old + 2 ^ (64 * length x.old) * cond carry 1 0) (value q.new) (value s1.now * 2)
+            result.1 (length q.old + 2) (2 ^ (64 * (length s1.now - 1)))
+    }
+    ensures small { result.1 < 2 ^ 65 }
+    ensures q_length { length q.new ≡ length q.old }
+    ensures x_length { length x.new ≡ length x.old }
+{
+    let h = s1.len();
+    let l = q.len();
+    if carry {
+        let (_, high) = x.split_at_mut(l);
+        limbs_quotient::sub_whole(high, s1);
+    }
+    let (_, w) = x.split_at_mut(h - 2);
+    let (decided, top) = limbs_div::div_short_in_place(w, s1);
+    if !decided || top > 1 || (carry && top == 1) {
+        return (false, 0);
+    }
+    let whole = if carry { 1 } else { top };
+    let (rest, quotient) = w.split_at_mut(2);
+    let more = if quotient[0] & 1 == 1 { s1[h - 1] } else { 0 };
+    halve_into(q, quotient, whole);
+    (true, rest[1] as u128 + more as u128)
+}
+
+/// Where a remainder `L - Q²` lies, by its parts in some unit: `L` from `rest - slack + 3` to
+/// `rest + 2`, `Q²` from `square` to `square + 3`, and a root from `top` to `top + 1`. The results
+/// are whether that decides, whether the remainder is negative, and whether it is above the root,
+/// or if it is negative, above minus the root.
+#[total]
+#[inline(always)]
+fn settle(rest: u128, square: u128, top: u128, slack: u128) -> (bool, bool, bool)
+    requires { (rest < 2 ^ 65) × (square < 2 ^ 64) × (top < 2 ^ 64) × (slack < 2 ^ 64) }
+    ensures { result.0 ≡ true → specs.Settled rest square top slack result.1 result.2 }
+{
+    if rest >= square + slack {
+        if rest >= square + slack + top + 1 {
+            (true, false, true)
+        } else {
+            (rest + 3 <= square + top, false, false)
+        }
+    } else if square >= rest + 3 {
+        if rest + top >= square + slack {
+            (true, true, true)
+        } else {
+            (square >= rest + top + 3, true, false)
+        }
+    } else {
+        (false, false, false)
+    }
+}
+
+/// **Zimmermann's step without its remainder**: `s` receives the root of `a`, of `n` limbs, and the
+/// second result is whether the remainder is above the root, if the first is `true`; then the
+/// remainder is neither 0 nor the root. The top half's root `s₁` and remainder are found as in
+/// `sqrt_rem`, and the low half `Q` by `short_quotient`. The remainder would be `U·β^l + a₀ − Q²`;
+/// its sign, and its order with the root, are read from the top limbs of `U`, `Q²` and `s₁`, which for
+/// random operands fail to decide about once in `2^58` roots. `a` is left with nothing of use.
+#[total]
+fn root_short(s: &mut [u64], a: &mut [u64], t: &mut [u64]) -> (bool, bool)
+    requires some { 4 ≤ length s.old }
+    requires small { length s.old < 2 ^ 61 }
+    requires twice { length a.old ≡ 2 * length s.old }
+    requires room { length s.old ≤ length t.old }
+    requires top { 2 ^ 62 ≤ get_or a.old (length a.old - 1) 0 }
+    ensures decided { result.0 ≡ true → specs.Halves (value s.new) (value a.old) result.1 }
+    ensures s_length { length s.new ≡ length s.old }
+{
+    let n = s.len();
+    let l = n / 2;
+    let h = n - l;
+    let (q, s1) = s.split_at_mut(l);
+    let (_, high) = a.split_at_mut(2 * l);
+    let carry = sqrt_rem(s1, high, t);
+    let (_, from_l) = a.split_at_mut(l);
+    let (x, _) = from_l.split_at_mut(n);
+    let (decided, rest) = short_quotient(x, s1, q, carry);
+    if !decided {
+        return (false, false);
+    }
+    let square = if h == l {
+        let g = q[l - 1] as u128;
+        (g * g) >> 64
+    } else {
+        0
+    };
+    let (settled, less, half) = settle(rest, square, s1[h - 1] as u128, l as u128 + 5);
+    if settled && less {
+        let one: [u64; 1] = [1];
+        limbs_quotient::sub_whole(s, &one);
+    }
+    (settled, half)
+}
+
+/// `root_split` by `root_short`, if the first result is `true`: then the root is `2 q + g`, and
+/// inexact.
+#[total]
+fn root_cut(xs: &[u64], k: usize, odd: bool) -> (bool, Vec<u64>, bool)
+    requires some { 1 ≤ length xs.now }
+    requires top { 2 ^ 63 ≤ get_or xs.now (length xs.now - 1) 0 }
+    requires limbs { 4 ≤ k }
+    requires small { k < 2 ^ 61 }
+    ensures decided {
+        result.0 ≡ true → specs.IsRoot (value result.1) result.2 true (2 ^ (64 * length xs.now) * cond odd 2 1)
+            (4 * value xs.now * 2 ^ (64 * (2 * k)))
+    }
+    ensures size { result.0 ≡ true → 2 ^ (64 * k - 1) ≤ value result.1 }
+    ensures length { length result.1 ≡ k }
+{
+    let mut a = top_limbs(xs, k);
+    if odd {
+        limbs_shift::shr_bits_in_place(&mut a, 1);
+    }
+    let mut s: Vec<u64> = Vec::new();
+    s.resize_with_copies(2 * k, 0);
+    let (root, scratch) = s.as_mut_slice().split_at_mut(k);
+    let (decided, half) = root_short(root, &mut a, scratch);
+    s.truncate(k);
+    (decided, s, half)
+}
+
+/// **The root for rounding**: of `4·M` for `M = xs·β^(2k) / (β^l·c)`, a fraction with `l` limbs in
+/// `xs` and `c` 2 if `odd` and 1 otherwise. The result is `k` limbs `q`, a bit `g` and whether the
+/// root `Q = 2 q + g` is inexact: `Q² ≤ 4 M < (Q + 1)²`. `root_cut` leaves out what
+/// nearly never matters, and where that doesn't decide, as for a square, `root_whole` does.
+#[total]
+pub fn root_split(xs: &[u64], k: usize, odd: bool) -> (Vec<u64>, bool, bool)
+    requires some { 1 ≤ length xs.now }
+    requires top { 2 ^ 63 ≤ get_or xs.now (length xs.now - 1) 0 }
+    requires limbs { 1 ≤ k }
+    requires small { k < 2 ^ 61 }
+    ensures below {
+        (2 * value result.0 + cond result.1 1 0) * (2 * value result.0 + cond result.1 1 0) * (2 ^ (64 * length xs.now) * cond odd 2 1)
+          ≤ 4 * value xs.now * 2 ^ (64 * (2 * k))
+    }
+    ensures above {
+        4 * value xs.now * 2 ^ (64 * (2 * k))
+          < (2 * value result.0 + cond result.1 1 0 + 1) * (2 * value result.0 + cond result.1 1 0 + 1) * (2 ^ (64 * length xs.now) * cond odd 2 1)
+    }
+    ensures inexact {
+        result.2
+          ≡ not (eqb ((2 * value result.0 + cond result.1 1 0) * (2 * value result.0 + cond result.1 1 0) * (2 ^ (64 * length xs.now) * cond odd 2 1))
+              (4 * value xs.now * 2 ^ (64 * (2 * k))))
+    }
+    ensures size { 2 ^ (64 * k - 1) ≤ value result.0 }
+    ensures length { length result.0 ≡ k }
+{
+    if k >= 4 {
+        let (decided, q, g) = root_cut(xs, k, odd);
+        if decided {
+            return (q, g, true);
+        }
+    }
+    root_whole(xs, k, odd)
 }
 
 /// `root_split` for a number of one word and a root of one, with nothing allocated: as there, the
