@@ -1,0 +1,422 @@
+// Copyright 2026 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `x ± y·z` and `x·y ± z·w` for significands of a few limbs, on the stack. Both terms are written out exactly, each at the
+//! top of an array of one length; the one with the smaller exponent is added to the other or subtracted from it, shifted
+//! down by the gap, in one pass (`limbs_float::add_gap_in_place`); and the top limbs of the sum are rounded
+//! (`long_product::round_top`) in the limbs of `x`. Nothing is allocated.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::long_product::{round_top, STACK_LIMBS};
+use crate::{Float, MAX_EXPONENT};
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat, ◌+◌ as ◌+ᵣ◌ };
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.big_exponent_float.specs.Target use is-float as is_float };
+ghost { from RattleIntegers.Integer use neg_ℤ, pos, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌ };
+ghost { from native.Rat use nat, ◌*◌ as ◌*ℚ◌ };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use cond, not };
+ghost { from std.Option use some };
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { use Rattle.big_exponent_float.specs.Value as Big };
+ghost { use Rattle.big_exponent_float.specs.Lift as BigLift };
+
+/// The largest gap between the exponents of two terms that are added here. Across a wider one the smaller term decides
+/// at most the direction of the rounding, and `add_product` needn't form it.
+const MAX_GAP: u128 = 64 * STACK_LIMBS as u128;
+
+/// The largest precision for which a term longer than the result may fit on the stack.
+pub(crate) const STACK_BITS: u64 = 64 * STACK_LIMBS as u64;
+
+/// The exponent of the lowest bit of the limbs of a significand of `p` bits whose top is at `e`.
+#[total]
+#[inline(always)]
+fn scale(e: i64, p: u64) -> i128
+    requires range { specs.Value.InRange e }
+    ensures value { result ≡ e -ℤ pos (Big.width p) }
+    ensures bounds { (neg_ℤ (pos (2 ^ 69)) ≤ℤ result) × (result ≤ℤ pos (2 ^ 69)) }
+{
+    let w = p as u128 + ((64 - p % 64) % 64) as u128;
+    e as i128 - w as i128
+}
+
+/// `x`, if `single`, or else `x·y`, of `total` limbs, at the top of `p`.
+#[total]
+#[inline(always)]
+fn term_on_stack(p: &mut [u64], xs: &[u64], ys: &[u64], single: bool, total: usize)
+    requires zeros { value p.old ≡ 0 }
+    requires total { total ≡ length xs.now + cond single 0 (length ys.now) }
+    requires room { total ≤ length p.old }
+    ensures value { value p.new ≡ 2 ^ (64 * (length p.old - total)) * (value xs.now * cond single 1 (value ys.now)) }
+    ensures length { length p.new ≡ length p.old }
+{
+    let low = p.len() - total;
+    let part = &mut p[low..];
+    if single {
+        part.copy_from_slice(xs);
+    } else {
+        limbs_mul::mul_into(part, xs, ys);
+    }
+}
+
+/// `a·2^d ± b` in `a`'s limbs, for `b` of as many: a carry, whether anything nonzero lies below `a`'s limbs, and how many
+/// bits it was shifted up, which it is if it has lost more than one. `None` if `a`'s two top bits are zeros, or for a
+/// difference that isn't seen to be positive at the top limb or that loses it.
+#[total]
+#[inline(always)]
+fn sum_terms(add: bool, a: &mut [u64], b: &[u64], d: u128) -> Option<(bool, bool, u64)>
+    requires same { length b.now ≡ length a.old }
+    requires nonempty { 1 ≤ length a.old }
+    ensures value {
+        (r : _) → result ≡ Some r → (lo : ℕ) × (lo < 2 ^ (64 + d)) × (r.1 ≡ not (eqb lo 0))
+          × (cond add (value a.old * 2 ^ d + value b.now) (value a.old * 2 ^ d - value b.now) * 2 ^ (64 + r.2)
+              ≡ (value a.new + cond r.0 (2 ^ (64 * length a.old)) 0) * 2 ^ (64 + d) + lo)
+    }
+    ensures top { (r : _) → result ≡ Some r → r.0 ≡ false → 2 ^ (64 * length a.old - 2) ≤ value a.new }
+    ensures order { (r : _) → result ≡ Some r → add ≡ false → value b.now < value a.old * 2 ^ d }
+    ensures short { (r : _) → result ≡ Some r → r.2 < 64 }
+    ensures length { length a.new ≡ length a.old }
+{
+    let l = a.len();
+    let s = a[l - 1];
+    let t = b[l - 1];
+    if s >> 62 == 0 {
+        return None;
+    }
+    if !add {
+        if d == 0 {
+            if t >= s {
+                return None;
+            }
+        } else if d == 1 {
+            if t as u128 >= 2 * s as u128 {
+                return None;
+            }
+        }
+    }
+    prove! { add ≡ false → value b.now < value a.old * 2 ^ d };
+    let (c, g, st) = limbs_float::add_gap_in_place(a, add, b, d);
+    let top = a[l - 1];
+    if c || top >> 62 != 0 {
+        return Some((c, g != 0 || st, 0));
+    }
+    if st || top == 0 {
+        return None;
+    }
+    let (z, h) = limbs_float::normalize_in_place(a, false, g, false);
+    Some((false, h != 0, z))
+}
+
+/// `±(a·2^d ± b)·2^w` rounded to `prec` bits by `rm` in `out`, which has fewer limbs than `a`: the bits of the sum, whether
+/// the rounding carried, and the ordering. On `None`, which is `sum_terms`'s, `out` is as it was.
+#[inline(always)]
+fn sum_rounded<level l>(
+    sign: bool,
+    add: bool,
+    a: &mut [u64],
+    b: &[u64],
+    d: u128,
+    out: &mut [u64],
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(u128, bool, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires limbs { length out.old ≡ (prec + 63) / 64 }
+    requires same { length b.now ≡ length a.old }
+    requires longer { length out.old < length a.old }
+    requires few { length a.old ≤ 32 }
+    requires gap { d ≤ 2048 }
+    requires exact {
+        rm ≡ Exact → (add ≡ false → value b.now < value a.old * 2 ^ d) → (w : ℤ) × is_float {R = ℝ} prec
+            (fin (rat (Big.signed sign (nat (cond add (value a.old * 2 ^ d + value b.now) (value a.old * 2 ^ d - value b.now)) *ℚ Big.pow2 w))))
+    }
+    ensures rounds {
+        (r : _) (w : ℤ) → result ≡ Some r → BigLift.RoundsNum {R = ℝ} prec rm
+            (rat (Big.signed sign (nat (cond add (value a.old * 2 ^ d + value b.now) (value a.old * 2 ^ d - value b.now)) *ℚ Big.pow2 w)))
+            (Big.finite sign (cond r.1 ((w +ℤ pos r.0) +ℤ pos 1) (w +ℤ pos r.0)) prec (value out.new)) r.2
+    }
+    ensures order { (r : _) → result ≡ Some r → add ≡ false → value b.now < value a.old * 2 ^ d }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec (value out.new) }
+    ensures bits { (r : _) → result ≡ Some r → r.0 ≤ 2 ^ 70 }
+    ensures same { result ≡ None → out.new ≡ out.old }
+    ensures length { length out.new ≡ length out.old }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let l = a.len();
+    let n = out.len();
+    if let Some((c, more, z)) = sum_terms(add, a, b, d) {
+        let (low, high) = a.split_at(l - n);
+        out.copy_from_slice(high);
+        let (up, y, o) = round_top(sign, low, out, c, more, prec, rm);
+        return Some((d + 64 * l as u128 + c as u128 - z as u128 - y as u128, up, o));
+    }
+    None
+}
+
+/// `±x·2^ua ± z·w·2^ub`, if `single`, or else `±x·y·2^ua ± z·w·2^ub`, rounded to `prec` bits by `rm` in the limbs of `x`,
+/// which are as many as `prec` needs: the sign, the exponent and the ordering. `None`, and `x` as it was, if a term is too
+/// long for the stack, neither is longer than the result, the exponents are far apart, or `sum_terms` declines.
+#[inline(never)]
+fn fused_into<level l>(
+    single: bool,
+    sa: bool,
+    ua: i128,
+    xs: &mut [u64],
+    ys: &[u64],
+    sb: bool,
+    ub: i128,
+    zs: &[u64],
+    ws: &[u64],
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(bool, i128, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires limbs { length xs.old ≡ (prec + 63) / 64 }
+    requires a_range { (neg_ℤ (pos (2 ^ 70)) ≤ℤ ua) × (ua ≤ℤ pos (2 ^ 70)) }
+    requires b_range { (neg_ℤ (pos (2 ^ 70)) ≤ℤ ub) × (ub ≤ℤ pos (2 ^ 70)) }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec
+            (fin (rat (Big.signed sa (nat (value xs.old * cond single 1 (value ys.now)) *ℚ Big.pow2 ua)) +ᵣ rat (Big.signed sb (nat (value zs.now * value ws.now) *ℚ Big.pow2 ub))))
+    }
+    ensures rounds {
+        (r : _) → result ≡ Some r → BigLift.RoundsNum {R = ℝ} prec rm
+            (rat (Big.signed sa (nat (value xs.old * cond single 1 (value ys.now)) *ℚ Big.pow2 ua)) +ᵣ rat (Big.signed sb (nat (value zs.now * value ws.now) *ℚ Big.pow2 ub)))
+            (Big.finite r.0 r.1 prec (value xs.new)) r.2
+    }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec (value xs.new) }
+    ensures same { result ≡ None → xs.new ≡ xs.old }
+    ensures length { length xs.new ≡ length xs.old }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let n = xs.len();
+    let ny = if single { 0 } else { ys.len() };
+    let nz = zs.len();
+    let nw = ws.len();
+    if n > STACK_LIMBS || ny > STACK_LIMBS - n || nz > STACK_LIMBS || nw > STACK_LIMBS - nz {
+        return None;
+    }
+    let ta = n + ny;
+    let tb = nz + nw;
+    let l = if ta >= tb { ta } else { tb };
+    if l <= n {
+        return None;
+    }
+    let ea = ua + 64 * ta as i128;
+    let eb = ub + 64 * tb as i128;
+    let d = ea.abs_diff(eb);
+    if d > MAX_GAP {
+        return None;
+    }
+    let mut first = [0u64; STACK_LIMBS];
+    let p = &mut first[..l];
+    term_on_stack(p, xs, ys, single, ta);
+    let mut second = [0u64; STACK_LIMBS];
+    let q = &mut second[..l];
+    term_on_stack(q, zs, ws, false, tb);
+    let add = sa == sb;
+    if ea > eb || (ea == eb && p[l - 1] >= q[l - 1]) {
+        if let Some((bits, up, o)) = sum_rounded(sa, add, p, q, d, xs, prec, rm) {
+            return Some((sa, eb - 64 * l as i128 + bits as i128 + up as i128, o));
+        }
+    } else if let Some((bits, up, o)) = sum_rounded(sb, add, q, p, d, xs, prec, rm) {
+        return Some((sb, ea - 64 * l as i128 + bits as i128 + up as i128, o));
+    }
+    None
+}
+
+/// `fused_into` for numbers: in the limbs of `mx`, if it has as many as `prec` needs, and none of the others is one word.
+#[inline(always)]
+fn fused_into_number<level l>(
+    single: bool,
+    sa: bool,
+    ua: i128,
+    mx: &mut Natural,
+    my: &Natural,
+    sb: bool,
+    ub: i128,
+    mz: &Natural,
+    mw: &Natural,
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(bool, i128, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires a_range { (neg_ℤ (pos (2 ^ 70)) ≤ℤ ua) × (ua ≤ℤ pos (2 ^ 70)) }
+    requires b_range { (neg_ℤ (pos (2 ^ 70)) ≤ℤ ub) × (ub ≤ℤ pos (2 ^ 70)) }
+    requires exact {
+        rm ≡ Exact → is_float {R = ℝ} prec
+            (fin (rat (Big.signed sa (nat (mx.old * cond single 1 my.now) *ℚ Big.pow2 ua)) +ᵣ rat (Big.signed sb (nat (mz.now * mw.now) *ℚ Big.pow2 ub))))
+    }
+    ensures rounds {
+        (r : _) → result ≡ Some r → BigLift.RoundsNum {R = ℝ} prec rm
+            (rat (Big.signed sa (nat (mx.old * cond single 1 my.now) *ℚ Big.pow2 ua)) +ᵣ rat (Big.signed sb (nat (mz.now * mw.now) *ℚ Big.pow2 ub)))
+            (Big.finite r.0 r.1 prec mx.new) r.2
+    }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec mx.new }
+    ensures same { result ≡ None → mx.new ≡ mx.old }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Natural::Large { limbs: ys, .. } = my {
+        if let Natural::Large { limbs: zs, .. } = mz {
+            if let Natural::Large { limbs: ws, .. } = mw {
+                if let Natural::Large { limbs, .. } = mx {
+                    let xs: &mut [u64] = limbs;
+                    if xs.len() as u128 != (prec as u128 + 63) / 64 {
+                        return None;
+                    }
+                    return fused_into(single, sa, ua, xs, ys, sb, ub, zs, ws, prec, rm);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `*x = x + y·z`, or `x − y·z` if `negate`, rounded to `prec` bits by `rm` and fitted into the range, in the limbs of `x`:
+/// the ordering. `None`, and `x` as it was, where `fused_into` declines or an operand isn't finite.
+#[inline(never)]
+pub(crate) fn add_mul_long_into<level l>(x: &mut Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Option<Ordering>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.old (specs.Add.flipped negate y.now) z.now) }
+    ensures same { result ≡ None → x.new ≡ x.old }
+    ensures rounds {
+        (zs : _) (o : _) → result ≡ Some o
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (specs.AddMul.product_sum x.old (specs.Add.flipped negate y.now) z.now) (x.new, o)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = y {
+        if let Float::Finite { sign: sz, exponent: ez, precision: pz, significand: mz, .. } = z {
+            if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = x {
+                let s = *sy != negate;
+                let ua = scale(*ex, *px);
+                let ub = scale(*ey, *py) + scale(*ez, *pz);
+                if let Some((sign, e, o)) = fused_into_number(true, *sx, ua, mx, my, s == *sz, ub, my, mz, prec, rm) {
+                    if e >= -(MAX_EXPONENT as i128) && e <= MAX_EXPONENT as i128 {
+                        *sx = sign;
+                        *ex = e as i64;
+                        *px = prec;
+                        return Some(o);
+                    }
+                    // Out of the range: `x` is replaced, and until then a one.
+                    let m = core::mem::replace(mx, Natural::Small(1u64 << 63));
+                    *px = 1;
+                    let (r, o) = Float::from_rounded_parts(sign, e, m, o, prec, rm);
+                    *x = r;
+                    return Some(o);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `*x = x·y + z·w`, or `x·y − z·w` if `negate`, as `add_mul_long_into`.
+#[inline(never)]
+pub(crate) fn add_products_long_into<level l>(x: &mut Float, y: &Float, z: &Float, w: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Option<Ordering>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} x.old y.now (specs.Add.flipped negate z.now) w.now) }
+    ensures same { result ≡ None → x.new ≡ x.old }
+    ensures rounds {
+        (zs : _) (o : _) → result ≡ Some o
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (specs.MulAddMul.products_sum x.old y.now (specs.Add.flipped negate z.now) w.now) (x.new, o)
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let Float::Finite { sign: sy, exponent: ey, precision: py, significand: my, .. } = y {
+        if let Float::Finite { sign: sz, exponent: ez, precision: pz, significand: mz, .. } = z {
+            if let Float::Finite { sign: sw, exponent: ew, precision: pw, significand: mw, .. } = w {
+                if let Float::Finite { sign: sx, exponent: ex, precision: px, significand: mx, .. } = x {
+                    let s = *sz != negate;
+                    let ua = scale(*ex, *px) + scale(*ey, *py);
+                    let ub = scale(*ez, *pz) + scale(*ew, *pw);
+                    if let Some((sign, e, o)) = fused_into_number(false, *sx == *sy, ua, mx, my, s == *sw, ub, mz, mw, prec, rm) {
+                        if e >= -(MAX_EXPONENT as i128) && e <= MAX_EXPONENT as i128 {
+                            *sx = sign;
+                            *ex = e as i64;
+                            *px = prec;
+                            return Some(o);
+                        }
+                        // Out of the range: `x` is replaced, and until then a one.
+                        let m = core::mem::replace(mx, Natural::Small(1u64 << 63));
+                        *px = 1;
+                        let (r, o) = Float::from_rounded_parts(sign, e, m, o, prec, rm);
+                        *x = r;
+                        return Some(o);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether `x` can hold a result of `prec` bits in as many limbs as it has, more than one and no more than the stack holds.
+#[total]
+#[inline(always)]
+fn holds(x: &Float, prec: u64) -> bool {
+    if let Float::Finite { significand: Natural::Large { limbs, .. }, .. } = x {
+        return prec <= STACK_BITS && limbs.len() == ((prec + 63) / 64) as usize;
+    }
+    false
+}
+
+/// `add_mul_long_into` in a copy of `x`.
+#[inline(always)]
+pub(crate) fn add_mul_long<level l>(x: &Float, y: &Float, z: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.AddMul.product_sum {R = ℝ} x.now (specs.Add.flipped negate y.now) z.now) }
+    ensures {
+        (zs : _) (r : _) → result ≡ Some r → specs.Range.FitsVal {R = ℝ} prec rm zs (specs.AddMul.product_sum x.now (specs.Add.flipped negate y.now) z.now) r
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if holds(x, prec) {
+        let mut r = x.clone();
+        if let Some(o) = add_mul_long_into(&mut r, y, z, negate, prec, rm) {
+            return Some((r, o));
+        }
+    }
+    None
+}
+
+/// `add_products_long_into` in a copy of `x`.
+#[inline(always)]
+pub(crate) fn add_products_long<level l>(x: &Float, y: &Float, z: &Float, w: &Float, negate: bool, prec: u64, rm: RoundingMode) -> Option<(Float, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { specs.Range.allows_exact prec rm (specs.MulAddMul.products_sum {R = ℝ} x.now y.now (specs.Add.flipped negate z.now) w.now) }
+    ensures {
+        (zs : _) (r : _) → result ≡ Some r
+            → specs.Range.FitsVal {R = ℝ} prec rm zs (specs.MulAddMul.products_sum x.now y.now (specs.Add.flipped negate z.now) w.now) r
+    }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if holds(x, prec) {
+        let mut r = x.clone();
+        if let Some(o) = add_products_long_into(&mut r, y, z, w, negate, prec, rm) {
+            return Some((r, o));
+        }
+    }
+    None
+}
