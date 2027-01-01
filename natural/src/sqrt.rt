@@ -2,15 +2,50 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Square roots. The algorithm is Zimmermann's divide-and-conquer square root (Brent–Zimmermann,
-//! MCA Algorithm 1.12; Azurite's `AzNat.sqrtRem`), on limbs in `limbs_sqrt`. Below `2 ^ 128`, the
-//! root is the core library's `isqrt`, a table guess and Newton steps, and only the results are
-//! allocated.
+//! MCA Algorithm 1.12; Azurite's `AzNat.sqrtRem`), on limbs in `limbs_sqrt`. Below `2 ^ 64`, the
+//! root is the core library's `isqrt`, a table guess and Newton steps. Up to four limbs, the
+//! algorithm runs in registers, and only the results are allocated.
 
 use base::arithmetic::{CeilingSqrt, CeilingSqrtAssign, CheckedSqrt, FloorSqrt, FloorSqrtAssign, Square, SqrtAssignRem, SqrtRem};
 
 use crate::Natural;
 
 ghost { from native.Bool use eqb };
+ghost { from native.List use get_or };
+ghost { from std.Bool use cond };
+ghost { from Rattle.limbs_value.specs.Value use value };
+
+/// The floor root of three or four limbs, its remainder, and whether that passes `2^128`.
+#[total]
+#[inline]
+fn root_of_four(limbs: &[u64]) -> (u128, u128, bool)
+    requires some { 3 ≤ length limbs.now }
+    requires few { length limbs.now ≤ 4 }
+    requires top { 0 < get_or limbs.now (length limbs.now - 1) 0 }
+    ensures root { result.0 * result.0 + (result.1 + 2 ^ 128 * cond result.2 1 0) ≡ value limbs.now }
+    ensures rest { result.1 + 2 ^ 128 * cond result.2 1 0 ≤ 2 * result.0 }
+{
+    let top: u64 = if limbs.len() == 4 { limbs[3] } else { 0 };
+    let high = ((top as u128) << 64) + limbs[2] as u128;
+    let low = ((limbs[1] as u128) << 64) + limbs[0] as u128;
+    limbs_sqrt::floor_sqrt_rem_four(high, low)
+}
+
+/// `x`, or `x + 2^128`.
+#[total]
+fn with_bit(x: u128, high: bool) -> Natural
+    ensures { result ≡ x + 2 ^ 128 * cond high 1 0 }
+{
+    if high {
+        let mut limbs = Vec::with_capacity(3);
+        limbs.push((x & (u64::MAX as u128)) as u64);
+        limbs.push((x >> 64) as u64);
+        limbs.push(1);
+        Natural::from_owned_limbs_asc(limbs)
+    } else {
+        Natural::from_u128(x)
+    }
+}
 
 impl Natural {
     /// The floor `s` of the square root and the remainder `r`: `s² + r` is the number, and
@@ -28,8 +63,12 @@ impl Natural {
             Natural::Large { limbs, .. } => {
                 let (x, fits) = self.low_u128();
                 if fits {
-                    let s = x.isqrt();
-                    return (Natural::from_u128(s), Natural::from_u128(x - s * s));
+                    let s = limbs_sqrt::floor_sqrt_two(x);
+                    return (Natural::Small(s), Natural::from_u128(x - s as u128 * s as u128));
+                }
+                if limbs.len() <= 4 {
+                    let (s, r, high) = root_of_four(limbs);
+                    return (Natural::from_u128(s), with_bit(r, high));
                 }
                 let (s, r) = limbs_sqrt::floor_sqrt_rem(limbs);
                 (Natural::from_owned_limbs_asc(s), Natural::from_owned_limbs_asc(r))
@@ -52,8 +91,12 @@ impl Natural {
             Natural::Large { limbs, .. } => {
                 let (x, fits) = self.low_u128();
                 if fits {
-                    let s = x.isqrt();
-                    return (Natural::from_u128(s), s * s == x);
+                    let s = limbs_sqrt::floor_sqrt_two(x);
+                    return (Natural::Small(s), s as u128 * s as u128 == x);
+                }
+                if limbs.len() <= 4 {
+                    let (s, r, high) = root_of_four(limbs);
+                    return (Natural::from_u128(s), r == 0 && !high);
                 }
                 let (s, exact) = limbs_sqrt::floor_sqrt(limbs);
                 (Natural::from_owned_limbs_asc(s), exact)
