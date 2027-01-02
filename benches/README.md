@@ -31,7 +31,10 @@ The other folders hold older benchmarks of single functions, mostly to compare a
   rounded, as Turquoise's is.
 
 Machine: Intel Xeon Platinum 8481C at 2.70 GHz, one core of a virtual machine, Ubuntu 24.04. GMP 6.3.0 and MPFR 4.2.1 are
-Ubuntu's packages, which pick GMP's assembly for the processor at run time. Turquoise is built with `-O3`. Its transform
+Ubuntu's packages. That GMP has assembly for any x86-64 processor, and none for this one in particular: it uses no `mulx` or `adcx`. A
+build of the same version that picks its code at run time (conda-forge's) was slower here (2027-01-02): products of 1,024 to 65,536 bits
+took 1.17 to 1.19 times as long, modular powers 1.31, sines 1.16 to 1.21, and divisions of 1,024 and 4,096 bits the same. A GMP configured
+for this processor was not measured, and may be faster than either. Turquoise is built with `-O3`. Its transform
 and its products use AVX2, `mulx` and carry chains written in assembly, and integer sums and differences from 4 limbs up use the carry chains.
 
 ## Running it
