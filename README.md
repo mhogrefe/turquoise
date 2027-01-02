@@ -20,8 +20,8 @@ sums, differences, negation, products, squares, powers and inverses modulo a fix
 reduced arguments, with Montgomery's form and a sliding window for powers modulo an odd number, and
 for powers modulo an even one the Chinese remainder theorem over its odd part and its power of 2
 (short products for the power of 2; at one word, a division by a reciprocal), and inverses by
-Euclid's algorithm with Lehmer's steps. Binary floats, after Azurite's `AzFloat` and
-`AzBigExpFloat`, have begun: `Float` has its representation, special values, negation,
+Euclid's algorithm with Lehmer's steps. There are two binary floats, after Azurite's `AzFloat` and
+`AzBigExpFloat`: `Float`, and `BigExponentFloat` with the same functions and exponents of any size. They have their representation, special values, negation,
 comparison, shifts, and correctly rounded conversion from integers and rationals, addition,
 subtraction, multiplication, squaring, division, reciprocals, square roots and their reciprocals,
 fused products and sums, π, ln 2, the exponential, powers `x^y` with float, rational and whole
