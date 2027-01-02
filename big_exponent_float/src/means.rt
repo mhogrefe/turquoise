@@ -1,0 +1,195 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The arithmetic-geometric mean. If `Float`'s function has the operands and its result is one of `Float`'s numbers, that is the result.
+//! Otherwise the operands are taken apart (`operand.rt`), and as `agm(2^k x, 2^k y) = 2^k agm(x, y)`, only the distance of their binades
+//! matters, which `float::agm_far` takes at any size.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use float::Float;
+use float::agm_rational::binade;
+use integer::Integer;
+use natural::Natural;
+use rational::Rational;
+
+use crate::BigExponentFloat;
+use crate::cells::round_found;
+use crate::near::{near_mode, settled};
+use crate::operand::Operand;
+use crate::sum::round_ratio;
+
+ghost { from Rattle.base.specs.RoundingTarget use fin };
+ghost { from Rattle.big_exponent_float.specs.Agm use mean };
+ghost { from Rattle.big_exponent_float.specs.Pow use Good, Simple, of_big, of_rational, operand_of };
+ghost { from Rattle.float.specs.AgmRational use value };
+ghost { from Rattle.float.specs.Lemmas.Agm use agm };
+ghost { from Rattle.float_core.specs.Convert use allows_float };
+ghost { from Rattle.float_core.specs.Lift use RoundsVal };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Option use some };
+
+/// Whether two numbers in lowest terms are the same.
+#[total]
+fn is_same(n: &Natural, d: &Natural, e: &Integer, m: &Natural, c: &Natural, f: &Integer) -> bool
+    requires first { Simple n.now d.now }
+    requires second { Simple m.now c.now }
+    ensures yes { result ≡ true → value n.now d.now e.now ≡ value m.now c.now f.now }
+    ensures no { result ≡ false → value n.now d.now e.now ≢ value m.now c.now f.now }
+{
+    e == f && n == m && d == c
+}
+
+/// The AGM of `(n / d) 2^e` and `(m / c) 2^f`, rounded to `prec` bits by `rm`.
+#[inline(never)]
+fn number_mean<level l>(
+    n: &Natural,
+    d: &Natural,
+    e: Integer,
+    m: &Natural,
+    c: &Natural,
+    f: Integer,
+    prec: u64,
+    rm: RoundingMode,
+) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires first { Simple n.now d.now }
+    requires second { Simple m.now c.now }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (some (fin (agm (rat (value n.now d.now e)) (rat (value m.now c.now f))))) }
+    ensures { RoundsVal {R = ℝ} prec rm (some (fin (agm (rat (value n.now d.now e)) (rat (value m.now c.now f))))) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if is_same(n, d, &e, m, c, &f) {
+        return round_ratio(true, n, d, e, prec, rm);
+    }
+    let a = binade(n, d);
+    let b = binade(m, c);
+    let gap = (&e + &Integer::from(a)) - (&f + &Integer::from(b));
+    if gap.sign() {
+        let found = Float::agm_far(n, d, a, m, c, b, gap.unsigned_abs_ref(), prec);
+        return round_found(found, e, prec, rm);
+    }
+    let found = Float::agm_far(m, c, b, n, d, a, gap.unsigned_abs_ref(), prec);
+    round_found(found, f, prec, rm)
+}
+
+/// The AGM of two operands, rounded to `prec` bits by `rm`.
+fn operand_mean<level l>(x: Operand, y: Operand, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires first { Good x }
+    requires second { Good y }
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (mean (operand_of x) (operand_of y)) }
+    ensures { RoundsVal {R = ℝ} prec rm (mean (operand_of x) (operand_of y)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    match x {
+        Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+        Operand::Infinite(s) => {
+            if !s {
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            match y {
+                Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+                Operand::Nothing => return (BigExponentFloat::nan(), Ordering::Equal),
+                Operand::Infinite(t) => {
+                    if t {
+                        return (BigExponentFloat::infinity(), Ordering::Equal);
+                    }
+                    return (BigExponentFloat::nan(), Ordering::Equal);
+                }
+                Operand::Number { sign: t, .. } => {
+                    if t {
+                        return (BigExponentFloat::infinity(), Ordering::Equal);
+                    }
+                    return (BigExponentFloat::nan(), Ordering::Equal);
+                }
+            }
+        }
+        Operand::Nothing => match y {
+            Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Infinite(_) => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Nothing => return (BigExponentFloat::zero(), Ordering::Equal),
+            Operand::Number { .. } => return (BigExponentFloat::zero(), Ordering::Equal),
+        },
+        Operand::Number { sign: s, n, d, e } => match y {
+            Operand::NoNumber => return (BigExponentFloat::nan(), Ordering::Equal),
+            Operand::Nothing => return (BigExponentFloat::zero(), Ordering::Equal),
+            Operand::Infinite(t) => {
+                if s && t {
+                    return (BigExponentFloat::infinity(), Ordering::Equal);
+                }
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+            Operand::Number { sign: t, n: m, d: c, e: f } => {
+                if s && t {
+                    return number_mean(&n, &d, e, &m, &c, f, prec, rm);
+                }
+                return (BigExponentFloat::nan(), Ordering::Equal);
+            }
+        },
+    }
+}
+
+/// The AGM of two floats, rounded to `prec` bits by `rm`.
+pub(crate) fn mean_of_floats<level l>(x: &BigExponentFloat, y: &BigExponentFloat, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (mean (of_big x.now) (of_big y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (mean (of_big x.now) (of_big y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        if let BigExponentFloat::Small { float: c, .. } = y {
+            a.sound();
+            c.sound();
+            let (z, o) = a.agm_prec_round_ref_ref(c, prec, near_mode(rm));
+            if settled(&z, o) {
+                return (BigExponentFloat::from_float(z), o);
+            }
+        }
+    }
+    operand_mean(Operand::of_float(x), Operand::of_float(y), prec, rm)
+}
+
+/// The AGM of a float and a rational number, rounded to `prec` bits by `rm`.
+pub(crate) fn mean_of_float_and_rational<level l>(x: &BigExponentFloat, y: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (mean (of_big x.now) (of_rational y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (mean (of_big x.now) (of_rational y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let BigExponentFloat::Small { float: a, .. } = x {
+        a.sound();
+        let (z, o) = a.agm_float_rational_prec_round_ref_ref(y, prec, near_mode(rm));
+        if settled(&z, o) {
+            return (BigExponentFloat::from_float(z), o);
+        }
+    }
+    operand_mean(Operand::of_float(x), Operand::of_rational(y), prec, rm)
+}
+
+/// The AGM of two rational numbers, rounded to `prec` bits by `rm`.
+pub(crate) fn mean_of_rationals<level l>(x: &Rational, y: &Rational, prec: u64, rm: RoundingMode) -> (BigExponentFloat, Ordering)
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires exact { allows_float prec rm (mean (of_rational x.now) (of_rational y.now)) }
+    ensures { RoundsVal {R = ℝ} prec rm (mean (of_rational x.now) (of_rational y.now)) result }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let (z, o) = Float::agm_rational_prec_round_ref_ref(x, y, prec, near_mode(rm));
+    if settled(&z, o) {
+        return (BigExponentFloat::from_float(z), o);
+    }
+    operand_mean(Operand::of_rational(x), Operand::of_rational(y), prec, rm)
+}

@@ -3024,3 +3024,10 @@ the Toom-3 notes:
 - **Take operands apart into one type, and prove the special cases on it.** The eleven functions behind `pow` and `powr` are one match on two
   `Operand`s, with a `return` in each arm. Each arm's goal is then an equation between two values of the specification, which is a chain of
   `ap₂` over the two patterns and one lemma; the rounding is one of four lemmas (`gives-one`, `gives-nan`, `gives-end`, `near-by`).
+- **Make the number of steps a parameter of an error bound.** `agm_fixed`'s bound of 16,384 units was proved for the 64 steps that a
+  distance below `2^63` can take. With the number of steps and the bound as variables of the lemma, the same proof gives 64 steps with
+  16,384 units and `2^26` steps with `2^33 + 2^12`, so the second float type needed no second analysis.
+- **An invariant of a type is known only in its own crate.** Matching on a `&Float` in `big_exponent_float` says nothing of the float's
+  ghosts. `Float::sound`, an empty function whose `ensures` states the invariant, brings it over at no cost. In its body the match has
+  to bind a field: `Float::Finite { .. }` alone brings no invariant either.
+- **A file in `specs/` that no `mod` line names breaks a build,** while one in `src/` does no harm.

@@ -732,9 +732,7 @@ squares, quotients, reciprocals, roots, the fused operations, comparisons with e
 rounding to integers (with either rule for ties, and then to a precision), fractional parts, conversions to `Integer` and `Natural`,
 powers of 2 and the other simple constants, `exp` and `exp_x_minus_1`, `2^x` and `10^x` and those less 1, `x^y` and `powr`, the logarithms (also of `1 + x`, and to every base that `Float`
 has), and the trigonometric, inverse trigonometric, hyperbolic and inverse hyperbolic functions, with those in turns (`_pi`,
-`_with_period`).
-
-Next: AGM and the constants.
+`_with_period`), the AGM, and `π` and `ln 2`. That is every function that `Float` has, but for those about its range or the sign of a zero.
 
 The special functions share `Float`'s cores. A core returns its result before any range is applied, as a cell or as a `CoreFloat`, and
 each type rounds it in its own way. What is left for `BigExponentFloat` is tiny arguments, whose results are next to a simple number, huge

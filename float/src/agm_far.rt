@@ -1,0 +1,176 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The AGM of two fractions whose binades are any distance apart, for `BigExponentFloat`. The steps are those of `agm_fixed`, each of which
+//! halves the distance, and a try has an error that grows with the number of steps (`lemmas/AgmFarther.antt`).
+
+use base::arithmetic::{FloorSqrt, SaturatingSub};
+use base::conversion::CheckedFrom;
+use natural::Natural;
+
+use crate::Float;
+use crate::agm_fixed::near;
+use crate::agm_rational::{at_least, leading};
+use crate::exp_fixed::scaled;
+use crate::ziv::{Found, TOO_MANY_BITS, cell, lowest_limb, out_of_memory};
+
+ghost { from Rattle.float.specs.AgmFar use Modest, Short };
+ghost { from Rattle.float.specs.AgmRational use InBinade, value };
+ghost { from Rattle.float.specs.Lemmas.Agm use agm };
+ghost { from Rattle.float.specs.Lemmas.Settles use Apart };
+ghost { from Rattle.float.specs.Ziv use Finds };
+ghost { from RattleIntegers.Integer use pos, ◌-ℤ◌ };
+ghost { from native.Rat use ◌//◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+
+/// What a try may be off by, for distances below `2^(2^26 − 1)`.
+pub const FAR_ERROR: u64 = (1 << 33) + (1 << 12);
+
+/// `⌊b / 2^s⌋`.
+#[total]
+fn far_shift(b: &Natural, s: &Natural) -> Natural
+    ensures { result ≡ b.now / 2 ^ s.now }
+{
+    match u64::checked_from(s) {
+        Some(t) => b >> t,
+        None => {
+            if b.significant_bits() >= TOO_MANY_BITS {
+                out_of_memory();
+            }
+            Natural::Small(0)
+        }
+    }
+}
+
+/// `agm_fixed` for a distance of any size.
+#[total]
+fn agm_fixed_far(mx: &Natural, my: &Natural, d: &Natural, w: u64) -> (Natural, u64)
+    requires narrow { w < 2 ^ 55 }
+    requires short { Short d.now }
+    ensures value { result ≡ specs.AgmFixed.agm_fixed mx.now w my.now w d.now w }
+    ensures small { result.1 < 2 ^ 27 }
+{
+    let mut a = scaled(mx, w, w);
+    let mut b = scaled(my, w, w);
+    let mut s = d.clone();
+    let mut k: u64 = 0;
+    'far: while at_least(&s, &Natural::Small(3)) {
+        let p = (&a * &b) << (lowest_limb(&s) % 2);
+        a = a + far_shift(&b, &s);
+        b = p.floor_sqrt();
+        s = (&s).saturating_sub(&Natural::Small(1)) >> 1u64;
+        k += 1;
+    }
+    let t = lowest_limb(&s);
+    (near(&(a << t), &b, w + t + 3), k + t)
+}
+
+impl Float {
+    /// Tells the proofs of other crates that a finite float's significand has its top bit.
+    #[total]
+    #[inline(always)]
+    pub fn sound(&self)
+        ensures { specs.Agm.Sound self.now }
+    {
+        match self {
+            Float::Finite { significand: _m, .. } => return,
+            _ => return,
+        }
+    }
+
+    /// A try at what `agm_far` computes, with `guard` bits more than `prec + 3`.
+    fn agm_far_attempt<level l>(
+        n1: &Natural,
+        d1: &Natural,
+        b1: i128,
+        n2: &Natural,
+        d2: &Natural,
+        b2: i128,
+        d: &Natural,
+        prec: u64,
+        guard: u64,
+    ) -> Option<Found>
+        where l >= 1, logic l
+        requires den_pos_1 { 0 < d1.now }
+        requires den_pos_2 { 0 < d2.now }
+        requires in_1 { InBinade (n1.now // d1.now) b1 }
+        requires in_2 { InBinade (n2.now // d2.now) b2 }
+        requires small_1 { Modest b1 }
+        requires small_2 { Modest b2 }
+        requires short { Short d.now }
+        requires prec_pos { 1 ≤ prec }
+        requires wide { 61 ≤ prec + guard }
+        requires narrow { prec + 3 + guard < 2 ^ 55 }
+        ensures value {
+            (r : _) → result ≡ Some r
+                → Finds prec (agm (rat (value n1.now d1.now (pos 0))) (rat (value n2.now d2.now (b1 -ℤ b2 -ℤ pos d.now)))) r
+        }
+        ensures missed {
+            result ≡ None → (w : ℕ) → w ≡ prec + 3 + guard
+                → specs.Ziv.settled (types.agm_far-FAR_ERROR + 1) (types.agm_far-FAR_ERROR + 65)
+                    (specs.AgmFixed.agm_fixed (specs.AgmRational.leading n1.now d1.now (pos w -ℤ b1)) w
+                        (specs.AgmRational.leading n2.now d2.now (pos w -ℤ b2)) w d.now w).0 guard ≡ false
+        }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        let w = prec + 3 + guard;
+        let m1 = leading(n1, d1, w as i128 - b1);
+        let m2 = leading(n2, d2, w as i128 - b2);
+        let (n, q) = agm_fixed_far(&m1, &m2, d, w);
+        let c = match cell(&n, guard, FAR_ERROR + 1, FAR_ERROR + 65) { Some(c) => c, None => return None };
+        let j = c.significant_bits() - (prec as u128 + 1);
+        let k = b1 - q as i128 + (j as i128 - (prec as i128 + 3));
+        Some(Found { sign: true, c: c >> j, k })
+    }
+
+    /// The cell that the AGM of `x = n1 / d1` and `y = (n2 / d2) 2^(b1 − b2 − d)` is in, for the precision `prec`. `b1` and `b2` are the
+    /// binades of the two fractions, so `y` is in the binade `d` below that of `x`.
+    ///
+    /// If `d` has `2^26` bits or more, or a try would need `2^55` bits, the function aborts as a failed allocation does.
+    pub fn agm_far<level l>(
+        n1: &Natural,
+        d1: &Natural,
+        b1: i128,
+        n2: &Natural,
+        d2: &Natural,
+        b2: i128,
+        d: &Natural,
+        prec: u64,
+    ) -> Found
+        where l >= 1, logic l
+        requires num_pos_1 { 0 < n1.now }
+        requires den_pos_1 { 0 < d1.now }
+        requires num_pos_2 { 0 < n2.now }
+        requires den_pos_2 { 0 < d2.now }
+        requires in_1 { InBinade (n1.now // d1.now) b1 }
+        requires in_2 { InBinade (n2.now // d2.now) b2 }
+        requires small_1 { Modest b1 }
+        requires small_2 { Modest b2 }
+        requires different { value n1.now d1.now (pos 0) ≡ value n2.now d2.now (b1 -ℤ b2 -ℤ pos d.now) → ⊥ }
+        requires prec_pos { 1 ≤ prec }
+        ensures { Finds prec (agm (rat (value n1.now d1.now (pos 0))) (rat (value n2.now d2.now (b1 -ℤ b2 -ℤ pos d.now)))) result }
+        panics_only_if { ⊥ }
+        total_if { ⊤ }
+    {
+        if d.significant_bits() >= 1 << 26 {
+            out_of_memory();
+        }
+        let mut tries: u64 = 0;
+        'attempt: loop {
+            if tries > 50 {
+                out_of_memory();
+            }
+            let guard = (64u64 << tries) - 1;
+            if prec as u128 + 3 + guard as u128 >= TOO_MANY_BITS / 2 {
+                out_of_memory();
+            }
+            if let Some(r) = Float::agm_far_attempt(n1, d1, b1, n2, d2, b2, d, prec, guard) {
+                return r;
+            }
+            tries += 1;
+        }
+    }
+}

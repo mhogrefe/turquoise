@@ -27,679 +27,667 @@ use rational::Rational;
 
 fn run_0(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_val_ref_ref:rvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_val_ref_ref_val:vrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_prec_val_ref_ref_val(&p.ey[i], &p.ez[i], p.ew[i].clone(), s) });
 }
 
 fn run_1(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_val_val:rrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_val_ref_ref_ref:vrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_prec_val_ref_ref_ref(&p.ey[i], &p.ez[i], &p.ew[i], s) });
 }
 
 fn run_2(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_val_ref:rrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign:rvvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign(p.ey[i].clone(), p.ez[i].clone(), p.ew[i].clone(), s); (o, r) } });
 }
 
 fn run_3(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_ref_val:rrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign_val_val_ref:rvvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.ew[i], s); (o, r) } });
 }
 
 fn run_4(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_ref_ref:rrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign_val_ref_val:rvrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign_val_ref_val(p.ey[i].clone(), &p.ez[i], p.ew[i].clone(), s); (o, r) } });
 }
 
 fn run_5(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_ref_ref_ref_ref:rrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].mul_sub_mul_rational_prec_ref_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign_val_ref_ref:rvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.ew[i], s); (o, r) } });
 }
 
 fn run_6(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec:vvvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign_ref_val_val:rrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.ew[i].clone(), s); (o, r) } });
 }
 
 fn run_7(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_val_val_ref:vvvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign_ref_val_ref:rrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.ew[i], s); (o, r) } });
 }
 
 fn run_8(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_val_ref_val:vvrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign_ref_ref_val:rrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.ew[i].clone(), s); (o, r) } });
 }
 
 fn run_9(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_val_ref_ref:vvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_prec_assign_ref_ref_ref:rrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_prec_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.ew[i], s); (o, r) } });
 }
 
 fn run_10(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_val_val:vrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_ref_ref_ref_ref:rrrr", p, |i: usize| { p.e[i].mul_sub_mul_round_ref_ref_ref_ref(&p.ey[i], &p.ez[i], &p.ew[i], RoundingMode::Nearest) });
 }
 
 fn run_11(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_val_ref:vrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_round:vvvv", p, |i: usize| { p.e[i].clone().mul_sub_mul_round(p.ey[i].clone(), p.ez[i].clone(), p.ew[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_12(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_ref_val:vrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_val_val_val_ref:vvvr", p, |i: usize| { p.e[i].clone().mul_sub_mul_round_val_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.ew[i], RoundingMode::Nearest) });
 }
 
 fn run_13(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_ref_ref:vrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_val_val_ref_val:vvrv", p, |i: usize| { p.e[i].clone().mul_sub_mul_round_val_val_ref_val(p.ey[i].clone(), &p.ez[i], p.ew[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_14(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign:rvvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_val_val_ref_ref:vvrr", p, |i: usize| { p.e[i].clone().mul_sub_mul_round_val_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.ew[i], RoundingMode::Nearest) });
 }
 
 fn run_15(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_val_val_ref:rvvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_val_ref_val_val:vrvv", p, |i: usize| { p.e[i].clone().mul_sub_mul_round_val_ref_val_val(&p.ey[i], p.ez[i].clone(), p.ew[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_16(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_val_ref_val:rvrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_val_ref_val_ref:vrvr", p, |i: usize| { p.e[i].clone().mul_sub_mul_round_val_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.ew[i], RoundingMode::Nearest) });
 }
 
 fn run_17(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_val_ref_ref:rvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_val_ref_ref_val:vrrv", p, |i: usize| { p.e[i].clone().mul_sub_mul_round_val_ref_ref_val(&p.ey[i], &p.ez[i], p.ew[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_18(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_val_val:rrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_val_ref_ref_ref:vrrr", p, |i: usize| { p.e[i].clone().mul_sub_mul_round_val_ref_ref_ref(&p.ey[i], &p.ez[i], &p.ew[i], RoundingMode::Nearest) });
 }
 
 fn run_19(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_val_ref:rrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign:rvvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign(p.ey[i].clone(), p.ez[i].clone(), p.ew[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_20(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_ref_val:rrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign_val_val_ref:rvvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.ew[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_21(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_ref_ref:rrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign_val_ref_val:rvrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign_val_ref_val(p.ey[i].clone(), &p.ez[i], p.ew[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_22(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_ref_ref_ref_ref:rrrr", p, |i: usize| { p.e[i].mul_sub_mul_rational_round_ref_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign_val_ref_ref:rvrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.ew[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_23(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round:vvvv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign_ref_val_val:rrvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.ew[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_24(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_val_val_ref:vvvr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign_ref_val_ref:rrvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.ew[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_25(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_val_ref_val:vvrv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign_ref_ref_val:rrrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.ew[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_26(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_val_ref_ref:vvrr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_round_assign_ref_ref_ref:rrrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_round_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.ew[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_27(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_val_val:vrvv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul:vvvv", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), p.ez[i].clone(), p.ew[i].clone()) });
 }
 
 fn run_28(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_val_ref:vrvr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul:vvvr", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), p.ez[i].clone(), &p.ew[i]) });
 }
 
 fn run_29(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_ref_val:vrrv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul:vvrv", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), &p.ez[i], p.ew[i].clone()) });
 }
 
 fn run_30(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_ref_ref:vrrr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul:vvrr", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), &p.ez[i], &p.ew[i]) });
 }
 
 fn run_31(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign:rvvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vrvv", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], p.ez[i].clone(), p.ew[i].clone()) });
 }
 
 fn run_32(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_val_val_ref:rvvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vrvr", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], p.ez[i].clone(), &p.ew[i]) });
 }
 
 fn run_33(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_val_ref_val:rvrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vrrv", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], &p.ez[i], p.ew[i].clone()) });
 }
 
 fn run_34(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_val_ref_ref:rvrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vrrr", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], &p.ez[i], &p.ew[i]) });
 }
 
 fn run_35(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_val_val:rrvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:rrrr", p, |i: usize| { (&p.e[i]).mul_sub_mul(&p.ey[i], &p.ez[i], &p.ew[i]) });
 }
 
 fn run_36(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_val_ref:rrvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), p.ez[i].clone(), p.ew[i].clone()); (o, r) } });
 }
 
 fn run_37(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_ref_val:rrrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), p.ez[i].clone(), &p.ew[i]); (o, r) } });
 }
 
 fn run_38(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_ref_ref:rrrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), &p.ez[i], p.ew[i].clone()); (o, r) } });
 }
 
 fn run_39(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vvvv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone()) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), &p.ez[i], &p.ew[i]); (o, r) } });
 }
 
 fn run_40(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vvvr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), p.ez[i].clone(), &p.p[i]) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], p.ez[i].clone(), p.ew[i].clone()); (o, r) } });
 }
 
 fn run_41(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vvrv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), &p.ez[i], p.p[i].clone()) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], p.ez[i].clone(), &p.ew[i]); (o, r) } });
 }
 
 fn run_42(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vvrr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), &p.ez[i], &p.p[i]) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], &p.ez[i], p.ew[i].clone()); (o, r) } });
 }
 
 fn run_43(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vrvv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], p.ez[i].clone(), p.p[i].clone()) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], &p.ez[i], &p.ew[i]); (o, r) } });
 }
 
 fn run_44(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vrvr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], p.ez[i].clone(), &p.p[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round:vvvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_45(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vrrv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], &p.ez[i], p.p[i].clone()) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_val_val_val_ref:vvvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round_val_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_46(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:vrrr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], &p.ez[i], &p.p[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_val_val_ref_val:vvrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round_val_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_47(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul:rrrr2", p, |i: usize| { (&p.e[i]).mul_sub_mul(&p.ey[i], &p.ez[i], &p.p[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_val_val_ref_ref:vvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round_val_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_48(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rvvv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone()); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_val_ref_val_val:vrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round_val_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_49(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rvvr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), p.ez[i].clone(), &p.p[i]); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_val_ref_val_ref:vrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round_val_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_50(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rvrv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), &p.ez[i], p.p[i].clone()); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_val_ref_ref_val:vrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round_val_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_51(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rvrr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), &p.ez[i], &p.p[i]); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_val_ref_ref_ref:vrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_round_val_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s, RoundingMode::Nearest) });
 }
 
 fn run_52(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rrvv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], p.ez[i].clone(), p.p[i].clone()); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign:rvvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_53(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rrvr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], p.ez[i].clone(), &p.p[i]); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_val_val_ref:rvvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_54(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rrrv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], &p.ez[i], p.p[i].clone()); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_val_ref_val:rvrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_55(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.mul_sub_mul_assign:rrrr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], &p.ez[i], &p.p[i]); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_val_ref_ref:rvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_56(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_ref_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_prec_ref_ref(&p.ey[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_val_val:rrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_57(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_round_ref_ref:rr", p, |i: usize| { p.e[i].pow_round_ref_ref(&p.ey[i], RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_val_ref:rrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_58(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_round:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec_round(p.ey[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_ref_val:rrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_59(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec(p.ey[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_round_assign_ref_ref_ref:rrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_round_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_60(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_round:vv", p, |i: usize| { p.e[i].clone().pow_round(p.ey[i].clone(), RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_ref_ref_ref_ref:rrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].mul_sub_mul_rational_prec_ref_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s) });
 }
 
 fn run_61(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_round_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec_round_val_ref(&p.ey[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec:vvvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), s) });
 }
 
 fn run_62(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec_val_ref(&p.ey[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_val_val_ref:vvvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], s) });
 }
 
 fn run_63(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_round_val_ref:vr", p, |i: usize| { p.e[i].clone().pow_round_val_ref(&p.ey[i], RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_val_ref_val:vvrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), s) });
 }
 
 fn run_64(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_round_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_prec_round_ref_val(p.ey[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_val_ref_ref:vvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], s) });
 }
 
 fn run_65(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_prec_ref_val(p.ey[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_val_val:vrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), s) });
 }
 
 fn run_66(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_round_ref_val:rv", p, |i: usize| { p.e[i].pow_round_ref_val(p.ey[i].clone(), RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_val_ref:vrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], s) });
 }
 
 fn run_67(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_round_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_round_assign(p.ey[i].clone(), s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_ref_val:vrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), s) });
 }
 
 fn run_68(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_assign(p.ey[i].clone(), s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_val_ref_ref_ref:vrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().mul_sub_mul_rational_prec_val_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s) });
 }
 
 fn run_69(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_round_assign:rv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_round_assign(p.ey[i].clone(), RoundingMode::Nearest); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign:rvvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), s); (o, r) } });
 }
 
 fn run_70(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_round_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_round_assign_ref(&p.ey[i], s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_val_val_ref:rvvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], s); (o, r) } });
 }
 
 fn run_71(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_prec_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_assign_ref(&p.ey[i], s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_val_ref_val:rvrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), s); (o, r) } });
 }
 
 fn run_72(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_round_assign_ref:rr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_round_assign_ref(&p.ey[i], RoundingMode::Nearest); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_val_ref_ref:rvrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], s); (o, r) } });
 }
 
 fn run_73(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:vv", p, |i: usize| { p.e[i].clone().pow(p.ey[i].clone()) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_val_val:rrvv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), s); (o, r) } });
 }
 
 fn run_74(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:vr", p, |i: usize| { p.e[i].clone().pow(&p.ey[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_val_ref:rrvr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], s); (o, r) } });
 }
 
 fn run_75(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:rv", p, |i: usize| { (&p.e[i]).pow(p.ey[i].clone()) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_ref_val:rrrv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), s); (o, r) } });
 }
 
 fn run_76(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:rr", p, |i: usize| { (&p.e[i]).pow(&p.ey[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.mul_sub_mul_rational_prec_assign_ref_ref_ref:rrrr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_prec_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], s); (o, r) } });
 }
 
 fn run_77(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_assign:rv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(p.ey[i].clone()); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_ref_ref_ref_ref:rrrr", p, |i: usize| { p.e[i].mul_sub_mul_rational_round_ref_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], RoundingMode::Nearest) });
 }
 
 fn run_78(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_assign:rr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(&p.ey[i]); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round:vvvv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_79(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_ref_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_integer_prec_ref_ref(&p.l[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_val_val_ref:vvvr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], RoundingMode::Nearest) });
 }
 
 fn run_80(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_integer_round_ref_ref:rr", p, |i: usize| { p.e[i].pow_integer_round_ref_ref(&p.l[i], RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_val_ref_val:vvrv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_81(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_round:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec_round(p.l[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_val_ref_ref:vvrr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], RoundingMode::Nearest) });
 }
 
 fn run_82(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec(p.l[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_val_val:vrvv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_83(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_integer_round:vv", p, |i: usize| { p.e[i].clone().pow_integer_round(p.l[i].clone(), RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_val_ref:vrvr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], RoundingMode::Nearest) });
 }
 
 fn run_84(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_round_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec_round_val_ref(&p.l[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_ref_val:vrrv", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_85(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec_val_ref(&p.l[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_val_ref_ref_ref:vrrr", p, |i: usize| { p.e[i].clone().mul_sub_mul_rational_round_val_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], RoundingMode::Nearest) });
 }
 
 fn run_86(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_integer_round_val_ref:vr", p, |i: usize| { p.e[i].clone().pow_integer_round_val_ref(&p.l[i], RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign:rvvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_87(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_round_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_integer_prec_round_ref_val(p.l[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_val_val_ref:rvvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_val_val_ref(p.ey[i].clone(), p.ez[i].clone(), &p.p[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_88(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_integer_prec_ref_val(p.l[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_val_ref_val:rvrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_val_ref_val(p.ey[i].clone(), &p.ez[i], p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_89(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_integer_round_ref_val:rv", p, |i: usize| { p.e[i].pow_integer_round_ref_val(p.l[i].clone(), RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_val_ref_ref:rvrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_val_ref_ref(p.ey[i].clone(), &p.ez[i], &p.p[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_90(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_round_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_round_assign(p.l[i].clone(), s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_val_val:rrvv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_val_val(&p.ey[i], p.ez[i].clone(), p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_91(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_assign(p.l[i].clone(), s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_val_ref:rrvr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_val_ref(&p.ey[i], p.ez[i].clone(), &p.p[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_92(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_integer_round_assign:rv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_integer_round_assign(p.l[i].clone(), RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_ref_val:rrrv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_ref_val(&p.ey[i], &p.ez[i], p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_93(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_round_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_round_assign_ref(&p.l[i], s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul_rational_round_assign_ref_ref_ref:rrrr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_rational_round_assign_ref_ref_ref(&p.ey[i], &p.ez[i], &p.p[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_94(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_integer_prec_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_assign_ref(&p.l[i], s); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vvvv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone()) });
 }
 
 fn run_95(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_integer_round_assign_ref:rr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_integer_round_assign_ref(&p.l[i], RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vvvr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), p.ez[i].clone(), &p.p[i]) });
 }
 
 fn run_96(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:vv2", p, |i: usize| { p.e[i].clone().pow(p.l[i].clone()) });
+    time(o, "BigExponentFloat.mul_sub_mul:vvrv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), &p.ez[i], p.p[i].clone()) });
 }
 
 fn run_97(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:vr2", p, |i: usize| { p.e[i].clone().pow(&p.l[i]) });
+    time(o, "BigExponentFloat.mul_sub_mul:vvrr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(p.ey[i].clone(), &p.ez[i], &p.p[i]) });
 }
 
 fn run_98(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:rv2", p, |i: usize| { (&p.e[i]).pow(p.l[i].clone()) });
+    time(o, "BigExponentFloat.mul_sub_mul:vrvv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], p.ez[i].clone(), p.p[i].clone()) });
 }
 
 fn run_99(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:rr2", p, |i: usize| { (&p.e[i]).pow(&p.l[i]) });
+    time(o, "BigExponentFloat.mul_sub_mul:vrvr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], p.ez[i].clone(), &p.p[i]) });
 }
 
 fn run_100(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_assign:rv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(p.l[i].clone()); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vrrv2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], &p.ez[i], p.p[i].clone()) });
 }
 
 fn run_101(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_assign:rr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(&p.l[i]); (o, r) } });
+    time(o, "BigExponentFloat.mul_sub_mul:vrrr2", p, |i: usize| { p.e[i].clone().mul_sub_mul(&p.ey[i], &p.ez[i], &p.p[i]) });
 }
 
 fn run_102(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.unsigned_pow_unsigned_prec:", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_unsigned_prec(7, 1000, s) });
+    time(o, "BigExponentFloat.mul_sub_mul:rrrr2", p, |i: usize| { (&p.e[i]).mul_sub_mul(&p.ey[i], &p.ez[i], &p.p[i]) });
 }
 
 fn run_103(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.unsigned_pow_prec_ref:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_prec_ref(7, &p.e[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvvv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), p.ez[i].clone(), p.p[i].clone()); (o, r) } });
 }
 
 fn run_104(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.unsigned_pow_prec_round:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_prec_round(7, p.e[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvvr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), p.ez[i].clone(), &p.p[i]); (o, r) } });
 }
 
 fn run_105(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.unsigned_pow_prec:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_prec(7, p.e[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvrv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), &p.ez[i], p.p[i].clone()); (o, r) } });
 }
 
 fn run_106(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.unsigned_pow_rational_prec_ref:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_rational_prec_ref(7, &p.p[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rvrr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(p.ey[i].clone(), &p.ez[i], &p.p[i]); (o, r) } });
 }
 
 fn run_107(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.unsigned_pow_rational_prec_round:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_rational_prec_round(7, p.p[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrvv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], p.ez[i].clone(), p.p[i].clone()); (o, r) } });
 }
 
 fn run_108(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.unsigned_pow_rational_prec:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::unsigned_pow_rational_prec(7, p.p[i].clone(), s) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrvr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], p.ez[i].clone(), &p.p[i]); (o, r) } });
 }
 
 fn run_109(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_rational_prec_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_rational_prec_ref(&p.p[i], &p.q[i], s) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrrv2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], &p.ez[i], p.p[i].clone()); (o, r) } });
 }
 
 fn run_110(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_rational_prec_round:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_rational_prec_round(p.p[i].clone(), p.q[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.mul_sub_mul_assign:rrrr2", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.mul_sub_mul_assign(&p.ey[i], &p.ez[i], &p.p[i]); (o, r) } });
 }
 
 fn run_111(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_rational_prec:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_rational_prec(p.p[i].clone(), p.q[i].clone(), s) });
+    time(o, "BigExponentFloat.pow_prec_ref_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_prec_ref_ref(&p.ey[i], s) });
 }
 
 fn run_112(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_prec_ref_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec_ref_ref(&p.p[i], &p.e[i], s) });
+    time(o, "BigExponentFloat.pow_round_ref_ref:rr", p, |i: usize| { p.e[i].pow_round_ref_ref(&p.ey[i], RoundingMode::Nearest) });
 }
 
 fn run_113(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_prec_round:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec_round(p.p[i].clone(), p.e[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_prec_round:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec_round(p.ey[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_114(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_prec:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec(p.p[i].clone(), p.e[i].clone(), s) });
+    time(o, "BigExponentFloat.pow_prec:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec(p.ey[i].clone(), s) });
 }
 
 fn run_115(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_prec_round_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec_round_val_ref(p.p[i].clone(), &p.e[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_round:vv", p, |i: usize| { p.e[i].clone().pow_round(p.ey[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_116(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_prec_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec_val_ref(p.p[i].clone(), &p.e[i], s) });
+    time(o, "BigExponentFloat.pow_prec_round_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec_round_val_ref(&p.ey[i], s, RoundingMode::Nearest) });
 }
 
 fn run_117(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_prec_round_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec_round_ref_val(&p.p[i], p.e[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_prec_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_prec_val_ref(&p.ey[i], s) });
 }
 
 fn run_118(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.rational_pow_prec_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; BigExponentFloat::rational_pow_prec_ref_val(&p.p[i], p.e[i].clone(), s) });
+    time(o, "BigExponentFloat.pow_round_val_ref:vr", p, |i: usize| { p.e[i].clone().pow_round_val_ref(&p.ey[i], RoundingMode::Nearest) });
 }
 
 fn run_119(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_ref_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_rational_prec_ref_ref(&p.p[i], s) });
+    time(o, "BigExponentFloat.pow_prec_round_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_prec_round_ref_val(p.ey[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_120(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_rational_round_ref_ref:rr", p, |i: usize| { p.e[i].pow_rational_round_ref_ref(&p.p[i], RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_prec_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_prec_ref_val(p.ey[i].clone(), s) });
 }
 
 fn run_121(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_round:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_rational_prec_round(p.p[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_round_ref_val:rv", p, |i: usize| { p.e[i].pow_round_ref_val(p.ey[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_122(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_rational_prec(p.p[i].clone(), s) });
+    time(o, "BigExponentFloat.pow_prec_round_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_round_assign(p.ey[i].clone(), s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_123(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_rational_round:vv", p, |i: usize| { p.e[i].clone().pow_rational_round(p.p[i].clone(), RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_prec_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_assign(p.ey[i].clone(), s); (o, r) } });
 }
 
 fn run_124(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_round_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_rational_prec_round_val_ref(&p.p[i], s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_round_assign:rv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_round_assign(p.ey[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_125(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_rational_prec_val_ref(&p.p[i], s) });
+    time(o, "BigExponentFloat.pow_prec_round_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_round_assign_ref(&p.ey[i], s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_126(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_rational_round_val_ref:vr", p, |i: usize| { p.e[i].clone().pow_rational_round_val_ref(&p.p[i], RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_prec_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_prec_assign_ref(&p.ey[i], s); (o, r) } });
 }
 
 fn run_127(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_round_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_rational_prec_round_ref_val(p.p[i].clone(), s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_round_assign_ref:rr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_round_assign_ref(&p.ey[i], RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_128(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_rational_prec_ref_val(p.p[i].clone(), s) });
+    time(o, "BigExponentFloat.pow:vv", p, |i: usize| { p.e[i].clone().pow(p.ey[i].clone()) });
 }
 
 fn run_129(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_rational_round_ref_val:rv", p, |i: usize| { p.e[i].pow_rational_round_ref_val(p.p[i].clone(), RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow:vr", p, |i: usize| { p.e[i].clone().pow(&p.ey[i]) });
 }
 
 fn run_130(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_round_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_rational_prec_round_assign(p.p[i].clone(), s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.pow:rv", p, |i: usize| { (&p.e[i]).pow(p.ey[i].clone()) });
 }
 
 fn run_131(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_rational_prec_assign(p.p[i].clone(), s); (o, r) } });
+    time(o, "BigExponentFloat.pow:rr", p, |i: usize| { (&p.e[i]).pow(&p.ey[i]) });
 }
 
 fn run_132(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_rational_round_assign:rv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_rational_round_assign(p.p[i].clone(), RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.pow_assign:rv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(p.ey[i].clone()); (o, r) } });
 }
 
 fn run_133(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_round_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_rational_prec_round_assign_ref(&p.p[i], s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.pow_assign:rr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(&p.ey[i]); (o, r) } });
 }
 
 fn run_134(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_rational_prec_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_rational_prec_assign_ref(&p.p[i], s); (o, r) } });
+    time(o, "BigExponentFloat.pow_integer_prec_ref_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_integer_prec_ref_ref(&p.l[i], s) });
 }
 
 fn run_135(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_rational_round_assign_ref:rr", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_rational_round_assign_ref(&p.p[i], RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.pow_integer_round_ref_ref:rr", p, |i: usize| { p.e[i].pow_integer_round_ref_ref(&p.l[i], RoundingMode::Nearest) });
 }
 
 fn run_136(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:vv3", p, |i: usize| { p.e[i].clone().pow(p.p[i].clone()) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_integer_prec_round:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec_round(p.l[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_137(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:vr3", p, |i: usize| { p.e[i].clone().pow(&p.p[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_integer_prec:vv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec(p.l[i].clone(), s) });
 }
 
 fn run_138(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:rv3", p, |i: usize| { (&p.e[i]).pow(p.p[i].clone()) });
+    time(o, "BigExponentFloat.pow_integer_round:vv", p, |i: usize| { p.e[i].clone().pow_integer_round(p.l[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_139(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow:rr3", p, |i: usize| { (&p.e[i]).pow(&p.p[i]) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_integer_prec_round_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec_round_val_ref(&p.l[i], s, RoundingMode::Nearest) });
 }
 
 fn run_140(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_assign:rv3", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(p.p[i].clone()); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_integer_prec_val_ref:vr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_integer_prec_val_ref(&p.l[i], s) });
 }
 
 fn run_141(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_assign:rr3", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_assign(&p.p[i]); (o, r) } });
+    time(o, "BigExponentFloat.pow_integer_round_val_ref:vr", p, |i: usize| { p.e[i].clone().pow_integer_round_val_ref(&p.l[i], RoundingMode::Nearest) });
 }
 
 fn run_142(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_u_prec_ref:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_u_prec_ref(1000, s) });
+    time(o, "BigExponentFloat.pow_integer_prec_round_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_integer_prec_round_ref_val(p.l[i].clone(), s, RoundingMode::Nearest) });
 }
 
 fn run_143(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_u_round_ref:r", p, |i: usize| { p.e[i].pow_u_round_ref(1000, RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_integer_prec_ref_val:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].pow_integer_prec_ref_val(p.l[i].clone(), s) });
 }
 
 fn run_144(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_u_prec_round:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_u_prec_round(1000, s, RoundingMode::Nearest) });
+    time(o, "BigExponentFloat.pow_integer_round_ref_val:rv", p, |i: usize| { p.e[i].pow_integer_round_ref_val(p.l[i].clone(), RoundingMode::Nearest) });
 }
 
 fn run_145(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_u_prec:v", p, |i: usize| { let s = if s < 4 { 4 } else { s }; p.e[i].clone().pow_u_prec(1000, s) });
+    time(o, "BigExponentFloat.pow_integer_prec_round_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_round_assign(p.l[i].clone(), s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_146(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_u_round:v", p, |i: usize| { p.e[i].clone().pow_u_round(1000, RoundingMode::Nearest) });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_integer_prec_assign:rv", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_assign(p.l[i].clone(), s); (o, r) } });
 }
 
 fn run_147(o: Plan<'_>, p: &Pool) {
-    let s = p.s;
-    time(o, "BigExponentFloat.pow_u_prec_round_assign:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_u_prec_round_assign(1000, s, RoundingMode::Nearest); (o, r) } });
+    time(o, "BigExponentFloat.pow_integer_round_assign:rv", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_integer_round_assign(p.l[i].clone(), RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_148(o: Plan<'_>, p: &Pool) {
     let s = p.s;
-    time(o, "BigExponentFloat.pow_u_prec_assign:r", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_u_prec_assign(1000, s); (o, r) } });
+    time(o, "BigExponentFloat.pow_integer_prec_round_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_round_assign_ref(&p.l[i], s, RoundingMode::Nearest); (o, r) } });
 }
 
 fn run_149(o: Plan<'_>, p: &Pool) {
-    time(o, "BigExponentFloat.pow_u_round_assign:r", p, |i: usize| { { let mut r = p.e[i].clone(); let o = r.pow_u_round_assign(1000, RoundingMode::Nearest); (o, r) } });
+    let s = p.s;
+    time(o, "BigExponentFloat.pow_integer_prec_assign_ref:rr", p, |i: usize| { let s = if s < 4 { 4 } else { s }; { let mut r = p.e[i].clone(); let o = r.pow_integer_prec_assign_ref(&p.l[i], s); (o, r) } });
 }
 
 fn run(o: Plan<'_>, p: &Pool) {
