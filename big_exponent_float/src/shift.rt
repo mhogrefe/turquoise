@@ -7,9 +7,11 @@
 
 use core::ops::{Neg, Shl, Shr};
 
+use float::Float;
 use integer::Integer;
 
 use crate::near::join;
+use crate::parts::MAX_EXPONENT;
 use crate::BigExponentFloat;
 
 ghost { use Rattle.float_core.specs.Value as Big };
@@ -28,6 +30,37 @@ impl BigExponentFloat {
             }
         }
     }
+
+    /// `self · 2^(±magnitude)` (`+` when `up`). While the exponent stays in `Float`'s range it is changed in place.
+    #[total]
+    #[inline(always)]
+    fn shift_by_word(mut self, up: bool, magnitude: u128) -> BigExponentFloat
+        ensures { result ≡ Big.shift_by self (cond up (pos magnitude) (neg_ℤ (pos magnitude))) }
+    {
+        if magnitude <= 1u128 << 31 {
+            let m = magnitude as i64;
+            if let BigExponentFloat::Small { float, .. } = &mut self {
+                if let Float::Finite { exponent, .. } = float {
+                    let e = if up { *exponent + m } else { *exponent - m };
+                    if e >= -MAX_EXPONENT && e <= MAX_EXPONENT {
+                        *exponent = e;
+                        return self;
+                    }
+                }
+            }
+        }
+        self.shift_far(up, magnitude)
+    }
+
+    /// `shift_by_word` for any number, out of the way of the quick case.
+    #[total]
+    #[inline(never)]
+    fn shift_far(self, up: bool, magnitude: u128) -> BigExponentFloat
+        ensures { result ≡ Big.shift_by self (cond up (pos magnitude) (neg_ℤ (pos magnitude))) }
+    {
+        let k = Integer::from(magnitude);
+        self.add_to_exponent(if up { k } else { -k })
+    }
 }
 
 macro_rules! shifts_unsigned {
@@ -40,7 +73,7 @@ macro_rules! shifts_unsigned {
 
             #[total]
             fn shl(self, bits: $T) -> BigExponentFloat {
-                self.add_to_exponent(Integer::from(bits))
+                self.shift_by_word(true, bits as u128)
             }
         }
 
@@ -52,7 +85,7 @@ macro_rules! shifts_unsigned {
 
             #[total]
             fn shr(self, bits: $T) -> BigExponentFloat {
-                self.add_to_exponent(-Integer::from(bits))
+                self.shift_by_word(false, bits as u128)
             }
         }
     )*};
@@ -70,7 +103,7 @@ macro_rules! shifts_signed {
 
             #[total]
             fn shl(self, bits: $T) -> BigExponentFloat {
-                self.add_to_exponent(Integer::from(bits))
+                self.shift_by_word(bits >= 0, bits.unsigned_abs() as u128)
             }
         }
 
@@ -82,7 +115,7 @@ macro_rules! shifts_signed {
 
             #[total]
             fn shr(self, bits: $T) -> BigExponentFloat {
-                self.add_to_exponent(-Integer::from(bits))
+                self.shift_by_word(bits < 0, bits.unsigned_abs() as u128)
             }
         }
     )*};
