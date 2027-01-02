@@ -1,0 +1,81 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Times, for `n`-limb operands, the full product and square, the upper `n + 3` columns by rows (`mul_upper`), and split
+//! (`mul_high`) with `h` from `2n/16` to `7n/16` limbs below, for products and for squares. Best of five, in nanoseconds
+//! a call. Proved, so that the machine code runs; the lengths are checked where the calls need them.
+
+#![dialect(Rust)]
+
+use limbs_product::{mul, mul_high, mul_upper, square};
+use std::time::Instant;
+
+fn next(state: &mut u64) -> u64 {
+    // xorshift64
+    let mut x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    x
+}
+
+/// Best of five timings of `rounds` calls, in nanoseconds a call: the full product (`which` 0) and square (1), the rows
+/// (2), the split product with `which` sixteenths below (3 to 7), and the split square (11 to 15, less 8).
+fn time(xs: &[u64], ys: &[u64], out: &mut [u64], rounds: usize, which: usize) -> f64 {
+    let n = xs.len();
+    let mut best = f64::MAX;
+    let mut sum: u64 = 0;
+    for _ in 0..5 {
+        let start = Instant::now();
+        for _ in 0..rounds {
+            if n < 10 || n > 1 << 32 || ys.len() != n || out.len() != n + 10 {
+                return 0.0;
+            }
+            if which == 0 {
+                sum ^= mul(xs, ys).len() as u64;
+            } else if which == 1 {
+                sum ^= square(xs).len() as u64;
+            } else if which == 2 {
+                mul_upper(out, xs, ys);
+            } else {
+                let h = n * (which % 8) / 16;
+                if h < 7 || 2 * h + 3 > n {
+                    return 0.0;
+                }
+                let (t, _) = mul_high(xs, ys, h, which >= 8);
+                sum ^= t.len() as u64;
+            }
+        }
+        let ns = start.elapsed().as_nanos() as f64 / rounds as f64;
+        if ns < best {
+            best = ns;
+        }
+    }
+    if sum == 1 {
+        println!("{}", sum);
+    }
+    best
+}
+
+fn main() {
+    let sizes: Vec<usize> = vec![10, 12, 16, 20, 24, 28, 32, 40, 48, 64, 80, 96, 128, 192, 256, 320, 384, 448, 512, 640, 768, 1024];
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let columns: Vec<usize> = vec![0, 2, 3, 4, 5, 6, 1, 11, 12, 13, 14, 15];
+    println!("    n  product     rows     3/16     4/16     5/16     6/16 | square     3/16     4/16     5/16     6/16     7/16");
+    for &n in sizes.iter() {
+        let mut xs: Vec<u64> = Vec::new();
+        let mut ys: Vec<u64> = Vec::new();
+        for _ in 0..n {
+            xs.push(next(&mut state));
+            ys.push(next(&mut state));
+        }
+        let mut out = vec![0u64; n + 10];
+        let rounds = core::cmp::max(16, (1usize << 22) / (n * n));
+        print!("{:>5}", n);
+        for &k in columns.iter() {
+            print!("{:>9.1}", time(&xs, &ys, &mut out, rounds, k));
+        }
+        println!("");
+    }
+}

@@ -1075,6 +1075,126 @@ pub fn mul_from(out: &mut [u64], xs: &[u64], ys: &[u64], s: usize)
     }
 }
 
+/// The columns of `xs * ys` from `n − 3` up, for `n` limbs of `xs`, in `out[7..]`; `out` has 10 limbs more than `ys`. The
+/// 7 limbs below are room to start each row early enough to make its length a multiple of 8 (`limbs_asm::add_mul_1` works
+/// in blocks of 8, and the same length is predicted well). Nothing has reached a row's top limb before its carry, so the
+/// carry is stored there, as in `limbs_mul::mul_into`. What is left out is at most `ys.len() + 1` units of `out[8]`.
+#[total]
+pub fn mul_columns(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires x_length { 10 ≤ length xs.now }
+    requires room { length out.old ≡ length ys.now + 10 }
+    ensures value {
+        (q low : ℕ) × (value xs.now * value ys.now
+                ≡ low + 2 ^ (64 * (length xs.now - 3)) * (value (drop 7 out.new) + 2 ^ (64 * (length out.old - 7)) * q))
+            × (low ≤ (length ys.now + 1) * 2 ^ (64 * ((length xs.now - 3) + 1)))
+    }
+    ensures length { length out.new ≡ length out.old }
+{
+    let n = xs.len();
+    let m = ys.len();
+    zero_fill(out);
+    let mut j = 0;
+    while j < m {
+        // Row `j` starts at limb `from` of `xs`, and at limb `at` of `out`, and ends at limb `j + 10`.
+        let (from, at) = if j + 10 <= n { (n - 10 - j + (j + 2) % 8, (j + 2) % 8) } else { (0, j + 10 - n) };
+        let carry = limbs_asm::add_mul_1(out, at, &xs[from..], ys[j]);
+        out[j + 10] = carry;
+        j += 1;
+    }
+}
+
+/// The columns of `xs * ys`, both of `n` limbs, from `n − 3` up, as the limbs of the vector returned from the index
+/// returned up: `n + 3` of them. What they miss is at most `2n` units of the second. Mulders' short product (MCA §3.3):
+/// with `h` limbs below, `xs = x₀ + β^h x₁` and `ys = y₀ + β^h y₁`, it is `x₁ y₁` in full and of `x₁ y₀` and `x₀ y₁` the
+/// columns that count (`mul_from`). `x₀ y₀` is below all of them. With `square`, `ys` is not read, and the one middle
+/// product is added twice.
+#[total]
+pub fn mul_high(xs: &[u64], ys: &[u64], h: usize, square: bool) -> (Vec<u64>, usize)
+    requires y_length { square ≡ false → length ys.now ≡ length xs.now }
+    requires part { 2 * h + 3 ≤ length xs.now }
+    requires low { 7 ≤ h }
+    ensures value {
+        (low : ℕ) × (value xs.now * cond square (value xs.now) (value ys.now)
+                ≡ low + 2 ^ (64 * (length xs.now - 3)) * value (drop result.1 result.0))
+            × (low ≤ 2 * length xs.now * (2 ^ (64 * (length xs.now - 3)) * 2 ^ 64))
+    }
+    ensures length { length result.0 ≡ result.1 + (length xs.now + 3) }
+{
+    let whole_ys = ys;
+    let ys = if square { xs } else { ys };
+    prove! { (value ys.now ≡ cond square (value xs.now) (value whole_ys.now)) × (length ys.now ≡ length xs.now) × (square ≡ true → ys.now ≡ xs.now) };
+    let n = xs.len();
+    let k = n - h;
+    let gap = k - h - 3;
+    let (x0, x1) = xs.split_at(h);
+    let (y0, y1) = ys.split_at(h);
+    let xh = &x1[gap..];
+    let yh = &y1[gap..];
+    let mut c: Vec<u64> = Vec::new();
+    c.resize_with_copies(h + 10, 0);
+    mul_columns(&mut c, xh, y0);
+    let mut t = if square { crate::square(x1) } else { mul(x1, y1) };
+    prove! { (value t ≡ value x1.now * value y1.now) × (length t ≡ 2 * k) };
+    let u = &mut t[gap..];
+    let _c1 = add_to(u, &c[7..]);
+    if !square {
+        mul_columns(&mut c, yh, x0);
+    }
+    prove! {
+        (length c ≡ h + 10) × (q : ℕ) × (low : ℕ)
+            × (value yh.now * value x0.now ≡ low + 2 ^ (64 * h) * (value (drop 7 c) + 2 ^ (64 * (h + 3)) * q))
+            × (low ≤ (h + 1) * 2 ^ (64 * (h + 1)))
+    };
+    let _c2 = add_to(u, &c[7..]);
+    (t, gap)
+}
+
+/// The `n + 3` upper columns of `xs * ys`, both of `n` limbs, by rows, in `out[7..]`: `mul_columns` where nothing is above.
+#[total]
+#[inline(always)]
+pub fn mul_upper(out: &mut [u64], xs: &[u64], ys: &[u64])
+    requires x_length { 10 ≤ length xs.now }
+    requires y_length { length ys.now ≡ length xs.now }
+    requires out_length { length out.old ≡ length xs.now + 10 }
+    ensures value {
+        (low : ℕ) × (value xs.now * value ys.now ≡ low + 2 ^ (64 * (length xs.now - 3)) * value (drop 7 out.new))
+            × (low ≤ 2 * length xs.now * (2 ^ (64 * (length xs.now - 3)) * 2 ^ 64))
+    }
+    ensures length { length out.new ≡ length out.old }
+{
+    mul_columns(out, xs, ys);
+}
+
+/// From how many limbs a high product is split (`mul_high`), and not formed by rows.
+pub const HIGH_SPLIT: usize = 64;
+
+/// `mul_high` with the fastest way for the length: by rows, or split.
+#[total]
+pub fn high_columns(xs: &[u64], ys: &[u64], square: bool) -> (Vec<u64>, usize)
+    requires y_length { square ≡ false → length ys.now ≡ length xs.now }
+    requires long { 24 ≤ length xs.now }
+    ensures value {
+        (low : ℕ) × (value xs.now * cond square (value xs.now) (value ys.now)
+                ≡ low + 2 ^ (64 * (length xs.now - 3)) * value (drop result.1 result.0))
+            × (low ≤ 2 * length xs.now * (2 ^ (64 * (length xs.now - 3)) * 2 ^ 64))
+    }
+    ensures length { length result.0 ≡ result.1 + (length xs.now + 3) }
+{
+    let n = xs.len();
+    if square {
+        let parts = if n < 160 { 7 } else if n < 400 { 6 } else { 4 };
+        return mul_high(xs, ys, n / 16 * parts + n % 16 * parts / 16, true);
+    }
+    if n >= HIGH_SPLIT {
+        let parts = if n < 192 { 6 } else if n < 320 { 5 } else { 4 };
+        return mul_high(xs, ys, n / 16 * parts, false);
+    }
+    let mut c: Vec<u64> = Vec::new();
+    c.resize_with_copies(n + 10, 0);
+    mul_upper(&mut c, xs, ys);
+    (c, 7)
+}
+
 /// `xs = 0`.
 #[total]
 pub fn zero_fill(xs: &mut [u64])

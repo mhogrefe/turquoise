@@ -230,7 +230,8 @@ Next, in order:
    (`limbs_float::short_product_split`); the product brackets the exact one and nearly always
    decides the rounding, else the whole product is formed. To half the operands' precision this is
    1.4× faster at 16 limbs, 2× at 32 and 2.7× at 256. This is phase 3 of Azurite's `docs/float_mul_short_product_plan.md`; its phases
-   1 and 2 (a high-half product when the precision is about the operands') are not done.
+   1 and 2, a high-half product when the precision is the operands', were done on 2027-01-02
+   (`float/src/high_product.rt`, `limbs_product::high_columns`), from 10 to 499 limbs.
 7. **Squaring**, done (2026-12-26): `square_prec_round_ref` and its `_prec`, `_round`, by-value
    and `_assign` forms, and `Square`/`SquareAssign` (`src/square.rt`), with the spec of
    multiplication at `(x, x)`. The significand is squared (`Natural::square`), on the short path

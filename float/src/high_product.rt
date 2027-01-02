@@ -1,0 +1,191 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! Products of two significands with as many limbs as the result has. The result needs the upper half of the product
+//! and whether anything below is set. So only the upper columns are formed, with three limbs to spare
+//! (`limbs_product::mul_upper`, `limbs_product::high_columns`): what is left out is below `2n` units of the second of
+//! them. If that limb is not zero and is not within `2n` of its end, then the part below the third limb is not zero and
+//! does not reach it, and the rounding is the exact product's. That fails once in about `2^58` products of random
+//! operands, and for operands with many zeros, such as small integers: then the full product is formed.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use natural::Natural;
+
+use crate::long_product::round_top;
+
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌ };
+ghost { from native.Rat use nat, ◌*◌ as ◌*ℚ◌ };
+ghost { from std.Bool use cond };
+ghost { from Rattle.base.types use Exact };
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { use Rattle.float_core.specs.Lift as BigLift };
+
+/// From how many limbs, and up to how many, only the upper columns of a product are formed, and of a square. Above, the
+/// full product by the number-theoretic transform is as fast.
+const HIGH_PRODUCT: usize = 10;
+const HIGH_PRODUCT_END: usize = 500;
+const HIGH_SQUARE: usize = 24;
+const HIGH_SQUARE_END: usize = 700;
+
+/// The most limbs of operands whose upper columns are formed on the stack.
+const STACK_OPERAND: usize = 30;
+
+/// `±V·2^w` rounded to `prec` bits by `rm`, for a `V < 2^(128n)` of which `p` has the limbs from `n − 3` up, but for at
+/// most `2n` units of its second limb. `None` if that is not enough to round, or the two top bits are zeros.
+#[inline(always)]
+fn round_high<level l>(sign: bool, p: &[u64], n: usize, prec: u64, rm: RoundingMode) -> Option<(u128, Natural, bool, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires limbs { n ≡ (prec + 63) / 64 }
+    requires long { 3 ≤ n }
+    requires length { length p.now ≡ n + 3 }
+    requires inexact { rm ≢ Exact }
+    ensures rounds {
+        (r : _) (V low : ℕ) (w : ℤ) → result ≡ Some r → V ≡ low + 2 ^ (64 * (n - 3)) * value p.now → low ≤ 2 * n * (2 ^ (64 * (n - 3)) * 2 ^ 64)
+            → BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.signed sign (nat V *ℚ Big.pow2 w)))
+                (Big.finite sign (cond r.2 ((w +ℤ pos r.0) +ℤ pos 1) (w +ℤ pos r.0)) prec r.1) r.3
+    }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec r.1 }
+    ensures bits { (r : _) → result ≡ Some r → r.0 ≤ 2 ^ 70 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let check = p[1];
+    if check == 0 || check as u128 + 2 * n as u128 + 1 >= 1 << 64 || p[n + 2] >> 62 == 0 {
+        return None;
+    }
+    let (low, high) = p.split_at(3);
+    let mut out = high.to_vec();
+    let (up, z, o) = round_top(sign, &low[2..], &mut out, false, true, prec, rm);
+    Some((128 * n as u128 - z as u128, Natural::from_owned_limbs_asc(out), up, o))
+}
+
+/// `round_high` into `out`, which has the `n` limbs of the result: the bits, whether the rounding carried, and the
+/// ordering. On `None`, `out` is as it was.
+#[inline(always)]
+fn round_high_into<level l>(sign: bool, p: &[u64], out: &mut [u64], n: usize, prec: u64, rm: RoundingMode) -> Option<(u128, bool, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires limbs { n ≡ (prec + 63) / 64 }
+    requires long { 3 ≤ n }
+    requires length { length p.now ≡ n + 3 }
+    requires out_length { length out.old ≡ n }
+    requires inexact { rm ≢ Exact }
+    ensures rounds {
+        (r : _) (V low : ℕ) (w : ℤ) → result ≡ Some r → V ≡ low + 2 ^ (64 * (n - 3)) * value p.now → low ≤ 2 * n * (2 ^ (64 * (n - 3)) * 2 ^ 64)
+            → BigLift.RoundsNum {R = ℝ} prec rm (rat (Big.signed sign (nat V *ℚ Big.pow2 w)))
+                (Big.finite sign (cond r.1 ((w +ℤ pos r.0) +ℤ pos 1) (w +ℤ pos r.0)) prec (value out.new)) r.2
+    }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec (value out.new) }
+    ensures bits { (r : _) → result ≡ Some r → r.0 ≤ 2 ^ 70 }
+    ensures same { result ≡ None → out.new ≡ out.old }
+    ensures length { length out.new ≡ length out.old }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let check = p[1];
+    if check == 0 || check as u128 + 2 * n as u128 + 1 >= 1 << 64 || p[n + 2] >> 62 == 0 {
+        return None;
+    }
+    let (low, high) = p.split_at(3);
+    out.copy_from_slice(high);
+    let (up, z, o) = round_top(sign, &low[2..], out, false, true, prec, rm);
+    Some((128 * n as u128 - z as u128, up, o))
+}
+
+/// `product_on_stack` by the upper columns, for operands with as many limbs as the result. `None` if they are not, or
+/// are too few, or the columns do not settle the rounding.
+#[inline(never)]
+pub(crate) fn product_high<level l>(
+    sign: bool,
+    xs: &[u64],
+    ys: &[u64],
+    square: bool,
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(u128, Natural, bool, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    ensures rounds {
+        (r : _) (w : ℤ) → result ≡ Some r → BigLift.RoundsNum {R = ℝ} prec rm
+            (rat (Big.signed sign (nat (value xs.now * cond square (value xs.now) (value ys.now)) *ℚ Big.pow2 w)))
+            (Big.finite sign (cond r.2 ((w +ℤ pos r.0) +ℤ pos 1) (w +ℤ pos r.0)) prec r.1) r.3
+    }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec r.1 }
+    ensures bits { (r : _) → result ≡ Some r → r.0 ≤ 2 ^ 70 }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let n = xs.len();
+    let (least, end) = if square { (HIGH_SQUARE, HIGH_SQUARE_END) } else { (HIGH_PRODUCT, HIGH_PRODUCT_END) };
+    if n < least || n >= end || n as u128 != (prec as u128 + 63) / 64 {
+        return None;
+    }
+    if !square && ys.len() != n {
+        return None;
+    }
+    if let RoundingMode::Exact = rm {
+        return None;
+    }
+    if !square && n <= STACK_OPERAND {
+        let mut buffer = [0u64; 40];
+        let p = &mut buffer[..n + 10];
+        limbs_product::mul_upper(p, xs, ys);
+        return round_high(sign, &p[7..], n, prec, rm);
+    }
+    let (t, gap) = limbs_product::high_columns(xs, ys, square);
+    round_high(sign, &t[gap..], n, prec, rm)
+}
+
+/// `product_high` in the limbs of `x` itself, which are as many as `prec` needs, as `product_into`. On `None`, `x` is as
+/// it was.
+#[inline(never)]
+pub(crate) fn product_high_into<level l>(
+    sign: bool,
+    xs: &mut [u64],
+    ys: &[u64],
+    square: bool,
+    prec: u64,
+    rm: RoundingMode,
+) -> Option<(u128, bool, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { 1 ≤ prec }
+    requires limbs { length xs.old ≡ (prec + 63) / 64 }
+    ensures rounds {
+        (r : _) (w : ℤ) → result ≡ Some r → BigLift.RoundsNum {R = ℝ} prec rm
+            (rat (Big.signed sign (nat (value xs.old * cond square (value xs.old) (value ys.now)) *ℚ Big.pow2 w)))
+            (Big.finite sign (cond r.1 ((w +ℤ pos r.0) +ℤ pos 1) (w +ℤ pos r.0)) prec (value xs.new)) r.2
+    }
+    ensures aligned { (r : _) → result ≡ Some r → Big.Aligned prec (value xs.new) }
+    ensures bits { (r : _) → result ≡ Some r → r.0 ≤ 2 ^ 70 }
+    ensures same { result ≡ None → xs.new ≡ xs.old }
+    ensures length { length xs.new ≡ length xs.old }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    let n = xs.len();
+    let (least, end) = if square { (HIGH_SQUARE, HIGH_SQUARE_END) } else { (HIGH_PRODUCT, HIGH_PRODUCT_END) };
+    if n < least || n >= end {
+        return None;
+    }
+    if !square && ys.len() != n {
+        return None;
+    }
+    if let RoundingMode::Exact = rm {
+        return None;
+    }
+    if !square && n <= STACK_OPERAND {
+        let mut buffer = [0u64; 40];
+        let p = &mut buffer[..n + 10];
+        limbs_product::mul_upper(p, xs, ys);
+        return round_high_into(sign, &p[7..], xs, n, prec, rm);
+    }
+    let (t, gap) = limbs_product::high_columns(xs, ys, square);
+    round_high_into(sign, &t[gap..], xs, n, prec, rm)
+}

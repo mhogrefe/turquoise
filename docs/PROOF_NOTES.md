@@ -3031,3 +3031,11 @@ the Toom-3 notes:
   ghosts. `Float::sound`, an empty function whose `ensures` states the invariant, brings it over at no cost. In its body the match has
   to bind a field: `Float::Finite { .. }` alone brings no invariant either.
 - **A file in `specs/` that no `mod` line names breaks a build,** while one in `src/` does no harm.
+- **Ask what the missing part can do, not how large it is.** A product by its upper columns rounds as the exact one if the part that is
+  left out is not 0 and stays below the guard limb. Both follow from one limb (`check` in `float/src/high_product.rt`) that is neither
+  0 nor near its end. So the contract needs no bracket of two roundings, as the short product for low precisions does.
+- **Time the loop around a kernel, too.** Rows cut to a triangle saved a third of the word products but only 6% of the time at 16 limbs: each
+  row paid for a slice of two ends, a minimum, and a loop that adds the carry in. Starting rows early, at a multiple of 8, and storing the
+  carry where nothing has been yet, made the loop as light as the full product's. Round lengths alone, in the old loop, made it slower.
+- **Let a contract keep a "multiple of the top" that is really 0.** `mul_columns` states its columns modulo their length; one lemma
+  (`no-more`, `limbs/product/proofs/High.antt`) then shows from the sizes of the operands that nothing is above. The loop needn't.
