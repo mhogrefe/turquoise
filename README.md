@@ -72,6 +72,8 @@ bazel run //modular:modular.dev            # while working: one crate's open goa
 ```
 
 The build is the proof check: it exits 0 only if every goal is proved.
+From a fresh clone, with Rattle already bootstrapped, `bazel build --jobs=6 //...` took 24 minutes on 4 cores (8 threads) with
+32 GiB of memory, and 26 GB of disk (2027-01-02).
 
 ## Performance
 
