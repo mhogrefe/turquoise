@@ -76,6 +76,62 @@ fn shortened(m: Natural, len: u64) -> (Natural, u128)
     (m >> k, k)
 }
 
+/// From how many limbs, and up to how many, only the upper columns of a product are formed (`limbs_product::high_columns`), and of a
+/// square. Above, the full product by the number-theoretic transform is as fast.
+const HIGH_FROM: usize = 24;
+const HIGH_PRODUCT_END: usize = 500;
+const HIGH_SQUARE_END: usize = 700;
+
+/// The first `len` bits of `m f`, or of `m²`, and how many are left out. From the product's upper columns, if both factors have all
+/// their limbs: those miss less than `2^128` units of their lowest limb, so without the 128 bits above it, the result is too small by less
+/// than two units.
+#[total]
+fn kept_product(m: &Natural, f: &Natural, square: bool, len: u64) -> (Natural, u128)
+    requires some { 1 ≤ m.now }
+    requires some_f { 1 ≤ f.now }
+    requires short { m.now < 2 ^ len }
+    requires short_f { f.now < 2 ^ len }
+    requires len_low { 1 ≤ len }
+    ensures kept { specs.Pow.Kept (2 ^ (len - 1)) (m.now * cond square m.now f.now) result.0 result.1 }
+    ensures short { result.0 < 2 ^ len }
+    ensures some { 1 ≤ result.0 }
+    ensures few { result.1 ≤ len }
+{
+    if let (Natural::Large { limbs: xs, .. }, Natural::Large { limbs: ys, .. }) = (m, f) {
+        let n = xs.len();
+        if n >= HIGH_FROM && n < (if square { HIGH_SQUARE_END } else { HIGH_PRODUCT_END }) && (square || ys.len() == n) {
+            let (t, at) = limbs_product::high_columns(xs, ys, square);
+            let v = Natural::from_owned_limbs_asc(t[at..].to_vec());
+            let bits = v.significant_bits();
+            if bits >= len as u128 + 128 {
+                let j = bits - len as u128;
+                return (v >> j, 64 * (n as u128 - 3) + j);
+            }
+        }
+    }
+    shortened(if square { m.square() } else { m * f }, len)
+}
+
+/// `f 2^s` with `len` bits, if `f` has half as many: then products with it have only upper columns to form.
+#[total]
+fn widened(f: Natural, scale: i128, len: u64) -> (Natural, i128)
+    requires some { 1 ≤ f }
+    requires short { f < 2 ^ len }
+    requires len_high { len < 2 ^ 55 }
+    requires small { (negsuc (2 ^ 58 + 2 ^ 57) <ℤ scale) × (scale <ℤ pos (2 ^ 58 + 2 ^ 57)) }
+    ensures same { (z : ℕ) × (result.0 ≡ f * 2 ^ z) × (result.1 ≡ scale -ℤ pos z) }
+    ensures some { 1 ≤ result.0 }
+    ensures short { result.0 < 2 ^ len }
+    ensures small { (negsuc (2 ^ 59) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 59)) }
+{
+    let bits = f.significant_bits();
+    let z = len as u128 - bits;
+    if z == 0 || z > bits {
+        return (f, scale);
+    }
+    (f << z, scale - z as i128)
+}
+
 /// `x^a`, as `m 2^e`.
 #[total]
 fn by_squaring(n: &Natural, d: &Natural, u: i128, a: u64, len: u64) -> (Natural, i128)
@@ -84,24 +140,26 @@ fn by_squaring(n: &Natural, d: &Natural, u: i128, a: u64, len: u64) -> (Natural,
     requires u_small { (negsuc (2 ^ 57) <ℤ u) × (u <ℤ pos (2 ^ 57)) }
     requires some_exponent { 1 ≤ a }
     requires a_small { a < 2 ^ 32 }
-    requires room { 4 * a ≤ 2 ^ len }
+    requires len_low { 2 ≤ len }
+    requires room { 4 * a ≤ 2 ^ (len - 1) }
     requires len_high { len < 2 ^ 55 }
-    ensures under { Under (2 ^ len) (4 * a) (rat (value n.now d.now u) ^ᵣ a) result.0 result.1 }
+    ensures under { Under (2 ^ (len - 1)) (4 * a) (rat (value n.now d.now u) ^ᵣ a) result.0 result.1 }
     ensures some { 1 ≤ result.0 }
     ensures small { (negsuc (2 ^ 94) <ℤ result.1) × (result.1 <ℤ pos (2 ^ 94)) }
 {
     let (first, scale) = lead(n, d, u, len);
+    let (first, scale) = widened(first, scale, len);
     let mut i = 63 - a.leading_zeros();
     let mut m = first.clone();
     let mut e = scale;
     while i > 0 {
         i -= 1;
         // The square is cut before it is multiplied, so that no factor is longer than `len`.
-        let (square, k) = shortened((&m).square(), len);
+        let (square, k) = kept_product(&m, &m, true, len);
         m = square;
         e = e + e + k as i128;
         if (a >> i) % 2 == 1 {
-            let (product, k) = shortened(&m * &first, len);
+            let (product, k) = kept_product(&m, &first, false, len);
             m = product;
             e = e + scale + k as i128;
         }
@@ -135,7 +193,7 @@ fn whole_power<level l>(n: &Natural, d: &Natural, u: i128, a: u64, w: u64) -> (N
     if w >= 64 && room <= WORDS as u64 {
         return power_in_words(n, d, u, a, room as usize);
     }
-    by_squaring(n, d, u, a, w + turns + 3)
+    by_squaring(n, d, u, a, w + turns + 4)
 }
 
 /// `x^a` for a whole `a`.
