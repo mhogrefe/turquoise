@@ -1,0 +1,122 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! The division that leaves out what can't matter, for long numbers: by parts (after T. Mulders, *On Short Multiplications and
+//! Divisions*, 2000; Brent and Zimmermann, *Modern Computer Arithmetic*, §3.4; the cuts and the bound are derived here).
+
+use crate::{add_whole, sub_whole};
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+ghost { from native.List use drop, get_or, length };
+
+/// Below this many limbs, the rows of `limbs_div::div_short_in_place` are faster.
+const SHORT_PARTS_FROM: usize = 200;
+
+/// After a division by the top limbs `d` of a longer divisor, with remainder `r` and quotient `q`, and `top` above `q`: takes
+/// the quotient times the divisor's next limbs `mid` from the remainder, without the limbs that would be below `r`. While the
+/// result is negative, one is taken from the quotient and `d` put back, with 1 for the limbs below it. If the first result is
+/// `true`, the remainder is too large by at most 5; the second is the quotient's new top. `false` is for what doesn't happen.
+#[total]
+fn take_middle(r: &mut [u64], q: &mut [u64], d: &[u64], mid: &[u64], top: u64) -> (bool, u64)
+    requires same { length r.old ≡ length d.now }
+    requires shorter { length mid.now ≤ length q.old }
+    requires fits { 1 ≤ length mid.now → length q.old ≤ length r.old }
+    requires some { 1 ≤ length q.old }
+    requires bit { top ≤ 1 }
+    ensures taken {
+        result.0 ≡ true → specs.Taken (value r.old) (value q.old + 2 ^ (64 * length q.old) * top) (value r.new)
+            (value q.new + 2 ^ (64 * length q.old) * result.1) (value d.now) (value mid.now) (2 ^ (64 * length mid.now))
+    }
+    ensures less {
+        result.0 ≡ true → value q.new + 2 ^ (64 * length q.old) * result.1 ≤ value q.old + 2 ^ (64 * length q.old) * top
+    }
+    ensures r_length { length r.new ≡ length r.old }
+    ensures q_length { length q.new ≡ length q.old }
+{
+    let s = mid.len();
+    if s == 0 {
+        return (true, top);
+    }
+    let p = limbs_product::mul(q, mid);
+    let (_, high) = p.split_at(s);
+    let mut debt: u64 = if sub_whole(r, high) { 1 } else { 0 };
+    if top != 0 {
+        let (_, r_high) = r.split_at_mut(q.len() - s);
+        if sub_whole(r_high, mid) {
+            debt += 1;
+        }
+    }
+    let one: [u64; 1] = [1];
+    let mut t = top;
+    let mut tries: u64 = 4;
+    'fix: while tries > 0 {
+        if debt == 0 {
+            return (true, t);
+        }
+        tries -= 1;
+        if add_whole(r, d) {
+            debt -= 1;
+        }
+        if add_whole(r, &one) {
+            if debt == 0 {
+                return (false, t);
+            }
+            debt -= 1;
+        }
+        if sub_whole(q, &one) {
+            if t == 0 {
+                return (false, t);
+            }
+            t -= 1;
+        }
+    }
+    (debt == 0, t)
+}
+
+/// `limbs_div::div_short_in_place`, with the same contract, for operands of any length: the quotient `⌊a / b⌋` of a dividend
+/// `a = w·β^(n-2) + l` of which only `w` is given, if the first result is `true`.
+///
+/// Of a quotient of `h + t` limbs, the top `h`, about half, come from a division by the top `t + 2` limbs of `b`, and what they
+/// take from `w` by the next `h` limbs of `b` is subtracted (`take_middle`). The low `t` are the quotient of the same kind of
+/// division of what is left, `t + 2` limbs long. What is left out at each step is at most 7 units of `β^(n-2)`, so all of it
+/// together is below `w.len()` units of `β^(n-1)`, and the remainder's top decides as it does for the rows.
+#[total]
+pub fn div_short(w: &mut [u64], b: &[u64]) -> (bool, u64)
+    requires two { 2 ≤ length b.now }
+    requires long { 3 ≤ length w.old }
+    requires top { 2 ^ 63 ≤ get_or b.now (length b.now - 1) 0 }
+    ensures decided {
+        result.0 ≡ true → (l : ℕ) → l < 2 ^ (64 * (length b.now - 2)) → specs.Within
+            (value w.old * 2 ^ (64 * (length b.now - 2)) + l)
+            (value (drop 2 w.new) + 2 ^ (64 * (length w.old - 2)) * result.1) (value b.now)
+    }
+    ensures rest {
+        result.0 ≡ true → (l : ℕ) → l < 2 ^ (64 * (length b.now - 2)) → specs.Rest
+            (value w.old * 2 ^ (64 * (length b.now - 2)) + l)
+            ((value (drop 2 w.new) + 2 ^ (64 * (length w.old - 2)) * result.1) * value b.now)
+            (get_or w.new 1 0) (length w.old) (2 ^ (64 * (length b.now - 1)))
+    }
+    ensures length { length w.new ≡ length w.old }
+{
+    let n = b.len();
+    let len = w.len();
+    if len < SHORT_PARTS_FROM || n < SHORT_PARTS_FROM / 2 {
+        return limbs_div::div_short_in_place(w, b);
+    }
+    let half = (len - 2) / 2;
+    let g = if half < n - 2 { half + 2 } else { n };
+    let (low, d) = b.split_at(n - g);
+    let top = crate::div_mod_in_place(w, d);
+    let (r, q) = w.split_at_mut(g);
+    let h = q.len();
+    let s = if h < n - g { h } else { n - g };
+    let (_, mid) = low.split_at(n - g - s);
+    let (fine, top) = take_middle(r, q, d, mid, top);
+    if !fine {
+        return (false, top);
+    }
+    let (decided, more) = div_short(r, b);
+    let one: [u64; 1] = [more];
+    let carry = add_whole(q, &one);
+    (decided && r[1] > len as u64, if carry { top.wrapping_add(1) } else { top })
+}
