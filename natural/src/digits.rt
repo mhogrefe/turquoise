@@ -20,17 +20,34 @@ ghost { from native.List use get_or };
 
 use crate::Natural;
 use crate::groups::{groups_of, GROUP};
+use crate::power::Power;
 
 /// Below this many limbs, a number is converted to digits by repeated division by `P` alone.
 const TO_DIGITS_DC_THRESHOLD: u64 = 20;
 
-/// At this level and below, `2 ^ k` divisions by `P` convert a padded part; or, for 10^19, one product and no division.
+/// At most this many divisions by `P` convert a padded part; or, for 10^19, one product and no division.
 #[total]
 #[inline]
-fn base_level(p: u64) -> u64
-    ensures { result ≤ 5 }
+fn base_groups(p: u64) -> u64
+    ensures positive { 1 ≤ result }
+    ensures most { result ≤ 32 }
 {
-    if p == GROUP { 5 } else { 3 }
+    if p == GROUP { 32 } else { 8 }
+}
+
+/// `groups` halved, rounding up, until it is at most `most`: so that doubling it reaches `groups`.
+#[total]
+fn fitted(groups: u64, most: u64) -> u64
+    requires positive { 1 ≤ most }
+    ensures positive { 1 ≤ groups → 1 ≤ result }
+    ensures most { result ≤ most }
+    ensures less { result ≤ groups }
+{
+    let mut g = groups;
+    while g > most {
+        g -= g / 2;
+    }
+    g
 }
 
 /// Numbers with fewer limbs than this go to the base case.
@@ -177,38 +194,41 @@ fn push_digits_unpadded_basecase(out: &mut Vec<u64>, n: Natural, b: u64, e: u64,
     }
 }
 
-/// Appends exactly `e · 2 ^ k` digits of `n < b ^ (e · 2 ^ k)`: the remainder and the quotient by
+/// Appends exactly `step · 2 ^ k` digits of `n < b ^ (step · 2 ^ k)`, for `step = e g`: the remainder and the quotient by
 /// `T[k − 1]`, each at level `k − 1`.
 #[total]
-fn push_digits_padded(out: &mut Vec<u64>, n: Natural, k: u64, table: &[Natural], b: u64, e: u64, p: u64)
+fn push_digits_padded(out: &mut Vec<u64>, n: Natural, k: u64, table: &[Power], step: u64, g: u64, b: u64, e: u64, p: u64)
     requires base { 2 ≤ b }
     requires power { p ≡ b ^ e }
+    requires step_is { step ≡ e * g }
     requires levels { k ≤ length table.now }
-    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (e * 2 ^ i) }
-    requires fits { n < b ^ (e * 2 ^ k) }
+    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (step * 2 ^ i) }
+    requires fits { n < b ^ (step * 2 ^ k) }
     requires digits { all_below b out.old }
-    ensures length { length out.new ≡ length out.old + e * 2 ^ k }
+    ensures length { length out.new ≡ length out.old + step * 2 ^ k }
     ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * n }
     ensures digits { all_below b out.new }
 {
-    if k <= base_level(p) {
-        push_digits_basecase(out, n, 1 << k, b, e, p);
+    if k == 0 {
+        push_digits_basecase(out, n, g, b, e, p);
     } else {
-        let (q, r) = n.div_rem_ref(&table[(k - 1) as usize]);
-        push_digits_padded(out, r, k - 1, table, b, e, p);
-        push_digits_padded(out, q, k - 1, table, b, e, p);
+        let (q, r) = table[(k - 1) as usize].split(n);
+        push_digits_padded(out, r, k - 1, table, step, g, b, e, p);
+        push_digits_padded(out, q, k - 1, table, step, g, b, e, p);
     }
 }
 
 /// Appends the digits of `n`: the remainder by `T[k − 1]` padded, then the quotient's, at the same
 /// level again while the quotient isn't below `T[k − 1]`, so that what the base case gets is short.
 #[total]
-fn push_digits_unpadded(out: &mut Vec<u64>, n: Natural, k: u64, table: &[Natural], b: u64, e: u64, p: u64)
+fn push_digits_unpadded(out: &mut Vec<u64>, n: Natural, k: u64, table: &[Power], step: u64, g: u64, b: u64, e: u64, p: u64)
     requires base { 2 ≤ b }
-    requires positive { 1 ≤ e }
+    requires positive { 1 ≤ step }
+    requires groups { 1 ≤ e }
     requires power { p ≡ b ^ e }
+    requires step_is { step ≡ e * g }
     requires levels { k ≤ length table.now }
-    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (e * 2 ^ i) }
+    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (step * 2 ^ i) }
     requires digits { all_below b out.old }
     ensures value { digits_value b out.new ≡ digits_value b out.old + b ^ length out.old * n }
     ensures digits { all_below b out.new }
@@ -217,27 +237,33 @@ fn push_digits_unpadded(out: &mut Vec<u64>, n: Natural, k: u64, table: &[Natural
         push_digits_unpadded_basecase(out, n, b, e, p);
     } else if n.limb_count() < base_limbs(p) {
         push_digits_unpadded_basecase(out, n, b, e, p);
-    } else if n < table[(k - 1) as usize] {
-        push_digits_unpadded(out, n, k - 1, table, b, e, p);
     } else {
-        let (q, r) = n.div_rem_ref(&table[(k - 1) as usize]);
-        push_digits_padded(out, r, k - 1, table, b, e, p);
-        push_digits_unpadded(out, q, k, table, b, e, p);
+        let (q, r) = table[(k - 1) as usize].split(n);
+        if q == Natural::Small(0) {
+            // `n` is below `T[k − 1]`, and `r` is `n`.
+            push_digits_unpadded(out, r, k - 1, table, step, g, b, e, p);
+        } else {
+            push_digits_padded(out, r, k - 1, table, step, g, b, e, p);
+            push_digits_unpadded(out, q, k, table, step, g, b, e, p);
+        }
     }
 }
 
-/// `T[i] = p ^ (2 ^ i)` while `T[i]` has at most about half the `size` limbs.
+/// `T[i] = (p ^ g) ^ (2 ^ i)` while `T[i]` has less than half as many groups as `groups`, and one more.
 #[total]
-fn power_table(size: u64, b: u64, e: u64, p: u64) -> Vec<Natural>
+fn power_table(groups: u64, step: u64, g: u64, b: u64, e: u64, p: u64) -> Vec<Power>
     requires power { p ≡ b ^ e }
+    requires step_is { step ≡ e * g }
+    requires positive { 1 ≤ g }
+    requires most { g ≤ 64 }
     ensures some { 1 ≤ length result }
-    ensures table { (i : ℕ) → i < length result → get_or result i 0 ≡ b ^ (e * 2 ^ i) }
+    ensures table { (i : ℕ) → i < length result → get_or result i 0 ≡ b ^ (step * 2 ^ i) }
 {
     let mut table = Vec::new();
-    let mut t = Natural::Small(p);
-    let mut span: u64 = 1;
-    while span <= size / 4 {
-        let next = (&t).square();
+    let mut t = Power::of(p, g);
+    let mut span: u64 = g;
+    while span < groups / 2 {
+        let next = t.square();
         table.push(t);
         t = next;
         span *= 2;
@@ -289,31 +315,32 @@ fn from_digits_basecase(ds: &[u64], b: u64, e: u64, p: u64) -> Natural
     Natural::from_owned_limbs_asc(acc)
 }
 
-/// The number with digits `ds`: below the threshold by Horner's rule, else the low
-/// `counts[k − 1] = e · 2 ^ (k − 1)` digits and the rest at level `k − 1`, joined by `T[k − 1]`.
+/// The number with digits `ds`: up to `step` of them by Horner's rule, else the low
+/// `m = counts[k − 1] = step · 2 ^ (k − 1)` digits and the rest at level `k − 1`, joined by
+/// `T[k − 1] = b ^ m`.
 #[total]
-fn from_digits_rec(ds: &[u64], k: u64, table: &[Natural], counts: &[u64], b: u64, e: u64, p: u64) -> Natural
+fn from_digits_rec(ds: &[u64], k: u64, table: &[Power], counts: &[u64], step: u64, b: u64, e: u64, p: u64) -> Natural
     requires base { 2 ≤ b }
     requires positive { 1 ≤ e }
     requires power { p ≡ b ^ e }
     requires levels { k ≤ length table.now }
     requires counted { k ≤ length counts.now }
-    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (e * 2 ^ i) }
-    requires counts { (i : ℕ) → i < length counts.now → get_or counts.now i 0 ≡ e * 2 ^ i }
+    requires table { (i : ℕ) → i < length table.now → get_or table.now i 0 ≡ b ^ (step * 2 ^ i) }
+    requires counts { (i : ℕ) → i < length counts.now → get_or counts.now i 0 ≡ step * 2 ^ i }
     requires digits { all_below b ds.now }
     ensures { result ≡ digits_value b ds.now }
 {
-    if k == 0 || ds.len() as u64 / e <= FROM_DIGITS_DC_THRESHOLD {
+    if k == 0 || ds.len() as u64 <= step {
         return from_digits_basecase(ds, b, e, p);
     }
     let m = counts[(k - 1) as usize];
     if ds.len() as u64 <= m {
-        return from_digits_rec(ds, k - 1, table, counts, b, e, p);
+        return from_digits_rec(ds, k - 1, table, counts, step, b, e, p);
     }
     let (low, high) = ds.split_at(m as usize);
-    let lo = from_digits_rec(low, k - 1, table, counts, b, e, p);
-    let hi = from_digits_rec(high, k - 1, table, counts, b, e, p);
-    &hi * &table[(k - 1) as usize] + lo
+    let lo = from_digits_rec(low, k - 1, table, counts, step, b, e, p);
+    let hi = from_digits_rec(high, k - 1, table, counts, step, b, e, p);
+    table[(k - 1) as usize].times(&hi) + lo
 }
 
 impl Natural {
@@ -328,11 +355,15 @@ impl Natural {
         // Room for 9/8 as many groups of `e` digits as there are limbs; more, if need be, is grown.
         let groups = (size as usize).saturating_add(size as usize / 8).saturating_add(2);
         let mut out = Vec::with_capacity(groups.saturating_mul(e as usize));
-        if size < TO_DIGITS_DC_THRESHOLD || size < base_limbs(p) {
+        if size < TO_DIGITS_DC_THRESHOLD || size < base_limbs(p) || e > 64 {
             push_digits_unpadded_basecase(&mut out, self.clone(), b, e, p);
         } else {
-            let table = power_table(size, b, e, p);
-            push_digits_unpadded(&mut out, self.clone(), table.len() as u64, &table, b, e, p);
+            // A number of `size` limbs has at most 1/63 more groups of 19 digits.
+            let all = size.saturating_add(size / 63).saturating_add(1);
+            let g = fitted(all, base_groups(p));
+            let step = e * g;
+            let table = power_table(all, step, g, b, e, p);
+            push_digits_unpadded(&mut out, self.clone(), table.len() as u64, &table, step, g, b, e, p);
         }
         while out.len() > 0 && out[out.len() - 1] == 0 {
             out.pop();
@@ -362,10 +393,14 @@ impl Natural {
         }
         let mut table = Vec::new();
         let mut counts = Vec::new();
-        let mut t = Natural::Small(p);
-        let mut span = e;
+        // The groups of a shortest part, between half the threshold and all of it, so that doubling reaches `len`: then every
+        // product is of two numbers of about one size, and no power is longer than half the number.
+        let g = fitted(len / e, FROM_DIGITS_DC_THRESHOLD);
+        let step = e * g;
+        let mut t = Power::of(p, g);
+        let mut span = step;
         while span < len / 2 {
-            let next = (&t).square();
+            let next = t.square();
             table.push(t);
             counts.push(span);
             t = next;
@@ -373,7 +408,7 @@ impl Natural {
         }
         table.push(t);
         counts.push(span);
-        Some(from_digits_rec(ds, table.len() as u64, &table, &counts, b, e, p))
+        Some(from_digits_rec(ds, table.len() as u64, &table, &counts, step, b, e, p))
     }
 }
 
