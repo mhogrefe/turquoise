@@ -3039,3 +3039,9 @@ the Toom-3 notes:
   carry where nothing has been yet, made the loop as light as the full product's. Round lengths alone, in the old loop, made it slower.
 - **Let a contract keep a "multiple of the top" that is really 0.** `mul_columns` states its columns modulo their length; one lemma
   (`no-more`, `limbs/product/proofs/High.antt`) then shows from the sizes of the operands that nothing is above. The loop needn't.
+- **A sticky bit survives an exact sum, if the other number is even.** The floor of `n / d`, made odd if the division is inexact, can be added
+  to an even number, or taken from one: the result is the floor of the exact sum, made odd if that is no integer
+  (`floor-sum`, `floor-more`, `floor-less`, `float/lemmas/SumGrid.antt`). So a sum with a rational number needs one quotient and one rounding,
+  with no common denominator and nothing to try again. The proof is three cases of parity, each closed by `omega`.
+- **State a result of parts for every scale.** `grid_parts` says what it rounds "times `2^v`, for every `v`", so `Float` adds its exponent as an
+  `i128` and `BigExponentFloat` as an `Integer`, from one proof.

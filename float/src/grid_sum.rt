@@ -1,0 +1,99 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `±m · 2^u ± n / d` without the product `m · d`: `n / d` is divided out on a grid `2^(−g)` on which `m · 2^u` is a multiple of
+//! `2^64`. The quotient's floor `q`, made odd if anything is left over, stands for `n / d`: added to an even number, or taken
+//! from one, or an even number from it, it gives the floor of the exact sum, made odd if that isn't an integer. So one
+//! rounding with a sticky bit rounds the exact sum, whatever cancels, if enough bits are left.
+
+use core::cmp::Ordering;
+
+use base::rounding::RoundingMode;
+use float_core::CoreFloat;
+use natural::Natural;
+
+ghost { from Rattle.float_core.specs.Lift use RoundsNum };
+ghost { use Rattle.float_core.specs.Value as Big };
+ghost { from Rattle.float_core.specs.Value use pow2, signed };
+ghost { from Rattle.rational.specs.Value use signed_fraction };
+ghost { from RattleIntegers.Integer use negsuc, pos, ◌+ℤ◌, ◌<ℤ◌ };
+ghost { from native.Rat use nat, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌ };
+ghost { from reals.Dedekind use ℝ };
+ghost { from reals.Dedekind.RealField use ℝ_field };
+ghost { from reals.Field.CompleteField use rat };
+ghost { from std.Bool use Bool };
+
+/// `x · 2^64 + y`, or if `!same` the distance of the two, for `y = top · 2^64 + guard`: whether `x · 2^64` is no less than `y`
+/// (`true` if `same`), and the limbs of the result above the lowest, and the lowest.
+#[total]
+fn merge(x: Natural, top: Natural, guard: u64, same: bool) -> (bool, Natural, u64)
+    ensures sum { same ≡ true → (result.0 ≡ true) × (result.1 * 2 ^ 64 + result.2 ≡ x * 2 ^ 64 + (top * 2 ^ 64 + guard)) }
+    ensures more { same ≡ false → result.0 ≡ true → result.1 * 2 ^ 64 + result.2 + (top * 2 ^ 64 + guard) ≡ x * 2 ^ 64 }
+    ensures less { same ≡ false → result.0 ≡ false → result.1 * 2 ^ 64 + result.2 + x * 2 ^ 64 ≡ top * 2 ^ 64 + guard }
+{
+    if same {
+        return (true, x + top, guard);
+    }
+    if x > top {
+        if guard == 0 {
+            return (true, x - top, 0);
+        }
+        return (true, x - top - Natural::Small(1), 0u64.wrapping_sub(guard));
+    }
+    (false, top - x, guard)
+}
+
+/// The longest `m` that is taken with twice the bits of the result. Beyond it, the product `m · d` is cheaper than so long a quotient.
+const LONG_TERM: u128 = 1 << 15;
+
+/// `±m · 2^u ± n / d`, for positive `m`, `n` and `d`, rounded to `prec` bits by `rm`: sign, exponent, significand, and how the
+/// result compares. The same times any `2^v` has the exponent greater by `v`. `None` in `Exact`, for an `m` too much longer than
+/// `prec`, for an `n / d` below the grid, and if too many bits cancel.
+pub fn grid_parts<level l>(s: bool, m: &Natural, u: i128, t: bool, n: &Natural, d: &Natural, prec: u64, rm: RoundingMode) -> Option<(bool, i128, Natural, Ordering)>
+    where l >= 1, logic l
+    requires prec_pos { (1 ≤ prec) × (prec < 2 ^ 57) }
+    requires num_pos { 0 < n.now }
+    requires den_pos { 0 < d.now }
+    ensures rounds {
+        (v : ℤ) (r : _) → result ≡ Some r
+            → RoundsNum {R = ℝ} prec rm (rat ((signed s (nat m.now *ℚ pow2 u) +ℚ signed_fraction t n.now d.now) *ℚ pow2 v))
+                (Big.finite r.0 (r.1 +ℤ v) prec r.2) r.3
+    }
+    ensures shape { (r : _) → result ≡ Some r → Big.Aligned prec r.2 × (negsuc (2 ^ 72) <ℤ r.1) × (r.1 <ℤ pos (2 ^ 72)) }
+    panics_only_if { ⊥ }
+    total_if { ⊤ }
+{
+    if let RoundingMode::Exact = rm {
+        return None;
+    }
+    let w = m.significant_bits();
+    let bn = n.significant_bits();
+    let bd = d.significant_bits();
+    let most = if w <= LONG_TERM { 2 * prec as u128 } else { prec as u128 };
+    if w > most + 128 || bn >= 1 << 57 || bd >= 1 << 57 || u < -(1 << 60) || u > 1 << 60 {
+        return None;
+    }
+    let pad = (64 - bd % 64) % 64;
+    let lift = if u < 64 { (64 - u) as u128 } else { 1 };
+    let z = (lift + pad + 63) / 64;
+    let g = 64 * z - pad;
+    if bn + 64 * z <= bd + pad {
+        return None;
+    }
+    let (q, guard) = if pad == 0 {
+        CoreFloat::quotient_parts(n, d, z as usize)
+    } else {
+        CoreFloat::quotient_parts(n, &(d << pad), z as usize)
+    };
+    let shift = (u + g as i128 - 64) as u128;
+    let (first, top, guard) = merge(m << shift, q, guard, s == t);
+    let length = top.significant_bits();
+    if length == 0 || length + 62 < prec as u128 {
+        return None;
+    }
+    let sign = if first { s } else { t };
+    let (bits, c, carry, o) = CoreFloat::integer_parts_sticky(sign, top, guard, prec, rm);
+    let low = bits as i128 - g as i128;
+    let e = if carry { low + 1 } else { low };
+    Some((sign, e, c, o))
+}

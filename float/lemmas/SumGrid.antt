@@ -1,0 +1,140 @@
+-- Copyright 2027 Mikhail Hogrefe
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A sum with a fraction by its quotient on a grid (`src/grid_sum.rt`): the quotient's floor, made odd if anything is left
+-- over, can be added to an even number, or taken from one, or an even number from it, and is then the same for the sum.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ, negative_part, pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌<ℤ◌
+from RattleIntegers.Proofs.Integer use negative_part-neg, positive_part-neg
+from Rattle.float_core.specs.Lemmas.Convert use sf-signed
+from Rattle.float_core.specs.Lemmas.Dyadic use frac-eq, nat-pow2
+from Rattle.float_core.specs.Value use pow2, signed
+from Rattle.float.specs.Lemmas.SumCode use near-down-value, sum-less, sum-more, sum-same
+from Rattle.rational.specs.Value use signed_fraction
+from native.Rat use nat, ℚ, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌//◌
+from native.Bits use two-pow-pos
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Nat use add-mul, div-add-mod', mod-lt, mul-add, mul-pos, mul_assoc, mul_comm, mul_left_comm, pow-add
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A floor with its sticky bit in the lowest place.
+abbrev pub stuck : ℕ → ℕ → ℕ
+stuck q r = q + cond (not (eqb r 0) && eqb (q % 2) 0) 1 0
+
+stuck-whole : (q r : ℕ) → r ≡ 0 → stuck q r ≡ q
+stuck-whole q r z = ap (λ b. q + cond (not b && eqb (q % 2) 0) 1 0) ((eqb-eq-true_iff r 0).1 z) ∙ omega
+
+stuck-even : (q r : ℕ) → r ≢ 0 → q % 2 ≡ 0 → stuck q r ≡ q + 1
+stuck-even q r z e = ap₂ (λ b c. q + cond (not b && c) 1 0) ((eqb-eq-false_iff r 0).1 z) ((eqb-eq-true_iff (q % 2) 0).1 e)
+
+stuck-odd : (q r : ℕ) → r ≢ 0 → q % 2 ≡ 1 → stuck q r ≡ q
+stuck-odd q r z e =
+    ap₂ (λ b c. q + cond (not b && c) 1 0) ((eqb-eq-false_iff r 0).1 z) ((eqb-eq-false_iff (q % 2) 0).1 (λ h. absurd (omega (h, e)))) ∙ omega
+
+zero-or : (r : ℕ) → (r ≡ 0) ⊎ (r ≢ 0)
+zero-or r =
+    let c : (r ≡ 0) ⊎ (1 ≤ r) = omega in
+    elim c [ inl z ↦ inl z | inr p ↦ inr (λ z. absurd (omega (z, p))) ]
+
+parity : (q : ℕ) → (q % 2 ≡ 0) ⊎ (q % 2 ≡ 1)
+parity q = omega
+
+-- A number `V` is the floor of `N / D` with its sticky bit.
+abbrev pub Floor : (V N D : ℕ) → Type 0
+Floor V N D = (q : ℕ) × (q * D ≤ N) × (N < (q + 1) * D) × (V ≡ stuck q (N - q * D))
+
+floor-of : (V N D q r : ℕ) → N ≡ q * D + r → r < D → V ≡ stuck q r → Floor V N D
+floor-of V N D q r e l s =
+    (q, omega e, omega (e, l, add-mul q 1 D), s ∙ ap (stuck q) (omega e))
+
+pub floor-sum : (X Q A D : ℕ) → 0 < D → Q ≡ stuck (A / D) (A % D) → Floor (X * 2 ^ 64 + Q) (X * 2 ^ 64 * D + A) D
+floor-sum X Q A D dp qe =
+    let q = A / D in
+    let r = A % D in
+    let Y = X * 2 ^ 64 in
+    let dm : q * D + r ≡ A = div-add-mod' A D in
+    let even : (Y + q) % 2 ≡ q % 2 = omega in
+    floor-of (Y + Q) _ D (Y + q) r (omega (dm, add-mul Y q D)) (mod-lt A {m = D} dp)
+      (ap (λ t. Y + t) qe ∙ ap (λ b. Y + (q + cond (not (eqb r 0) && eqb b 0) 1 0)) (sym even) ∙ omega)
+
+pub floor-more : (X Q A D V : ℕ) → 0 < D → Q ≡ stuck (A / D) (A % D) → V + Q ≡ X * 2 ^ 64
+    → (A ≤ X * 2 ^ 64 * D) × Floor V (X * 2 ^ 64 * D - A) D
+floor-more X Q A D V dp qe ve =
+    let q = A / D in
+    let r = A % D in
+    let Y = X * 2 ^ 64 in
+    let dm : q * D + r ≡ A = div-add-mod' A D in
+    let rl : r < D = mod-lt A {m = D} dp in
+    elim (zero-or r) [
+      inl z ↦
+        let e : Q ≡ q = qe ∙ stuck-whole q r z in
+        let yd : Y * D ≡ V * D + q * D = ap (λ t. t * D) (sym ve ∙ ap (λ t. V + t) e) ∙ add-mul V q D in
+        (omega (yd, dm, z), floor-of V _ D V 0 (omega (yd, dm, z)) dp (sym (stuck-whole V 0 refl)))
+    | inr nz ↦ elim (parity q) [
+        inl even ↦
+          let e : Q ≡ q + 1 = qe ∙ stuck-even q r nz even in
+          let yd : Y * D ≡ V * D + q * D + D = ap (λ t. t * D) {x = Y} {y = V + q + 1} (omega (ve, e)) ∙ add-mul (V + q) 1 D ∙ omega (add-mul V q D) in
+          (omega (yd, dm, rl), floor-of V _ D V (D - r) (omega (yd, dm, rl)) (omega (rl, nz)) (sym (stuck-odd V (D - r) (λ h. absurd (omega (h, rl))) (omega (ve, e, even)))))
+      | inr odd ↦
+          let e : Q ≡ q = qe ∙ stuck-odd q r nz odd in
+          let v1 : V ≡ (V - 1) + 1 = omega (ve, e, odd) in
+          let yd : Y * D ≡ (V - 1) * D + q * D + D = ap (λ t. t * D) {x = Y} {y = V - 1 + q + 1} (omega (ve, e, v1)) ∙ add-mul (V - 1 + q) 1 D ∙ omega (add-mul (V - 1) q D) in
+          (omega (yd, dm, rl), floor-of V _ D (V - 1) (D - r) (omega (yd, dm, rl)) (omega (rl, nz)) (v1 ∙ sym (stuck-even (V - 1) (D - r) (λ h. absurd (omega (h, rl))) (omega (ve, e, odd)))))
+      ]
+    ]
+
+pub floor-less : (X Q A D V : ℕ) → 0 < D → Q ≡ stuck (A / D) (A % D) → V + X * 2 ^ 64 ≡ Q
+    → (X * 2 ^ 64 * D ≤ A) × Floor V (A - X * 2 ^ 64 * D) D
+floor-less X Q A D V dp qe ve =
+    let q = A / D in
+    let r = A % D in
+    let Y = X * 2 ^ 64 in
+    let dm : q * D + r ≡ A = div-add-mod' A D in
+    let rl : r < D = mod-lt A {m = D} dp in
+    let whole : (V0 : ℕ) → V0 + Y ≡ q → V ≡ stuck V0 r → (Y * D ≤ A) × Floor V (A - Y * D) D =
+        λ V0 e s.
+          let yd : q * D ≡ V0 * D + Y * D = ap (λ t. t * D) (sym e) ∙ add-mul V0 Y D in
+          (omega (yd, dm), floor-of V _ D V0 r (omega (yd, dm)) rl s) in
+    elim (zero-or r) [
+      inl z ↦ whole V (ve ∙ qe ∙ stuck-whole q r z) (sym (stuck-whole V r z))
+    | inr nz ↦ elim (parity q) [
+        inl even ↦
+          let e : V + Y ≡ q + 1 = ve ∙ qe ∙ stuck-even q r nz even in
+          let v1 : V ≡ (V - 1) + 1 = omega (e, even) in
+          whole (V - 1) (omega (e, v1)) (v1 ∙ sym (stuck-even (V - 1) r nz (omega (e, even, v1))))
+      | inr odd ↦
+          let e : V + Y ≡ q = ve ∙ qe ∙ stuck-odd q r nz odd in
+          whole V e (sym (stuck-odd V r nz (omega (e, odd))))
+      ]
+    ]
+
+-- The numbers on the grid: `Y / 2^g = m 2^u`, and `A / D = n / d · 2^g`.
+pub on-grid : (s t : Bool) (u v : ℤ) (m n d g pad z j X : ℕ) → 0 < d → 1 ≤ g → g + pad ≡ 64 * z → pos j ≡ u +ℤ pos g → X ≡ m * 2 ^ (j - 64) → 64 ≤ j
+    → (signed_fraction s (X * 2 ^ 64 * (d * 2 ^ pad)) (d * 2 ^ pad) +ℚ signed_fraction t (n * 2 ^ (64 * z)) (d * 2 ^ pad)) *ℚ pow2 (neg_ℤ (pos g) +ℤ v)
+      ≡ (signed s (nat m *ℚ pow2 u) +ℚ signed_fraction t n d) *ℚ pow2 v
+on-grid s t u v m n d g pad z j X dp g1 ge je xe j64 =
+    let P = 2 ^ pad in
+    let D = d * P in
+    let Y = X * 2 ^ 64 in
+    let k = neg_ℤ (pos g) in
+    let pk : positive_part k ≡ 0 = positive_part-neg (pos g) in
+    let nk : negative_part k ≡ g = negative_part-neg (pos g) in
+    let ye : Y ≡ m * 2 ^ j =
+        ap (λ x. x * 2 ^ 64) xe ∙ mul_assoc m (2 ^ (j - 64)) (2 ^ 64) ∙ ap (λ t. m * t) (sym (pow-add 2 (j - 64) 64) ∙ ap (λ i. 2 ^ i) {x = j - 64 + 64} {y = j} (omega j64)) in
+    let ae : n * 2 ^ (64 * z) ≡ n * P * 2 ^ positive_part (neg_ℤ k) =
+        ap (λ i. n * 2 ^ i) {x = 64 * z} {y = pad + g} (omega ge) ∙ ap (λ t. n * t) (pow-add 2 pad g) ∙ sym (mul_assoc n P (2 ^ g))
+          ∙ ap (λ i. n * P * 2 ^ i) {x = g} {y = positive_part (neg_ℤ k)} (let w : g ≡ positive_part (neg_ℤ k) = grind in w) in
+    let left : nat Y *ℚ pow2 k ≡ nat m *ℚ pow2 u =
+        nat-pow2 Y k ∙ frac-eq _ _ _ _ (two-pow-pos (negative_part k)) (two-pow-pos (negative_part u))
+          ( ap₂ (λ y i. y * 2 ^ i * 2 ^ negative_part u) ye pk ∙ ap (λ w. w * 2 ^ negative_part u) {x = m * 2 ^ j * 2 ^ 0} {y = m * 2 ^ j} omega
+              ∙ mul_assoc m (2 ^ j) (2 ^ negative_part u)
+              ∙ ap (λ w. m * w) (sym (pow-add 2 j (negative_part u)) ∙ ap (λ i. 2 ^ i) {x = j + negative_part u} {y = positive_part u + negative_part k} (let w : j + negative_part u ≡ positive_part u + negative_part k = grind (je, nk) in w) ∙ pow-add 2 (positive_part u) (negative_part k))
+              ∙ sym (mul_assoc m (2 ^ positive_part u) (2 ^ negative_part k)) )
+          ∙ sym (nat-pow2 m u) in
+    let right : signed_fraction t (n * P) D ≡ signed_fraction t n d =
+        sf-signed t (n * P) D ∙ ap (signed t) (frac-eq (n * P) D n d (mul-pos {m = d} {n = P} dp (two-pow-pos pad)) dp (mul_assoc n P d ∙ ap (λ w. n * w) (mul_comm P d))) ∙ sym (sf-signed t n d) in
+    near-down-value s t k v Y (n * P) D (Y * D) (n * 2 ^ (64 * z)) (mul-pos {m = d} {n = P} dp (two-pow-pos pad)) (let w : k <ℤ pos 0 = grind (g1) in w) refl ae
+      ∙ ap₂ (λ a b. (signed s a +ℚ b) *ℚ pow2 v) left right
