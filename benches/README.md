@@ -15,7 +15,7 @@ The other folders hold older benchmarks of single functions, mostly to compare a
 ## How it is measured
 
 - All programs draw the same random operands from the same generator. Each result is hashed, and the hashes of Turquoise, GMP
-  and MPFR have to be equal (`generate/check.py`). `BigExponentFloat.one` is the exception: its precision is 1.
+  and MPFR have to be equal (`generate/check.py`), for the operations whose results the GMP and MPFR program hashes. `BigExponentFloat.one` is the exception: its precision is 1.
 - Operands of floats have the precision of the result, unless the operation says otherwise. The size of a number is that of
   each operand, and of numerator and denominator. There are 16 operands up to 1,024 bits, 4 up to 16,384, and 2 above.
 - A processor can learn the branches of 16 operands. With `LIMBS=4096` in the environment, all programs take as many operands
@@ -34,8 +34,27 @@ Machine: Intel Xeon Platinum 8481C at 2.70 GHz, one core of a virtual machine, U
 Ubuntu's packages. That GMP has assembly for any x86-64 processor, and none for this one in particular: it uses no `mulx` or `adcx`. A
 build of the same version that picks its code at run time (conda-forge's) was slower here (2027-01-02): products of 1,024 to 65,536 bits
 took 1.17 to 1.19 times as long, modular powers 1.31, sines 1.16 to 1.21, and divisions of 1,024 and 4,096 bits the same. A GMP configured
-for this processor was not measured, and may be faster than either. Turquoise is built with `-O3`. Its transform
+and compiled for this processor is faster, and is compared below. Turquoise is built with `-O3`. Its transform
 and its products use AVX2, `mulx` and carry chains written in assembly, and integer sums and differences from 4 limbs up use the carry chains.
+
+## Against a GMP built for this processor
+
+The tables are against Ubuntu's GMP. GMP 6.3.0 compiled on this machine (its `configure` chose `alderlake`, with `mulx` and `adcx`; all its
+own tests passed), under the same MPFR package, was measured on 2027-01-02 for the same 3,359 pairs of operation and size. Time of Turquoise
+over that of GMP or MPFR, geometric means, and the share of the pairs in which Turquoise is faster:
+
+| | Ubuntu's GMP | GMP for this processor |
+|---|---|---|
+| all | 0.70, 72% | 0.74, 65% |
+| `Float`, 1,024 bits | 0.67, 79% | 0.70, 75% |
+| `Float`, 4,096 bits | 0.65, 82% | 0.73, 73% |
+| `Float`, 65,536 bits | 0.72, 77% | 0.85, 58% |
+| `Natural`, 1,024 bits | 1.00, 48% | 1.03, 43% |
+| `Natural`, 4,096 bits | 0.82, 67% | 0.99, 36% |
+| `Natural`, 65,536 bits | 0.68, 57% | 0.88, 45% |
+| `Natural`, 2^20 bits | 0.77, 75% | 0.94, 49% |
+
+Ratios above 1 mean that Turquoise is slower. MPFR itself was not recompiled, and a build of it for this processor is not measured.
 
 ## Running it
 
