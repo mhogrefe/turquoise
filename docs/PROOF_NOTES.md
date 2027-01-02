@@ -3045,3 +3045,4 @@ the Toom-3 notes:
   with no common denominator and nothing to try again. The proof is three cases of parity, each closed by `omega`.
 - **State a result of parts for every scale.** `grid_parts` says what it rounds "times `2^v`, for every `v`", so `Float` adds its exponent as an
   `i128` and `BigExponentFloat` as an `Integer`, from one proof.
+- **A floor follows from a root with one more bit.** `root_split` gives `Q² ≤ 4M < (Q + 1)²` with `Q = 2q + g`, whatever `g` is, and that is enough for `q² ≤ M < (q + 1)²` (`limbs/sqrt/proofs/Floor.antt`, `from-split`). Write the exponents of all the shifts as one equation between sums (`z + 128 k = 2e + 64 l + z % 2`), prove it by `omega`, and cancel the common power once.
