@@ -18,6 +18,10 @@ The other folders hold older benchmarks of single functions, mostly to compare a
   and MPFR have to be equal (`generate/check.py`). `BigExponentFloat.one` is the exception: its precision is 1.
 - Operands of floats have the precision of the result, unless the operation says otherwise. The size of a number is that of
   each operand, and of numerator and denominator. There are 16 operands up to 1,024 bits, 4 up to 16,384, and 2 above.
+- A processor can learn the branches of 16 operands. With `LIMBS=4096` in the environment, all programs take as many operands
+  as make up that many limbs each, 2,048 at 64 bits. On 28 common operations the times then rise for both sides, by up to half for
+  divisions and GCDs, and the ratios to GMP and MPFR are as good or slightly better: 2027-01-02, geometric means with few and
+  with many operands 0.93 and 0.91 at 64 bits, 1.28 and 1.26 at 128, 1.12 and 1.10 at 256, 1.08 and 1.04 at 1,024, and 1.01 and 0.96 at 4,096.
 - A time is per call, with the result made and freed. It is the best of three passes, in which the libraries take turns size by
   size; a pass takes the best of three samples of at least 1 ms. The spread is how much longer the median pass took.
 - GMP and MPFR write into variables that are kept from call to call, as their users do. Turquoise returns a new value, so for

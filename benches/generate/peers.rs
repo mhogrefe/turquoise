@@ -212,7 +212,9 @@ fn main() {
         let s: u64 = a.parse().unwrap();
         let w = s + 64;
         let mut o = Out { r: mpfr(s), s: mpfr(s), rh: mpfr(s / 2), t0: mpfr(s), tp: mpfr(s), t1: mpfr(w), t2: mpfr(w), t3: mpfr(w), rz: mpz(), sz: mpz(), rq: mpq(), buf: vec![0; s as usize + 64], exp: 0, l0: vec![0; s as usize / 16 + 8], l1: vec![0; s as usize / 16 + 8] };
-        let p = pool(s, if s <= 1024 { 16 } else if s <= 16384 { 4 } else { 2 }, false, &mut o);
+        let few = if s <= 1024 { 16 } else if s <= 16384 { 4 } else { 2 };
+        let many = std::env::var("LIMBS").map_or(0, |t| t.parse::<usize>().unwrap()) / (s as usize / 64 + 1);
+        let p = pool(s, few.max(many), false, &mut o);
         run(&l, &p, &mut o);
     }
 }

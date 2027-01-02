@@ -349,7 +349,9 @@ pub struct Plan<'a> {
 
 /// How many operands of `s` bits to take.
 pub fn count_of(s: u64) -> usize {
-    if s <= 1024 { 16 } else if s <= 16384 { 4 } else { 2 }
+    let few = if s <= 1024 { 16 } else if s <= 16384 { 4 } else { 2 };
+    let many = match std::env::var("LIMBS") { Ok(t) => t.parse::<usize>().unwrap(), Err(_) => 0 } / (s as usize / 64 + 1);
+    if many > few { many } else { few }
 }
 
 /// Reads `SAMPLE_NS SAMPLES ONLY SIZE...` from the command line and hands each size's operands to `run`. `-` for `ONLY` is everything.
