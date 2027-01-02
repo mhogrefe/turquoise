@@ -1,0 +1,103 @@
+// Copyright 2027 Mikhail Hogrefe
+// SPDX-License-Identifier: Apache-2.0
+
+//! `xs u ± ys v` for `u + v < 2^64`: by `limbs_asm::mul2_add` and `mul2_sub` as far as the shorter number goes.
+
+ghost { from Rattle.limbs_value.specs.Value use value };
+
+use limbs_asm::{mul2_add, mul2_sub};
+
+use crate::{mul_add_limb_in_place, neg_in_place};
+
+/// Takes `y` off `xs`, and returns what is still owed by the limb above.
+#[total]
+#[inline]
+fn take_limb(xs: &mut [u64], y: u64) -> u64
+    ensures value { value xs.new + y ≡ value xs.old + 2 ^ (64 * length xs.old) * result }
+    ensures length { length xs.new ≡ length xs.old }
+{
+    let mut debt = y;
+    let mut i = 0;
+    while i < xs.len() {
+        if debt == 0 {
+            return 0;
+        }
+        let (d, borrow) = xs[i].overflowing_sub(debt);
+        xs[i] = d;
+        debt = if borrow { 1 } else { 0 };
+        i += 1;
+    }
+    debt
+}
+
+/// `xs u − ys v` over a copy of `xs`, as limbs, a limb above them and what that limb owes.
+#[total]
+#[inline]
+fn difference_over(out: &mut [u64], xs: &[u64], u: u64, ys: &[u64], v: u64) -> (u64, u64)
+    requires copy { out.old ≡ xs.now }
+    requires shorter { length ys.now ≤ length xs.now }
+    requires small { u + v < 2 ^ 64 }
+    ensures value {
+        value out.new + value ys.now * v + 2 ^ (64 * length xs.now) * result.0 ≡ value xs.now * u + 2 ^ (64 * length xs.now) * result.1
+    }
+    ensures length { length out.new ≡ length out.old }
+{
+    let m = ys.len();
+    let (low, high) = out.split_at_mut(m);
+    let t = mul2_sub(low, &xs[..m], ys, u, v);
+    let c = mul_add_limb_in_place(high, u, t);
+    let debt = take_limb(high, v);
+    (c, debt)
+}
+
+/// `xs u + ys v` over a copy of `xs`, as limbs and a limb above them.
+#[total]
+#[inline]
+fn sum_over(out: &mut [u64], xs: &[u64], u: u64, ys: &[u64], v: u64) -> u64
+    requires copy { out.old ≡ xs.now }
+    requires shorter { length ys.now ≤ length xs.now }
+    requires small { u + v < 2 ^ 64 }
+    ensures value { value out.new + 2 ^ (64 * length xs.now) * result ≡ value xs.now * u + value ys.now * v }
+    ensures length { length out.new ≡ length out.old }
+{
+    let m = ys.len();
+    let (low, high) = out.split_at_mut(m);
+    let t = mul2_add(low, &xs[..m], ys, u, v);
+    mul_add_limb_in_place(high, u, t)
+}
+
+/// `|xs u − ys v|` in `out`, and whether `xs u < ys v`.
+#[total]
+pub(crate) fn difference_into(out: &mut Vec<u64>, xs: &[u64], u: u64, ys: &[u64], v: u64) -> bool
+    requires shorter { length ys.now ≤ length xs.now }
+    requires small { u + v < 2 ^ 64 }
+    ensures {
+        cond result (value out.new + value xs.now * u ≡ value ys.now * v) (value out.new + value ys.now * v ≡ value xs.now * u)
+    }
+{
+    out.truncate(0);
+    out.extend_from_slice(xs);
+    let (c, debt) = difference_over(out, xs, u, ys, v);
+    if c >= debt {
+        out.push(c - debt);
+        false
+    } else {
+        let wrapped = neg_in_place(out);
+        let top = if wrapped { 1 } else { 0 };
+        out.push(debt - c - top);
+        true
+    }
+}
+
+/// `xs u + ys v` in `out`.
+#[total]
+pub(crate) fn sum_into(out: &mut Vec<u64>, xs: &[u64], u: u64, ys: &[u64], v: u64)
+    requires shorter { length ys.now ≤ length xs.now }
+    requires small { u + v < 2 ^ 64 }
+    ensures { value out.new ≡ value xs.now * u + value ys.now * v }
+{
+    out.truncate(0);
+    out.extend_from_slice(xs);
+    let c = sum_over(out, xs, u, ys, v);
+    out.push(c);
+}

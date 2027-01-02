@@ -239,6 +239,115 @@ pub(crate) fn word_sequence(x: u128, y: u128, m: (u64, u64, u64, u64), k: u64) -
     (j, m)
 }
 
+/// The low 31 bits of a word.
+const LOW_BITS: u64 = (1 << 31) - 1;
+
+/// `2 ^ 31 − 1` in each half of a word: what makes a row's two entries nonnegative.
+const ROW_BIAS: u64 = 0x7FFF_FFFF_7FFF_FFFF;
+
+/// A run of the binary GCD on stand-ins for two long numbers (T. Pornin, Optimized Binary GCD for Modular Inversion, 2020,
+/// Algorithm 2): `a` and `b` have the numbers' low bits at the bottom and their leading bits at the top, so that their parity
+/// is right and their order nearly always is. `b` is odd. Each step takes out the twos of `a` and replaces the pair by
+/// its difference and its smaller number, until `bits ≤ 31` twos are out. Where the paper halves once a step, this takes all twos at once.
+/// The two rows of the matrix that does the same to the long numbers, times `2 ^ bits`, are in one word each, as the paper has
+/// them: an entry in each half, so that a row is subtracted or shifted by one instruction. Nothing here is proved: `word_round`
+/// checks the matrix.
+#[total]
+#[inline]
+fn approximate_run(a: u64, b: u64, bits: u64) -> (u64, u64)
+    requires { bits ≤ 31 }
+{
+    let mut a = a;
+    let mut b = b;
+    let mut row_a: u64 = 1;
+    let mut row_b: u64 = 1 << 32;
+    // One bit, at the count of twos still to come: it stops the count of trailing zeros there.
+    let mut stop: u64 = 1 << bits;
+    let t = (a | stop).trailing_zeros() & 63;
+    a >>= t;
+    row_b = row_b.wrapping_shl(t);
+    stop >>= t;
+    let mut steps: u64 = bits;
+    while steps > 0 {
+        if stop == 1 {
+            break;
+        }
+        steps -= 1;
+        let d = a.wrapping_sub(b);
+        let row = row_a.wrapping_sub(row_b);
+        let t = (d | stop).trailing_zeros() & 63;
+        let (size, smaller, next_a, next_b) =
+            if a < b { (0u64.wrapping_sub(d), a, 0u64.wrapping_sub(row), row_a) } else { (d, b, row, row_b) };
+        a = size >> t;
+        b = smaller;
+        row_a = next_a;
+        row_b = next_b.wrapping_shl(t);
+        stop >>= t;
+    }
+    (row_a, row_b)
+}
+
+/// The entries of a row, each in two's complement.
+#[total]
+#[inline]
+fn row_entries(row: u64) -> (u64, u64) {
+    let t = row.wrapping_add(ROW_BIAS);
+    ((t & 0xFFFF_FFFF).wrapping_sub(0x7FFF_FFFF), (t >> 32).wrapping_sub(0x7FFF_FFFF))
+}
+
+/// The leading and the low bits of a number in one word.
+#[total]
+#[inline]
+fn stand_in(top: u64, low: u64) -> u64 {
+    (top & !LOW_BITS) | (low & LOW_BITS)
+}
+
+/// A row applied to the leading words and to the low words of two numbers, over `2 ^ 31`, and the row with the sign that makes the
+/// result positive.
+#[total]
+#[inline]
+fn apply_row(f: u64, g: u64, top_a: u64, top_b: u64, low_a: u64, low_b: u64) -> (u64, u64, u64, u64) {
+    let top = widened(f).wrapping_mul(top_a as u128).wrapping_add(widened(g).wrapping_mul(top_b as u128));
+    let low = f.wrapping_mul(low_a).wrapping_add(g.wrapping_mul(low_b));
+    if top >> 127 == 0 {
+        (f, g, ((top >> 31) % WORD) as u64, low >> 31)
+    } else {
+        (0u64.wrapping_sub(f), 0u64.wrapping_sub(g), ((0u128.wrapping_sub(top) >> 31) % WORD) as u64, 0u64.wrapping_sub(low) >> 31)
+    }
+}
+
+/// The twos that `word_pair` takes out.
+const ROUND_BITS: u64 = 61;
+
+/// A matrix of determinant `±2 ^ 61` that takes two long numbers to two shorter ones times `2 ^ 61`, from their leading words, shifted
+/// alike, and their low words: two runs, of 31 bits and of 30, with the words moved on by the first run's matrix in between.
+#[total]
+fn word_pair(top_a: u64, top_b: u64, low_a: u64, low_b: u64) -> (u64, u64, u64, u64) {
+    let (row_a, row_b) = approximate_run(stand_in(top_a, low_a), stand_in(top_b, low_b), 31);
+    let (f, g) = row_entries(row_a);
+    let (m11, m12, ta, la) = apply_row(f, g, top_a, top_b, low_a, low_b);
+    let (f, g) = row_entries(row_b);
+    let (m21, m22, tb, lb) = apply_row(f, g, top_a, top_b, low_a, low_b);
+    let z = (ta | tb | 1).leading_zeros() & 63;
+    let (row_a, row_b) = approximate_run(stand_in(ta << z, la), stand_in(tb << z, lb), 30);
+    let (p11, p12) = row_entries(row_a);
+    let (p21, p22) = row_entries(row_b);
+    word_mat_mul((p11, p12, p21, p22), (m11, m12, m21, m22))
+}
+
+/// The 64 bits of `limbs` from `z` bits below the top of limb `count − 1` down; limbs that aren't there are 0.
+#[total]
+fn leading_word(limbs: &[u64], count: usize, z: u64) -> u64
+    requires { z < 64 }
+{
+    let high = if count >= 1 && count <= limbs.len() { limbs[count - 1] } else { 0 };
+    if z == 0 {
+        return high;
+    }
+    let low = if count >= 2 && count - 1 <= limbs.len() { limbs[count - 2] } else { 0 };
+    (high << z) | (low >> (64 - z))
+}
+
 /// `2 ^ 64`, for the low word of a `u128`.
 const WORD: u128 = 1 << 64;
 
@@ -342,11 +451,20 @@ impl Natural {
         }
     }
 
-    /// One word round of the GCD of two odd numbers: the binary remainder sequence of `a` and
-    /// whichever of `a − b`, `a + b` is 2 mod 4 (so the first step always moves), run on their low
-    /// 128 bits (`word_sequence`), gives a matrix `[m11, m12; m21, m22]`; the two rows applied to
-    /// `(a, b)`, without their trailing zeros, are the next pair. About 60 bits go each round.
-    /// The matrix is used only if its determinant is `±2 ^ (2j)`: then an odd number divides both
+    /// The low word, and the leading word when the number is taken to have `count` limbs and is shifted left by `z` bits.
+    #[total]
+    fn outer_words(&self, count: usize, z: u64) -> (u64, u64)
+        requires { z < 64 }
+    {
+        match self {
+            Natural::Small(x) => (*x, leading_word(&[*x], count, z)),
+            Natural::Large { limbs, .. } => (limbs[0], leading_word(limbs, count, z)),
+        }
+    }
+
+    /// One word round of the GCD of two odd numbers: `word_pair`, on their low and leading words, gives a matrix
+    /// `[m11, m12; m21, m22]`; the two rows applied to `(a, b)`, without their trailing zeros, are the next pair. The two lose about
+    /// 88 bits together each round. The matrix is used only if its determinant is `±2 ^ j`: then an odd number divides both
     /// new numbers exactly when it divides `a` and `b`, so the gcd is kept, whatever the sequence
     /// did. `None` when the round makes no progress or a check fails.
     #[total]
@@ -358,14 +476,15 @@ impl Natural {
               → (x % 2 ≡ 1) × (y % 2 ≡ 1) × (gcd x y ≡ gcd a.now b.now)
         }
     {
-        let (al, _) = a.low_u128();
-        let (bl, _) = b.low_u128();
-        let difference = al.wrapping_sub(bl);
-        let (y, sign) = if difference & 3 == 2 { (difference, u64::MAX) } else { (al.wrapping_add(bl), 1) };
-        let (j, (m11, m12, m21, m22)) = word_sequence(al, y, (1, 0, 1, sign), 63);
-        if j == 0 || j > 63 {
-            return None;
-        }
+        let la = a.limb_count() as usize;
+        let lb = b.limb_count() as usize;
+        let count = if la < lb { lb } else { la };
+        let (_, high_a) = a.outer_words(count, 0);
+        let (_, high_b) = b.outer_words(count, 0);
+        let z = ((high_a | high_b | 1).leading_zeros() & 63) as u64;
+        let (low_a, top_a) = a.outer_words(count, z);
+        let (low_b, top_b) = b.outer_words(count, z);
+        let (m11, m12, m21, m22) = word_pair(top_a, top_b, low_a, low_b);
         let (p11, n11) = parts(m11);
         let (p12, n12) = parts(m12);
         let (p21, n21) = parts(m21);
@@ -377,7 +496,7 @@ impl Natural {
         }
         let dp = p11 as u128 * p22 as u128 + n11 as u128 * n22 as u128 + p12 as u128 * n21 as u128 + n12 as u128 * p21 as u128;
         let dn = p11 as u128 * n22 as u128 + n11 as u128 * p22 as u128 + p12 as u128 * p21 as u128 + n12 as u128 * n21 as u128;
-        let power: u128 = 1 << (2 * j);
+        let power: u128 = 1 << ROUND_BITS;
         if dp != dn + power && dn != dp + power {
             return None;
         }
